@@ -56,18 +56,13 @@ sudo bash deploy/scripts/restore.sh /opt/finco_protocol/data/backups/sqlite/<fin
 # the raw current files are still preserved under <backup-dir>/quarantine/<ts>/)
 ```
 
-The tool: validates the backup in an isolated temp dir (format, manifest checksum, integrity); refuses symlinks and ambiguous historical
-`-wal`/`-shm`/`-journal` sets next to a backup; takes the same lock as the backup job (never runs concurrently with the timer); stops
-`finco-web` and **confirms** it is stopped (no `pkill` fallback); scans `/proc` for any other process holding the database files and
-**fails closed** if the scan cannot be completed (run as root; `--allow-partial-process-scan` exists for disposable rehearsals only); then
-copies the raw current set to `quarantine/` (fsynced), takes a verified pre-restore snapshot, removes stale sidecars only then, replaces the
-database atomically keeping owner and mode, and re-verifies. It does **not** start the service. Afterwards:
+The tool, in order: validates the backup in a **root-private staging directory** (mode 0700, system temp; use `--staging-dir` if `/tmp` is too small) — format, manifest checksum, real integrity check; refuses symlinks and ambiguous historical `-wal`/`-shm`/`-journal` sets beside the backup; stops `finco-web` and **confirms** it is stopped (no `pkill` fallback); scans `/proc` for any other process holding the database files and **fails closed** if the scan cannot be completed (run as root; `--allow-partial-process-scan` is for disposable rehearsals only). Only then does it **drop to the database owner** (fork + `setresuid`/`setresgid`, irreversible) for every operation inside the database and backup directories: it takes the same lock as the backup job (never concurrent with the timer), refuses a database/sidecar that is a symlink, copies the raw current set to `quarantine/` (`O_NOFOLLOW`, fsynced), takes a verified pre-restore snapshot, removes stale sidecars only then, replaces the database atomically (mode kept) and re-verifies. Because the service user can write those directories, root never opens, chowns or chmods anything there. The tool does **not** start the service; if it fails after the stop, the service is left **stopped** and the error says so. Afterwards:
 
 ```bash
 sudo systemctl start finco-web && curl -fsS http://127.0.0.1:8000/public-health
 ```
 
-If you restore on a fresh host with no backup directory yet, the tool creates it owned like the database directory so `finco-backup.service` keeps working.
+On a fresh host the backup directory is created by the database owner (its parent must be writable by that user, e.g. `install -d -o finco -g finco /opt/finco_protocol/data`). A root-run `backup` also drops to the database owner, so `sudo backup.sh` is safe and leaves nothing root-owned.
 
 Legacy backups (`.db.xz`, `.db.gz`, raw `.db` from the old scripts) are accepted after the same isolated validation.
 

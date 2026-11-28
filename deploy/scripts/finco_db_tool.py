@@ -217,33 +217,23 @@ def fsync_dir(path: str) -> None:
         os.close(fd)
 
 
-def ensure_private_dir(path: str, owner_like: str | None = None) -> None:
-    """Private (0700) directory.  When run as root with `owner_like`, newly created directories take that path's owner so
-    the unprivileged backup unit can keep writing there."""
+def ensure_private_dir(path: str) -> None:
+    """Private (0700) directory (only ever called as the database owner, never as root)."""
     created = not os.path.isdir(path)
     os.makedirs(path, mode=0o700, exist_ok=True)
     st = os.stat(path)
     if (created or st.st_uid == os.geteuid()) and stat.S_IMODE(st.st_mode) & 0o077:
         os.chmod(path, 0o700)
-    if created and owner_like and os.geteuid() == 0:
-        ref = os.stat(owner_like)
-        os.chown(path, ref.st_uid, ref.st_gid, follow_symlinks=False)
 
 
-def open_backup_lock(bdir: str, owner_like: str | None = None) -> int:
-    """Create (if needed) and flock the shared backup/restore lock.  The backup directory is writable by the unprivileged
-    service user, so every step that root performs here is symlink-safe: the lock is opened with O_NOFOLLOW and ownership is
-    changed on the OPEN descriptor (never by path), after checking it is a regular file.  When root creates it, it is handed to
-    the database owner so the unprivileged backup unit can keep taking it."""
+def open_backup_lock(bdir: str) -> int:
+    """Create (if needed) and flock the shared backup/restore lock: O_NOFOLLOW, regular file only."""
     path = os.path.join(bdir, ".backup.lock")
     fd = -1
     try:
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ToolError("backup lock is not a regular file; refusing")
-        if owner_like and os.geteuid() == 0:
-            ref = os.stat(owner_like)
-            os.fchown(fd, ref.st_uid, ref.st_gid)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
@@ -263,12 +253,44 @@ class BusyError(ToolError):
     pass
 
 
-def chown_like(path: str, ref_stat) -> None:
-    """Root-only ownership hand-over that never follows a symlink planted in the (service-writable) backup directory."""
-    if os.geteuid() == 0:
-        if os.path.islink(path):
-            raise ToolError("refusing to change ownership of a symlink in the backup directory")
-        os.chown(path, ref_stat.st_uid, ref_stat.st_gid, follow_symlinks=False)
+def _owner_of(db: str, ddir: str) -> tuple[int, int]:
+    """uid/gid that must own every file operation inside the (service-writable) database and backup directories."""
+    try:
+        st = os.lstat(db)
+        if not stat.S_ISREG(st.st_mode):
+            raise ToolError("the database is a symlink or not a regular file; refusing")
+    except FileNotFoundError:
+        st = os.stat(ddir)
+    return st.st_uid, st.st_gid
+
+
+def _run_as_owner(fn, uid: int, gid: int) -> int:
+    """Run `fn` with the privileges of the database owner.  Root keeps only what truly needs root (systemctl, /proc scan,
+    reading the operator-supplied backup, a root-private staging dir); every file operation inside directories that the
+    unprivileged service user can write (database dir, backup dir) happens in a forked child that has permanently dropped
+    to that owner, so a symlink or rename planted there cannot make root follow it.  Non-root runs call `fn` inline."""
+    if os.geteuid() != 0 or uid == 0:
+        return fn()
+    sys.stdout.flush(); sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.setgroups([])
+            os.setresgid(gid, gid, gid)
+            os.setresuid(uid, uid, uid)
+            if os.getuid() == 0 or os.geteuid() == 0:
+                raise ToolError("privilege drop failed")
+            code = fn()
+        except ToolError as exc:
+            log("failed", reason=str(exc))
+        except BaseException as exc:
+            log("failed", reason=f"unexpected {type(exc).__name__}")
+        finally:
+            sys.stdout.flush(); sys.stderr.flush()
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
 
 
 def uniq_ts() -> str:
@@ -292,12 +314,18 @@ def parse_backup_ts(name: str):
 # ── backup ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 def cmd_backup(args) -> int:
     cfg = resolve_config(args)
-    db, bdir = cfg["db"], cfg["backup_dir"]
+    db = cfg["db"]
     if not os.path.isfile(db):
         raise ToolError("database file not found")
-    ensure_private_dir(bdir, owner_like=db)
+    uid, gid = _owner_of(db, os.path.dirname(db))
+    return _run_as_owner(lambda: _backup_body(args, cfg), uid, gid)      # a root-run backup drops to the database owner
+
+
+def _backup_body(args, cfg) -> int:
+    db, bdir = cfg["db"], cfg["backup_dir"]
+    ensure_private_dir(bdir)
     try:
-        lock_fd = open_backup_lock(bdir, owner_like=db)
+        lock_fd = open_backup_lock(bdir)
     except BusyError:
         log("backup_already_running")
         return EX_TEMPFAIL
@@ -330,8 +358,6 @@ def cmd_backup(args) -> int:
         if os.path.exists(final):
             raise ToolError("backup name collision; refusing to overwrite")
         xz_sha, xz_size = sha256_file(tmp_xz), os.path.getsize(tmp_xz)
-        if os.geteuid() == 0:                                   # a root-run backup must stay readable/prunable by the service user
-            chown_like(tmp_xz, os.stat(db))
         os.replace(tmp_xz, final)
         tmp_xz = None
         manifest = {"format": 1, "file": name, "created_utc": now.isoformat(timespec="seconds"), "compressed_sha256": xz_sha,
@@ -343,8 +369,6 @@ def cmd_backup(args) -> int:
             mf.flush()
             os.fsync(mf.fileno())
         os.chmod(tmp_manifest, 0o600)
-        if os.geteuid() == 0:
-            chown_like(tmp_manifest, os.stat(db))
         os.replace(tmp_manifest, final + ".manifest.json")
         tmp_manifest = None
         fsync_dir(bdir)
@@ -388,7 +412,8 @@ def verify_backup_file(path: str) -> dict:
         info["manifest"] = True
         if sha256_file(path) != manifest.get("compressed_sha256"):
             raise ToolError("backup file does not match its manifest checksum")
-    with tempfile.TemporaryDirectory(prefix=".verify-", dir=os.path.dirname(os.path.abspath(path))) as tdir:
+    # as root, never create temp files inside a service-writable directory: use the (root-private) system temp dir
+    with tempfile.TemporaryDirectory(prefix=".verify-", dir=(None if os.geteuid() == 0 else os.path.dirname(os.path.abspath(path)))) as tdir:
         os.chmod(tdir, 0o700)
         raw = _decompress_to(path, os.path.join(tdir, "snap.db"))
         ok, why = integrity_ok(raw)
@@ -582,23 +607,10 @@ def cmd_restore(args) -> int:
         raise ToolError("backup and database are the same file")
     _refuse_ambiguous_sidecars(src)
     ddir = os.path.dirname(db)
-    ensure_private_dir(bdir, owner_like=db if os.path.exists(db) else ddir)
-    # never run concurrently with a backup (the timer): hold the same lock for the whole restore
-    owner_ref = db if os.path.exists(db) else ddir
-    try:
-        lock_fd = open_backup_lock(bdir, owner_like=owner_ref)
-    except BusyError:
-        raise ToolError("a backup is running (or another restore); stop finco-backup.timer/service and retry")
-    try:
-        return _restore_locked(args, cfg, db, bdir, src, ddir)
-    finally:
-        os.close(lock_fd)
-
-
-def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
-    # 1. prevalidate in isolation BEFORE touching anything
-    iso = tempfile.mkdtemp(prefix=".restore-iso-", dir=bdir)
-    os.chmod(iso, 0o700)
+    # ── privileged phase: reads only, plus a private (0700, mkdtemp) staging directory that the service user cannot reach ──
+    stage = tempfile.mkdtemp(prefix="finco-restore-", dir=args.staging_dir or None)
+    os.chmod(stage, 0o700)
+    staged_fd = -1
     try:
         man = src + ".manifest.json"
         db_bytes = None
@@ -609,29 +621,42 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
             db_bytes = manifest.get("database_bytes") if isinstance(manifest.get("database_bytes"), int) else None
         else:
             log("restore_input_without_manifest", note="legacy backup accepted only after full isolated validation")
-        require_free(bdir, int((db_bytes * 2) if db_bytes else os.path.getsize(src) * 8) + (256 << 20))
-        staged = _decompress_to(src, os.path.join(iso, "candidate.db"), limit=(db_bytes * 2 if db_bytes else None))
+        require_free(stage, int((db_bytes * 2) if db_bytes else os.path.getsize(src) * 8) + (256 << 20))
+        staged = _decompress_to(src, os.path.join(stage, "candidate.db"), limit=(db_bytes * 2 if db_bytes else None))
         ok, why = integrity_ok(staged)
         if not ok:
             raise ToolError(f"backup rejected: {why}")
         cand_sha = sha256_file(staged)
         log("restore_input_validated", sha256=cand_sha)
-        # 2. confirm quiescent writers: service stopped, and no other process holds the files (side-effect free, fail closed)
+        # confirm quiescent writers (needs root): service stopped, and no other process holds the files (fail closed)
         _confirm_service_stopped(args)
         holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal", allow_partial=args.allow_partial_process_scan)
         if holders:
             raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
+        uid, gid = _owner_of(db, ddir)
+        staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
+        # ── everything below touches service-writable directories: run as the database owner ──
+        return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid)
+    finally:
+        if staged_fd >= 0:
+            os.close(staged_fd)
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
+    ensure_private_dir(bdir)
+    try:
+        lock_fd = open_backup_lock(bdir)
+    except BusyError:
+        raise ToolError("a backup is running (or another restore); the service has been left STOPPED - retry, then start it")
+    try:
         ts = uniq_ts()
         qdir = os.path.join(bdir, "quarantine", ts)
         created_q = False
         pre = None
-        ref = os.stat(db) if os.path.exists(db) else os.stat(ddir)
         try:
-            # 3. raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars).
-            #    The database directory is writable by the service user: refuse symlinks / non-regular files (a planted
-            #    `<db>-wal -> /root/secret` would otherwise be copied into a finco-readable quarantine), copy with O_NOFOLLOW,
-            #    and hand ownership to the database owner only after every check has passed.
-            handover = []
+            # raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars);
+            # symlinks / non-regular files in the set are refused, copies use O_NOFOLLOW|O_EXCL
             present = [sfx for sfx in ("",) + SIDECAR_SUFFIXES if os.path.lexists(db + sfx)]
             for sfx in present:
                 if not stat.S_ISREG(os.lstat(db + sfx).st_mode):
@@ -646,13 +671,10 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                 os.mkdir(qdir, 0o700)
                 created_q = True
                 for suffix in present:
-                    dest = os.path.join(qdir, os.path.basename(db + suffix))
-                    _copy_regular_nofollow(db + suffix, dest)
-                    handover.append(dest)
+                    _copy_regular_nofollow(db + suffix, os.path.join(qdir, os.path.basename(db + suffix)))
                 fsync_dir(qdir); fsync_dir(qparent)
-                handover += [qdir, qparent]
             _lock_probe(db, args.current_db_known_corrupt)
-            # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
+            # verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
             if os.path.exists(db):
                 pre = os.path.join(bdir, f"pre_restore_{ts}.db")
                 if os.path.lexists(pre):
@@ -673,45 +695,48 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                         os.unlink(pre)
                         raise ToolError(f"pre-restore snapshot failed verification ({whyp}); restore aborted, database untouched")
                     os.chmod(pre, 0o600)
-                    chown_like(pre, ref)
                     fsync_path(pre)
                     log("pre_restore_snapshot_verified", file=os.path.basename(pre), sha256=sha256_file(pre))
-            if pre:
-                handover.append(pre)
-            for h in handover:                                  # ownership is handed over only now, after every check passed
-                chown_like(h, ref)
             fsync_dir(bdir)                                     # safety copies are durable BEFORE anything is replaced
+            size = os.fstat(staged_fd).st_size
+            try:
+                require_free(ddir, size + (64 << 20))            # the replacement copy must fit BEFORE anything is deleted
+            except ToolError:
+                if pre and os.path.exists(pre):
+                    os.unlink(pre)
+                raise
         except BaseException:
             if created_q:
                 shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
             raise
-        try:
-            require_free(ddir, os.path.getsize(staged) + (64 << 20))      # the replacement copy must fit BEFORE anything is deleted
-        except ToolError:
-            if created_q:
-                shutil.rmtree(qdir, ignore_errors=True)
-            if pre and os.path.exists(pre):
-                os.unlink(pre)
-            raise
         # stale sidecars are removed only now (stop confirmed, raw copy preserved and durable)
         for suffix in SIDECAR_SUFFIXES:
-            if os.path.exists(db + suffix):
+            if os.path.lexists(db + suffix):
                 os.unlink(db + suffix)
         if created_q:
             log("quarantined_current_set", dir=f"quarantine/{ts}")
-        # 5. atomic replacement with correct ownership / mode
+        # atomic replacement; mode kept from the replaced file
+        ref = os.lstat(db) if os.path.lexists(db) else os.stat(ddir)
+        mode = (stat.S_IMODE(ref.st_mode) & 0o660 or 0o600) if os.path.lexists(db) else 0o600
         fd, tmp_target = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=ddir)
-        os.close(fd)
         try:
-            shutil.copyfile(staged, tmp_target)
-            fsync_path(tmp_target)
-            os.chmod(tmp_target, 0o600 if not os.path.exists(db) else stat.S_IMODE(ref.st_mode) & 0o660 or 0o600)
-            if os.geteuid() == 0:
-                os.chown(tmp_target, ref.st_uid, ref.st_gid)
+            os.lseek(staged_fd, 0, os.SEEK_SET)
+            while True:
+                chunk = os.read(staged_fd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+            os.close(fd); fd = -1
             os.replace(tmp_target, db)
             tmp_target = None
             fsync_dir(ddir)
         finally:
+            if fd >= 0:
+                os.close(fd)
             if tmp_target and os.path.exists(tmp_target):
                 os.unlink(tmp_target)
         okf, whyf = integrity_ok(db)
@@ -722,7 +747,7 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                           "next_step": f"start the service yourself ({args.service}) and verify /public-health and a read of your data"}))
         return 0
     finally:
-        shutil.rmtree(iso, ignore_errors=True)
+        os.close(lock_fd)
 
 
 def cmd_verify(args) -> int:
@@ -760,6 +785,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--service", default="finco-web"); r.add_argument("--systemctl", default="systemctl")
     r.add_argument("--no-service-control", action="store_true"); r.add_argument("--confirm-quiescent", action="store_true")
     r.add_argument("--current-db-known-corrupt", action="store_true")
+    r.add_argument("--staging-dir", help="root-private directory with room for the decompressed backup (default: system temp)")
     r.add_argument("--allow-partial-process-scan", action="store_true", help="rehearsal only: accept that some processes could not be inspected")
     r.set_defaults(fn=cmd_restore)
     return p

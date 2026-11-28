@@ -569,58 +569,7 @@ def test_the_tool_runs_from_a_copy_outside_the_repository(tmp_path, env):
     assert len(published(env)) == 1
 
 
-def test_a_root_created_lock_file_is_handed_to_the_database_owner(env, monkeypatch):
-    """Regression for the restore-lock fix: if root creates .backup.lock it must belong to the DB owner, or finco-backup.service
-    (User=finco) would fail forever.  Simulated without real root: geteuid()==0 and a recording os.chown."""
-    tool = _load_tool()
-    calls = []
-    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(tool.os, "fchown", lambda fd, uid, gid: calls.append((".backup.lock", uid, gid)))
-    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid, **k: calls.append((os.path.basename(path), uid, gid)))
-    Path(env["bdir"]).mkdir(mode=0o700)
-    ref = os.stat(env["db"])
-    fd = tool.open_backup_lock(env["bdir"], owner_like=env["db"])
-    os.close(fd)
-    assert calls == [(".backup.lock", ref.st_uid, ref.st_gid)]
-    d = env["tmp"] / "newbk"
-    tool.ensure_private_dir(str(d), owner_like=env["db"])
-    assert calls[-1] == ("newbk", ref.st_uid, ref.st_gid)
-    with pytest.raises(tool.BusyError):                         # a second holder is reported as busy, not as a crash
-        fd1 = tool.open_backup_lock(env["bdir"])
-        try:
-            tool.open_backup_lock(env["bdir"])
-        finally:
-            os.close(fd1)
-
-
 # ── privilege-escalation hardening (third review): root must never follow symlinks planted in the service-writable backup dir ──
-def test_lock_file_symlink_is_refused_and_nothing_is_chowned(env, monkeypatch):
-    tool = _load_tool()
-    victim = env["tmp"] / "root-owned-secret"
-    victim.write_text("x")
-    Path(env["bdir"]).mkdir(mode=0o700)
-    (Path(env["bdir"]) / ".backup.lock").symlink_to(victim)
-    calls = []
-    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(tool.os, "chown", lambda *a, **k: calls.append(("chown", a)))
-    monkeypatch.setattr(tool.os, "fchown", lambda *a, **k: calls.append(("fchown", a)))
-    with pytest.raises(tool.ToolError):
-        tool.open_backup_lock(env["bdir"], owner_like=env["db"])
-    assert calls == [] and victim.read_text() == "x"
-
-
-def test_root_helpers_refuse_symlinks_in_the_backup_directory(env, monkeypatch):
-    tool = _load_tool()
-    target = env["tmp"] / "t"; target.mkdir()
-    link = env["tmp"] / "quarantine-link"; link.symlink_to(target)
-    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    calls = []
-    monkeypatch.setattr(tool.os, "chown", lambda *a, **k: calls.append(a))
-    with pytest.raises(tool.ToolError):
-        tool.chown_like(str(link), os.stat(env["db"]))
-    assert calls == []
-
-
 def test_restore_refuses_a_symlinked_quarantine_directory_and_a_planted_pre_restore_symlink(env):
     assert backup(env).returncode == 0
     (xz,) = published(env)
@@ -640,20 +589,6 @@ def test_restore_refuses_a_symlinked_quarantine_directory_and_a_planted_pre_rest
     rc = tool.main(["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent",
                     "--allow-partial-process-scan"])
     assert rc == 1 and not victim.exists() and sha(env["db"]) == before
-
-
-def test_a_root_run_backup_hands_ownership_to_the_database_owner(env, monkeypatch):
-    """Regression: `sudo backup.sh` used to leave a root-owned lock/dir/artefacts that the finco unit could not use."""
-    tool = _load_tool()
-    calls = []
-    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid, **k: calls.append(os.path.basename(path)))
-    monkeypatch.setattr(tool.os, "fchown", lambda fd, uid, gid: calls.append(".backup.lock"))
-    rc = tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]])
-    assert rc == 0
-    names = set(calls)
-    assert ".backup.lock" in names and any(n.endswith(".db.xz") or n.startswith(".tmp-xz") for n in names)
-    assert any(n.endswith(".json") or n.startswith(".tmp-man") for n in names)
 
 
 def test_restore_refuses_symlinked_database_or_sidecars_and_copies_nothing_secret(env):
@@ -679,7 +614,7 @@ def test_restore_refuses_symlinked_database_or_sidecars_and_copies_nothing_secre
     assert r.returncode == 1 and "symlink" in r.stderr and real.exists()
 
 
-def test_quarantine_copy_is_byte_exact_and_private_until_handover(env):
+def test_quarantine_copy_is_byte_exact_and_private(env):
     assert backup(env).returncode == 0
     (xz,) = published(env)
     live = Path(env["db"]); (live.parent / "live.db-wal").write_bytes(b"W" * 5000)
@@ -688,3 +623,68 @@ def test_quarantine_copy_is_byte_exact_and_private_until_handover(env):
     (q,) = list((Path(env["bdir"]) / "quarantine").iterdir())
     assert (q / "live.db").read_bytes() == orig and (q / "live.db-wal").read_bytes() == b"W" * 5000
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in q.iterdir())
+
+
+# ── privilege model (fifth review): root never writes inside service-writable directories ──────────────────────────────────
+def test_lock_file_symlink_is_refused(env):
+    tool = _load_tool()
+    victim = env["tmp"] / "other-file"; victim.write_text("x")
+    Path(env["bdir"]).mkdir(mode=0o700)
+    (Path(env["bdir"]) / ".backup.lock").symlink_to(victim)
+    with pytest.raises(tool.ToolError):
+        tool.open_backup_lock(env["bdir"])
+    assert victim.read_text() == "x"
+    with pytest.raises(tool.BusyError):                         # a second holder is busy, not a crash
+        (Path(env["bdir"]) / ".backup.lock").unlink()
+        fd1 = tool.open_backup_lock(env["bdir"])
+        try:
+            tool.open_backup_lock(env["bdir"])
+        finally:
+            os.close(fd1)
+
+
+def test_the_source_never_changes_ownership_by_path_and_root_work_is_confined_to_a_forked_owner_child():
+    """Structural guard: the escalation class (root chown/chmod/open by path inside finco-writable dirs) is removed by design."""
+    src = TOOL.read_text()
+    assert not re.search(r"os\.(chown|lchown|fchown)\(", src), "no ownership changes at all: files are created by the owner itself"
+    assert "def _run_as_owner" in src and "os.setresuid" in src and "os.setresgid" in src and "os.setgroups([])" in src
+    assert "_run_as_owner(lambda: _restore_as_owner" in src and "_run_as_owner(lambda: _backup_body" in src
+
+
+def test_owner_of_refuses_a_symlinked_database_and_uses_the_directory_when_the_database_is_missing(env):
+    tool = _load_tool()
+    st = os.stat(env["db"])
+    assert tool._owner_of(env["db"], os.path.dirname(env["db"])) == (st.st_uid, st.st_gid)
+    missing = os.path.join(os.path.dirname(env["db"]), "absent.db")
+    assert tool._owner_of(missing, os.path.dirname(env["db"])) == (os.stat(os.path.dirname(env["db"])).st_uid, os.stat(os.path.dirname(env["db"])).st_gid)
+    link = env["tmp"] / "dblink.db"; link.symlink_to(env["db"])
+    with pytest.raises(tool.ToolError):
+        tool._owner_of(str(link), str(env["tmp"]))
+
+
+def test_run_as_owner_runs_inline_when_not_root_and_drops_privileges_in_a_child_when_root():
+    tool = _load_tool()
+    if os.geteuid() != 0:
+        assert tool._run_as_owner(lambda: 7, 1000, 1000) == 7          # inline: nothing to drop
+        return
+    # root host (the rehearsal artefact): the child really is uid/gid 1000 with no supplementary groups and cannot regain root
+    probe = lambda: 0 if (os.geteuid(), os.getegid(), os.getuid(), os.getgroups()) == (1000, 1000, 1000, []) else 9
+    assert tool._run_as_owner(probe, 1000, 1000) == 0
+
+    def regain():
+        try:
+            os.setuid(0)
+        except PermissionError:
+            return 0
+        return 5
+    assert tool._run_as_owner(regain, 1000, 1000) == 0
+    assert tool._run_as_owner(lambda: 3, 1000, 1000) == 3              # the child's exit status is returned
+
+
+def test_restore_stages_in_a_private_directory_outside_the_backup_dir_and_cleans_up(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = set(os.listdir(tempfile_dir := os.environ.get("TMPDIR", "/tmp")))
+    assert restore(env, xz).returncode == 0
+    assert not [n for n in os.listdir(env["bdir"]) if n.startswith((".restore-iso-", ".verify-"))], "no staging inside the service-writable backup dir"
+    assert not [n for n in set(os.listdir(tempfile_dir)) - before if n.startswith("finco-restore-")], "root-private staging dir removed"
