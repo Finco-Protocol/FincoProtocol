@@ -235,7 +235,7 @@ def test_missing_db_configuration_is_refused_not_guessed(tmp_path):
 
 # ── restore ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def restore(env, backup_file, *extra, **kw):
-    return run("restore", str(backup_file), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent", *extra, **kw)
+    return run("restore", str(backup_file), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent", "--allow-partial-process-scan", *extra, **kw)
 
 
 def test_restore_rehearsal_xz_with_stale_sidecars_quarantine_and_parity(env):
@@ -308,7 +308,7 @@ def test_restore_refuses_manifest_mismatch_and_ambiguous_historical_sidecars(env
     legacy = env["tmp"] / "finco_runs_20260101_000000.db.xz"; legacy.write_bytes(xz.read_bytes())
     (env["tmp"] / "finco_runs_20260101_000000.db-wal.xz").write_bytes(b"old wal copy")
     r = restore(env, legacy)
-    assert r.returncode == 1 and "sidecar" in r.stderr and sha(env["db"]) == before
+    assert r.returncode == 1 and "sidecar" in r.stderr and "INCOMPLETE" in r.stderr and sha(env["db"]) == before
 
 
 def _fake_systemctl(tmp_path, stop_rc=0, state="inactive"):
@@ -324,7 +324,7 @@ def test_restore_aborts_when_service_stop_fails_or_is_unconfirmed(env):
     before = sha(env["db"])
     for rc, state in ((1, "inactive"), (0, "active"), (0, "activating")):
         sysctl = _fake_systemctl(env["tmp"], rc, state)
-        r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", sysctl)
+        r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", sysctl, "--allow-partial-process-scan")
         assert r.returncode == 1, (rc, state)
         assert sha(env["db"]) == before
     assert not list(Path(env["bdir"]).glob("pre_restore_*"))
@@ -336,7 +336,7 @@ def test_restore_with_confirmed_stop_succeeds_and_never_starts_the_service(env):
     log = env["tmp"] / "calls.log"
     f = env["tmp"] / "fake-systemctl"
     f.write_text(f"#!/bin/bash\necho \"$1\" >> {log}\ncase \"$1\" in is-active) echo inactive; exit 3;; esac\nexit 0\n"); f.chmod(0o755)
-    r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", str(f))
+    r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", str(f), "--allow-partial-process-scan")
     assert r.returncode == 0, r.stderr
     assert log.read_text().split() == ["stop", "is-active"], "no start / kill call is ever made"
 
@@ -472,3 +472,85 @@ def test_in_app_prune_never_deletes_when_the_newest_auto_backup_is_invalid(app_b
     (d / "auto_finco_runs_99.db").write_bytes(b"SQLite format 3\x00" + b"\0" * 100)          # newest, invalid
     os.utime(d / "auto_finco_runs_99.db", (2_000_000, 2_000_000))
     assert br.prune_auto_backups(10) == 0 and len(list(d.glob("auto_finco_runs_*.db"))) == 13
+
+
+# ── reviewer-driven hardening (FINCO49A review) ─────────────────────────────────────────────────────────────────────
+def test_restore_refuses_an_idle_wal_connection_held_by_another_process(env):
+    """An idle connection holds no lock, so only the /proc holder scan can see it; replacing the file under it would lose writes."""
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    code = ("import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.execute('PRAGMA journal_mode=WAL');c.execute(\"INSERT INTO t(v) VALUES('idle')\");"
+            "c.commit();print('ready',flush=True);sys.stdin.read()")
+    child = subprocess.Popen([sys.executable, "-c", code, env["db"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        r = restore(env, xz)
+    finally:
+        child.stdin.close(); child.wait(timeout=10)
+    assert r.returncode == 1 and "in use" in r.stderr
+    assert sha(env["db"]) == before or len(rows(env["db"])) == 51      # only the child's own committed row, never replaced
+    assert not list(Path(env["bdir"]).glob("pre_restore_*"))
+
+
+def test_holder_scan_fails_closed_when_proc_is_unreadable_unless_rehearsal_is_explicit(monkeypatch, tmp_path):
+    tool = _load_tool()
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p: (_ for _ in ()).throw(PermissionError()) if str(p) == "/proc" else real(p))
+    with pytest.raises(tool.ToolError):
+        tool._open_holders(str(tmp_path / "x.db"))
+    monkeypatch.setattr(os, "listdir", real)
+
+    def deny_other_fds(p):
+        if re.fullmatch(r"/proc/\d+/fd", str(p)) and not str(p).startswith(f"/proc/{os.getpid()}/"):
+            raise PermissionError()
+        return real(p)
+    monkeypatch.setattr(os, "listdir", deny_other_fds)
+    with pytest.raises(tool.ToolError):
+        tool._open_holders(str(tmp_path / "x.db"))
+    assert tool._open_holders(str(tmp_path / "x.db"), allow_partial=True) == []
+
+
+def test_restore_does_not_run_concurrently_with_a_backup(env):
+    import fcntl
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    fd = os.open(os.path.join(env["bdir"], ".backup.lock"), os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        r = restore(env, xz)
+    finally:
+        os.close(fd)
+    assert r.returncode == 1 and "backup is running" in r.stderr and sha(env["db"]) == before
+
+
+def test_future_dated_backup_names_are_ignored_by_status_and_retention(env):
+    assert backup(env).returncode == 0
+    (real,) = published(env)
+    fut = _age(env, real, "29990101_000000_000000")
+    s = run("status", "--db", env["db"], "--backup-dir", env["bdir"])
+    assert s.returncode == 0
+    info = json.loads(s.stdout)
+    assert info["newest"] == real.name and info["future_dated_ignored"] == 1 and info["age_hours"] >= 0
+    olds = [_age(env, real, f"2026010{d}_020000_000000") for d in range(1, 5)]
+    assert backup(env, "--retention-days", "30", "--min-keep", "2").returncode == 0
+    assert fut.exists(), "a future-dated file is never pruned (and never counted as a retained backup)"
+    assert not any(o.exists() for o in olds), "old, beyond min-keep, pruned after the new verified backup"
+    assert real.exists()
+
+
+def test_stale_isolation_directories_from_a_killed_run_are_swept(env):
+    Path(env["bdir"]).mkdir(mode=0o700)
+    for name in (".verify-abc", ".restore-iso-xyz"):
+        d = Path(env["bdir"]) / name; d.mkdir(); (d / "x.db").write_bytes(b"0" * 100)
+        old = time.time() - 3 * 86400; os.utime(d, (old, old))
+    fresh = Path(env["bdir"]) / ".restore-iso-fresh"; fresh.mkdir()
+    assert backup(env).returncode == 0
+    names = {p.name for p in Path(env["bdir"]).iterdir()}
+    assert ".verify-abc" not in names and ".restore-iso-xyz" not in names and ".restore-iso-fresh" in names
+
+
+def test_restore_quarantine_and_snapshot_names_never_collide(env):
+    tool = _load_tool()
+    assert re.fullmatch(r"\d{8}_\d{6}_\d{6}", tool.uniq_ts())

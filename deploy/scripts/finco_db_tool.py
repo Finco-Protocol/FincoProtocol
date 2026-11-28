@@ -209,12 +209,27 @@ def fsync_dir(path: str) -> None:
         os.close(fd)
 
 
-def ensure_private_dir(path: str) -> None:
+def ensure_private_dir(path: str, owner_like: str | None = None) -> None:
+    """Private (0700) directory.  When run as root with `owner_like`, newly created directories take that path's owner so
+    the unprivileged backup unit can keep writing there."""
     created = not os.path.isdir(path)
     os.makedirs(path, mode=0o700, exist_ok=True)
     st = os.stat(path)
     if (created or st.st_uid == os.geteuid()) and stat.S_IMODE(st.st_mode) & 0o077:
         os.chmod(path, 0o700)
+    if created and owner_like and os.geteuid() == 0:
+        ref = os.stat(owner_like)
+        os.chown(path, ref.st_uid, ref.st_gid)
+
+
+def chown_like(path: str, ref_stat) -> None:
+    if os.geteuid() == 0:
+        os.chown(path, ref_stat.st_uid, ref_stat.st_gid)
+
+
+def uniq_ts() -> str:
+    n = datetime.now(timezone.utc)
+    return n.strftime("%Y%m%d_%H%M%S") + f"_{n.microsecond:06d}"
 
 
 def require_free(path: str, need: int) -> None:
@@ -302,13 +317,18 @@ def cmd_backup(args) -> int:
 
 
 def _sweep_stale_temps(bdir: str) -> None:
+    """Remove temp files and isolated-validation directories left by a killed run (older than 24 h)."""
     cutoff = time.time() - 86400
     for entry in os.scandir(bdir):
-        if entry.name.startswith(".tmp-") and entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
-            try:
+        if entry.is_symlink() or entry.stat().st_mtime >= cutoff:
+            continue
+        try:
+            if entry.name.startswith(".tmp-") and entry.is_file(follow_symlinks=False):
                 os.unlink(entry.path)
-            except OSError:
-                pass
+            elif entry.name.startswith((".verify-", ".restore-iso-")) and entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def verify_backup_file(path: str) -> dict:
@@ -338,7 +358,9 @@ def verify_backup_file(path: str) -> dict:
 def _prune(bdir: str, retention_days: int, min_keep: int, newest: str) -> int:
     """Retention runs only after a verified replacement exists.  Touches only finco_runs_*.db.xz (+ its manifest)."""
     verify_backup_file(os.path.join(bdir, newest))
-    files = sorted((e.name for e in os.scandir(bdir) if e.is_file(follow_symlinks=False) and BACKUP_NAME.match(e.name)), reverse=True)
+    horizon = datetime.now(timezone.utc).timestamp() + 3600
+    files = sorted((e.name for e in os.scandir(bdir) if e.is_file(follow_symlinks=False) and BACKUP_NAME.match(e.name)
+                    and parse_backup_ts(e.name).timestamp() <= horizon), reverse=True)    # future-dated names (clock skew) are ignored
     cutoff = datetime.now(timezone.utc).timestamp() - retention_days * 86400
     pruned = 0
     for idx, name in enumerate(files):
@@ -369,15 +391,16 @@ def _sniff(path: str) -> str:
     raise ToolError("unrecognised backup format (expected xz, gzip or a raw SQLite file)")
 
 
-def _decompress_to(src: str, dest: str) -> str:
+def _decompress_to(src: str, dest: str, limit: int | None = None) -> str:
     kind = _sniff(src)
     written = 0
+    limit = min(limit or MAX_DECOMPRESSED_BYTES, MAX_DECOMPRESSED_BYTES, max(shutil.disk_usage(os.path.dirname(dest)).free - (64 << 20), 0))
     opener = {"xz": lambda: lzma.open(src, "rb"), "gz": lambda: gzip.open(src, "rb"), "raw": lambda: open(src, "rb")}[kind]
     try:
         with opener() as fin, open(dest, "wb") as fout:
             for chunk in iter(lambda: fin.read(1 << 20), b""):
                 written += len(chunk)
-                if written > MAX_DECOMPRESSED_BYTES:
+                if written > limit:
                     raise ToolError("decompressed size exceeds the safety limit")
                 fout.write(chunk)
             fout.flush()
@@ -396,36 +419,45 @@ def _refuse_ambiguous_sidecars(path: str) -> None:
     for suffix in SIDECAR_SUFFIXES:
         for cand in (stem + suffix, stem + suffix + ".xz", stem + suffix + ".gz", p.name + suffix):
             if (p.parent / cand).exists():
-                raise ToolError("ambiguous historical sidecar set next to the backup; move the sidecar files away deliberately "
-                                "(the snapshot itself is complete) and retry")
+                raise ToolError("ambiguous historical sidecar set next to the backup: a legacy set written by the old cp fallback may be "
+                                "INCOMPLETE without its -wal file, so nothing is guessed and no sidecar should be discarded; see the runbook "
+                                "section on legacy sets (replay the pair in isolation, then restore from the checkpointed file)")
 
 
 def _systemctl(cmd: str, *a: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run([cmd, *a], capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def _open_holders(*paths: str) -> list[int]:
-    """PIDs (other than ours) holding any of the files open, from /proc.  Side-effect free; needs root to see all users."""
+def _open_holders(*paths: str, allow_partial: bool = False) -> list[int]:
+    """PIDs (other than ours) holding any of the files open, from /proc.  Side-effect free.  FAILS CLOSED: if /proc cannot
+    be listed, or any process's fd table cannot be read (needs root), the scan is incomplete and the restore is refused,
+    unless the operator explicitly accepts a partial scan (disposable rehearsals only)."""
     wanted = {os.path.realpath(p) for p in paths}
-    me, found = os.getpid(), []
+    me, found, unreadable = os.getpid(), [], 0
     try:
         pids = [int(d) for d in os.listdir("/proc") if d.isdigit()]
-    except OSError:
-        return found
+    except OSError as exc:
+        raise ToolError("cannot scan /proc for processes holding the database; refusing to restore") from exc
     for pid in pids:
         if pid == me:
             continue
         fddir = f"/proc/{pid}/fd"
         try:
-            for fd in os.listdir(fddir):
-                try:
-                    if os.path.realpath(os.readlink(os.path.join(fddir, fd))) in wanted:
-                        found.append(pid)
-                        break
-                except OSError:
-                    continue
+            fds = os.listdir(fddir)
+        except FileNotFoundError:
+            continue                                         # process exited meanwhile
         except OSError:
+            unreadable += 1
             continue
+        for fd in fds:
+            try:
+                if os.path.realpath(os.readlink(os.path.join(fddir, fd))) in wanted:
+                    found.append(pid)
+                    break
+            except OSError:
+                continue
+    if unreadable and not found and not allow_partial:
+        raise ToolError(f"{unreadable} process(es) could not be inspected (run as root); refusing to restore")
     return found
 
 
@@ -477,47 +509,75 @@ def cmd_restore(args) -> int:
         raise ToolError("backup and database are the same file")
     _refuse_ambiguous_sidecars(src)
     ddir = os.path.dirname(db)
-    ensure_private_dir(bdir)
+    ensure_private_dir(bdir, owner_like=ddir)
+    # never run concurrently with a backup (the timer): hold the same lock for the whole restore
+    lock_fd = os.open(os.path.join(bdir, ".backup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(lock_fd)
+        raise ToolError("a backup is running (or another restore); stop finco-backup.timer/service and retry")
+    try:
+        return _restore_locked(args, cfg, db, bdir, src, ddir)
+    finally:
+        os.close(lock_fd)
+
+
+def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
     # 1. prevalidate in isolation BEFORE touching anything
     iso = tempfile.mkdtemp(prefix=".restore-iso-", dir=bdir)
     os.chmod(iso, 0o700)
     try:
         man = src + ".manifest.json"
+        db_bytes = None
         if os.path.isfile(man):
-            if sha256_file(src) != json.loads(Path(man).read_text(encoding="utf-8")).get("compressed_sha256"):
+            manifest = json.loads(Path(man).read_text(encoding="utf-8"))
+            if sha256_file(src) != manifest.get("compressed_sha256"):
                 raise ToolError("backup file does not match its manifest checksum")
+            db_bytes = manifest.get("database_bytes") if isinstance(manifest.get("database_bytes"), int) else None
         else:
             log("restore_input_without_manifest", note="legacy backup accepted only after full isolated validation")
-        require_free(bdir, int(os.path.getsize(src) * 8) + (256 << 20))
-        staged = _decompress_to(src, os.path.join(iso, "candidate.db"))
+        require_free(bdir, int((db_bytes * 2) if db_bytes else os.path.getsize(src) * 8) + (256 << 20))
+        staged = _decompress_to(src, os.path.join(iso, "candidate.db"), limit=(db_bytes * 2 if db_bytes else None))
         ok, why = integrity_ok(staged)
         if not ok:
             raise ToolError(f"backup rejected: {why}")
         cand_sha = sha256_file(staged)
         log("restore_input_validated", sha256=cand_sha)
-        # 2. confirm quiescent writers: service stopped, and no other process holds the files (side-effect free)
+        # 2. confirm quiescent writers: service stopped, and no other process holds the files (side-effect free, fail closed)
         _confirm_service_stopped(args)
-        holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal")
+        holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal", allow_partial=args.allow_partial_process_scan)
         if holders:
             raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        ts = uniq_ts()
         qdir = os.path.join(bdir, "quarantine", ts)
         created_q = False
         pre = None
+        ref = os.stat(db) if os.path.exists(db) else os.stat(ddir)
         try:
             # 3. raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars)
             if any(os.path.exists(db + sfx) for sfx in ("",) + SIDECAR_SUFFIXES):
-                created_q = not os.path.isdir(qdir)
-                os.makedirs(qdir, mode=0o700, exist_ok=True)
+                if os.path.exists(qdir):
+                    raise ToolError("quarantine path already exists; refusing to overwrite")
+                os.makedirs(os.path.dirname(qdir), mode=0o700, exist_ok=True)
+                os.mkdir(qdir, 0o700)
+                created_q = True
                 for suffix in ("",) + SIDECAR_SUFFIXES:
                     if os.path.exists(db + suffix):
-                        shutil.copy2(db + suffix, os.path.join(qdir, os.path.basename(db + suffix)))
-                        if os.path.getsize(db + suffix) != os.path.getsize(os.path.join(qdir, os.path.basename(db + suffix))):
+                        dest = os.path.join(qdir, os.path.basename(db + suffix))
+                        shutil.copy2(db + suffix, dest)
+                        if os.path.getsize(db + suffix) != os.path.getsize(dest):
                             raise ToolError("quarantine copy size mismatch")
+                        fsync_path(dest)
+                        chown_like(dest, ref)
+                fsync_dir(qdir)
+                chown_like(qdir, ref); chown_like(os.path.dirname(qdir), ref)
             _lock_probe(db, args.current_db_known_corrupt)
             # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
             if os.path.exists(db):
                 pre = os.path.join(bdir, f"pre_restore_{ts}.db")
+                if os.path.exists(pre):
+                    raise ToolError("pre-restore snapshot path already exists; refusing to overwrite")
                 if args.current_db_known_corrupt:
                     log("pre_restore_snapshot_skipped", reason="operator declared current database corrupt")
                     pre = None
@@ -529,19 +589,21 @@ def cmd_restore(args) -> int:
                         os.unlink(pre)
                         raise ToolError(f"pre-restore snapshot failed verification ({whyp}); restore aborted, database untouched")
                     os.chmod(pre, 0o600)
+                    chown_like(pre, ref)
+                    fsync_path(pre)
                     log("pre_restore_snapshot_verified", file=os.path.basename(pre), sha256=sha256_file(pre))
+            fsync_dir(bdir)                                     # safety copies are durable BEFORE anything is replaced
         except BaseException:
             if created_q:
                 shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
             raise
-        # stale sidecars are removed only now (stop confirmed, raw copy preserved)
+        # stale sidecars are removed only now (stop confirmed, raw copy preserved and durable)
         for suffix in SIDECAR_SUFFIXES:
             if os.path.exists(db + suffix):
                 os.unlink(db + suffix)
-        if os.path.isdir(qdir):
+        if created_q:
             log("quarantined_current_set", dir=f"quarantine/{ts}")
         # 5. atomic replacement with correct ownership / mode
-        ref = os.stat(db) if os.path.exists(db) else os.stat(ddir)
         fd, tmp_target = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=ddir)
         os.close(fd)
         try:
@@ -575,12 +637,14 @@ def cmd_verify(args) -> int:
 def cmd_status(args) -> int:
     cfg = resolve_config(args)
     bdir = cfg["backup_dir"]
-    names = sorted((e.name for e in os.scandir(bdir) if BACKUP_NAME.match(e.name)), reverse=True) if os.path.isdir(bdir) else []
+    horizon = datetime.now(timezone.utc).timestamp() + 3600
+    allnames = sorted((e.name for e in os.scandir(bdir) if BACKUP_NAME.match(e.name)), reverse=True) if os.path.isdir(bdir) else []
+    names = [n for n in allnames if parse_backup_ts(n).timestamp() <= horizon]
     if not names:
         raise ToolError("no backups found in the backup directory")
     newest = names[0]
     info = verify_backup_file(os.path.join(bdir, newest))
-    info.update({"newest": newest, "age_hours": round((datetime.now(timezone.utc) - parse_backup_ts(newest)).total_seconds() / 3600, 2), "count": len(names)})
+    info.update({"newest": newest, "age_hours": round((datetime.now(timezone.utc) - parse_backup_ts(newest)).total_seconds() / 3600, 2), "count": len(names), "future_dated_ignored": len(allnames) - len(names)})
     print(json.dumps(info))
     return 0
 
@@ -599,7 +663,9 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("restore"); common(r); r.add_argument("backup")
     r.add_argument("--service", default="finco-web"); r.add_argument("--systemctl", default="systemctl")
     r.add_argument("--no-service-control", action="store_true"); r.add_argument("--confirm-quiescent", action="store_true")
-    r.add_argument("--current-db-known-corrupt", action="store_true"); r.set_defaults(fn=cmd_restore)
+    r.add_argument("--current-db-known-corrupt", action="store_true")
+    r.add_argument("--allow-partial-process-scan", action="store_true", help="rehearsal only: accept that some processes could not be inspected")
+    r.set_defaults(fn=cmd_restore)
     return p
 
 

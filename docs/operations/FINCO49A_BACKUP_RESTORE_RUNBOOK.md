@@ -57,13 +57,25 @@ sudo bash deploy/scripts/restore.sh /opt/finco_protocol/data/backups/sqlite/<fin
 ```
 
 The tool: validates the backup in an isolated temp dir (format, manifest checksum, integrity); refuses symlinks and ambiguous historical
-`-wal`/`-shm`/`-journal` sets next to a backup; stops `finco-web` and **confirms** it is stopped and that no other process holds the files
-(no `pkill` fallback); copies the raw current set to `quarantine/`; takes a verified pre-restore snapshot; removes stale sidecars only then;
-replaces the database atomically keeping owner and mode; re-verifies. It does **not** start the service. Afterwards:
+`-wal`/`-shm`/`-journal` sets next to a backup; takes the same lock as the backup job (never runs concurrently with the timer); stops
+`finco-web` and **confirms** it is stopped (no `pkill` fallback); scans `/proc` for any other process holding the database files and
+**fails closed** if the scan cannot be completed (run as root; `--allow-partial-process-scan` exists for disposable rehearsals only); then
+copies the raw current set to `quarantine/` (fsynced), takes a verified pre-restore snapshot, removes stale sidecars only then, replaces the
+database atomically keeping owner and mode, and re-verifies. It does **not** start the service. Afterwards:
 
 ```bash
 sudo systemctl start finco-web && curl -fsS http://127.0.0.1:8000/public-health
 ```
 
-Legacy backups (`.db.xz`, `.db.gz`, raw `.db` from the old scripts) are accepted after the same isolated validation. A legacy snapshot that
-has a `-wal` copy beside it is refused on purpose: the snapshot itself is complete, move the sidecar away deliberately and retry.
+If you restore on a fresh host with no backup directory yet, the tool creates it owned like the database directory so `finco-backup.service` keeps working.
+
+Legacy backups (`.db.xz`, `.db.gz`, raw `.db` from the old scripts) are accepted after the same isolated validation.
+
+**Legacy sets with a `-wal` copy are refused on purpose.** The old `backup.sh` could fall back to a raw `cp` of the live file and saved a `*.db-wal.xz`
+beside it; for such a set the main file alone may be *incomplete*. Do not discard the sidecar. Replay the pair in isolation, then restore from the result:
+
+```bash
+mkdir /tmp/replay && cd /tmp/replay && xz -dk <set>.db.xz && xz -dk <set>.db-wal.xz     # then name them x.db and x.db-wal
+sqlite3 x.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA integrity_check;"                 # on the copies only, never on live files
+python3 /path/to/finco_db_tool.py restore ./x.db --db <DB> --backup-dir <DIR>             # as root, with the usual confirmations
+```
