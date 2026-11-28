@@ -1,0 +1,474 @@
+"""FINCO49A -- consistent SQLite backup / safe restore (deploy/scripts/finco_db_tool.py, backup.sh, restore.sh, systemd timer).
+
+Every test uses disposable databases under tmp_path; nothing here touches a real database or a real service.
+"""
+import gzip
+import hashlib
+import importlib.util
+import json
+import lzma
+import os
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOL = ROOT / "deploy" / "scripts" / "finco_db_tool.py"
+
+
+def _load_tool():
+    spec = importlib.util.spec_from_file_location("finco_db_tool", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run(*args, env_extra=None, timeout=120):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FINCO_")}
+    env.update(env_extra or {})
+    return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=env, timeout=timeout)
+
+
+def make_db(path, rows=50, wal=True):
+    conn = sqlite3.connect(path)
+    if wal:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)")
+    conn.executemany("INSERT INTO t(v) VALUES (?)", [(f"row-{i}-" + "x" * 200,) for i in range(rows)])
+    conn.commit()
+    conn.close()
+
+
+def rows(path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    try:
+        return conn.execute("SELECT id, v FROM t ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def env(tmp_path):
+    db = tmp_path / "storage" / "live.db"
+    db.parent.mkdir()
+    bdir = tmp_path / "backups"
+    make_db(str(db))
+    return {"db": str(db), "bdir": str(bdir), "tmp": tmp_path}
+
+
+def backup(env, *extra, **kw):
+    return run("backup", "--db", env["db"], "--backup-dir", env["bdir"], *extra, **kw)
+
+
+def published(env):
+    return sorted(Path(env["bdir"]).glob("finco_runs_*.db.xz"))
+
+
+def decompress(xz_path, dest):
+    Path(dest).write_bytes(lzma.open(xz_path, "rb").read())
+    return str(dest)
+
+
+# ── backup: consistency, atomicity, privacy ─────────────────────────────────────────────────────────────────────────
+def test_backup_under_concurrent_wal_writes_is_a_consistent_snapshot(env):
+    stop = threading.Event()
+    counter = {"n": 0}
+
+    def writer():
+        conn = sqlite3.connect(env["db"], timeout=30, isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        while not stop.is_set():
+            conn.execute("INSERT INTO t(v) VALUES ('w')")
+            counter["n"] += 1
+        conn.close()
+
+    t = threading.Thread(target=writer); t.start()
+    try:
+        while counter["n"] < 300:
+            time.sleep(0.01)
+        committed_before = 50 + counter["n"]
+        r = backup(env)
+    finally:
+        stop.set(); t.join()
+    assert r.returncode == 0, r.stderr
+    (xz,) = published(env)
+    snap = decompress(xz, env["tmp"] / "snap.db")
+    got = rows(snap)
+    ids = [i for i, _ in got]
+    assert ids == list(range(1, len(ids) + 1)), "snapshot is a contiguous committed prefix (transactionally consistent)"
+    assert len(got) >= committed_before - 5 and len(got) <= 50 + counter["n"]   # never fewer than committed before the start
+    ok = sqlite3.connect(f"file:{snap}?mode=ro&immutable=1", uri=True).execute("PRAGMA integrity_check").fetchone()
+    assert ok == ("ok",)
+
+
+def test_backup_publishes_one_private_file_with_manifest_and_no_sidecars(env):
+    live = Path(env["db"])
+    holder = sqlite3.connect(env["db"]); holder.execute("PRAGMA journal_mode=WAL"); holder.execute("INSERT INTO t(v) VALUES ('uncheckpointed')"); holder.commit()
+    assert (live.parent / "live.db-wal").exists(), "precondition: live WAL sidecar present"
+    r = backup(env)
+    holder.close()
+    assert r.returncode == 0, r.stderr
+    names = sorted(p.name for p in Path(env["bdir"]).iterdir())
+    assert not [n for n in names if re.search(r"-(wal|shm|journal)", n)]
+    assert not [n for n in names if n.startswith(".tmp-")]
+    (xz,) = published(env)
+    man = json.loads(Path(str(xz) + ".manifest.json").read_text())
+    assert man["compressed_sha256"] == sha(xz) and man["integrity_check"] == "ok" and man["compressed_bytes"] == xz.stat().st_size
+    assert man["created_utc"].endswith("+00:00")
+    assert stat.S_IMODE(xz.stat().st_mode) == 0o600 and stat.S_IMODE(Path(env["bdir"]).stat().st_mode) == 0o700
+    assert len(rows(decompress(xz, env["tmp"] / "s.db"))) == 51, "uncheckpointed WAL data is inside the snapshot"
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["sha256"] == sha(xz)
+
+
+def test_verify_and_status_report_a_good_backup(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    v = run("verify", str(xz)); assert v.returncode == 0 and json.loads(v.stdout)["integrity_check"] == "ok"
+    s = run("status", "--db", env["db"], "--backup-dir", env["bdir"]); assert s.returncode == 0
+    assert json.loads(s.stdout)["count"] == 1
+
+
+def test_missing_database_fails_closed_and_publishes_nothing(env):
+    os.unlink(env["db"])
+    r = backup(env)
+    assert r.returncode == 1
+    assert published(env) == [] and not list(Path(env["bdir"]).glob(".tmp-*"))
+
+
+def test_corrupt_database_fails_closed(env):
+    Path(env["db"]).write_bytes(b"not a database" * 100)
+    r = backup(env)
+    assert r.returncode == 1 and published(env) == []
+    assert not list(Path(env["bdir"]).glob(".tmp-*"))
+
+
+def test_locked_source_fails_closed_with_busy_handling_and_cleans_up(tmp_path):
+    db = tmp_path / "rj.db"; make_db(str(db), wal=False)
+    bdir = tmp_path / "b"
+    holder = sqlite3.connect(str(db), isolation_level=None); holder.execute("BEGIN EXCLUSIVE")
+    try:
+        r = run("backup", "--db", str(db), "--backup-dir", str(bdir), "--busy-timeout", "0.3")
+    finally:
+        holder.execute("ROLLBACK"); holder.close()
+    assert r.returncode == 1
+    assert not list(bdir.glob("finco_runs_*")) and not list(bdir.glob(".tmp-*"))
+
+
+def test_second_backup_cannot_overlap(env):
+    import fcntl
+    Path(env["bdir"]).mkdir(mode=0o700)
+    fd = os.open(os.path.join(env["bdir"], ".backup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        r = backup(env)
+    finally:
+        os.close(fd)
+    assert r.returncode == 75 and published(env) == []
+
+
+# ── retention only after a verified replacement ─────────────────────────────────────────────────────────────────────
+def _age(env, xz, stamp):
+    """Make a copy of a published backup look old (name carries the timestamp)."""
+    new = Path(env["bdir"]) / f"finco_runs_{stamp}.db.xz"
+    new.write_bytes(Path(xz).read_bytes())
+    Path(str(new) + ".manifest.json").write_text(Path(str(xz) + ".manifest.json").read_text())
+    return new
+
+
+def test_retention_prunes_old_only_after_new_verified_and_keeps_minimum_and_unrelated(env):
+    assert backup(env).returncode == 0
+    (seed,) = published(env)
+    olds = [_age(env, seed, f"2026010{d}_020000_000000") for d in range(1, 7)]
+    bystanders = [Path(env["bdir"]) / n for n in ("pre_restore_20260101_000000.db", "finco_runs_legacy.db", "notes.txt")]
+    for b in bystanders:
+        b.write_bytes(b"keep me")
+    r = backup(env, "--retention-days", "30", "--min-keep", "3")
+    assert r.returncode == 0, r.stderr
+    remaining = {p.name for p in published(env)}
+    assert len(remaining) == 3, remaining                      # newest + 2 older kept as the minimum
+    assert all(b.exists() for b in bystanders)
+    assert not any(Path(str(o) + ".manifest.json").exists() for o in olds if o.name not in remaining)
+
+
+def test_failed_backup_prunes_nothing(env):
+    assert backup(env).returncode == 0
+    (seed,) = published(env)
+    olds = [_age(env, seed, f"2026010{d}_020000_000000") for d in range(1, 5)]
+    os.unlink(env["db"])
+    r = backup(env, "--retention-days", "1", "--min-keep", "1")
+    assert r.returncode == 1 and all(o.exists() for o in olds) and seed.exists()
+
+
+# ── configuration: no shell evaluation, no leakage ──────────────────────────────────────────────────────────────────
+def test_env_file_is_parsed_not_evaluated_and_secrets_are_not_printed(env):
+    marker = env["tmp"] / "pwned"
+    envfile = env["tmp"] / "dot.env"
+    envfile.write_text("\n".join([
+        "# comment", f'FINCO_DB_PATH="{env["db"]}"', f"FINCO_BACKUP_DIR='{env['bdir']}'", "FINCO_SECRET_KEY=hunter2-super-secret",
+        f"FINCO_BACKUP_RETENTION_DAYS=30 # trailing comment", f"EVIL=$(touch {marker})", f"FINCO_X=`touch {marker}`", "export FINCO_BACKUP_MIN_KEEP=3",
+    ]))
+    r = run("backup", "--env-file", str(envfile))
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()
+    assert "hunter2" not in r.stdout + r.stderr
+    tool = _load_tool()
+    parsed = tool.parse_env_file(str(envfile))
+    assert set(parsed) <= set(tool.ENV_KEYS) and parsed["FINCO_BACKUP_RETENTION_DAYS"] == "30" and parsed["FINCO_DB_PATH"] == env["db"]
+
+
+def test_missing_db_configuration_is_refused_not_guessed(tmp_path):
+    r = run("backup", "--env-file", str(tmp_path / "none.env"), "--backup-dir", str(tmp_path / "b"))
+    assert r.returncode == 1 and "FINCO_DB_PATH" in r.stderr
+
+
+# ── restore ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+def restore(env, backup_file, *extra, **kw):
+    return run("restore", str(backup_file), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent", *extra, **kw)
+
+
+def test_restore_rehearsal_xz_with_stale_sidecars_quarantine_and_parity(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    original = rows(decompress(xz, env["tmp"] / "o.db"))
+    conn = sqlite3.connect(env["db"]); conn.executemany("INSERT INTO t(v) VALUES (?)", [("later",)] * 10); conn.commit(); conn.close()
+    live = Path(env["db"])
+    for sfx in ("-wal", "-shm", "-journal"):
+        (live.parent / ("live.db" + sfx)).write_bytes(b"STALE" * 50)
+    os.chmod(env["db"], 0o640)
+    r = restore(env, xz)
+    assert r.returncode == 0, r.stderr
+    assert rows(env["db"]) == original, "committed-data parity with the backed-up state"
+    assert not [p for p in live.parent.iterdir() if re.search(r"-(wal|shm|journal)$", p.name)], "stale sidecars removed"
+    assert not list(live.parent.glob(".restore-*"))
+    pre = list(Path(env["bdir"]).glob("pre_restore_*.db"))
+    assert len(pre) == 1 and len(rows(str(pre[0]))) == 60, "verified pre-restore snapshot holds the replaced data"
+    q = list((Path(env["bdir"]) / "quarantine").iterdir())
+    assert len(q) == 1 and {"live.db", "live.db-wal", "live.db-shm", "live.db-journal"} <= {p.name for p in q[0].iterdir()}
+    assert stat.S_IMODE(live.stat().st_mode) == 0o640, "mode preserved from the replaced database"
+    ok = sqlite3.connect(env["db"]).execute("PRAGMA integrity_check").fetchone()
+    assert ok == ("ok",)
+
+
+@pytest.mark.parametrize("fmt", ["gz", "raw"])
+def test_restore_supports_historical_gz_and_raw_formats(env, fmt):
+    snap = env["tmp"] / "hist.db"
+    src = sqlite3.connect(env["db"]); dst = sqlite3.connect(str(snap)); src.backup(dst); dst.close(); src.close()
+    expected = rows(str(snap))
+    legacy = env["tmp"] / ("hist.db.gz" if fmt == "gz" else "hist_raw.db")
+    legacy.write_bytes(gzip.compress(snap.read_bytes()) if fmt == "gz" else snap.read_bytes())
+    conn = sqlite3.connect(env["db"]); conn.execute("DELETE FROM t"); conn.commit(); conn.close()
+    r = restore(env, legacy)
+    assert r.returncode == 0, r.stderr
+    assert rows(env["db"]) == expected
+
+
+def test_restore_refuses_invalid_inputs_and_leaves_database_byte_identical(env):
+    before = sha(env["db"])
+    good = env["tmp"] / "good.db"
+    src = sqlite3.connect(env["db"]); dst = sqlite3.connect(str(good)); src.backup(dst); dst.close(); src.close()
+    corrupt = bytearray(good.read_bytes()); corrupt[8192:8192 + 600] = b"\xff" * 600           # header intact, a data page destroyed
+    cases = {
+        "garbage": b"hello world" * 100,
+        "empty": b"",
+        "truncated_xz": lzma.compress(good.read_bytes())[:200],
+        "header_ok_pages_corrupt": bytes(corrupt),
+        "header_only": good.read_bytes()[:16],
+    }
+    for name, data in cases.items():
+        f = env["tmp"] / f"{name}.bin"; f.write_bytes(data)
+        r = restore(env, f)
+        assert r.returncode == 1, (name, r.stderr)
+        assert sha(env["db"]) == before, name
+    link = env["tmp"] / "link.db"; link.symlink_to(good)
+    assert restore(env, link).returncode == 1
+    assert sha(env["db"]) == before
+    assert not list(Path(env["bdir"]).glob("pre_restore_*")) and not (Path(env["bdir"]) / "quarantine").exists()
+
+
+def test_restore_refuses_manifest_mismatch_and_ambiguous_historical_sidecars(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    man = Path(str(xz) + ".manifest.json"); good = man.read_text()
+    bad = json.loads(good); bad["compressed_sha256"] = "0" * 64; man.write_text(json.dumps(bad))
+    assert restore(env, xz).returncode == 1 and sha(env["db"]) == before
+    man.write_text(good)
+    legacy = env["tmp"] / "finco_runs_20260101_000000.db.xz"; legacy.write_bytes(xz.read_bytes())
+    (env["tmp"] / "finco_runs_20260101_000000.db-wal.xz").write_bytes(b"old wal copy")
+    r = restore(env, legacy)
+    assert r.returncode == 1 and "sidecar" in r.stderr and sha(env["db"]) == before
+
+
+def _fake_systemctl(tmp_path, stop_rc=0, state="inactive"):
+    f = tmp_path / "fake-systemctl"
+    f.write_text(f"#!/bin/bash\ncase \"$1\" in stop) exit {stop_rc};; is-active) echo {state}; exit 3;; esac\nexit 0\n")
+    f.chmod(0o755)
+    return str(f)
+
+
+def test_restore_aborts_when_service_stop_fails_or_is_unconfirmed(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    for rc, state in ((1, "inactive"), (0, "active"), (0, "activating")):
+        sysctl = _fake_systemctl(env["tmp"], rc, state)
+        r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", sysctl)
+        assert r.returncode == 1, (rc, state)
+        assert sha(env["db"]) == before
+    assert not list(Path(env["bdir"]).glob("pre_restore_*"))
+
+
+def test_restore_with_confirmed_stop_succeeds_and_never_starts_the_service(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    log = env["tmp"] / "calls.log"
+    f = env["tmp"] / "fake-systemctl"
+    f.write_text(f"#!/bin/bash\necho \"$1\" >> {log}\ncase \"$1\" in is-active) echo inactive; exit 3;; esac\nexit 0\n"); f.chmod(0o755)
+    r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", str(f))
+    assert r.returncode == 0, r.stderr
+    assert log.read_text().split() == ["stop", "is-active"], "no start / kill call is ever made"
+
+
+def test_restore_refuses_while_another_connection_holds_the_database(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    holder = sqlite3.connect(env["db"], isolation_level=None); holder.execute("BEGIN IMMEDIATE")
+    try:
+        r = restore(env, xz)
+    finally:
+        holder.execute("ROLLBACK"); holder.close()
+    assert r.returncode == 1 and "in use" in r.stderr
+    assert sha(env["db"]) == before
+
+
+def test_restore_requires_explicit_quiescence_confirmation_without_service_control(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control")
+    assert r.returncode == 1 and "confirm-quiescent" in r.stderr
+
+
+def test_corrupt_current_database_requires_explicit_declaration(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    original = rows(decompress(xz, env["tmp"] / "o.db"))
+    Path(env["db"]).write_bytes(b"CORRUPT" * 1000)
+    assert restore(env, xz).returncode == 1, "an unverifiable pre-restore snapshot aborts by default"
+    assert Path(env["db"]).read_bytes() == b"CORRUPT" * 1000
+    r = restore(env, xz, "--current-db-known-corrupt")
+    assert r.returncode == 0, r.stderr
+    assert rows(env["db"]) == original
+    q = list((Path(env["bdir"]) / "quarantine").iterdir())[0]
+    assert (q / "live.db").read_bytes() == b"CORRUPT" * 1000, "raw corrupt original preserved for forensics"
+
+
+def test_end_to_end_backup_mutate_restore_rehearsal(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    snapshot_rows = rows(decompress(xz, env["tmp"] / "o.db"))
+    conn = sqlite3.connect(env["db"]); conn.execute("UPDATE t SET v='changed'"); conn.commit(); conn.close()
+    assert restore(env, xz).returncode == 0
+    assert rows(env["db"]) == snapshot_rows
+    conn = sqlite3.connect(env["db"]); conn.execute("PRAGMA journal_mode=WAL"); conn.execute("INSERT INTO t(v) VALUES ('after')"); conn.commit()
+    assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == len(snapshot_rows) + 1
+    conn.close()
+
+
+# ── scripts / units: structural guarantees ──────────────────────────────────────────────────────────────────────────
+def test_scripts_have_no_unsafe_primitives_and_keep_their_names():
+    for name in ("backup.sh", "restore.sh"):
+        text = (ROOT / "deploy" / "scripts" / name).read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        assert "pkill" not in code and "kill " not in code
+        assert "export $(" not in code and "xargs" not in code
+        assert not re.search(r"\bcp\b", code) and "systemctl start" not in code
+        assert "finco_db_tool.py" in code
+        assert subprocess.run(["bash", "-n", str(ROOT / "deploy" / "scripts" / name)]).returncode == 0
+    tool = TOOL.read_text()
+    assert not re.search(r"os\.kill|['\"]pkill|['\"]killall|os\.system|shell=True", tool)
+    assert "shutil.copy(" not in tool.replace("shutil.copyfile(staged", "")      # only the validated staged file is ever copied
+
+
+def test_timer_and_service_units_are_a_daily_persistent_oneshot_within_the_existing_sandbox():
+    svc = (ROOT / "deploy" / "systemd" / "finco-backup.service").read_text()
+    tmr = (ROOT / "deploy" / "systemd" / "finco-backup.timer").read_text()
+    web = (ROOT / "deploy" / "systemd" / "finco-web.service").read_text()
+    assert "Type=oneshot" in svc and "User=finco" in svc and "EnvironmentFile=/opt/finco_protocol/.env" in svc
+    assert "OnCalendar=*-*-* " in tmr and "Persistent=true" in tmr and "Unit=finco-backup.service" in tmr and "WantedBy=timers.target" in tmr
+    rw = lambda t: set(re.search(r"^ReadWritePaths=(.*)$", t, re.M).group(1).replace("-", "").split())
+    assert rw(svc) <= rw(web), "backup sandbox is never wider than the web service sandbox"
+    assert "ProtectSystem=strict" in svc and "NoNewPrivileges=true" in svc and "PrivateNetwork=true" in svc
+
+
+# ── in-app module (API-compatible helpers) ──────────────────────────────────────────────────────────────────────────
+@pytest.fixture
+def app_backup(tmp_path, monkeypatch):
+    from app.persistence import backup_restore as br
+    db = tmp_path / "app.db"
+    make_db(str(db), rows=400)
+    monkeypatch.setattr(br, "DB_PATH", str(db))
+    monkeypatch.setattr(br, "BACKUP_DIR", str(tmp_path / "bk"))
+    return br, db, tmp_path
+
+
+def test_in_app_backup_is_a_single_consistent_file_without_sidecars(app_backup):
+    br, db, tmp = app_backup
+    holder = sqlite3.connect(str(db)); holder.execute("PRAGMA journal_mode=WAL"); holder.execute("INSERT INTO t(v) VALUES ('in-wal')"); holder.commit()
+    meta = br.create_sqlite_backup()
+    holder.close()
+    names = os.listdir(br.get_backup_dir())
+    assert names == [meta.filename], names
+    assert len(rows(meta.backup_path)) == 401 and meta.sha256 == sha(meta.backup_path)
+    assert stat.S_IMODE(os.stat(meta.backup_path).st_mode) == 0o600
+    assert br.validate_sqlite_backup(meta.backup_path)[0]
+
+
+def test_in_app_validation_is_a_real_integrity_check_not_a_header_check(app_backup):
+    br, db, tmp = app_backup
+    meta = br.create_sqlite_backup()
+    data = bytearray(Path(meta.backup_path).read_bytes()); data[8192:8192 + 600] = b"\xff" * 600
+    bad = tmp / "bad.db"; bad.write_bytes(bytes(data))
+    assert bytes(data[:16]).startswith(b"SQLite format 3\x00")
+    ok, why = br.validate_sqlite_backup(str(bad))
+    assert not ok, why
+
+
+def test_in_app_restore_is_retired_and_fails_closed(app_backup):
+    br, db, tmp = app_backup
+    meta = br.create_sqlite_backup()
+    before = sha(str(db))
+    ok, msg = br.restore_sqlite_backup(meta.filename)
+    assert not ok and "restore.sh" in msg and sha(str(db)) == before
+
+
+def test_in_app_default_backup_dir_matches_readiness_and_is_a_service_writable_path():
+    from app import observability
+    from app.persistence import backup_restore as br
+    readiness_default = str(Path(observability.__file__).resolve().parent.parent / "data" / "backups" / "sqlite")
+    assert os.path.abspath(br.DEFAULT_BACKUP_DIR) == os.path.abspath(readiness_default)
+    web = (ROOT / "deploy" / "systemd" / "finco-web.service").read_text()
+    assert "/opt/finco_protocol/data" in web                                           # data/ is inside ReadWritePaths
+
+
+def test_in_app_prune_never_deletes_when_the_newest_auto_backup_is_invalid(app_backup):
+    br, db, tmp = app_backup
+    meta = br.create_sqlite_backup()
+    d = Path(br.get_backup_dir())
+    for i in range(12):
+        f = d / f"auto_finco_runs_{i:02d}.db"; f.write_bytes(Path(meta.backup_path).read_bytes()); os.utime(f, (1_000_000 + i, 1_000_000 + i))
+    (d / "auto_finco_runs_99.db").write_bytes(b"SQLite format 3\x00" + b"\0" * 100)          # newest, invalid
+    os.utime(d / "auto_finco_runs_99.db", (2_000_000, 2_000_000))
+    assert br.prune_auto_backups(10) == 0 and len(list(d.glob("auto_finco_runs_*.db"))) == 13

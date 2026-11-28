@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""FINCO SQLite backup / verify / restore tool (FINCO49A) -- stdlib only, no application imports.
+
+Why this exists: a live SQLite database in WAL mode must never be copied as raw files.  Every backup is taken with the
+SQLite online-backup API (a transactionally consistent snapshot that already contains the WAL content); no ``-wal`` /
+``-shm`` / ``-journal`` file is ever copied, and no ``cp`` fallback exists.  Every restore is validated in isolation
+first, requires confirmed quiescent writers, preserves a verified pre-restore snapshot, quarantines stale sidecars and
+replaces the database atomically.  Nothing here prints environment values, SQL data or secrets.
+
+Subcommands
+  backup   [--db P] [--backup-dir D] [--retention-days N] [--min-keep N] [--busy-timeout S] [--env-file F]
+  verify   <backup-file>
+  status   [--backup-dir D]           newest backup, its age and a full verification (operator evidence)
+  restore  <backup-file> [--db P] [--backup-dir D] [--service NAME] [--systemctl CMD]
+           [--no-service-control --confirm-quiescent] [--current-db-known-corrupt]
+           Never starts the service; never uses pkill.  Run as root on the host (needs systemctl and chown).
+
+Configuration (first match wins): command line, process environment (systemd EnvironmentFile), then the whitelisted keys
+of ``--env-file`` (default /opt/finco_protocol/.env), parsed as plain KEY=VALUE text -- never evaluated by a shell.
+FINCO_DB_PATH is mandatory (the tool refuses to guess a database).  FINCO_BACKUP_DIR defaults to
+``<install-root>/data/backups/sqlite`` (the same default the application readiness check uses and a path the service
+sandbox may write).  Retention: FINCO_BACKUP_RETENTION_DAYS (default 30), FINCO_BACKUP_MIN_KEEP (default 3).
+
+Exit codes: 0 success, 1 failure (fail closed, nothing published), 2 usage, 75 another backup is running.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import gzip
+import hashlib
+import json
+import lzma
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+
+ENV_KEYS = ("FINCO_DB_PATH", "FINCO_BACKUP_DIR", "FINCO_BACKUP_RETENTION_DAYS", "FINCO_BACKUP_MIN_KEEP")
+DEFAULT_ENV_FILE = "/opt/finco_protocol/.env"
+INSTALL_ROOT = Path(__file__).resolve().parents[2]
+SQLITE_MAGIC = b"SQLite format 3\x00"
+XZ_MAGIC = b"\xfd7zXZ\x00"
+GZ_MAGIC = b"\x1f\x8b"
+BACKUP_NAME = re.compile(r"^finco_runs_(\d{8})_(\d{6})(?:_(\d{6}))?\.db\.xz$")
+SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+MAX_DECOMPRESSED_BYTES = 64 * 1024 ** 3
+EX_TEMPFAIL = 75
+
+
+class ToolError(Exception):
+    """A fail-closed refusal.  The message never contains environment values or database content."""
+
+
+def log(event: str, **fields) -> None:
+    safe = {k: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:200]) for k, v in fields.items()}
+    print(json.dumps({"event": event, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **safe}), file=sys.stderr)
+
+
+# ── configuration ───────────────────────────────────────────────────────────────────────────────────────────────────
+def parse_env_file(path: str, keys=ENV_KEYS) -> dict[str, str]:
+    """Plain KEY=VALUE parser for whitelisted keys only.  No expansion, no command substitution, no shell."""
+    out: dict[str, str] = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or key not in keys:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        elif " #" in value:                                   # unquoted trailing comment
+            value = value.split(" #", 1)[0].rstrip()
+        out[key] = value
+    return out
+
+
+def resolve_config(args) -> dict:
+    env_file = parse_env_file(getattr(args, "env_file", None) or DEFAULT_ENV_FILE)
+
+    def pick(cli, key):
+        if cli:
+            return cli
+        return os.environ.get(key) or env_file.get(key) or None
+
+    db = pick(getattr(args, "db", None), "FINCO_DB_PATH")
+    if not db:
+        raise ToolError("FINCO_DB_PATH is not configured; refusing to guess a database")
+    backup_dir = pick(getattr(args, "backup_dir", None), "FINCO_BACKUP_DIR") or str(INSTALL_ROOT / "data" / "backups" / "sqlite")
+    ret = pick(getattr(args, "retention_days", None) and str(args.retention_days), "FINCO_BACKUP_RETENTION_DAYS") or "30"
+    keep = pick(getattr(args, "min_keep", None) and str(args.min_keep), "FINCO_BACKUP_MIN_KEEP") or "3"
+    try:
+        retention_days, min_keep = int(ret), int(keep)
+    except ValueError as exc:
+        raise ToolError("retention settings must be integers") from exc
+    if retention_days < 1 or min_keep < 1:
+        raise ToolError("retention days and min-keep must be >= 1")
+    return {"db": os.path.abspath(os.path.expanduser(db)), "backup_dir": os.path.abspath(os.path.expanduser(backup_dir)),
+            "retention_days": retention_days, "min_keep": min_keep}
+
+
+# ── sqlite helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
+def _uri(path: str, query: str) -> str:
+    return "file:" + urllib.parse.quote(os.path.abspath(path)) + "?" + query
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def integrity_ok(path: str) -> tuple[bool, str]:
+    """Real SQLite integrity check on a closed file, opened immutable so no sidecar can be created or replayed."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(16) != SQLITE_MAGIC:
+                return False, "not an SQLite database file"
+        conn = sqlite3.connect(_uri(path, "mode=ro&immutable=1"), uri=True, timeout=5)
+        try:
+            rows = conn.execute("PRAGMA integrity_check").fetchall()
+            if rows != [("ok",)]:
+                return False, "integrity_check reported problems"
+            if conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] < 1:
+                return False, "database has no schema"
+        finally:
+            conn.close()
+        return True, "ok"
+    except sqlite3.Error as exc:
+        return False, f"sqlite error: {type(exc).__name__}"
+
+
+def _busy_deadline(limit: float):
+    """CPython's Connection.backup() retries a BUSY/LOCKED source forever; abort once it stays busy longer than `limit`."""
+    state = {"since": None}
+
+    def progress(status, remaining, total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            state["since"] = state["since"] or time.monotonic()
+            if time.monotonic() - state["since"] > limit:
+                raise sqlite3.OperationalError("source database stayed busy beyond the busy timeout")
+        else:
+            state["since"] = None
+    return progress
+
+
+def online_snapshot(src_db: str, dest_path: str, busy_timeout: float = 30.0, attempts: int = 3) -> None:
+    """Consistent snapshot through the SQLite backup API.  Never opens a missing source (mode=rw)."""
+    last: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        src = dst = None
+        try:
+            src = sqlite3.connect(_uri(src_db, "mode=rw"), uri=True, timeout=busy_timeout)
+            src.execute(f"PRAGMA busy_timeout={int(busy_timeout * 1000)}")
+            if os.path.exists(dest_path):
+                os.unlink(dest_path)
+            dst = sqlite3.connect(dest_path)
+            src.backup(dst, sleep=0.1, progress=_busy_deadline(busy_timeout))
+            dst.execute("PRAGMA journal_mode=DELETE")          # self-contained file: no sidecar expectation after restore
+            dst.commit()
+            return
+        except sqlite3.Error as exc:
+            last = exc
+            log("snapshot_attempt_failed", attempt=attempt, error=type(exc).__name__)
+            if attempt < attempts:
+                time.sleep(min(1.0 * attempt, 5.0))
+        finally:
+            for c in (dst, src):
+                if c is not None:
+                    try:
+                        c.close()
+                    except sqlite3.Error:
+                        pass
+    raise ToolError(f"snapshot failed after {attempts} attempts: {type(last).__name__ if last else 'unknown'}")
+
+
+def fsync_path(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def fsync_dir(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def ensure_private_dir(path: str) -> None:
+    created = not os.path.isdir(path)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.stat(path)
+    if (created or st.st_uid == os.geteuid()) and stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(path, 0o700)
+
+
+def require_free(path: str, need: int) -> None:
+    free = shutil.disk_usage(path).free
+    if free < need:
+        raise ToolError(f"insufficient free disk space (need {need} bytes, have {free})")
+
+
+def parse_backup_ts(name: str):
+    m = BACKUP_NAME.match(name)
+    if not m:
+        return None
+    return datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+
+
+# ── backup ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+def cmd_backup(args) -> int:
+    cfg = resolve_config(args)
+    db, bdir = cfg["db"], cfg["backup_dir"]
+    if not os.path.isfile(db):
+        raise ToolError("database file not found")
+    ensure_private_dir(bdir)
+    lock_fd = os.open(os.path.join(bdir, ".backup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("backup_already_running")
+        return EX_TEMPFAIL
+    tmp_snapshot = tmp_xz = tmp_manifest = None
+    try:
+        db_size = os.path.getsize(db) + (os.path.getsize(db + "-wal") if os.path.exists(db + "-wal") else 0)
+        require_free(bdir, int(db_size * 2.2) + (64 << 20))
+        _sweep_stale_temps(bdir)
+        fd, tmp_snapshot = tempfile.mkstemp(prefix=".tmp-snap-", suffix=".db", dir=bdir)
+        os.close(fd)
+        online_snapshot(db, tmp_snapshot, busy_timeout=args.busy_timeout)
+        ok, why = integrity_ok(tmp_snapshot)
+        if not ok:
+            raise ToolError(f"snapshot failed verification: {why}")
+        raw_sha, raw_size = sha256_file(tmp_snapshot), os.path.getsize(tmp_snapshot)
+        fd, tmp_xz = tempfile.mkstemp(prefix=".tmp-xz-", suffix=".xz", dir=bdir)
+        with os.fdopen(fd, "wb") as out, open(tmp_snapshot, "rb") as src, lzma.LZMAFile(out, "wb", preset=6) as xz:
+            shutil.copyfileobj(src, xz, 1 << 20)
+        os.chmod(tmp_xz, 0o600)
+        fsync_path(tmp_xz)
+        h = hashlib.sha256()
+        with lzma.open(tmp_xz, "rb") as back:                    # round-trip proof of the compressed artefact
+            for chunk in iter(lambda: back.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != raw_sha:
+            raise ToolError("compressed artefact failed round-trip verification")
+        now = datetime.now(timezone.utc)
+        name = f"finco_runs_{now.strftime('%Y%m%d_%H%M%S')}_{now.microsecond:06d}.db.xz"
+        final = os.path.join(bdir, name)
+        if os.path.exists(final):
+            raise ToolError("backup name collision; refusing to overwrite")
+        xz_sha, xz_size = sha256_file(tmp_xz), os.path.getsize(tmp_xz)
+        os.replace(tmp_xz, final)
+        tmp_xz = None
+        manifest = {"format": 1, "file": name, "created_utc": now.isoformat(timespec="seconds"), "compressed_sha256": xz_sha,
+                    "compressed_bytes": xz_size, "database_sha256": raw_sha, "database_bytes": raw_size, "integrity_check": "ok",
+                    "method": "sqlite-online-backup-api"}
+        fd, tmp_manifest = tempfile.mkstemp(prefix=".tmp-man-", suffix=".json", dir=bdir)
+        with os.fdopen(fd, "w", encoding="utf-8") as mf:
+            json.dump(manifest, mf, indent=2, sort_keys=True)
+            mf.flush()
+            os.fsync(mf.fileno())
+        os.chmod(tmp_manifest, 0o600)
+        os.replace(tmp_manifest, final + ".manifest.json")
+        tmp_manifest = None
+        fsync_dir(bdir)
+        log("backup_published", file=name, bytes=xz_size, database_bytes=raw_size, sha256=xz_sha)
+        print(json.dumps({"backup": name, "sha256": xz_sha, "bytes": xz_size, "database_sha256": raw_sha, "created_utc": manifest["created_utc"]}))
+        pruned = _prune(bdir, cfg["retention_days"], cfg["min_keep"], newest=name)
+        log("retention_done", pruned=pruned, retention_days=cfg["retention_days"], min_keep=cfg["min_keep"])
+        return 0
+    finally:
+        for p in (tmp_snapshot, tmp_xz, tmp_manifest):
+            if p and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        os.close(lock_fd)
+
+
+def _sweep_stale_temps(bdir: str) -> None:
+    cutoff = time.time() - 86400
+    for entry in os.scandir(bdir):
+        if entry.name.startswith(".tmp-") and entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
+            try:
+                os.unlink(entry.path)
+            except OSError:
+                pass
+
+
+def verify_backup_file(path: str) -> dict:
+    """Full verification of a published backup (manifest + decompress to an isolated temp + integrity_check)."""
+    info = {"file": os.path.basename(path), "manifest": False}
+    man = path + ".manifest.json"
+    manifest = None
+    if os.path.isfile(man):
+        manifest = json.loads(Path(man).read_text(encoding="utf-8"))
+        info["manifest"] = True
+        if sha256_file(path) != manifest.get("compressed_sha256"):
+            raise ToolError("backup file does not match its manifest checksum")
+    with tempfile.TemporaryDirectory(prefix=".verify-", dir=os.path.dirname(os.path.abspath(path))) as tdir:
+        os.chmod(tdir, 0o700)
+        raw = _decompress_to(path, os.path.join(tdir, "snap.db"))
+        ok, why = integrity_ok(raw)
+        if not ok:
+            raise ToolError(f"backup failed integrity verification: {why}")
+        if manifest and sha256_file(raw) != manifest.get("database_sha256"):
+            raise ToolError("decompressed database does not match its manifest checksum")
+        info["database_sha256"] = sha256_file(raw)
+        info["database_bytes"] = os.path.getsize(raw)
+    info["integrity_check"] = "ok"
+    return info
+
+
+def _prune(bdir: str, retention_days: int, min_keep: int, newest: str) -> int:
+    """Retention runs only after a verified replacement exists.  Touches only finco_runs_*.db.xz (+ its manifest)."""
+    verify_backup_file(os.path.join(bdir, newest))
+    files = sorted((e.name for e in os.scandir(bdir) if e.is_file(follow_symlinks=False) and BACKUP_NAME.match(e.name)), reverse=True)
+    cutoff = datetime.now(timezone.utc).timestamp() - retention_days * 86400
+    pruned = 0
+    for idx, name in enumerate(files):
+        if idx < min_keep or name == newest:
+            continue
+        ts = parse_backup_ts(name)
+        if ts is None or ts.timestamp() >= cutoff:
+            continue
+        for victim in (os.path.join(bdir, name), os.path.join(bdir, name + ".manifest.json")):
+            try:
+                os.unlink(victim)
+            except FileNotFoundError:
+                pass
+        pruned += 1
+    return pruned
+
+
+# ── decompression / restore ─────────────────────────────────────────────────────────────────────────────────────────
+def _sniff(path: str) -> str:
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if head.startswith(XZ_MAGIC):
+        return "xz"
+    if head.startswith(GZ_MAGIC):
+        return "gz"
+    if head.startswith(SQLITE_MAGIC):
+        return "raw"
+    raise ToolError("unrecognised backup format (expected xz, gzip or a raw SQLite file)")
+
+
+def _decompress_to(src: str, dest: str) -> str:
+    kind = _sniff(src)
+    written = 0
+    opener = {"xz": lambda: lzma.open(src, "rb"), "gz": lambda: gzip.open(src, "rb"), "raw": lambda: open(src, "rb")}[kind]
+    try:
+        with opener() as fin, open(dest, "wb") as fout:
+            for chunk in iter(lambda: fin.read(1 << 20), b""):
+                written += len(chunk)
+                if written > MAX_DECOMPRESSED_BYTES:
+                    raise ToolError("decompressed size exceeds the safety limit")
+                fout.write(chunk)
+            fout.flush()
+            os.fsync(fout.fileno())
+    except (lzma.LZMAError, EOFError, OSError, gzip.BadGzipFile) as exc:
+        if isinstance(exc, ToolError):
+            raise
+        raise ToolError(f"backup could not be decompressed: {type(exc).__name__}") from exc
+    os.chmod(dest, 0o600)
+    return dest
+
+
+def _refuse_ambiguous_sidecars(path: str) -> None:
+    p = Path(path)
+    stem = re.sub(r"\.(xz|gz)$", "", p.name)
+    for suffix in SIDECAR_SUFFIXES:
+        for cand in (stem + suffix, stem + suffix + ".xz", stem + suffix + ".gz", p.name + suffix):
+            if (p.parent / cand).exists():
+                raise ToolError("ambiguous historical sidecar set next to the backup; move the sidecar files away deliberately "
+                                "(the snapshot itself is complete) and retry")
+
+
+def _systemctl(cmd: str, *a: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run([cmd, *a], capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _open_holders(*paths: str) -> list[int]:
+    """PIDs (other than ours) holding any of the files open, from /proc.  Side-effect free; needs root to see all users."""
+    wanted = {os.path.realpath(p) for p in paths}
+    me, found = os.getpid(), []
+    try:
+        pids = [int(d) for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return found
+    for pid in pids:
+        if pid == me:
+            continue
+        fddir = f"/proc/{pid}/fd"
+        try:
+            for fd in os.listdir(fddir):
+                try:
+                    if os.path.realpath(os.readlink(os.path.join(fddir, fd))) in wanted:
+                        found.append(pid)
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return found
+
+
+def _confirm_service_stopped(args) -> None:
+    if args.no_service_control:
+        if not args.confirm_quiescent:
+            raise ToolError("--no-service-control requires --confirm-quiescent (explicit statement that no writer is running)")
+        return
+    stop = _systemctl(args.systemctl, "stop", args.service, timeout=120)
+    if stop.returncode != 0:
+        raise ToolError("could not stop the service; refusing to continue (no fallback kill is attempted)")
+    state = _systemctl(args.systemctl, "is-active", args.service, timeout=30).stdout.strip()
+    if state not in ("inactive", "failed"):
+        raise ToolError(f"service is not confirmed stopped (state: {state or 'unknown'})")
+
+
+def _lock_probe(db: str, known_corrupt: bool) -> None:
+    """Final writer check: an exclusive lock must be obtainable.  (Runs after the raw quarantine copy, because opening a
+    database can consume stale sidecars.)"""
+    if not os.path.exists(db):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(_uri(db, "mode=rw"), uri=True, timeout=2, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=2000")
+        conn.execute("BEGIN EXCLUSIVE")
+        conn.execute("ROLLBACK")
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "locked" in msg or "busy" in msg:
+            raise ToolError("database is still in use by another process; refusing to restore") from exc
+        if not known_corrupt:
+            raise ToolError("current database is unreadable; if it is known corrupt, rerun with --current-db-known-corrupt") from exc
+    except sqlite3.DatabaseError as exc:
+        if not known_corrupt:
+            raise ToolError("current database is unreadable; if it is known corrupt, rerun with --current-db-known-corrupt") from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def cmd_restore(args) -> int:
+    cfg = resolve_config(args)
+    db, bdir = cfg["db"], cfg["backup_dir"]
+    src = os.path.abspath(args.backup)
+    if os.path.islink(args.backup) or not os.path.isfile(src):
+        raise ToolError("backup must be a regular file (symlinks are refused)")
+    if os.path.realpath(src) == os.path.realpath(db):
+        raise ToolError("backup and database are the same file")
+    _refuse_ambiguous_sidecars(src)
+    ddir = os.path.dirname(db)
+    ensure_private_dir(bdir)
+    # 1. prevalidate in isolation BEFORE touching anything
+    iso = tempfile.mkdtemp(prefix=".restore-iso-", dir=bdir)
+    os.chmod(iso, 0o700)
+    try:
+        man = src + ".manifest.json"
+        if os.path.isfile(man):
+            if sha256_file(src) != json.loads(Path(man).read_text(encoding="utf-8")).get("compressed_sha256"):
+                raise ToolError("backup file does not match its manifest checksum")
+        else:
+            log("restore_input_without_manifest", note="legacy backup accepted only after full isolated validation")
+        require_free(bdir, int(os.path.getsize(src) * 8) + (256 << 20))
+        staged = _decompress_to(src, os.path.join(iso, "candidate.db"))
+        ok, why = integrity_ok(staged)
+        if not ok:
+            raise ToolError(f"backup rejected: {why}")
+        cand_sha = sha256_file(staged)
+        log("restore_input_validated", sha256=cand_sha)
+        # 2. confirm quiescent writers: service stopped, and no other process holds the files (side-effect free)
+        _confirm_service_stopped(args)
+        holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal")
+        if holders:
+            raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        qdir = os.path.join(bdir, "quarantine", ts)
+        created_q = False
+        pre = None
+        try:
+            # 3. raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars)
+            if any(os.path.exists(db + sfx) for sfx in ("",) + SIDECAR_SUFFIXES):
+                created_q = not os.path.isdir(qdir)
+                os.makedirs(qdir, mode=0o700, exist_ok=True)
+                for suffix in ("",) + SIDECAR_SUFFIXES:
+                    if os.path.exists(db + suffix):
+                        shutil.copy2(db + suffix, os.path.join(qdir, os.path.basename(db + suffix)))
+                        if os.path.getsize(db + suffix) != os.path.getsize(os.path.join(qdir, os.path.basename(db + suffix))):
+                            raise ToolError("quarantine copy size mismatch")
+            _lock_probe(db, args.current_db_known_corrupt)
+            # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
+            if os.path.exists(db):
+                pre = os.path.join(bdir, f"pre_restore_{ts}.db")
+                if args.current_db_known_corrupt:
+                    log("pre_restore_snapshot_skipped", reason="operator declared current database corrupt")
+                    pre = None
+                else:
+                    require_free(bdir, os.path.getsize(db) * 3 + (64 << 20))
+                    online_snapshot(db, pre, busy_timeout=10, attempts=1)
+                    okp, whyp = integrity_ok(pre)
+                    if not okp:
+                        os.unlink(pre)
+                        raise ToolError(f"pre-restore snapshot failed verification ({whyp}); restore aborted, database untouched")
+                    os.chmod(pre, 0o600)
+                    log("pre_restore_snapshot_verified", file=os.path.basename(pre), sha256=sha256_file(pre))
+        except BaseException:
+            if created_q:
+                shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
+            raise
+        # stale sidecars are removed only now (stop confirmed, raw copy preserved)
+        for suffix in SIDECAR_SUFFIXES:
+            if os.path.exists(db + suffix):
+                os.unlink(db + suffix)
+        if os.path.isdir(qdir):
+            log("quarantined_current_set", dir=f"quarantine/{ts}")
+        # 5. atomic replacement with correct ownership / mode
+        ref = os.stat(db) if os.path.exists(db) else os.stat(ddir)
+        fd, tmp_target = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=ddir)
+        os.close(fd)
+        try:
+            shutil.copyfile(staged, tmp_target)
+            fsync_path(tmp_target)
+            os.chmod(tmp_target, 0o600 if not os.path.exists(db) else stat.S_IMODE(ref.st_mode) & 0o660 or 0o600)
+            if os.geteuid() == 0:
+                os.chown(tmp_target, ref.st_uid, ref.st_gid)
+            os.replace(tmp_target, db)
+            tmp_target = None
+            fsync_dir(ddir)
+        finally:
+            if tmp_target and os.path.exists(tmp_target):
+                os.unlink(tmp_target)
+        okf, whyf = integrity_ok(db)
+        if not okf or sha256_file(db) != cand_sha:
+            raise ToolError("post-restore verification failed; the pre-restore snapshot and quarantine copy are preserved")
+        log("restore_complete", sha256=cand_sha, pre_restore=os.path.basename(pre) if pre else None)
+        print(json.dumps({"restored_sha256": cand_sha, "pre_restore_snapshot": os.path.basename(pre) if pre else None,
+                          "next_step": f"start the service yourself ({args.service}) and verify /public-health and a read of your data"}))
+        return 0
+    finally:
+        shutil.rmtree(iso, ignore_errors=True)
+
+
+def cmd_verify(args) -> int:
+    print(json.dumps(verify_backup_file(os.path.abspath(args.backup))))
+    return 0
+
+
+def cmd_status(args) -> int:
+    cfg = resolve_config(args)
+    bdir = cfg["backup_dir"]
+    names = sorted((e.name for e in os.scandir(bdir) if BACKUP_NAME.match(e.name)), reverse=True) if os.path.isdir(bdir) else []
+    if not names:
+        raise ToolError("no backups found in the backup directory")
+    newest = names[0]
+    info = verify_backup_file(os.path.join(bdir, newest))
+    info.update({"newest": newest, "age_hours": round((datetime.now(timezone.utc) - parse_backup_ts(newest)).total_seconds() / 3600, 2), "count": len(names)})
+    print(json.dumps(info))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="finco_db_tool", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp):
+        sp.add_argument("--db"), sp.add_argument("--backup-dir"), sp.add_argument("--env-file")
+        sp.add_argument("--retention-days", type=int), sp.add_argument("--min-keep", type=int)
+
+    b = sub.add_parser("backup"); common(b); b.add_argument("--busy-timeout", type=float, default=30.0); b.set_defaults(fn=cmd_backup)
+    v = sub.add_parser("verify"); v.add_argument("backup"); v.set_defaults(fn=cmd_verify)
+    s = sub.add_parser("status"); common(s); s.set_defaults(fn=cmd_status)
+    r = sub.add_parser("restore"); common(r); r.add_argument("backup")
+    r.add_argument("--service", default="finco-web"); r.add_argument("--systemctl", default="systemctl")
+    r.add_argument("--no-service-control", action="store_true"); r.add_argument("--confirm-quiescent", action="store_true")
+    r.add_argument("--current-db-known-corrupt", action="store_true"); r.set_defaults(fn=cmd_restore)
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except ToolError as exc:
+        log("failed", reason=str(exc))
+        return 1
+    except Exception as exc:                                    # fail closed; never print tracebacks that could carry data
+        log("failed", reason=f"unexpected {type(exc).__name__}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -415,15 +415,18 @@ CONTROLS: tuple[ReadinessItem, ...] = (
         "ops.sqlite_backups", "operations",
         "Database backups",
         S.IMPLEMENTED_VERIFIED,
-        "Backups of the SQLite database can be created with a checksum, validated and restored. "
-        "Automatic backups are enabled by default every 24 hours and the 10 newest are kept.",
+        "Consistent backups of the SQLite database (SQLite online-backup API, integrity-checked, with a SHA-256 "
+        "manifest) can be taken and verified, and restored with a guarded procedure. A daily backup timer is "
+        "provided but must be installed and enabled by the operator; the application does not schedule backups itself.",
         (
+            _code("deploy/scripts/finco_db_tool.py", "def cmd_backup"),
             _code("app/persistence/backup_restore.py", "_AUTO_BACKUP_MAX_FILES"),
             _test(_CTRL, "test_sqlite_backup_roundtrip_and_prune"),
+            _test("tests/test_finco49a_backup_restore_safety.py", "test_restore_rehearsal_xz_with_stale_sidecars_quarantine_and_parity"),
         ),
-        "Backups are unencrypted copies of the whole database. Manual and pre-restore safety "
-        "backups are never pruned automatically, and a backup can still hold data that was "
-        "deleted from the live database.",
+        "Backups are unencrypted copies of the whole database and stay on the host unless the operator copies them "
+        "elsewhere. Pre-restore safety backups are never pruned automatically, and a backup can still hold data that "
+        "was deleted from the live database.",
     ),
     ReadinessItem(
         "ops.log_retention", "operations",
@@ -724,8 +727,8 @@ DATA_STORES: tuple[DataStoreEntry, ...] = (
     DataStoreEntry(
         "data.backups", "Database backups", "Files on the host (default under the data directory)",
         "whole database", "A full copy of every table above.", True,
-        "Automatic backups: the newest 10 are kept. Manual and pre-restore safety backups are "
-        "kept until removed.",
+        "Scheduled backups (when the operator enables the timer): kept 30 days, never fewer than the 3 newest. "
+        "Pre-restore safety backups are kept until removed.",
         "Delete the backup files. Data removed from the live database remains in older backups.",
         True,
         S.REQUIRES_OPERATIONAL_CONTROLS,

@@ -1,20 +1,20 @@
-"""Phase 24F: SQLite Backup/Restore
-
-Pilot-safety quick win — reduce data-loss risk before broader pilot usage.
+"""Phase 24F: SQLite Backup/Restore (FINCO49A: consistent-snapshot semantics)
 
 This module provides:
-- create_sqlite_backup(): create a timestamped backup copy
+- create_sqlite_backup(): consistent SQLite online-backup snapshot (no raw file / sidecar copying)
 - list_sqlite_backups(): list available backups with metadata
-- restore_sqlite_backup(): restore from a backup (with pre-restore safety backup)
-- validate_sqlite_backup(): validate a backup file looks like SQLite
+- restore_sqlite_backup(): RETIRED (fails closed) -- an in-process restore cannot guarantee quiescent writers;
+  use deploy/scripts/restore.sh (finco_db_tool.py restore)
+- validate_sqlite_backup(): header check plus a real PRAGMA integrity_check on the file
 - get_sqlite_db_path(): resolve current DB path
 - get_backup_dir(): resolve backup directory path
 
 Safety:
-- Path traversal protection: restore only accepts files within backup directory
-- Pre-restore safety backup: always creates a pre-restore safety backup before restore
-- SQLite header validation before restore
-- WAL/SHM sidecars handled if present
+- Snapshots use sqlite3.Connection.backup(): transactionally consistent, WAL content included, and no -wal/-shm/-journal
+  file is ever copied (copying a live database file and its WAL independently can produce an inconsistent pair).
+- Written to a unique private temp file, integrity-checked, then published atomically with mode 0600.
+- Production scheduling is NOT done here: the supported entrypoint is deploy/systemd/finco-backup.timer, which runs
+  deploy/scripts/finco_db_tool.py. This module is not wired to application startup.
 - No sensitive data logged
 """
 
@@ -22,17 +22,24 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
+import sqlite3
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
+
 from typing import NamedTuple
 
 # Local imports
 from app.persistence.db import DB_PATH
 
-# Backup directory — configurable via FINCO_BACKUP_DIR env var
-_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
-DEFAULT_BACKUP_DIR = os.path.join(_DATA_DIR, "backups", "sqlite")
+# Backup directory — configurable via FINCO_BACKUP_DIR env var.
+# Default = <install root>/data/backups/sqlite: the same default the readiness check uses (app/observability.py) and a
+# location the production service sandbox may write (ReadWritePaths=/opt/finco_protocol/data). It previously pointed to
+# <install root>/app/data, which is read-only under ProtectSystem=strict and disagreed with the readiness check.
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_BACKUP_DIR = os.path.join(_ROOT_DIR, "data", "backups", "sqlite")
 BACKUP_DIR = os.getenv("FINCO_BACKUP_DIR", DEFAULT_BACKUP_DIR)
 
 
@@ -42,8 +49,9 @@ class BackupMetadata(NamedTuple):
     filename: str
     timestamp: str  # ISO format
     size_bytes: int
-    checksum: str  # MD5 hex digest
+    checksum: str  # MD5 hex digest (legacy field, kept for API compatibility)
     source_db_path: str
+    sha256: str = ""
 
 
 class BackupListEntry(NamedTuple):
@@ -85,73 +93,86 @@ def _md5_hexdigest(file_path: str) -> str:
     return h.hexdigest()
 
 
-def _copy_sqlite_with_sidecars(src_db: str, dst_db: str) -> list[str]:
-    """Copy SQLite DB file plus any WAL/SHM sidecars.
-
-    Returns list of files copied.
-    """
-    copied = []
-    for sidecar in ("-wal", "-shm", ""):
-        src_path = src_db + sidecar
-        if os.path.exists(src_path):
-            dst_path = dst_db + sidecar
-            shutil.copy2(src_path, dst_path)
-            copied.append(dst_path)
-    return copied
+def _sha256_hexdigest(file_path: str) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def create_sqlite_backup() -> BackupMetadata:
-    """Create a timestamped backup of the current SQLite DB.
+    """Create a timestamped, consistent backup of the current SQLite DB (SQLite online-backup API).
 
-    Returns BackupMetadata for the new backup.
+    The snapshot is written to a unique private temp file in the backup directory, integrity-checked and published
+    atomically (mode 0600).  No sidecar is copied.  Fails closed: on any error nothing is published.
 
     Raises:
         FileNotFoundError: if current DB does not exist.
-        RuntimeError: if backup directory cannot be created.
+        RuntimeError: if the snapshot cannot be taken or does not verify.
     """
     db_path = get_sqlite_db_path()
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"SQLite DB not found at {db_path}")
 
     backup_dir = get_backup_dir()
-    os.makedirs(backup_dir, exist_ok=True)
-
-    # Timestamp-based filename
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     backup_filename = f"finco_runs_{ts}.db"
     backup_path = os.path.join(backup_dir, backup_filename)
 
-    # Copy DB + sidecars
-    copied = _copy_sqlite_with_sidecars(db_path, backup_path)
-
-    # Also copy WAL/SHM from current DB if present (they may have unflushed data)
-    # For WAL mode, we should checkpoint first to get all data into the main DB file
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp-snap-", suffix=".db", dir=backup_dir)
+    os.close(fd)
+    src = dst = None
     try:
-        import sqlite3
-        conn = sqlite3.connect(db_path, timeout=10.0, isolation_level=None)
-        conn.execute("PRAGMA wal_checkpoint(FULL)")
-        conn.close()
-    except Exception:
-        pass  # Best-effort checkpoint — don't fail backup if this errors
+        src = sqlite3.connect("file:" + _quote(db_path) + "?mode=rw", uri=True, timeout=30.0)
+        dst = sqlite3.connect(tmp_path)
+        busy = {"since": None}
 
-    # Re-copy sidecars after checkpoint (they may have changed)
-    _copy_sqlite_with_sidecars(db_path, backup_path)
+        def _progress(status, remaining, total):          # Connection.backup() otherwise retries a locked source forever
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                busy["since"] = busy["since"] or time.monotonic()
+                if time.monotonic() - busy["since"] > 30.0:
+                    raise sqlite3.OperationalError("source database stayed busy")
+            else:
+                busy["since"] = None
 
-    # Ensure backup file exists and has content
-    if not os.path.exists(backup_path) or os.path.getsize(backup_path) == 0:
-        raise RuntimeError(f"Backup file missing or empty: {backup_path}")
-
-    size = os.path.getsize(backup_path)
-    checksum = _md5_hexdigest(backup_path)
+        src.backup(dst, sleep=0.1, progress=_progress)
+        dst.execute("PRAGMA journal_mode=DELETE")
+        dst.commit()
+        dst.close(); dst = None
+        src.close(); src = None
+        ok, why = validate_sqlite_backup(tmp_path)
+        if not ok:
+            raise RuntimeError(f"Snapshot failed verification: {why}")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, backup_path)
+        tmp_path = ""
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"Snapshot failed: {type(exc).__name__}") from exc
+    finally:
+        for c in (dst, src):
+            if c is not None:
+                try:
+                    c.close()
+                except sqlite3.Error:
+                    pass
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
     return BackupMetadata(
         backup_path=backup_path,
         filename=backup_filename,
         timestamp=datetime.now(timezone.utc).isoformat(),
-        size_bytes=size,
-        checksum=checksum,
+        size_bytes=os.path.getsize(backup_path),
+        checksum=_md5_hexdigest(backup_path),
         source_db_path=db_path,
+        sha256=_sha256_hexdigest(backup_path),
     )
+
+
+def _quote(path: str) -> str:
+    from urllib.parse import quote
+    return quote(os.path.abspath(path))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -193,7 +214,7 @@ def list_sqlite_backups() -> list[BackupListEntry]:
 
 
 def validate_sqlite_backup(backup_path: str) -> tuple[bool, str]:
-    """Validate a backup file looks like a valid SQLite database.
+    """Validate a backup: SQLite header AND a real PRAGMA integrity_check (opened immutable, no sidecar can appear).
 
     Returns (is_valid, message).
     """
@@ -204,12 +225,22 @@ def validate_sqlite_backup(backup_path: str) -> tuple[bool, str]:
     if size == 0:
         return False, "Backup file is empty"
 
-    # Check SQLite header
     with open(backup_path, "rb") as f:
         header = f.read(16)
     if not header.startswith(b"SQLite format 3\x00"):
         return False, "File does not have a valid SQLite header"
 
+    try:
+        conn = sqlite3.connect("file:" + _quote(backup_path) + "?mode=ro&immutable=1", uri=True, timeout=5.0)
+        try:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                return False, "SQLite integrity_check reported problems"
+            if conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] < 1:
+                return False, "Database has no schema"
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return False, f"File is not a readable SQLite database ({type(exc).__name__})"
     return True, "Valid SQLite database"
 
 
@@ -219,63 +250,14 @@ def validate_sqlite_backup(backup_path: str) -> tuple[bool, str]:
 
 
 def restore_sqlite_backup(backup_filename: str) -> tuple[bool, str]:
-    """Restore the SQLite DB from a backup file.
+    """RETIRED (FINCO49A): always fails closed.
 
-    Safety rules:
-    - backup_filename must be a bare filename (no path separators)
-    - file must exist in the configured backup directory
-    - a pre-restore safety backup is created before restore
-    - WAL/SHM sidecars are restored alongside the DB file
-
-    Returns (success, message).
+    The previous implementation copied the backup (and its sidecars) over a database that the running application still
+    held open and never cleared stale -wal/-shm files.  A safe restore needs confirmed quiescent writers, which an
+    in-process call cannot provide.  Call-site evidence: no application code called this function (only tests).
+    Use ``deploy/scripts/restore.sh`` (``finco_db_tool.py restore``) on the host.
     """
-    # ── Path traversal protection ──────────────────────────────────────────
-    if not backup_filename or os.path.sep in backup_filename or "/" in backup_filename or "\\" in backup_filename:
-        return False, "Invalid backup filename — path separators not allowed"
-
-    if ".." in backup_filename:
-        return False, "Invalid backup filename — '..' not allowed"
-
-    backup_dir = get_backup_dir()
-    backup_path = os.path.join(backup_dir, backup_filename)
-
-    # Resolve and verify it's inside the backup directory
-    resolved = os.path.abspath(backup_path)
-    if not resolved.startswith(os.path.abspath(backup_dir) + os.sep):
-        return False, "Restore rejected — file is outside the backup directory"
-
-    if not os.path.exists(resolved):
-        return False, f"Backup file not found: {backup_filename}"
-
-    # ── Validate SQLite header ─────────────────────────────────────────────
-    is_valid, msg = validate_sqlite_backup(resolved)
-    if not is_valid:
-        return False, f"Restore rejected — {msg}"
-
-    # ── Pre-restore safety backup ───────────────────────────────────────────
-    current_db = get_sqlite_db_path()
-    safety_ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-    safety_filename = f"pre_restore_safety_{safety_ts}.db"
-    safety_path = os.path.join(backup_dir, safety_filename)
-
-    if os.path.exists(current_db):
-        _copy_sqlite_with_sidecars(current_db, safety_path)
-
-    # ── Restore ─────────────────────────────────────────────────────────────
-    try:
-        # Close any open connections by removing WAL lock is not possible here,
-        # but we copy the backup over the current DB
-        shutil.copy2(backup_path, current_db)
-
-        # Also copy WAL/SHM sidecars for the backup
-        for sidecar in ("-wal", "-shm"):
-            backup_sidecar = backup_path + sidecar
-            if os.path.exists(backup_sidecar):
-                shutil.copy2(backup_sidecar, current_db + sidecar)
-
-        return True, f"Restore successful from {backup_filename}"
-    except Exception as e:
-        return False, f"Restore failed: {e}"
+    return False, "In-process restore is retired; use deploy/scripts/restore.sh with the service stopped"
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -459,6 +441,10 @@ def prune_auto_backups(max_backups: "int | None" = None) -> int:
 
     auto_backups = _list_auto_backups()
     if len(auto_backups) <= max_backups:
+        return 0
+
+    # Retention only after a verified replacement exists: the newest auto backup must itself validate.
+    if not validate_sqlite_backup(auto_backups[0].backup_path)[0]:
         return 0
 
     to_delete = auto_backups[max_backups:]
