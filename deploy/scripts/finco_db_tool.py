@@ -41,6 +41,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -78,9 +79,21 @@ def parse_env_file(path: str, keys=ENV_KEYS) -> dict[str, str]:
     """Plain KEY=VALUE parser for whitelisted keys only.  No expansion, no command substitution, no shell."""
     out: dict[str, str] = {}
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         return out
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return out
+        if os.geteuid() == 0 and (st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            # root would otherwise take the database/backup paths from a file the service user can rewrite
+            raise ToolError("the env file is not root-owned or is writable by group/others; refusing to take configuration from it "
+                            "as root - pass --db and --backup-dir explicitly or fix its ownership (root:<group> 0640)")
+        try:
+            text = fh.read(1 << 20).decode("utf-8")
+        except UnicodeDecodeError:
+            return out
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -101,7 +114,8 @@ def parse_env_file(path: str, keys=ENV_KEYS) -> dict[str, str]:
 
 
 def resolve_config(args) -> dict:
-    env_file = parse_env_file(getattr(args, "env_file", None) or DEFAULT_ENV_FILE)
+    explicit = bool(getattr(args, "db", None)) and bool(getattr(args, "backup_dir", None))
+    env_file = {} if explicit else parse_env_file(getattr(args, "env_file", None) or DEFAULT_ENV_FILE)
 
     def pick(cli, key):
         if cli:
@@ -261,6 +275,8 @@ def _owner_of(db: str, ddir: str) -> tuple[int, int]:
             raise ToolError("the database is a symlink or not a regular file; refusing")
     except FileNotFoundError:
         st = os.stat(ddir)
+        if st.st_uid == 0 and os.geteuid() == 0:
+            raise ToolError("the database does not exist and its directory is owned by root; refusing (nothing to take ownership from)")
     return st.st_uid, st.st_gid
 
 
@@ -273,12 +289,18 @@ def _nearest_existing(path: str) -> str:
 
 def _require_root_safe_dirs(dirs) -> None:
     """If the database is owned by root there is no one to drop to, so root would work inside these directories itself:
-    that is only acceptable when none of them can be influenced by an unprivileged user."""
+    that is only acceptable when neither they nor ANY parent can be influenced by an unprivileged user."""
     for d in dirs:
-        st = os.lstat(_nearest_existing(d))
-        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ToolError("the database is owned by root but its directory or the backup directory is writable by (or owned by) "
-                            "another user; refusing to run privileged file operations there - give the database to the service user")
+        p = _nearest_existing(d)
+        while True:
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise ToolError("the database is owned by root but its directory, the backup directory or one of their parents is writable "
+                                "by (or owned by) another user; refusing to run privileged file operations there - give the database to the service user")
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
 
 
 def _run_as_owner(fn, uid: int, gid: int, dirs=()) -> int:
@@ -544,7 +566,7 @@ def _decompress_fileobj(f, dest: str, limit: int | None = None) -> str:
                 fout.write(chunk)
             fout.flush()
             os.fsync(fout.fileno())
-    except (lzma.LZMAError, EOFError, OSError, gzip.BadGzipFile) as exc:
+    except (lzma.LZMAError, EOFError, OSError, gzip.BadGzipFile, zlib.error) as exc:
         raise ToolError(f"backup could not be decompressed: {type(exc).__name__}") from exc
     os.chmod(dest, 0o600)
     return dest
@@ -699,13 +721,18 @@ def cmd_restore(args) -> int:
         log("restore_input_validated", sha256=cand_sha)
         # confirm quiescent writers (needs root): service stopped, and no other process holds the files (fail closed)
         _confirm_service_stopped(args)
-        holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal", allow_partial=args.allow_partial_process_scan)
-        if holders:
-            raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
-        uid, gid = _owner_of(db, ddir)
-        staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
-        # ── everything below touches service-writable directories: run as the database owner ──
-        return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
+        try:
+            holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal", allow_partial=args.allow_partial_process_scan)
+            if holders:
+                raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
+            uid, gid = _owner_of(db, ddir)
+            staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
+            # ── everything below touches service-writable directories: run as the database owner ──
+            return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
+        except ToolError as exc:
+            if args.no_service_control or "STOPPED" in str(exc):
+                raise
+            raise ToolError(f"{exc} [the service was stopped by this command and is left STOPPED; start it only after checking the database]") from exc
     finally:
         if staged_fd >= 0:
             os.close(staged_fd)
@@ -713,12 +740,7 @@ def cmd_restore(args) -> int:
 
 
 def _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
-    try:
-        return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
-    except ToolError as exc:
-        if "STOPPED" in str(exc) or args.no_service_control:
-            raise
-        raise ToolError(f"{exc} [the service was left STOPPED; start it only after you have checked the database]") from exc
+    return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
 
 
 def _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
@@ -726,7 +748,7 @@ def _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
     try:
         lock_fd = open_backup_lock(bdir)
     except BusyError:
-        raise ToolError("a backup is running (or another restore); the service has been left STOPPED - retry, then start it")
+        raise ToolError("a backup is running (or another restore); retry, then start the service if it was stopped")
     try:
         ts = uniq_ts()
         qdir = os.path.join(bdir, "quarantine", ts)

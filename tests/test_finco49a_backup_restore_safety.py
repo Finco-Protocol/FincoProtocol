@@ -653,10 +653,15 @@ def test_the_source_never_changes_ownership_by_path_and_root_work_is_confined_to
 
 def test_owner_of_refuses_a_symlinked_database_and_uses_the_directory_when_the_database_is_missing(env):
     tool = _load_tool()
+    d = os.path.dirname(env["db"])
     st = os.stat(env["db"])
-    assert tool._owner_of(env["db"], os.path.dirname(env["db"])) == (st.st_uid, st.st_gid)
-    missing = os.path.join(os.path.dirname(env["db"]), "absent.db")
-    assert tool._owner_of(missing, os.path.dirname(env["db"])) == (os.stat(os.path.dirname(env["db"])).st_uid, os.stat(os.path.dirname(env["db"])).st_gid)
+    assert tool._owner_of(env["db"], d) == (st.st_uid, st.st_gid)
+    missing = os.path.join(d, "absent.db")
+    if os.geteuid() == 0 and os.stat(d).st_uid == 0:
+        with pytest.raises(tool.ToolError):                      # root never takes uid 0 from a directory when there is no database
+            tool._owner_of(missing, d)
+    else:
+        assert tool._owner_of(missing, d) == (os.stat(d).st_uid, os.stat(d).st_gid)
     link = env["tmp"] / "dblink.db"; link.symlink_to(env["db"])
     with pytest.raises(tool.ToolError):
         tool._owner_of(str(link), str(env["tmp"]))
@@ -726,7 +731,7 @@ def test_open_regular_refuses_fifos_without_blocking_and_manifest_reading_is_cap
     man.unlink(); assert tool.read_manifest(str(target)) is None
 
 
-def test_restore_never_restores_a_file_swapped_in_after_validation_end_to_end(env):
+def test_restore_refuses_a_symlinked_backup_given_on_the_command_line(env):
     assert backup(env).returncode == 0
     (xz,) = published(env)
     other = env["tmp"] / "rootonly.db"
@@ -757,5 +762,43 @@ def test_staging_dir_must_be_root_private_when_root(env, monkeypatch):
     args = tool.build_parser().parse_args(["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--staging-dir", str(loose),
                                              "--no-service-control", "--confirm-quiescent", "--allow-partial-process-scan"])
     monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    with pytest.raises(tool.ToolError):
+    with pytest.raises(tool.ToolError, match="staging-dir"):
         tool.cmd_restore(args)
+
+
+# ── seventh review: configuration trust and parents ────────────────────────────────────────────────────────────────────────
+def test_root_refuses_an_env_file_that_the_service_user_could_have_written(env, monkeypatch):
+    tool = _load_tool()
+    envfile = env["tmp"] / "dot.env"
+    envfile.write_text(f"FINCO_DB_PATH={env['db']}\nFINCO_BACKUP_DIR={env['bdir']}\n")
+    envfile.chmod(0o666)
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    with pytest.raises(tool.ToolError, match="env file"):
+        tool.parse_env_file(str(envfile))
+    envfile.chmod(0o640)
+    if os.stat(envfile).st_uid != 0:                              # owned by a non-root user: refused as well
+        with pytest.raises(tool.ToolError, match="env file"):
+            tool.parse_env_file(str(envfile))
+    else:
+        assert tool.parse_env_file(str(envfile))["FINCO_DB_PATH"] == env["db"]
+    # explicit --db/--backup-dir never read the env file at all
+    ns = tool.build_parser().parse_args(["backup", "--db", env["db"], "--backup-dir", env["bdir"], "--env-file", str(envfile)])
+    envfile.chmod(0o666)
+    assert tool.resolve_config(ns)["db"] == env["db"]
+    link = env["tmp"] / "dot.env.lnk"; link.symlink_to(envfile)
+    monkeypatch.setattr(tool.os, "geteuid", os.geteuid)
+    assert tool.parse_env_file(str(link)) == {}                  # a symlinked env file is never followed
+
+
+def test_root_safe_dirs_check_walks_every_parent(env, monkeypatch):
+    tool = _load_tool()
+    loose = env["tmp"] / "loose"; loose.mkdir(); loose.chmod(0o777)
+    inner = loose / "inner"; inner.mkdir(); inner.chmod(0o755)
+    with pytest.raises(tool.ToolError):                          # inner is fine by itself, its parent is writable by others
+        tool._require_root_safe_dirs([str(inner)])
+
+
+def test_a_corrupt_gzip_is_reported_as_a_refusal_not_an_unexpected_error(env):
+    bad = env["tmp"] / "bad.db.gz"; bad.write_bytes(b"\x1f\x8b" + b"\x08" + b"garbagegarbage" * 20)
+    r = restore(env, bad)
+    assert r.returncode == 1 and "unexpected" not in r.stderr
