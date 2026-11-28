@@ -575,7 +575,8 @@ def test_a_root_created_lock_file_is_handed_to_the_database_owner(env, monkeypat
     tool = _load_tool()
     calls = []
     monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid: calls.append((os.path.basename(path), uid, gid)))
+    monkeypatch.setattr(tool.os, "fchown", lambda fd, uid, gid: calls.append((".backup.lock", uid, gid)))
+    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid, **k: calls.append((os.path.basename(path), uid, gid)))
     Path(env["bdir"]).mkdir(mode=0o700)
     ref = os.stat(env["db"])
     fd = tool.open_backup_lock(env["bdir"], owner_like=env["db"])
@@ -590,3 +591,66 @@ def test_a_root_created_lock_file_is_handed_to_the_database_owner(env, monkeypat
             tool.open_backup_lock(env["bdir"])
         finally:
             os.close(fd1)
+
+
+# ── privilege-escalation hardening (third review): root must never follow symlinks planted in the service-writable backup dir ──
+def test_lock_file_symlink_is_refused_and_nothing_is_chowned(env, monkeypatch):
+    tool = _load_tool()
+    victim = env["tmp"] / "root-owned-secret"
+    victim.write_text("x")
+    Path(env["bdir"]).mkdir(mode=0o700)
+    (Path(env["bdir"]) / ".backup.lock").symlink_to(victim)
+    calls = []
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(tool.os, "chown", lambda *a, **k: calls.append(("chown", a)))
+    monkeypatch.setattr(tool.os, "fchown", lambda *a, **k: calls.append(("fchown", a)))
+    with pytest.raises(tool.ToolError):
+        tool.open_backup_lock(env["bdir"], owner_like=env["db"])
+    assert calls == [] and victim.read_text() == "x"
+
+
+def test_root_helpers_refuse_symlinks_in_the_backup_directory(env, monkeypatch):
+    tool = _load_tool()
+    target = env["tmp"] / "t"; target.mkdir()
+    link = env["tmp"] / "quarantine-link"; link.symlink_to(target)
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    calls = []
+    monkeypatch.setattr(tool.os, "chown", lambda *a, **k: calls.append(a))
+    with pytest.raises(tool.ToolError):
+        tool.chown_like(str(link), os.stat(env["db"]))
+    assert calls == []
+
+
+def test_restore_refuses_a_symlinked_quarantine_directory_and_a_planted_pre_restore_symlink(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    before = sha(env["db"])
+    elsewhere = env["tmp"] / "elsewhere"; elsewhere.mkdir()
+    (Path(env["bdir"]) / "quarantine").symlink_to(elsewhere)
+    r = restore(env, xz)
+    assert r.returncode == 1 and "symlink" in r.stderr and sha(env["db"]) == before
+    assert list(elsewhere.iterdir()) == [], "nothing was written through the symlink"
+    (Path(env["bdir"]) / "quarantine").unlink()
+    # a dangling pre_restore_<ts> symlink would make sqlite create the target through it: it must be refused, target never created
+    tool = _load_tool()
+    monkeypatch_ts = "20261128_000000_000001"
+    tool.uniq_ts = lambda: monkeypatch_ts
+    victim = env["tmp"] / "would-be-created-by-root"
+    (Path(env["bdir"]) / f"pre_restore_{monkeypatch_ts}.db").symlink_to(victim)
+    rc = tool.main(["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent",
+                    "--allow-partial-process-scan"])
+    assert rc == 1 and not victim.exists() and sha(env["db"]) == before
+
+
+def test_a_root_run_backup_hands_ownership_to_the_database_owner(env, monkeypatch):
+    """Regression: `sudo backup.sh` used to leave a root-owned lock/dir/artefacts that the finco unit could not use."""
+    tool = _load_tool()
+    calls = []
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid, **k: calls.append(os.path.basename(path)))
+    monkeypatch.setattr(tool.os, "fchown", lambda fd, uid, gid: calls.append(".backup.lock"))
+    rc = tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]])
+    assert rc == 0
+    names = set(calls)
+    assert ".backup.lock" in names and any(n.endswith(".db.xz") or n.startswith(".tmp-xz") for n in names)
+    assert any(n.endswith(".json") or n.startswith(".tmp-man") for n in names)

@@ -227,25 +227,35 @@ def ensure_private_dir(path: str, owner_like: str | None = None) -> None:
         os.chmod(path, 0o700)
     if created and owner_like and os.geteuid() == 0:
         ref = os.stat(owner_like)
-        os.chown(path, ref.st_uid, ref.st_gid)
+        os.chown(path, ref.st_uid, ref.st_gid, follow_symlinks=False)
 
 
 def open_backup_lock(bdir: str, owner_like: str | None = None) -> int:
-    """Create (if needed) and flock the shared backup/restore lock.  When root creates it, it is handed to the database owner so the
-    unprivileged backup unit can keep taking it.  Returns the held fd or raises ToolError('busy')/ToolError."""
+    """Create (if needed) and flock the shared backup/restore lock.  The backup directory is writable by the unprivileged
+    service user, so every step that root performs here is symlink-safe: the lock is opened with O_NOFOLLOW and ownership is
+    changed on the OPEN descriptor (never by path), after checking it is a regular file.  When root creates it, it is handed to
+    the database owner so the unprivileged backup unit can keep taking it."""
     path = os.path.join(bdir, ".backup.lock")
+    fd = -1
     try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    except PermissionError as exc:
-        raise ToolError("cannot open the backup lock file (ownership problem in the backup directory)") from exc
-    if owner_like and os.geteuid() == 0:
-        ref = os.stat(owner_like)
-        os.chown(path, ref.st_uid, ref.st_gid)
-    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ToolError("backup lock is not a regular file; refusing")
+        if owner_like and os.geteuid() == 0:
+            ref = os.stat(owner_like)
+            os.fchown(fd, ref.st_uid, ref.st_gid)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         os.close(fd)
         raise BusyError("another backup or restore is running")
+    except ToolError:
+        if fd >= 0:
+            os.close(fd)
+        raise
+    except OSError as exc:
+        if fd >= 0:
+            os.close(fd)
+        raise ToolError("cannot open the backup lock file safely (ownership problem or symlink in the backup directory)") from exc
     return fd
 
 
@@ -254,8 +264,11 @@ class BusyError(ToolError):
 
 
 def chown_like(path: str, ref_stat) -> None:
+    """Root-only ownership hand-over that never follows a symlink planted in the (service-writable) backup directory."""
     if os.geteuid() == 0:
-        os.chown(path, ref_stat.st_uid, ref_stat.st_gid)
+        if os.path.islink(path):
+            raise ToolError("refusing to change ownership of a symlink in the backup directory")
+        os.chown(path, ref_stat.st_uid, ref_stat.st_gid, follow_symlinks=False)
 
 
 def uniq_ts() -> str:
@@ -282,9 +295,9 @@ def cmd_backup(args) -> int:
     db, bdir = cfg["db"], cfg["backup_dir"]
     if not os.path.isfile(db):
         raise ToolError("database file not found")
-    ensure_private_dir(bdir)
+    ensure_private_dir(bdir, owner_like=db)
     try:
-        lock_fd = open_backup_lock(bdir)
+        lock_fd = open_backup_lock(bdir, owner_like=db)
     except BusyError:
         log("backup_already_running")
         return EX_TEMPFAIL
@@ -317,6 +330,8 @@ def cmd_backup(args) -> int:
         if os.path.exists(final):
             raise ToolError("backup name collision; refusing to overwrite")
         xz_sha, xz_size = sha256_file(tmp_xz), os.path.getsize(tmp_xz)
+        if os.geteuid() == 0:                                   # a root-run backup must stay readable/prunable by the service user
+            chown_like(tmp_xz, os.stat(db))
         os.replace(tmp_xz, final)
         tmp_xz = None
         manifest = {"format": 1, "file": name, "created_utc": now.isoformat(timespec="seconds"), "compressed_sha256": xz_sha,
@@ -328,6 +343,8 @@ def cmd_backup(args) -> int:
             mf.flush()
             os.fsync(mf.fileno())
         os.chmod(tmp_manifest, 0o600)
+        if os.geteuid() == 0:
+            chown_like(tmp_manifest, os.stat(db))
         os.replace(tmp_manifest, final + ".manifest.json")
         tmp_manifest = None
         fsync_dir(bdir)
@@ -588,7 +605,10 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
             if any(os.path.exists(db + sfx) for sfx in ("",) + SIDECAR_SUFFIXES):
                 if os.path.exists(qdir):
                     raise ToolError("quarantine path already exists; refusing to overwrite")
-                os.makedirs(os.path.dirname(qdir), mode=0o700, exist_ok=True)
+                qparent = os.path.dirname(qdir)
+                if os.path.islink(qparent):
+                    raise ToolError("quarantine directory is a symlink; refusing")
+                os.makedirs(qparent, mode=0o700, exist_ok=True)
                 os.mkdir(qdir, 0o700)
                 created_q = True
                 for suffix in ("",) + SIDECAR_SUFFIXES:
@@ -605,8 +625,8 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
             # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
             if os.path.exists(db):
                 pre = os.path.join(bdir, f"pre_restore_{ts}.db")
-                if os.path.exists(pre):
-                    raise ToolError("pre-restore snapshot path already exists; refusing to overwrite")
+                if os.path.lexists(pre):
+                    raise ToolError("pre-restore snapshot path already exists (or is a symlink); refusing to overwrite")
                 if args.current_db_known_corrupt:
                     log("pre_restore_snapshot_skipped", reason="operator declared current database corrupt")
                     pre = None
@@ -631,7 +651,14 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
             if created_q:
                 shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
             raise
-        require_free(ddir, os.path.getsize(staged) + (64 << 20))      # the replacement copy must fit BEFORE anything is deleted
+        try:
+            require_free(ddir, os.path.getsize(staged) + (64 << 20))      # the replacement copy must fit BEFORE anything is deleted
+        except ToolError:
+            if created_q:
+                shutil.rmtree(qdir, ignore_errors=True)
+            if pre and os.path.exists(pre):
+                os.unlink(pre)
+            raise
         # stale sidecars are removed only now (stop confirmed, raw copy preserved and durable)
         for suffix in SIDECAR_SUFFIXES:
             if os.path.exists(db + suffix):
