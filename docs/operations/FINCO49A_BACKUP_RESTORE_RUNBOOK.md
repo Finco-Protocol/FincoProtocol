@@ -75,7 +75,13 @@ Legacy backups (`.db.xz`, `.db.gz`, raw `.db` from the old scripts) are accepted
 beside it; for such a set the main file alone may be *incomplete*. Do not discard the sidecar. Replay the pair in isolation, then restore from the result:
 
 ```bash
-mkdir /tmp/replay && cd /tmp/replay && xz -dk <set>.db.xz && xz -dk <set>.db-wal.xz     # then name them x.db and x.db-wal
-sqlite3 x.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA integrity_check;"                 # on the copies only, never on live files
-python3 /path/to/finco_db_tool.py restore ./x.db --db <DB> --backup-dir <DIR>             # as root, with the usual confirmations
+mkdir /tmp/replay && cd /tmp/replay
+xz -dc /path/to/<set>.db.xz     > x.db            # full paths to the legacy files; never decompress inside the backup directory
+xz -dc /path/to/<set>.db-wal.xz > x.db-wal
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("x.db")                         # replays x.db-wal into the COPY only (python3 stdlib; no sqlite3 CLI needed)
+c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); print(c.execute("PRAGMA integrity_check").fetchone())
+PY
+python3 /path/to/finco_db_tool.py restore ./x.db --db <DB> --backup-dir <DIR>   # as root, with the usual confirmations
 ```

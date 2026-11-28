@@ -46,7 +46,15 @@ from pathlib import Path
 
 ENV_KEYS = ("FINCO_DB_PATH", "FINCO_BACKUP_DIR", "FINCO_BACKUP_RETENTION_DAYS", "FINCO_BACKUP_MIN_KEEP")
 DEFAULT_ENV_FILE = "/opt/finco_protocol/.env"
-INSTALL_ROOT = Path(__file__).resolve().parents[2]
+def _install_root() -> Path:
+    """<install>/deploy/scripts/finco_db_tool.py -> <install>.  A copy elsewhere (e.g. /tmp) falls back to the production root."""
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 2 and parents[0].name == "scripts" and parents[1].name == "deploy":
+        return parents[2]
+    return Path("/opt/finco_protocol")
+
+
+INSTALL_ROOT = _install_root()
 SQLITE_MAGIC = b"SQLite format 3\x00"
 XZ_MAGIC = b"\xfd7zXZ\x00"
 GZ_MAGIC = b"\x1f\x8b"
@@ -222,6 +230,29 @@ def ensure_private_dir(path: str, owner_like: str | None = None) -> None:
         os.chown(path, ref.st_uid, ref.st_gid)
 
 
+def open_backup_lock(bdir: str, owner_like: str | None = None) -> int:
+    """Create (if needed) and flock the shared backup/restore lock.  When root creates it, it is handed to the database owner so the
+    unprivileged backup unit can keep taking it.  Returns the held fd or raises ToolError('busy')/ToolError."""
+    path = os.path.join(bdir, ".backup.lock")
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except PermissionError as exc:
+        raise ToolError("cannot open the backup lock file (ownership problem in the backup directory)") from exc
+    if owner_like and os.geteuid() == 0:
+        ref = os.stat(owner_like)
+        os.chown(path, ref.st_uid, ref.st_gid)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise BusyError("another backup or restore is running")
+    return fd
+
+
+class BusyError(ToolError):
+    pass
+
+
 def chown_like(path: str, ref_stat) -> None:
     if os.geteuid() == 0:
         os.chown(path, ref_stat.st_uid, ref_stat.st_gid)
@@ -252,10 +283,9 @@ def cmd_backup(args) -> int:
     if not os.path.isfile(db):
         raise ToolError("database file not found")
     ensure_private_dir(bdir)
-    lock_fd = os.open(os.path.join(bdir, ".backup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+        lock_fd = open_backup_lock(bdir)
+    except BusyError:
         log("backup_already_running")
         return EX_TEMPFAIL
     tmp_snapshot = tmp_xz = tmp_manifest = None
@@ -401,7 +431,7 @@ def _decompress_to(src: str, dest: str, limit: int | None = None) -> str:
             for chunk in iter(lambda: fin.read(1 << 20), b""):
                 written += len(chunk)
                 if written > limit:
-                    raise ToolError("decompressed size exceeds the safety limit")
+                    raise ToolError("decompressed size exceeds the safety limit or the free disk space")
                 fout.write(chunk)
             fout.flush()
             os.fsync(fout.fileno())
@@ -509,13 +539,12 @@ def cmd_restore(args) -> int:
         raise ToolError("backup and database are the same file")
     _refuse_ambiguous_sidecars(src)
     ddir = os.path.dirname(db)
-    ensure_private_dir(bdir, owner_like=ddir)
+    ensure_private_dir(bdir, owner_like=db if os.path.exists(db) else ddir)
     # never run concurrently with a backup (the timer): hold the same lock for the whole restore
-    lock_fd = os.open(os.path.join(bdir, ".backup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    owner_ref = db if os.path.exists(db) else ddir
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(lock_fd)
+        lock_fd = open_backup_lock(bdir, owner_like=owner_ref)
+    except BusyError:
         raise ToolError("a backup is running (or another restore); stop finco-backup.timer/service and retry")
     try:
         return _restore_locked(args, cfg, db, bdir, src, ddir)
@@ -570,7 +599,7 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                             raise ToolError("quarantine copy size mismatch")
                         fsync_path(dest)
                         chown_like(dest, ref)
-                fsync_dir(qdir)
+                fsync_dir(qdir); fsync_dir(os.path.dirname(qdir))
                 chown_like(qdir, ref); chown_like(os.path.dirname(qdir), ref)
             _lock_probe(db, args.current_db_known_corrupt)
             # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
@@ -583,7 +612,12 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                     pre = None
                 else:
                     require_free(bdir, os.path.getsize(db) * 3 + (64 << 20))
-                    online_snapshot(db, pre, busy_timeout=10, attempts=1)
+                    try:
+                        online_snapshot(db, pre, busy_timeout=10, attempts=1)
+                    except BaseException:
+                        if os.path.exists(pre):
+                            os.unlink(pre)                       # a partial file must never look like a safety copy
+                        raise
                     okp, whyp = integrity_ok(pre)
                     if not okp:
                         os.unlink(pre)
@@ -597,6 +631,7 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
             if created_q:
                 shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
             raise
+        require_free(ddir, os.path.getsize(staged) + (64 << 20))      # the replacement copy must fit BEFORE anything is deleted
         # stale sidecars are removed only now (stop confirmed, raw copy preserved and durable)
         for suffix in SIDECAR_SUFFIXES:
             if os.path.exists(db + suffix):

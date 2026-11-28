@@ -551,6 +551,42 @@ def test_stale_isolation_directories_from_a_killed_run_are_swept(env):
     assert ".verify-abc" not in names and ".restore-iso-xyz" not in names and ".restore-iso-fresh" in names
 
 
-def test_restore_quarantine_and_snapshot_names_never_collide(env):
+def test_timestamps_have_microsecond_resolution_and_are_unique():
     tool = _load_tool()
-    assert re.fullmatch(r"\d{8}_\d{6}_\d{6}", tool.uniq_ts())
+    stamps = [tool.uniq_ts() for _ in range(200)]
+    assert all(re.fullmatch(r"\d{8}_\d{6}_\d{6}", s) for s in stamps)
+    assert len(set(stamps)) > 100, "successive calls differ (microsecond clock), so quarantine/pre-restore names do not collide"
+
+
+def test_the_tool_runs_from_a_copy_outside_the_repository(tmp_path, env):
+    """Operator step 'download one file to /tmp and run it' must work (no repository layout assumed)."""
+    lone = tmp_path / "x" / "finco_db_tool.py"
+    lone.parent.mkdir()
+    lone.write_bytes(TOOL.read_bytes())
+    r = subprocess.run([sys.executable, str(lone), "backup", "--db", env["db"], "--backup-dir", env["bdir"]], capture_output=True, text=True,
+                       env={k: v for k, v in os.environ.items() if not k.startswith("FINCO_")})
+    assert r.returncode == 0, r.stderr
+    assert len(published(env)) == 1
+
+
+def test_a_root_created_lock_file_is_handed_to_the_database_owner(env, monkeypatch):
+    """Regression for the restore-lock fix: if root creates .backup.lock it must belong to the DB owner, or finco-backup.service
+    (User=finco) would fail forever.  Simulated without real root: geteuid()==0 and a recording os.chown."""
+    tool = _load_tool()
+    calls = []
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(tool.os, "chown", lambda path, uid, gid: calls.append((os.path.basename(path), uid, gid)))
+    Path(env["bdir"]).mkdir(mode=0o700)
+    ref = os.stat(env["db"])
+    fd = tool.open_backup_lock(env["bdir"], owner_like=env["db"])
+    os.close(fd)
+    assert calls == [(".backup.lock", ref.st_uid, ref.st_gid)]
+    d = env["tmp"] / "newbk"
+    tool.ensure_private_dir(str(d), owner_like=env["db"])
+    assert calls[-1] == ("newbk", ref.st_uid, ref.st_gid)
+    with pytest.raises(tool.BusyError):                         # a second holder is reported as busy, not as a crash
+        fd1 = tool.open_backup_lock(env["bdir"])
+        try:
+            tool.open_backup_lock(env["bdir"])
+        finally:
+            os.close(fd1)
