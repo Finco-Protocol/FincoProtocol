@@ -787,18 +787,48 @@ def test_root_refuses_an_env_file_that_the_service_user_could_have_written(env, 
     assert tool.resolve_config(ns)["db"] == env["db"]
     link = env["tmp"] / "dot.env.lnk"; link.symlink_to(envfile)
     monkeypatch.setattr(tool.os, "geteuid", os.geteuid)
-    assert tool.parse_env_file(str(link)) == {}                  # a symlinked env file is never followed
+    with pytest.raises(tool.ToolError, match="symlink"):         # a symlinked env file is never followed, and says why
+        tool.parse_env_file(str(link))
 
 
 def test_root_safe_dirs_check_walks_every_parent(env, monkeypatch):
+    """The leaf looks perfectly root-owned (stat faked); only its PARENT is world-writable: the walk must still refuse."""
     tool = _load_tool()
     loose = env["tmp"] / "loose"; loose.mkdir(); loose.chmod(0o777)
     inner = loose / "inner"; inner.mkdir(); inner.chmod(0o755)
-    with pytest.raises(tool.ToolError):                          # inner is fine by itself, its parent is writable by others
+    real = os.lstat
+
+    def fake(p, *a, **k):
+        st = real(p, *a, **k)
+        if str(p) == str(inner):                                   # root-owned, 0755, not a symlink
+            return os.stat_result((0o40755, st.st_ino, st.st_dev, st.st_nlink, 0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+    monkeypatch.setattr(tool.os, "lstat", fake)
+    with pytest.raises(tool.ToolError):
         tool._require_root_safe_dirs([str(inner)])
 
 
+def test_a_failure_after_the_service_stop_always_says_the_service_was_left_stopped(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    import fcntl
+    sysctl = _fake_systemctl(env["tmp"], 0, "inactive")
+    fd = os.open(os.path.join(env["bdir"], ".backup.lock"), os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                 # lock held => the owner phase fails AFTER the (fake) stop
+    try:
+        r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", sysctl, "--allow-partial-process-scan")
+    finally:
+        os.close(fd)
+    assert r.returncode == 1 and "STOPPED" in r.stderr
+    r2 = restore(env, xz, "--current-db-known-corrupt")            # service control disabled: never claims it stopped anything
+    assert "STOPPED" not in r2.stderr
+
+
 def test_a_corrupt_gzip_is_reported_as_a_refusal_not_an_unexpected_error(env):
-    bad = env["tmp"] / "bad.db.gz"; bad.write_bytes(b"\x1f\x8b" + b"\x08" + b"garbagegarbage" * 20)
+    import zlib
+    good = gzip.compress(b"x" * 5000)
+    bad = env["tmp"] / "bad.db.gz"; bad.write_bytes(good[:10] + b"\xff" * 64)      # valid gzip header, invalid deflate data
+    with pytest.raises(zlib.error):
+        gzip.decompress(bad.read_bytes())                            # precondition: this really raises zlib.error
     r = restore(env, bad)
-    assert r.returncode == 1 and "unexpected" not in r.stderr
+    assert r.returncode == 1 and "unexpected" not in r.stderr and "could not be decompressed" in r.stderr

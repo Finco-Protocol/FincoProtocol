@@ -26,6 +26,7 @@ Exit codes: 0 success, 1 failure (fail closed, nothing published), 2 usage, 75 a
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import gzip
 import hashlib
@@ -70,7 +71,7 @@ class ToolError(Exception):
 
 
 def log(event: str, **fields) -> None:
-    safe = {k: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:200]) for k, v in fields.items()}
+    safe = {k: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:600]) for k, v in fields.items()}
     print(json.dumps({"event": event, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **safe}), file=sys.stderr)
 
 
@@ -80,7 +81,9 @@ def parse_env_file(path: str, keys=ENV_KEYS) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ToolError("the env file is a symlink; refusing to follow it (pass --db and --backup-dir explicitly)") from exc
         return out
     with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fd)
@@ -719,28 +722,40 @@ def cmd_restore(args) -> int:
             raise ToolError(f"backup rejected: {why}")
         cand_sha = sha256_file(staged)
         log("restore_input_validated", sha256=cand_sha)
+        # refuse unusable ownership layouts BEFORE the service is stopped
+        uid, gid = _owner_of(db, ddir)
+        if os.geteuid() == 0 and uid == 0:
+            _require_root_safe_dirs((ddir, bdir))
         # confirm quiescent writers (needs root): service stopped, and no other process holds the files (fail closed)
         _confirm_service_stopped(args)
         try:
             holders = _open_holders(db, db + "-wal", db + "-shm", db + "-journal", allow_partial=args.allow_partial_process_scan)
             if holders:
                 raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
-            uid, gid = _owner_of(db, ddir)
             staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
             # ── everything below touches service-writable directories: run as the database owner ──
             return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
         except ToolError as exc:
-            if args.no_service_control or "STOPPED" in str(exc):
-                raise
-            raise ToolError(f"{exc} [the service was stopped by this command and is left STOPPED; start it only after checking the database]") from exc
+            raise _stopped_note(args, exc) from exc
     finally:
         if staged_fd >= 0:
             os.close(staged_fd)
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def _stopped_note(args, exc: ToolError) -> ToolError:
+    """The service was stopped by THIS command unless service control is disabled: say so on every failure after the stop."""
+    msg = str(exc)
+    if args.no_service_control or "STOPPED" in msg:
+        return exc
+    return ToolError(msg[:300] + " [service left STOPPED - start it only after checking the database]")
+
+
 def _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
-    return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
+    try:
+        return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
+    except ToolError as exc:                                  # runs in the dropped child: the parent only sees an exit status
+        raise _stopped_note(args, exc) from exc
 
 
 def _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
