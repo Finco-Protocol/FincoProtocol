@@ -471,6 +471,32 @@ def _refuse_ambiguous_sidecars(path: str) -> None:
                                 "section on legacy sets (replay the pair in isolation, then restore from the checkpointed file)")
 
 
+def _copy_regular_nofollow(src: str, dest: str) -> None:
+    """Copy a regular file without ever following a symlink at `src` (O_NOFOLLOW) into a new 0600 file; fsync; verify size."""
+    sfd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(sfd).st_mode):
+            raise ToolError("refusing to copy a non-regular file")
+        dfd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            total = 0
+            while True:
+                chunk = os.read(sfd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(dfd, view):]
+                total += len(chunk)
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+    if os.path.getsize(dest) != total:
+        raise ToolError("quarantine copy size mismatch")
+
+
 def _systemctl(cmd: str, *a: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run([cmd, *a], capture_output=True, text=True, timeout=timeout, check=False)
 
@@ -601,8 +627,16 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
         pre = None
         ref = os.stat(db) if os.path.exists(db) else os.stat(ddir)
         try:
-            # 3. raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars)
-            if any(os.path.exists(db + sfx) for sfx in ("",) + SIDECAR_SUFFIXES):
+            # 3. raw quarantine copy of the current set BEFORE any sqlite open (opening may consume stale sidecars).
+            #    The database directory is writable by the service user: refuse symlinks / non-regular files (a planted
+            #    `<db>-wal -> /root/secret` would otherwise be copied into a finco-readable quarantine), copy with O_NOFOLLOW,
+            #    and hand ownership to the database owner only after every check has passed.
+            handover = []
+            present = [sfx for sfx in ("",) + SIDECAR_SUFFIXES if os.path.lexists(db + sfx)]
+            for sfx in present:
+                if not stat.S_ISREG(os.lstat(db + sfx).st_mode):
+                    raise ToolError("the database or one of its sidecar files is a symlink or not a regular file; refusing to restore")
+            if present:
                 if os.path.exists(qdir):
                     raise ToolError("quarantine path already exists; refusing to overwrite")
                 qparent = os.path.dirname(qdir)
@@ -611,16 +645,12 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                 os.makedirs(qparent, mode=0o700, exist_ok=True)
                 os.mkdir(qdir, 0o700)
                 created_q = True
-                for suffix in ("",) + SIDECAR_SUFFIXES:
-                    if os.path.exists(db + suffix):
-                        dest = os.path.join(qdir, os.path.basename(db + suffix))
-                        shutil.copy2(db + suffix, dest)
-                        if os.path.getsize(db + suffix) != os.path.getsize(dest):
-                            raise ToolError("quarantine copy size mismatch")
-                        fsync_path(dest)
-                        chown_like(dest, ref)
-                fsync_dir(qdir); fsync_dir(os.path.dirname(qdir))
-                chown_like(qdir, ref); chown_like(os.path.dirname(qdir), ref)
+                for suffix in present:
+                    dest = os.path.join(qdir, os.path.basename(db + suffix))
+                    _copy_regular_nofollow(db + suffix, dest)
+                    handover.append(dest)
+                fsync_dir(qdir); fsync_dir(qparent)
+                handover += [qdir, qparent]
             _lock_probe(db, args.current_db_known_corrupt)
             # 4. verified pre-restore snapshot (a corrupt current DB must be declared explicitly)
             if os.path.exists(db):
@@ -646,6 +676,10 @@ def _restore_locked(args, cfg, db, bdir, src, ddir) -> int:
                     chown_like(pre, ref)
                     fsync_path(pre)
                     log("pre_restore_snapshot_verified", file=os.path.basename(pre), sha256=sha256_file(pre))
+            if pre:
+                handover.append(pre)
+            for h in handover:                                  # ownership is handed over only now, after every check passed
+                chown_like(h, ref)
             fsync_dir(bdir)                                     # safety copies are durable BEFORE anything is replaced
         except BaseException:
             if created_q:

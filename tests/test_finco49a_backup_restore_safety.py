@@ -654,3 +654,37 @@ def test_a_root_run_backup_hands_ownership_to_the_database_owner(env, monkeypatc
     names = set(calls)
     assert ".backup.lock" in names and any(n.endswith(".db.xz") or n.startswith(".tmp-xz") for n in names)
     assert any(n.endswith(".json") or n.startswith(".tmp-man") for n in names)
+
+
+def test_restore_refuses_symlinked_database_or_sidecars_and_copies_nothing_secret(env):
+    """Third-review HIGH: a finco-planted `<db>-wal -> /root-only-file` must never be copied into a finco-readable quarantine."""
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    secret = env["tmp"] / "root-only-secret"; secret.write_text("TOP-SECRET"); secret.chmod(0o600)
+    live = Path(env["db"])
+    for sfx in ("-wal", "-shm", "-journal"):
+        link = live.parent / ("live.db" + sfx)
+        link.symlink_to(secret)
+        for extra in ((), ("--current-db-known-corrupt",)):
+            before = sha(env["db"])
+            r = restore(env, xz, *extra)
+            assert r.returncode == 1 and "symlink" in r.stderr, (sfx, extra, r.stderr)
+            assert sha(env["db"]) == before
+            q = Path(env["bdir"]) / "quarantine"
+            assert not q.exists() or not any("SECRET" in p.read_text(errors="ignore") for p in q.rglob("*") if p.is_file())
+        link.unlink()
+    # a symlinked database file itself is refused too
+    real = env["tmp"] / "real.db"; live.rename(real); live.symlink_to(real)
+    r = restore(env, xz)
+    assert r.returncode == 1 and "symlink" in r.stderr and real.exists()
+
+
+def test_quarantine_copy_is_byte_exact_and_private_until_handover(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    live = Path(env["db"]); (live.parent / "live.db-wal").write_bytes(b"W" * 5000)
+    orig = live.read_bytes()
+    assert restore(env, xz).returncode == 0
+    (q,) = list((Path(env["bdir"]) / "quarantine").iterdir())
+    assert (q / "live.db").read_bytes() == orig and (q / "live.db-wal").read_bytes() == b"W" * 5000
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in q.iterdir())
