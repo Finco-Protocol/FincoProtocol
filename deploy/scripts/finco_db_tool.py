@@ -264,12 +264,32 @@ def _owner_of(db: str, ddir: str) -> tuple[int, int]:
     return st.st_uid, st.st_gid
 
 
-def _run_as_owner(fn, uid: int, gid: int) -> int:
+def _nearest_existing(path: str) -> str:
+    p = os.path.abspath(path)
+    while not os.path.lexists(p) and p != os.path.dirname(p):
+        p = os.path.dirname(p)
+    return p
+
+
+def _require_root_safe_dirs(dirs) -> None:
+    """If the database is owned by root there is no one to drop to, so root would work inside these directories itself:
+    that is only acceptable when none of them can be influenced by an unprivileged user."""
+    for d in dirs:
+        st = os.lstat(_nearest_existing(d))
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ToolError("the database is owned by root but its directory or the backup directory is writable by (or owned by) "
+                            "another user; refusing to run privileged file operations there - give the database to the service user")
+
+
+def _run_as_owner(fn, uid: int, gid: int, dirs=()) -> int:
     """Run `fn` with the privileges of the database owner.  Root keeps only what truly needs root (systemctl, /proc scan,
     reading the operator-supplied backup, a root-private staging dir); every file operation inside directories that the
     unprivileged service user can write (database dir, backup dir) happens in a forked child that has permanently dropped
     to that owner, so a symlink or rename planted there cannot make root follow it.  Non-root runs call `fn` inline."""
-    if os.geteuid() != 0 or uid == 0:
+    if os.geteuid() != 0:
+        return fn()
+    if uid == 0:
+        _require_root_safe_dirs(dirs)
         return fn()
     sys.stdout.flush(); sys.stderr.flush()
     pid = os.fork()
@@ -318,7 +338,7 @@ def cmd_backup(args) -> int:
     if not os.path.isfile(db):
         raise ToolError("database file not found")
     uid, gid = _owner_of(db, os.path.dirname(db))
-    return _run_as_owner(lambda: _backup_body(args, cfg), uid, gid)      # a root-run backup drops to the database owner
+    return _run_as_owner(lambda: _backup_body(args, cfg), uid, gid, dirs=(os.path.dirname(db), cfg["backup_dir"]))      # a root-run backup drops to the database owner
 
 
 def _backup_body(args, cfg) -> int:
@@ -405,24 +425,23 @@ def _sweep_stale_temps(bdir: str) -> None:
 def verify_backup_file(path: str) -> dict:
     """Full verification of a published backup (manifest + decompress to an isolated temp + integrity_check)."""
     info = {"file": os.path.basename(path), "manifest": False}
-    man = path + ".manifest.json"
-    manifest = None
-    if os.path.isfile(man):
-        manifest = json.loads(Path(man).read_text(encoding="utf-8"))
-        info["manifest"] = True
-        if sha256_file(path) != manifest.get("compressed_sha256"):
-            raise ToolError("backup file does not match its manifest checksum")
-    # as root, never create temp files inside a service-writable directory: use the (root-private) system temp dir
-    with tempfile.TemporaryDirectory(prefix=".verify-", dir=(None if os.geteuid() == 0 else os.path.dirname(os.path.abspath(path)))) as tdir:
-        os.chmod(tdir, 0o700)
-        raw = _decompress_to(path, os.path.join(tdir, "snap.db"))
-        ok, why = integrity_ok(raw)
-        if not ok:
-            raise ToolError(f"backup failed integrity verification: {why}")
-        if manifest and sha256_file(raw) != manifest.get("database_sha256"):
-            raise ToolError("decompressed database does not match its manifest checksum")
-        info["database_sha256"] = sha256_file(raw)
-        info["database_bytes"] = os.path.getsize(raw)
+    manifest = read_manifest(path)
+    with _open_regular(path) as f:
+        if manifest is not None:
+            info["manifest"] = True
+            if sha256_fileobj(f) != manifest.get("compressed_sha256"):
+                raise ToolError("backup file does not match its manifest checksum")
+        # as root, never create temp files inside a service-writable directory: use the (root-private) system temp dir
+        with tempfile.TemporaryDirectory(prefix=".verify-", dir=(None if os.geteuid() == 0 else os.path.dirname(os.path.abspath(path)))) as tdir:
+            os.chmod(tdir, 0o700)
+            raw = _decompress_fileobj(f, os.path.join(tdir, "snap.db"))
+            ok, why = integrity_ok(raw)
+            if not ok:
+                raise ToolError(f"backup failed integrity verification: {why}")
+            if manifest and sha256_file(raw) != manifest.get("database_sha256"):
+                raise ToolError("decompressed database does not match its manifest checksum")
+            info["database_sha256"] = sha256_file(raw)
+            info["database_bytes"] = os.path.getsize(raw)
     info["integrity_check"] = "ok"
     return info
 
@@ -451,9 +470,57 @@ def _prune(bdir: str, retention_days: int, min_keep: int, newest: str) -> int:
 
 
 # ── decompression / restore ─────────────────────────────────────────────────────────────────────────────────────────
-def _sniff(path: str) -> str:
-    with open(path, "rb") as f:
-        head = f.read(16)
+MANIFEST_MAX_BYTES = 1 << 20
+
+
+def _open_regular(path: str):
+    """Open ONE regular file without following symlinks and without blocking on FIFOs.  Everything root does with an
+    operator/service-supplied file (hash, sniff, decompress) must read from this single descriptor: re-opening the path would
+    let the service user swap in a symlink to a root-only file between the steps."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ToolError("cannot open the file safely (missing, unreadable or a symlink)") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ToolError("not a regular file; refusing")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
+def read_manifest(path: str):
+    """Manifest next to a backup (or None).  Opened once, regular files only, size-capped."""
+    man = path + ".manifest.json"
+    if not os.path.lexists(man):
+        return None
+    with _open_regular(man) as f:
+        raw = f.read(MANIFEST_MAX_BYTES + 1)
+    if len(raw) > MANIFEST_MAX_BYTES:
+        raise ToolError("manifest is too large; refusing")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ToolError("manifest is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ToolError("manifest is malformed")
+    return data
+
+
+def sha256_fileobj(f) -> str:
+    f.seek(0)
+    h = hashlib.sha256()
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+    f.seek(0)
+    return h.hexdigest()
+
+
+def _sniff_fileobj(f) -> str:
+    f.seek(0)
+    head = f.read(16)
+    f.seek(0)
     if head.startswith(XZ_MAGIC):
         return "xz"
     if head.startswith(GZ_MAGIC):
@@ -463,14 +530,14 @@ def _sniff(path: str) -> str:
     raise ToolError("unrecognised backup format (expected xz, gzip or a raw SQLite file)")
 
 
-def _decompress_to(src: str, dest: str, limit: int | None = None) -> str:
-    kind = _sniff(src)
+def _decompress_fileobj(f, dest: str, limit: int | None = None) -> str:
+    kind = _sniff_fileobj(f)
     written = 0
     limit = min(limit or MAX_DECOMPRESSED_BYTES, MAX_DECOMPRESSED_BYTES, max(shutil.disk_usage(os.path.dirname(dest)).free - (64 << 20), 0))
-    opener = {"xz": lambda: lzma.open(src, "rb"), "gz": lambda: gzip.open(src, "rb"), "raw": lambda: open(src, "rb")}[kind]
+    reader = {"xz": lambda: lzma.LZMAFile(f, "rb"), "gz": lambda: gzip.GzipFile(fileobj=f, mode="rb"), "raw": lambda: f}[kind]()
     try:
-        with opener() as fin, open(dest, "wb") as fout:
-            for chunk in iter(lambda: fin.read(1 << 20), b""):
+        with open(dest, "xb") as fout:
+            for chunk in iter(lambda: reader.read(1 << 20), b""):
                 written += len(chunk)
                 if written > limit:
                     raise ToolError("decompressed size exceeds the safety limit or the free disk space")
@@ -478,8 +545,6 @@ def _decompress_to(src: str, dest: str, limit: int | None = None) -> str:
             fout.flush()
             os.fsync(fout.fileno())
     except (lzma.LZMAError, EOFError, OSError, gzip.BadGzipFile) as exc:
-        if isinstance(exc, ToolError):
-            raise
         raise ToolError(f"backup could not be decompressed: {type(exc).__name__}") from exc
     os.chmod(dest, 0o600)
     return dest
@@ -607,22 +672,26 @@ def cmd_restore(args) -> int:
         raise ToolError("backup and database are the same file")
     _refuse_ambiguous_sidecars(src)
     ddir = os.path.dirname(db)
-    # ── privileged phase: reads only, plus a private (0700, mkdtemp) staging directory that the service user cannot reach ──
+    if args.staging_dir and os.geteuid() == 0:
+        st = os.lstat(args.staging_dir)
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ToolError("--staging-dir must be a root-owned directory that is not writable by group/others")
+    # ── privileged phase: reads only (ONE open of the backup, no re-opening by path), plus a private mkdtemp staging directory ──
     stage = tempfile.mkdtemp(prefix="finco-restore-", dir=args.staging_dir or None)
     os.chmod(stage, 0o700)
     staged_fd = -1
     try:
-        man = src + ".manifest.json"
-        db_bytes = None
-        if os.path.isfile(man):
-            manifest = json.loads(Path(man).read_text(encoding="utf-8"))
-            if sha256_file(src) != manifest.get("compressed_sha256"):
-                raise ToolError("backup file does not match its manifest checksum")
-            db_bytes = manifest.get("database_bytes") if isinstance(manifest.get("database_bytes"), int) else None
-        else:
-            log("restore_input_without_manifest", note="legacy backup accepted only after full isolated validation")
-        require_free(stage, int((db_bytes * 2) if db_bytes else os.path.getsize(src) * 8) + (256 << 20))
-        staged = _decompress_to(src, os.path.join(stage, "candidate.db"), limit=(db_bytes * 2 if db_bytes else None))
+        with _open_regular(src) as bf:
+            manifest = read_manifest(src)
+            db_bytes = None
+            if manifest is not None:
+                if sha256_fileobj(bf) != manifest.get("compressed_sha256"):
+                    raise ToolError("backup file does not match its manifest checksum")
+                db_bytes = manifest.get("database_bytes") if isinstance(manifest.get("database_bytes"), int) else None
+            else:
+                log("restore_input_without_manifest", note="legacy backup accepted only after full isolated validation")
+            require_free(stage, int((db_bytes * 2) if db_bytes else os.fstat(bf.fileno()).st_size * 8) + (256 << 20))
+            staged = _decompress_fileobj(bf, os.path.join(stage, "candidate.db"), limit=(db_bytes * 2 if db_bytes else None))
         ok, why = integrity_ok(staged)
         if not ok:
             raise ToolError(f"backup rejected: {why}")
@@ -636,7 +705,7 @@ def cmd_restore(args) -> int:
         uid, gid = _owner_of(db, ddir)
         staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
         # ── everything below touches service-writable directories: run as the database owner ──
-        return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid)
+        return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
     finally:
         if staged_fd >= 0:
             os.close(staged_fd)
@@ -644,6 +713,15 @@ def cmd_restore(args) -> int:
 
 
 def _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
+    try:
+        return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
+    except ToolError as exc:
+        if "STOPPED" in str(exc) or args.no_service_control:
+            raise
+        raise ToolError(f"{exc} [the service was left STOPPED; start it only after you have checked the database]") from exc
+
+
+def _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
     ensure_private_dir(bdir)
     try:
         lock_fd = open_backup_lock(bdir)

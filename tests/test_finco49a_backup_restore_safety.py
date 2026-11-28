@@ -688,3 +688,74 @@ def test_restore_stages_in_a_private_directory_outside_the_backup_dir_and_cleans
     assert restore(env, xz).returncode == 0
     assert not [n for n in os.listdir(env["bdir"]) if n.startswith((".restore-iso-", ".verify-"))], "no staging inside the service-writable backup dir"
     assert not [n for n in set(os.listdir(tempfile_dir)) - before if n.startswith("finco-restore-")], "root-private staging dir removed"
+
+
+# ── sixth review: single-open reads of service-supplied files; root-owned database ───────────────────────────────────────────
+def test_backup_is_read_through_one_descriptor_so_a_swapped_path_cannot_redirect_root(env):
+    """Root must never re-open the backup by path: a symlink swapped in after the first open must not change what is read."""
+    tool = _load_tool()
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    original = lzma.open(xz, "rb").read()
+    other = env["tmp"] / "other-secret.db"
+    c = sqlite3.connect(str(other)); c.execute("create table t(i integer primary key, v text)"); c.execute("insert into t(v) values('SECRET')"); c.commit(); c.close()
+    f = tool._open_regular(str(xz))
+    try:
+        xz.rename(str(xz) + ".moved"); xz.symlink_to(other)           # the swap, after the first open
+        assert tool.sha256_fileobj(f) == sha(str(xz) + ".moved")
+        out = tool._decompress_fileobj(f, str(env["tmp"] / "cand.db"))
+    finally:
+        f.close()
+    assert Path(out).read_bytes() == original and b"SECRET" not in Path(out).read_bytes()
+    with pytest.raises(tool.ToolError):                              # and a path that is a symlink is refused outright
+        tool._open_regular(str(xz))
+
+
+def test_open_regular_refuses_fifos_without_blocking_and_manifest_reading_is_capped(env):
+    tool = _load_tool()
+    fifo = env["tmp"] / "fifo"; os.mkfifo(str(fifo))
+    with pytest.raises(tool.ToolError):
+        tool._open_regular(str(fifo))
+    target = env["tmp"] / "b.db.xz"; target.write_bytes(b"x")
+    man = Path(str(target) + ".manifest.json"); man.write_bytes(b"{" + b"0" * (2 << 20))
+    with pytest.raises(tool.ToolError):
+        tool.read_manifest(str(target))
+    man.unlink(); man.symlink_to(env["db"])
+    with pytest.raises(tool.ToolError):
+        tool.read_manifest(str(target))
+    man.unlink(); assert tool.read_manifest(str(target)) is None
+
+
+def test_restore_never_restores_a_file_swapped_in_after_validation_end_to_end(env):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    other = env["tmp"] / "rootonly.db"
+    c = sqlite3.connect(str(other)); c.execute("create table t(i integer primary key, v text)"); c.execute("insert into t(v) values('SECRET')"); c.commit(); c.close()
+    link = env["tmp"] / "swapped.db.xz"; link.symlink_to(other)
+    r = restore(env, link)
+    assert r.returncode == 1 and "symlink" in r.stderr
+    assert b"SECRET" not in Path(env["db"]).read_bytes()
+
+
+def test_a_root_owned_database_is_refused_when_its_directories_are_writable_by_others(env, monkeypatch):
+    tool = _load_tool()
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    shared = env["tmp"] / "shared"; shared.mkdir(); shared.chmod(0o777)
+    with pytest.raises(tool.ToolError):
+        tool._run_as_owner(lambda: 0, 0, 0, dirs=[str(shared)])
+    link = env["tmp"] / "lnk"; link.symlink_to(shared)
+    with pytest.raises(tool.ToolError):
+        tool._run_as_owner(lambda: 0, 0, 0, dirs=[str(link)])
+    assert tool._nearest_existing(str(shared / "does" / "not" / "exist")) == str(shared)
+
+
+def test_staging_dir_must_be_root_private_when_root(env, monkeypatch):
+    tool = _load_tool()
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    loose = env["tmp"] / "loose"; loose.mkdir(); loose.chmod(0o777)
+    args = tool.build_parser().parse_args(["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--staging-dir", str(loose),
+                                             "--no-service-control", "--confirm-quiescent", "--allow-partial-process-scan"])
+    monkeypatch.setattr(tool.os, "geteuid", lambda: 0)
+    with pytest.raises(tool.ToolError):
+        tool.cmd_restore(args)
