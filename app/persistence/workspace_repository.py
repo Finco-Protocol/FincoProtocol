@@ -1539,7 +1539,7 @@ def v2_apply_batch_draft_update_in_tx(
     # registry and duplicate-field validation; before ANY financial write.
     if reject_line_owned:
         from app.workbook.update_service import assert_no_line_owned_cost_fields
-        assert_no_line_owned_cost_fields(project_id, seen_ids, cur=cur)      # ownership AS OF THIS TRANSACTION, before any write
+        assert_no_line_owned_cost_fields(project_id, seen_ids, cur=cur, draft_snapshot=snapshot)      # ownership AS OF THIS TRANSACTION, before any write
 
     selected_f3_scope = _assert_f3_editor_authority(
         cursor=cur, persisted_workspace=row, persisted_snapshot=snapshot,

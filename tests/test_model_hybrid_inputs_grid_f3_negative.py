@@ -7,6 +7,7 @@ mutation, no partial batch, an unchanged CAS hash and an untouched Last Run / Ru
 """
 from __future__ import annotations
 
+from tests.migration_routes_support import scalar_owned_import_categories
 from tests.model_mutation_csrf import post_valid_mutation
 
 import pytest
@@ -43,7 +44,9 @@ def _post(client, project, cells, **extra):
 
 
 def test_active_f3_competing_debt_field_is_a_controlled_409_with_zero_mutation(env, gclient):
-    project = _active(env)
+    # FINCO49B: the bystander cell capex.C.grid_connection must be scalar-owned here, otherwise the (new) line-owned refusal is the first
+    # typed answer; the F3 competing-editor 409 is what this test proves.
+    project = scalar_owned_import_categories(_active(env))
     run(env, project)                                       # a real committed Run (asserts its own success)
     before = _evidence(project)
     assert before[5], "a committed Last Run must exist for this proof"

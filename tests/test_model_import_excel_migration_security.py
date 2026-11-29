@@ -20,8 +20,19 @@ from tests.migration_routes_support import (
     FIELDS, OWNER, apply, ids_for, assess, confirm, err, evidence, full_apply, hidden, journey_workbook, recon_detail,
     reconcile, review_slice, run_model, selection, slice_ticket, ws_of,
 )
+from tests.migration_routes_support import scalar_owned_import_categories
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
 from tests.test_model_financing_f2 import save
+
+
+@pytest.fixture(autouse=True)
+def _scalar_owned_projects(env):
+    """FINCO49B (C1F-A-1): these suites exercise the scalar-import mechanics; projects they create own the imported categories as
+    scalars (line-owned categories are refused: tests/test_finco49b_three_defects.py)."""
+    original = env.create
+    env.create = lambda *a, **k: scalar_owned_import_categories(original(*a, **k))
+    yield
+    env.create = original
 
 
 @pytest.fixture(autouse=True)

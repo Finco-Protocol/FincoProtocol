@@ -106,7 +106,7 @@ def _resolve(request: Request, project: str):
     return user, record, owner, ws
 
 
-def _cell_verdicts(record, cells: list[GridCell]) -> list[dict[str, Any]]:
+def _cell_verdicts(record, cells: list[GridCell], draft_snapshot=None) -> list[dict[str, Any]]:
     """Canonical per-cell verdicts (no persistence).  Duplicates are rejected, never merged.
 
     P1-OPEX-02: ownership by active cost lines is part of the verdict, so ``validate`` and ``save`` agree cell by cell with the single-field
@@ -115,6 +115,9 @@ def _cell_verdicts(record, cells: list[GridCell]) -> list[dict[str, Any]]:
     verdicts: list[dict[str, Any]] = []
     seen: set[str] = set()
     owned = find_line_owned_cost_fields(getattr(record, "project_id", None), [c.field_id for c in cells])
+    if owned and draft_snapshot is not None:        # same legacy-recovery exception as single Save (corrupt stored value may be repaired)
+        from app.workbook.update_service import _snapshot_diagnoses_field
+        owned = {f: r for f, r in owned.items() if not _snapshot_diagnoses_field(draft_snapshot, f)}
     for cell in cells:
         verdict: dict[str, Any] = {"field_id": cell.field_id, "ok": True}
         try:
@@ -150,7 +153,7 @@ async def grid_validate(body: GridValidateRequest, request: Request,
     if isinstance(resolved, JSONResponse):
         return resolved
     _user, record, _owner, _ws = resolved
-    verdicts = _cell_verdicts(record, body.cells)
+    verdicts = _cell_verdicts(record, body.cells, getattr(_ws, "draft_snapshot", None))
     return _json({"ok": all(v["ok"] for v in verdicts), "cells": verdicts})
 
 
@@ -168,7 +171,7 @@ async def grid_save(body: GridSaveRequest, request: Request,
 
 
     # Per-cell attribution BEFORE the transaction; the writer repeats every check atomically.
-    verdicts = _cell_verdicts(record, body.cells)
+    verdicts = _cell_verdicts(record, body.cells, getattr(ws, "draft_snapshot", None))
     if not all(v["ok"] for v in verdicts):
         return _json({"ok": False, "code": "GRID_VALIDATION_FAILED", "cells": verdicts}, 422)
 
