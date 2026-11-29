@@ -1,0 +1,41 @@
+[Unit]
+Description=FINCO Model consistent SQLite backup (oneshot)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=finco
+Group=finco
+WorkingDirectory=/opt/finco_protocol
+# Same configuration source as finco-web: FINCO_DB_PATH (mandatory) and optional FINCO_BACKUP_DIR /
+# FINCO_BACKUP_RETENTION_DAYS (default 30) / FINCO_BACKUP_MIN_KEEP (default 3). Values are never printed.
+EnvironmentFile=/opt/finco_protocol/.env
+ExecStart=/bin/bash /opt/finco_protocol/deploy/scripts/backup.sh
+# A failed snapshot publishes nothing and prunes nothing; the failure is visible in `systemctl status` / journalctl.
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle
+
+# Sandbox: same writable locations as finco-web (storage = database, data = default backup directory); no network.
+NoNewPrivileges=true
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# If FINCO_BACKUP_DIR points elsewhere, add that directory here via `systemctl edit finco-backup.service`.
+ReadWritePaths=-/opt/finco_protocol/storage -/opt/finco_protocol/data

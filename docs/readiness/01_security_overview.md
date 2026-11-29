@@ -86,11 +86,11 @@ Evidence: none
 
 ### Database backups
 
-**Implemented and verified.** Backups of the SQLite database can be created with a checksum, validated and restored. Automatic backups are enabled by default every 24 hours and the 10 newest are kept.
+**Implemented and verified.** Consistent backups of the SQLite database (SQLite online-backup API, integrity-checked, with a SHA-256 manifest) can be taken and verified, and restored with a guarded procedure. A daily backup timer is provided but must be installed and enabled by the operator; the application does not schedule backups itself.
 
-Limit: Backups are unencrypted copies of the whole database. Manual and pre-restore safety backups are never pruned automatically, and a backup can still hold data that was deleted from the live database.
+Limit: Backups are unencrypted copies of the whole database and stay on the host unless the operator copies them elsewhere. Pre-restore safety backups are never pruned automatically, and a backup can still hold data that was deleted from the live database.
 
-Evidence: CODE `app/persistence/backup_restore.py`; TEST `tests/test_trust_readiness_controls.py`
+Evidence: CODE `deploy/scripts/finco_db_tool.py`; CODE `app/persistence/backup_restore.py`; TEST `tests/test_trust_readiness_controls.py`; TEST `tests/test_finco49a_backup_restore_safety.py`
 
 ### Log retention
 

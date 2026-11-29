@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily FINCO Model SQLite backup
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+# Run a missed backup at the next boot/start (host was off at the scheduled time).
+Persistent=true
+RandomizedDelaySec=900
+AccuracySec=1min
+Unit=finco-backup.service
+
+[Install]
+WantedBy=timers.target
