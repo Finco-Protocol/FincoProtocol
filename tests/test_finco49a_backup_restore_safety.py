@@ -9,10 +9,12 @@ import json
 import lzma
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -832,3 +834,349 @@ def test_a_corrupt_gzip_is_reported_as_a_refusal_not_an_unexpected_error(env):
         gzip.decompress(bad.read_bytes())                            # precondition: this really raises zlib.error
     r = restore(env, bad)
     assert r.returncode == 1 and "unexpected" not in r.stderr and "could not be decompressed" in r.stderr
+
+
+# ══ eighth-pass bounded corrections (PR #491 final restore-safety correction) ════════════════════════════════════════════════
+# F1 stage+verify the replacement BEFORE touching sidecars, with rollback; F2 service-state reporting on every post-stop failure;
+# F3 manifest database digest checked before the stop, publish order, status/retention count complete backups only.
+import errno as _errno
+
+
+def _crash_image_db(dir_path):
+    """A live set whose last committed row exists ONLY in the -wal file (crash image taken while a second connection pinned the WAL)."""
+    live = os.path.join(str(dir_path), "live.db")
+    c = sqlite3.connect(live); c.execute("PRAGMA journal_mode=WAL")
+    c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)")
+    c.executemany("INSERT INTO t(v) VALUES (?)", [("live",)] * 10); c.commit()
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    c2 = sqlite3.connect(live); c2.execute("SELECT 1 FROM t LIMIT 1").fetchall()
+    c.execute("INSERT INTO t(v) VALUES ('WAL-RESIDENT-COMMITTED')"); c.commit()
+    img = os.path.join(str(dir_path), "_img"); os.makedirs(img)
+    for sfx in ("", "-wal", "-shm"):
+        if os.path.exists(live + sfx):
+            shutil.copy2(live + sfx, os.path.join(img, "live.db" + sfx))
+    c2.close(); c.close()
+    for sfx in ("", "-wal", "-shm"):
+        if os.path.exists(live + sfx):
+            os.unlink(live + sfx)
+    for sfx in ("", "-wal", "-shm"):
+        if os.path.exists(os.path.join(img, "live.db" + sfx)):
+            shutil.copy2(os.path.join(img, "live.db" + sfx), live + sfx)
+    return live
+
+
+def _logical_rows(live):
+    """Committed rows as an ordinary open would see them (WAL replayed), read from a COPY so the live set is never touched."""
+    tmp = tempfile.mkdtemp(dir=os.path.dirname(live))
+    try:
+        for sfx in ("", "-wal", "-shm"):
+            if os.path.exists(live + sfx):
+                shutil.copy2(live + sfx, os.path.join(tmp, "x.db" + sfx))
+        c = sqlite3.connect(os.path.join(tmp, "x.db"))
+        try:
+            return c.execute("SELECT id, v FROM t ORDER BY id").fetchall()
+        finally:
+            c.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _fd_name(fd):
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return ""
+
+
+@pytest.fixture
+def wal_case(env):
+    """A real backup (of the fixture DB) plus a live DB whose newest committed row lives only in its WAL."""
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    live_dir = env["tmp"] / "wal_live"; live_dir.mkdir()
+    live = _crash_image_db(live_dir)
+    rows_before = _logical_rows(live)
+    assert any(v == "WAL-RESIDENT-COMMITTED" for _, v in rows_before) and os.path.getsize(live + "-wal") > 0
+    return {"xz": xz, "live": live, "rows_before": rows_before, "bdir": env["bdir"], "tmp": env["tmp"], "env": env}
+
+
+def _inproc_restore(tool, wc, *extra):
+    return tool.main(["restore", str(wc["xz"]), "--db", wc["live"], "--backup-dir", wc["bdir"], "--no-service-control", "--confirm-quiescent",
+                      "--allow-partial-process-scan", *extra])
+
+
+def _assert_old_state_recoverable(wc):
+    assert _logical_rows(wc["live"]) == wc["rows_before"], "committed pre-restore state (incl. the WAL-resident row) must be intact"
+    pre = list(Path(wc["bdir"]).glob("pre_restore_*.db"))
+    assert len(pre) == 1 and _logical_rows_of_file(str(pre[0])) == wc["rows_before"], "verified pre-restore snapshot holds the committed state"
+    assert not [p for p in Path(wc["live"]).parent.iterdir() if p.name.startswith(".restore-") and p.name.endswith(".tmp")], "no staged temp left"
+
+
+def _logical_rows_of_file(path):
+    c = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    try:
+        return c.execute("SELECT id, v FROM t ORDER BY id").fetchall()
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("fault", ["enospc_on_staged_write", "eio_on_staged_fsync", "replace_fails", "staged_integrity_fails"])
+def test_f1_every_injected_failure_keeps_the_committed_pre_restore_state_recoverable(wal_case, monkeypatch, capsys, fault):
+    tool = _load_tool()
+    real_write, real_fsync, real_replace, real_integrity = tool.os.write, tool.os.fsync, tool.os.replace, tool.integrity_ok
+    if fault == "enospc_on_staged_write":
+        monkeypatch.setattr(tool.os, "write", lambda fd, d: (_ for _ in ()).throw(OSError(_errno.ENOSPC, "x")) if ".restore-" in _fd_name(fd) else real_write(fd, d))
+    elif fault == "eio_on_staged_fsync":
+        monkeypatch.setattr(tool.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if ".restore-" in _fd_name(fd) else real_fsync(fd))
+    elif fault == "replace_fails":
+        monkeypatch.setattr(tool.os, "replace", lambda a, b, *k: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if str(b) == wal_case["live"] else real_replace(a, b, *k))
+    else:
+        monkeypatch.setattr(tool, "integrity_ok", lambda p: (False, "injected") if ".restore-" in str(p) else real_integrity(p))
+    rc = _inproc_restore(tool, wal_case)
+    assert rc == 1, "an injected failure must never look like a successful restore"
+    _assert_old_state_recoverable(wal_case)
+
+
+def test_f1_after_a_failed_attempt_a_clean_retry_restores_exactly_the_backup(wal_case, monkeypatch):
+    tool = _load_tool()
+    real_write = tool.os.write
+    monkeypatch.setattr(tool.os, "write", lambda fd, d: (_ for _ in ()).throw(OSError(_errno.ENOSPC, "x")) if ".restore-" in _fd_name(fd) else real_write(fd, d))
+    assert _inproc_restore(tool, wal_case) == 1
+    monkeypatch.undo()
+    expected = _logical_rows_of_file(decompress(wal_case["xz"], wal_case["tmp"] / "expected.db"))
+    assert _inproc_restore(_load_tool(), wal_case) == 0
+    assert _logical_rows(wal_case["live"]) == expected
+
+
+def test_f1_sidecars_are_untouched_when_staging_fails(env, monkeypatch):
+    """The ordering witness: a sidecar present at the replacement phase must still be there if the replacement could not be staged."""
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool()
+    live = Path(env["db"]); bdir = env["bdir"]; planted = []
+    real_fsync_dir, real_write = tool.fsync_dir, tool.os.write
+
+    def hook(p):                                   # after the verified snapshot, before the replacement: a sidecar SQLite did not consume
+        if os.path.abspath(p) == os.path.abspath(bdir) and not planted:
+            (live.parent / "live.db-journal").write_bytes(b"UNCONSUMED" * 10); planted.append(1)
+        return real_fsync_dir(p)
+    monkeypatch.setattr(tool, "fsync_dir", hook)
+    monkeypatch.setattr(tool.os, "write", lambda fd, d: (_ for _ in ()).throw(OSError(_errno.ENOSPC, "x")) if ".restore-" in _fd_name(fd) else real_write(fd, d))
+    rc = tool.main(["restore", str(xz), "--db", str(live), "--backup-dir", bdir, "--no-service-control", "--confirm-quiescent", "--allow-partial-process-scan"])
+    assert rc == 1 and planted
+    assert (live.parent / "live.db-journal").read_bytes() == b"UNCONSUMED" * 10, "sidecar must survive a failed staging (it used to be unlinked first)"
+
+
+def _plain_set(tmp_path, with_sidecars=("-wal", "-shm", "-journal")):
+    d = tmp_path / "plain"; d.mkdir()
+    db = d / "x.db"; db.write_bytes(b"OLD-DB")
+    for sfx in with_sidecars:
+        (d / ("x.db" + sfx)).write_bytes(("OLD" + sfx).encode())
+    new = d / ".restore-new.tmp"; new.write_bytes(b"NEW-DB")
+    return d, str(db), str(new)
+
+
+def _snapshot(d):
+    return {p.name: p.read_bytes() for p in sorted(Path(d).iterdir()) if p.is_file()}
+
+
+def test_f1_replace_database_success_removes_sidecars_and_asides(tmp_path):
+    tool = _load_tool()
+    d, db, new = _plain_set(tmp_path)
+    tool._replace_database(db, new, str(d), "TS")
+    assert _snapshot(d) == {"x.db": b"NEW-DB"}
+
+
+@pytest.mark.parametrize("fail_on", ["second_sidecar_rename", "database_replace"])
+def test_f1_replace_database_rolls_back_to_the_exact_previous_set(tmp_path, monkeypatch, fail_on):
+    tool = _load_tool()
+    d, db, new = _plain_set(tmp_path)
+    before = _snapshot(d)
+    real_rename, real_replace = tool.os.rename, tool.os.replace
+    n = {"renames": 0}
+
+    def rename(a, b):
+        if ".restore-aside-" in str(b):
+            n["renames"] += 1
+            if fail_on == "second_sidecar_rename" and n["renames"] == 2:
+                raise OSError(_errno.EIO, "x")
+        return real_rename(a, b)
+    monkeypatch.setattr(tool.os, "rename", rename)
+    if fail_on == "database_replace":
+        monkeypatch.setattr(tool.os, "replace", lambda a, b, *k: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if str(b) == db else real_replace(a, b, *k))
+    with pytest.raises(OSError):
+        tool._replace_database(db, new, str(d), "TS")
+    assert _snapshot(d) == before, "live set must be byte-identical to before (staged temp is the caller's to remove)"
+
+
+def test_f1_rollback_failure_is_reported_loudly_and_never_as_success(tmp_path, monkeypatch):
+    tool = _load_tool()
+    d, db, new = _plain_set(tmp_path)
+    real_rename, real_replace = tool.os.rename, tool.os.replace
+    monkeypatch.setattr(tool.os, "replace", lambda a, b, *k: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if str(b) == db else real_replace(a, b, *k))
+    monkeypatch.setattr(tool.os, "rename", lambda a, b: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if ".restore-aside-" not in str(b) else real_rename(a, b))
+    with pytest.raises(tool.ToolError, match="rollback .* could not be completed") as ei:
+        tool._replace_database(db, new, str(d), "TS")
+    msg = str(ei.value)
+    assert ".restore-aside-" in msg and "do NOT start the service" in msg and "pre-restore snapshot" in msg
+    assert (d / "x.db").read_bytes() == b"OLD-DB", "the database itself was never replaced"
+
+
+def test_f1_failure_after_the_rename_is_a_failure_not_a_success_and_keeps_the_asides(tmp_path, monkeypatch):
+    tool = _load_tool()
+    d, db, new = _plain_set(tmp_path)
+    real_fsync_dir = tool.fsync_dir
+    calls = {"n": 0}
+
+    def fsync_dir(p):
+        calls["n"] += 1
+        if calls["n"] == 2:                                           # 1st = after the asides, 2nd = after the replace
+            raise OSError(_errno.EIO, "x")
+        return real_fsync_dir(p)
+    monkeypatch.setattr(tool, "fsync_dir", fsync_dir)
+    with pytest.raises(tool.ToolError, match="NOT a successful restore"):
+        tool._replace_database(db, new, str(d), "TS")
+    snap = _snapshot(d)
+    assert snap["x.db"] == b"NEW-DB" and sum(n.endswith(".restore-aside-TS") for n in snap) == 3, "database replaced; old sidecars kept aside, nothing lost"
+
+
+# ── F2 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _svc_args(env, xz, sysctl, *extra):
+    return ["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", sysctl, "--allow-partial-process-scan", *extra]
+
+
+def test_f2_oserror_and_unexpected_exceptions_after_the_stop_report_service_left_stopped_without_leaking_messages(env, monkeypatch, capsys):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    sysctl = _fake_systemctl(env["tmp"], 0, "inactive")
+    for exc in (OSError(_errno.EIO, "SECRET-PATH-/x/y"), RuntimeError("SECRET-DATA-123")):
+        tool = _load_tool()
+        real = tool.fsync_dir
+        monkeypatch.setattr(tool, "fsync_dir", lambda p, e=exc: (_ for _ in ()).throw(e) if "quarantine" in str(p) else real(p))   # generic failure inside the owner child
+        assert tool.main(_svc_args(env, xz, sysctl)) == 1
+        err = capsys.readouterr().err
+        assert "STOPPED" in err and "SECRET" not in err
+        assert ("EIO" in err) if isinstance(exc, OSError) else ("RuntimeError" in err)
+        monkeypatch.undo()
+
+
+def test_f2_no_service_control_never_claims_the_service_was_stopped(env, monkeypatch, capsys):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool(); real = tool.fsync_dir
+    monkeypatch.setattr(tool, "fsync_dir", lambda p: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if os.path.abspath(p) == os.path.dirname(env["db"]) else real(p))
+    assert tool.main(["restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--no-service-control", "--confirm-quiescent", "--allow-partial-process-scan"]) == 1
+    assert "STOPPED" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["stop_rc1", "still_active", "systemctl_missing", "timeout"])
+def test_f2_an_unproven_stop_is_reported_as_unknown_state(env, monkeypatch, capsys, mode):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool()
+    if mode == "stop_rc1":
+        sysctl = _fake_systemctl(env["tmp"], 1, "inactive")
+    elif mode == "still_active":
+        sysctl = _fake_systemctl(env["tmp"], 0, "active")
+    elif mode == "systemctl_missing":
+        sysctl = str(env["tmp"] / "no-such-systemctl")
+    else:
+        sysctl = _fake_systemctl(env["tmp"], 0, "inactive")
+        monkeypatch.setattr(tool, "_systemctl", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("systemctl", 1)))
+    before = sha(env["db"])
+    assert tool.main(_svc_args(env, xz, sysctl)) == 1
+    assert "UNKNOWN" in capsys.readouterr().err and sha(env["db"]) == before
+
+
+@pytest.mark.parametrize("child_code", [9, -9, 75])
+def test_f2_a_failed_or_signalled_owner_child_never_leaves_a_bare_exit_status(env, monkeypatch, capsys, child_code):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool()
+    monkeypatch.setattr(tool, "_run_as_owner", lambda fn, uid, gid, dirs=(): child_code)
+    assert tool.main(_svc_args(env, xz, _fake_systemctl(env["tmp"], 0, "inactive"))) == 1
+    err = capsys.readouterr().err
+    assert "restore_failed_after_stop" in err and "STOPPED" in err and f'"exit_status": {child_code}' in err
+
+
+def test_f2_ctrl_c_after_the_stop_leaves_a_note_and_propagates(env, monkeypatch, capsys):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool()
+    monkeypatch.setattr(tool, "_run_as_owner", lambda fn, uid, gid, dirs=(): (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        tool.main(_svc_args(env, xz, _fake_systemctl(env["tmp"], 0, "inactive")))
+    assert "interrupted_after_stop" in capsys.readouterr().err
+
+
+# ── F3 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _rewrite_manifest(xz, **changes):
+    man = Path(str(xz) + ".manifest.json"); m = json.loads(man.read_text())
+    for k, v in changes.items():
+        if v is None:
+            m.pop(k, None)
+        else:
+            m[k] = v
+    man.write_text(json.dumps(m))
+
+
+@pytest.mark.parametrize("change", [{"database_sha256": "0" * 64}, {"database_sha256": None}, {"database_sha256": "xyz"}, {"database_bytes": 1}])
+def test_f3_a_manifest_that_disagrees_with_the_decompressed_database_is_rejected_before_the_service_is_stopped(env, change):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    _rewrite_manifest(xz, **change)
+    before = sha(env["db"]); calls = env["tmp"] / "calls.log"
+    f = env["tmp"] / "recording-systemctl"
+    f.write_text("#!/bin/bash\necho \"$1\" >> " + str(calls) + "\ncase \"$1\" in is-active) echo inactive; exit 3;; esac\nexit 0\n")
+    f.chmod(0o755)
+    r = run("restore", str(xz), "--db", env["db"], "--backup-dir", env["bdir"], "--systemctl", str(f), "--allow-partial-process-scan")
+    assert r.returncode == 1 and ("manifest" in r.stderr or "safety limit" in r.stderr)
+    assert not calls.exists(), "the service must not be stopped for an input that fails manifest validation"
+    assert sha(env["db"]) == before
+
+
+def test_f3_manifest_is_published_before_the_archive_and_a_crash_between_leaves_no_complete_backup(env, monkeypatch):
+    tool = _load_tool()
+    real_replace = tool.os.replace
+    monkeypatch.setattr(tool.os, "replace", lambda a, b, *k: (_ for _ in ()).throw(OSError(_errno.EIO, "x")) if str(b).endswith(".db.xz") else real_replace(a, b, *k))
+    assert tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]]) == 1
+    monkeypatch.undo()
+    names = os.listdir(env["bdir"])
+    assert [n for n in names if n.endswith(".db.xz.manifest.json")] and not [n for n in names if n.endswith(".db.xz")], "orphan manifest, no archive"
+    assert run("status", "--db", env["db"], "--backup-dir", env["bdir"]).returncode == 1, "an orphan manifest is not a successful backup"
+    man = [Path(env["bdir"]) / n for n in names if n.endswith(".manifest.json")][0]
+    old = time.time() - 3 * 86400; os.utime(man, (old, old))
+    assert backup(env).returncode == 0
+    assert not man.exists(), "orphan manifests older than 24 h are swept"
+
+
+def test_f3_status_and_retention_ignore_archives_without_a_complete_manifest(env):
+    assert backup(env).returncode == 0
+    (real,) = published(env)
+    future_ok = datetime_name(minutes=5)
+    inc = Path(env["bdir"]) / f"finco_runs_{future_ok}.db.xz"; inc.write_bytes(real.read_bytes())            # newest name, NO manifest (crash window / legacy)
+    s = run("status", "--db", env["db"], "--backup-dir", env["bdir"])
+    info = json.loads(s.stdout)
+    assert s.returncode == 0 and info["newest"] == real.name and info["incomplete_archives_ignored"] == 1
+    # retention: old COMPLETE backups beyond min-keep are pruned; the incomplete archive is neither counted nor deleted
+    olds = [_age(env, real, f"2026010{d}_020000_000000") for d in range(1, 5)]
+    assert backup(env, "--retention-days", "30", "--min-keep", "2").returncode == 0
+    assert inc.exists() and not any(o.exists() for o in olds)
+    # only incomplete archives => no successful backup at all
+    for p in list(Path(env["bdir"]).glob("*.manifest.json")):
+        p.unlink()
+    s2 = run("status", "--db", env["db"], "--backup-dir", env["bdir"])
+    assert s2.returncode == 1 and "COMPLETE" in s2.stderr
+
+
+def datetime_name(minutes):
+    from datetime import datetime, timedelta, timezone
+    n = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    return n.strftime("%Y%m%d_%H%M%S") + "_000001"
+
+
+def test_f3_a_scheduled_backup_succeeds_only_if_the_published_pair_verifies(env, monkeypatch):
+    tool = _load_tool()
+    real = tool.verify_backup_file
+    monkeypatch.setattr(tool, "verify_backup_file", lambda p, require_manifest=False: (_ for _ in ()).throw(tool.ToolError("injected")) if require_manifest else real(p))
+    assert tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]]) == 1

@@ -403,8 +403,6 @@ def _backup_body(args, cfg) -> int:
         if os.path.exists(final):
             raise ToolError("backup name collision; refusing to overwrite")
         xz_sha, xz_size = sha256_file(tmp_xz), os.path.getsize(tmp_xz)
-        os.replace(tmp_xz, final)
-        tmp_xz = None
         manifest = {"format": 1, "file": name, "created_utc": now.isoformat(timespec="seconds"), "compressed_sha256": xz_sha,
                     "compressed_bytes": xz_size, "database_sha256": raw_sha, "database_bytes": raw_size, "integrity_check": "ok",
                     "method": "sqlite-online-backup-api"}
@@ -414,11 +412,17 @@ def _backup_body(args, cfg) -> int:
             mf.flush()
             os.fsync(mf.fileno())
         os.chmod(tmp_manifest, 0o600)
+        # Publication order: manifest first, archive second.  A backup counts as COMPLETE only when both exist; a crash between the two
+        # renames leaves an orphan manifest (ignored, swept later), never an archive that looks finished.
         os.replace(tmp_manifest, final + ".manifest.json")
         tmp_manifest = None
         fsync_dir(bdir)
+        os.replace(tmp_xz, final)
+        tmp_xz = None
+        fsync_dir(bdir)
         log("backup_published", file=name, bytes=xz_size, database_bytes=raw_size, sha256=xz_sha)
         print(json.dumps({"backup": name, "sha256": xz_sha, "bytes": xz_size, "database_sha256": raw_sha, "created_utc": manifest["created_utc"]}))
+        verify_backup_file(final, require_manifest=True)           # the scheduled run succeeds only if the PUBLISHED pair verifies
         pruned = _prune(bdir, cfg["retention_days"], cfg["min_keep"], newest=name)
         log("retention_done", pruned=pruned, retention_days=cfg["retention_days"], min_keep=cfg["min_keep"])
         return 0
@@ -432,6 +436,27 @@ def _backup_body(args, cfg) -> int:
         os.close(lock_fd)
 
 
+def complete_backups(bdir: str) -> tuple[list[str], int, int]:
+    """(complete names newest-first, incomplete archives without a manifest, future-dated ignored).  Complete = archive AND a regular-file
+    manifest.  Legacy archives without a manifest are restorable through the documented legacy path but never count as a scheduled backup."""
+    horizon = datetime.now(timezone.utc).timestamp() + 3600
+    complete, incomplete, future = [], 0, 0
+    if not os.path.isdir(bdir):
+        return complete, incomplete, future
+    for e in os.scandir(bdir):
+        if not e.is_file(follow_symlinks=False) or not BACKUP_NAME.match(e.name):
+            continue
+        if parse_backup_ts(e.name).timestamp() > horizon:
+            future += 1
+            continue
+        man = os.path.join(bdir, e.name + ".manifest.json")
+        if os.path.isfile(man) and not os.path.islink(man):
+            complete.append(e.name)
+        else:
+            incomplete += 1
+    return sorted(complete, reverse=True), incomplete, future
+
+
 def _sweep_stale_temps(bdir: str) -> None:
     """Remove temp files and isolated-validation directories left by a killed run (older than 24 h)."""
     cutoff = time.time() - 86400
@@ -443,14 +468,24 @@ def _sweep_stale_temps(bdir: str) -> None:
                 os.unlink(entry.path)
             elif entry.name.startswith((".verify-", ".restore-iso-")) and entry.is_dir(follow_symlinks=False):
                 shutil.rmtree(entry.path, ignore_errors=True)
+            elif entry.name.endswith(".db.xz.manifest.json") and entry.is_file(follow_symlinks=False) \
+                    and not os.path.exists(os.path.join(bdir, entry.name[: -len(".manifest.json")])):
+                os.unlink(entry.path)                                  # orphan manifest from a run that died before publishing the archive
         except OSError:
             pass
 
 
-def verify_backup_file(path: str) -> dict:
-    """Full verification of a published backup (manifest + decompress to an isolated temp + integrity_check)."""
+def verify_backup_file(path: str, require_manifest: bool = False) -> dict:
+    """Full verification of a published backup (manifest + decompress to an isolated temp + integrity_check).
+    `require_manifest=True` (status, retention, the end of every scheduled backup) refuses an archive without a complete manifest."""
     info = {"file": os.path.basename(path), "manifest": False}
     manifest = read_manifest(path)
+    if require_manifest:
+        if manifest is None:
+            raise ToolError("backup has no manifest: it is incomplete and does not count as a successful backup")
+        for key in ("compressed_sha256", "database_sha256"):
+            if not (isinstance(manifest.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", manifest[key])):
+                raise ToolError("backup manifest is incomplete (missing checksum): it does not count as a successful backup")
     with _open_regular(path) as f:
         if manifest is not None:
             info["manifest"] = True
@@ -472,11 +507,10 @@ def verify_backup_file(path: str) -> dict:
 
 
 def _prune(bdir: str, retention_days: int, min_keep: int, newest: str) -> int:
-    """Retention runs only after a verified replacement exists.  Touches only finco_runs_*.db.xz (+ its manifest)."""
-    verify_backup_file(os.path.join(bdir, newest))
-    horizon = datetime.now(timezone.utc).timestamp() + 3600
-    files = sorted((e.name for e in os.scandir(bdir) if e.is_file(follow_symlinks=False) and BACKUP_NAME.match(e.name)
-                    and parse_backup_ts(e.name).timestamp() <= horizon), reverse=True)    # future-dated names (clock skew) are ignored
+    """Retention runs only after a verified replacement exists.  Counts and touches only COMPLETE backups (archive + manifest);
+    anything else (legacy archives, pre_restore files, quarantine) is never deleted by this tool."""
+    verify_backup_file(os.path.join(bdir, newest), require_manifest=True)
+    files, _, _ = complete_backups(bdir)
     cutoff = datetime.now(timezone.utc).timestamp() - retention_days * 86400
     pruned = 0
     for idx, name in enumerate(files):
@@ -650,16 +684,24 @@ def _open_holders(*paths: str, allow_partial: bool = False) -> list[int]:
 
 
 def _confirm_service_stopped(args) -> None:
+    """Stop the service and PROVE it stopped.  If a stop was attempted but not proven, the state is reported as UNKNOWN (never as stopped)."""
     if args.no_service_control:
         if not args.confirm_quiescent:
             raise ToolError("--no-service-control requires --confirm-quiescent (explicit statement that no writer is running)")
         return
-    stop = _systemctl(args.systemctl, "stop", args.service, timeout=120)
+    unknown = " - service state is UNKNOWN: check `systemctl status` before doing anything else"
+    try:
+        stop = _systemctl(args.systemctl, "stop", args.service, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ToolError(f"could not run systemctl stop ({type(exc).__name__}); refusing to continue, no fallback kill is attempted" + unknown) from exc
     if stop.returncode != 0:
-        raise ToolError("could not stop the service; refusing to continue (no fallback kill is attempted)")
-    state = _systemctl(args.systemctl, "is-active", args.service, timeout=30).stdout.strip()
+        raise ToolError("systemctl stop failed; refusing to continue, no fallback kill is attempted" + unknown)
+    try:
+        state = _systemctl(args.systemctl, "is-active", args.service, timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ToolError(f"could not confirm the service state ({type(exc).__name__})" + unknown) from exc
     if state not in ("inactive", "failed"):
-        raise ToolError(f"service is not confirmed stopped (state: {state or 'unknown'})")
+        raise ToolError(f"service is not confirmed stopped (state: {state or 'unknown'}); it may still be running or half-stopped" + unknown)
 
 
 def _lock_probe(db: str, known_corrupt: bool) -> None:
@@ -721,6 +763,14 @@ def cmd_restore(args) -> int:
         if not ok:
             raise ToolError(f"backup rejected: {why}")
         cand_sha = sha256_file(staged)
+        if manifest is not None:                                  # same manifest rules as `verify`, enforced BEFORE anything is stopped
+            want = manifest.get("database_sha256")
+            if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+                raise ToolError("backup manifest has no valid database_sha256; refusing (legacy backups have no manifest at all)")
+            if want != cand_sha:
+                raise ToolError("decompressed database does not match its manifest checksum; refusing")
+            if isinstance(manifest.get("database_bytes"), int) and manifest["database_bytes"] != os.path.getsize(staged):
+                raise ToolError("decompressed database size does not match its manifest; refusing")
         log("restore_input_validated", sha256=cand_sha)
         # refuse unusable ownership layouts BEFORE the service is stopped
         uid, gid = _owner_of(db, ddir)
@@ -734,8 +784,18 @@ def cmd_restore(args) -> int:
                 raise ToolError(f"database is still in use by {len(holders)} other process(es); refusing to restore")
             staged_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW)      # the validated bytes, reachable only through this descriptor
             # ── everything below touches service-writable directories: run as the database owner ──
-            return _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
-        except ToolError as exc:
+            code = _run_as_owner(lambda: _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha), uid, gid, dirs=(ddir, bdir))
+            if code != 0:                                          # child failed or was killed after the stop: never leave a bare exit status
+                log("restore_failed_after_stop", exit_status=code,
+                    note=("service state unchanged (service control disabled)" if args.no_service_control else
+                          "service left STOPPED; database state: see the pre-restore snapshot and quarantine in the log lines above"))
+                return 1
+            return 0
+        except KeyboardInterrupt:
+            if not args.no_service_control:
+                log("interrupted_after_stop", note="service left STOPPED; check the database before starting it")
+            raise
+        except Exception as exc:
             raise _stopped_note(args, exc) from exc
     finally:
         if staged_fd >= 0:
@@ -743,18 +803,112 @@ def cmd_restore(args) -> int:
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def _stopped_note(args, exc: ToolError) -> ToolError:
-    """The service was stopped by THIS command unless service control is disabled: say so on every failure after the stop."""
-    msg = str(exc)
-    if args.no_service_control or "STOPPED" in msg:
-        return exc
-    return ToolError(msg[:300] + " [service left STOPPED - start it only after checking the database]")
+def _describe(exc: BaseException) -> str:
+    """Class (and errno name) only: never the message, which may carry paths or data."""
+    if isinstance(exc, OSError) and exc.errno:
+        return f"{type(exc).__name__} {errno.errorcode.get(exc.errno, exc.errno)}"
+    return type(exc).__name__
+
+
+def _stopped_note(args, exc: BaseException) -> ToolError:
+    """The service was stopped by THIS command unless service control is disabled: say so on EVERY failure after the stop
+    (ToolError, OSError, anything catchable)."""
+    msg = str(exc) if isinstance(exc, ToolError) else f"unexpected {_describe(exc)}"
+    if args.no_service_control or "STOPPED" in msg or "UNKNOWN" in msg:
+        return exc if isinstance(exc, ToolError) else ToolError(msg)
+    return ToolError(msg[:400] + " [service left STOPPED - start it only after checking the database; the log lines above name the "
+                                 "pre-restore snapshot and quarantine holding the previous state]")
+
+
+def _stage_replacement(ddir: str, staged_fd: int, mode: int, cand_sha: str) -> str:
+    """Write the validated candidate to a temp file in the database directory, fsync it and PROVE it (SHA-256 + SQLite integrity)
+    before anything live is touched.  On any failure the temp file is removed and the exception propagates; nothing live changed."""
+    fd, tmp = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=ddir)
+    try:
+        try:
+            os.lseek(staged_fd, 0, os.SEEK_SET)
+            while True:
+                chunk = os.read(staged_fd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if sha256_file(tmp) != cand_sha:
+            raise ToolError("the staged replacement does not match the validated backup (SHA-256); live database untouched")
+        okt, whyt = integrity_ok(tmp)
+        if not okt:
+            raise ToolError(f"the staged replacement failed its integrity check ({whyt}); live database untouched")
+        return tmp
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _replace_database(db: str, tmp_target: str, ddir: str, ts: str) -> None:
+    """The narrow replacement.  This is NOT a two-file atomic operation; it is a rename sequence with a defined recovery:
+
+      A  each stale -wal/-shm/-journal is RENAMED aside (`<name>.restore-aside-<ts>`), never unlinked
+      B  the verified temp file is renamed over the database (atomic for that one file)
+      C  the directory is fsynced, then the aside copies are removed (best effort)
+
+    Failure in A or B  -> the aside names are renamed back: the live set is exactly what it was before (verified pre-restore snapshot and quarantine
+                           also exist); if even that rollback fails the error names the files and where the previous state is.
+    Failure after B    -> the database IS replaced but durability is not confirmed: reported as a FAILURE (never a successful restore); the
+                           aside copies are kept so nothing is lost.
+    """
+    aside: list[tuple[str, str]] = []
+    try:
+        for sfx in SIDECAR_SUFFIXES:
+            p = db + sfx
+            if os.path.lexists(p):
+                if not stat.S_ISREG(os.lstat(p).st_mode):
+                    raise ToolError("a sidecar file is not a regular file; refusing")
+                moved = f"{p}.restore-aside-{ts}"
+                if os.path.lexists(moved):
+                    raise ToolError("aside name already exists; refusing to overwrite")
+                os.rename(p, moved)
+                aside.append((p, moved))
+        if aside:
+            fsync_dir(ddir)
+        os.replace(tmp_target, db)
+    except BaseException as exc:
+        stuck = []
+        for orig, moved in reversed(aside):
+            try:
+                os.rename(moved, orig)
+            except OSError:
+                stuck.append(os.path.basename(moved))
+        try:
+            fsync_dir(ddir)
+        except OSError:
+            pass
+        if stuck:
+            raise ToolError("restore FAILED and the rollback of sidecar files could not be completed (" + ", ".join(stuck) + " left under their "
+                            "'.restore-aside-' names next to the database): do NOT start the service; rename them back or restore the verified "
+                            "pre-restore snapshot; the raw quarantine copy also holds the previous state") from exc
+        raise
+    try:
+        fsync_dir(ddir)
+    except OSError as exc:
+        raise ToolError("the database file was replaced but the directory fsync FAILED: durability is not confirmed and this is NOT a successful "
+                        "restore - verify the database before starting the service (previous sidecars kept as '.restore-aside-')") from exc
+    for _, moved in aside:
+        try:
+            os.unlink(moved)
+        except OSError:
+            log("aside_cleanup_failed", file=os.path.basename(moved))
 
 
 def _restore_as_owner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
     try:
         return _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha)
-    except ToolError as exc:                                  # runs in the dropped child: the parent only sees an exit status
+    except Exception as exc:                                  # runs in the dropped child: the parent only sees an exit status
         raise _stopped_note(args, exc) from exc
 
 
@@ -824,39 +978,23 @@ def _restore_as_owner_inner(args, db, bdir, ddir, staged_fd, cand_sha) -> int:
             if created_q:
                 shutil.rmtree(qdir, ignore_errors=True)         # nothing was replaced; the original is untouched
             raise
-        # stale sidecars are removed only now (stop confirmed, raw copy preserved and durable)
-        for suffix in SIDECAR_SUFFIXES:
-            if os.path.lexists(db + suffix):
-                os.unlink(db + suffix)
         if created_q:
             log("quarantined_current_set", dir=f"quarantine/{ts}")
-        # atomic replacement; mode kept from the replaced file
+        # 1) STAGE the replacement completely - write, fsync, SHA-256 + SQLite integrity - while the live database and its sidecars are untouched
         ref = os.lstat(db) if os.path.lexists(db) else os.stat(ddir)
         mode = (stat.S_IMODE(ref.st_mode) & 0o660 or 0o600) if os.path.lexists(db) else 0o600
-        fd, tmp_target = tempfile.mkstemp(prefix=".restore-", suffix=".tmp", dir=ddir)
+        tmp_target = _stage_replacement(ddir, staged_fd, mode, cand_sha)
+        # 2) only now the narrow replacement: sidecars aside -> atomic rename of the verified file -> durability; rollback on any failure
         try:
-            os.lseek(staged_fd, 0, os.SEEK_SET)
-            while True:
-                chunk = os.read(staged_fd, 1 << 20)
-                if not chunk:
-                    break
-                view = memoryview(chunk)
-                while view:
-                    view = view[os.write(fd, view):]
-            os.fchmod(fd, mode)
-            os.fsync(fd)
-            os.close(fd); fd = -1
-            os.replace(tmp_target, db)
+            _replace_database(db, tmp_target, ddir, ts)
             tmp_target = None
-            fsync_dir(ddir)
         finally:
-            if fd >= 0:
-                os.close(fd)
             if tmp_target and os.path.exists(tmp_target):
                 os.unlink(tmp_target)
         okf, whyf = integrity_ok(db)
         if not okf or sha256_file(db) != cand_sha:
-            raise ToolError("post-restore verification failed; the pre-restore snapshot and quarantine copy are preserved")
+            raise ToolError("post-restore verification FAILED: do NOT start the service; the verified pre-restore snapshot and the raw quarantine "
+                            "copy hold the previous state (see the log lines above)")
         log("restore_complete", sha256=cand_sha, pre_restore=os.path.basename(pre) if pre else None)
         print(json.dumps({"restored_sha256": cand_sha, "pre_restore_snapshot": os.path.basename(pre) if pre else None,
                           "next_step": f"start the service yourself ({args.service}) and verify /public-health and a read of your data"}))
@@ -873,14 +1011,13 @@ def cmd_verify(args) -> int:
 def cmd_status(args) -> int:
     cfg = resolve_config(args)
     bdir = cfg["backup_dir"]
-    horizon = datetime.now(timezone.utc).timestamp() + 3600
-    allnames = sorted((e.name for e in os.scandir(bdir) if BACKUP_NAME.match(e.name)), reverse=True) if os.path.isdir(bdir) else []
-    names = [n for n in allnames if parse_backup_ts(n).timestamp() <= horizon]
+    names, incomplete, future = complete_backups(bdir)
     if not names:
-        raise ToolError("no backups found in the backup directory")
+        raise ToolError(f"no COMPLETE backup (archive + manifest) found; incomplete archives ignored: {incomplete}")
     newest = names[0]
-    info = verify_backup_file(os.path.join(bdir, newest))
-    info.update({"newest": newest, "age_hours": round((datetime.now(timezone.utc) - parse_backup_ts(newest)).total_seconds() / 3600, 2), "count": len(names), "future_dated_ignored": len(allnames) - len(names)})
+    info = verify_backup_file(os.path.join(bdir, newest), require_manifest=True)
+    info.update({"newest": newest, "age_hours": round((datetime.now(timezone.utc) - parse_backup_ts(newest)).total_seconds() / 3600, 2),
+                 "count": len(names), "future_dated_ignored": future, "incomplete_archives_ignored": incomplete})
     print(json.dumps(info))
     return 0
 

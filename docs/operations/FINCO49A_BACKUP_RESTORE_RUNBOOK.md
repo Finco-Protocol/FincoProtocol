@@ -64,6 +64,22 @@ sudo systemctl start finco-web && curl -fsS http://127.0.0.1:8000/public-health
 
 On a fresh host the backup directory is created by the database owner (its parent must be writable by that user, e.g. `install -d -o finco -g finco /opt/finco_protocol/data`). A root-run `backup` also drops to the database owner, so `sudo backup.sh` is safe and leaves nothing root-owned.
 
+### Restore failure states (what each failure leaves behind)
+
+The replacement is **not** a two-file atomic operation. It is staged first, then a short rename sequence with a defined recovery. `restore` returns 0 only after the restored file has been re-verified (SHA-256 + `PRAGMA integrity_check`); anything else is a failure and says whether the service was left stopped.
+
+| Failure happens… | Live database state | What to do |
+|---|---|---|
+| before the replacement is staged (validation, stop, lock, quarantine copy, pre-restore snapshot) | untouched (sidecars untouched) | fix the cause, retry; start the service if the message says it was stopped |
+| while writing/fsyncing/verifying the staged replacement (`ENOSPC`, `EIO`, digest or integrity mismatch) | untouched — sidecars have not been moved yet | free space / fix I/O, retry |
+| while moving sidecars aside or renaming the verified file into place | **rolled back** to the exact previous set (renames undone) | retry; the verified pre-restore snapshot and the raw quarantine copy also hold the previous state |
+| rollback itself fails | database is the old file; the named sidecars are left as `<name>.restore-aside-<ts>` | **do not start the service**; rename them back, or restore the pre-restore snapshot named in the log lines |
+| after the rename (directory fsync fails, or the post-restore verification fails) | database is the **new** file; old sidecars kept as `.restore-aside-*` | reported as FAILURE, never success; verify the database before starting, or restore the pre-restore snapshot |
+| the owner child is killed / crashes | unknown until checked | the parent reports `restore_failed_after_stop`; compare against the pre-restore snapshot named in the log lines |
+| the service stop could not be proven | **service state UNKNOWN** | run `systemctl status`; nothing was written |
+
+A backup counts as **complete** only when both the archive and its manifest exist (the manifest is published first, the archive second). `status`, retention and the end of every scheduled backup use complete, verified backups only; an archive without a manifest is never counted as a successful backup (it can still be restored through the legacy path after full isolated validation).
+
 Legacy backups (`.db.xz`, `.db.gz`, raw `.db` from the old scripts) are accepted after the same isolated validation.
 
 **Legacy sets with a `-wal` copy are refused on purpose.** The old `backup.sh` could fall back to a raw `cp` of the live file and saved a `*.db-wal.xz`
