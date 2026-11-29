@@ -244,11 +244,11 @@ def test_c1fa1_apply_revalidates_even_if_ticket_predates_the_ownership_change(en
     real = us.assert_no_line_owned_cost_fields
     calls = {"upstream": 0}
 
-    def blind(project_id, field_ids, *, cur=None):
+    def blind(project_id, field_ids, *, cur=None, draft_snapshot=None):
         if cur is None:
             calls["upstream"] += 1
             return None
-        return real(project_id, field_ids, cur=cur)
+        return real(project_id, field_ids, cur=cur, draft_snapshot=draft_snapshot)
 
     monkeypatch.setattr(us, "assert_no_line_owned_cost_fields", blind)
     pb, conf, ap = _import_csv(env, rec, [(OWNED_CAPEX, "5000")])
