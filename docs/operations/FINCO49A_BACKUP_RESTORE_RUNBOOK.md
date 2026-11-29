@@ -74,9 +74,12 @@ The replacement is **not** a two-file atomic operation. It is staged first, then
 | while writing/fsyncing/verifying the staged replacement (`ENOSPC`, `EIO`, digest or integrity mismatch) | untouched — sidecars have not been moved yet | free space / fix I/O, retry |
 | while moving sidecars aside or renaming the verified file into place | **rolled back** to the exact previous set (renames undone) | retry; the verified pre-restore snapshot and the raw quarantine copy also hold the previous state |
 | rollback itself fails | database is the old file; the named sidecars are left as `<name>.restore-aside-<ts>` | **do not start the service**; rename them back, or restore the pre-restore snapshot named in the log lines |
-| after the rename (directory fsync fails, or the post-restore verification fails) | database is the **new** file; old sidecars kept as `.restore-aside-*` | reported as FAILURE, never success; verify the database before starting, or restore the pre-restore snapshot |
+| after the rename: the directory fsync fails, or the process is interrupted (e.g. Ctrl-C) | database is the **new** file; old sidecars kept as `.restore-aside-*` — they are **never** renamed back (that would pair an old WAL with the new file) | reported as FAILURE, never success; verify the database before starting, or restore the pre-restore snapshot |
+| after the rename: the post-restore verification (SHA-256 / integrity) fails | database is the new file but unproven; the asides were already removed | reported as FAILURE; **do not start the service**; the verified pre-restore snapshot and the raw quarantine copy hold the previous state |
 | the owner child is killed / crashes | unknown until checked | the parent reports `restore_failed_after_stop`; compare against the pre-restore snapshot named in the log lines |
 | the service stop could not be proven | **service state UNKNOWN** | run `systemctl status`; nothing was written |
+
+Housekeeping: `.restore-aside-*` files left by a failed restore, and legacy archives without a manifest, are never deleted automatically; remove them by hand once you have verified the database. A `Ctrl-C` that reaches only the parent while the forked owner child is still working can end the parent first — wait for the child's log lines before starting the service.
 
 A backup counts as **complete** only when both the archive and its manifest exist (the manifest is published first, the archive second). `status`, retention and the end of every scheduled backup use complete, verified backups only; an archive without a manifest is never counted as a successful backup (it can still be restored through the legacy path after full isolated validation).
 

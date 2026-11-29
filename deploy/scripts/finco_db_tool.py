@@ -421,8 +421,8 @@ def _backup_body(args, cfg) -> int:
         tmp_xz = None
         fsync_dir(bdir)
         log("backup_published", file=name, bytes=xz_size, database_bytes=raw_size, sha256=xz_sha)
-        print(json.dumps({"backup": name, "sha256": xz_sha, "bytes": xz_size, "database_sha256": raw_sha, "created_utc": manifest["created_utc"]}))
         verify_backup_file(final, require_manifest=True)           # the scheduled run succeeds only if the PUBLISHED pair verifies
+        print(json.dumps({"backup": name, "sha256": xz_sha, "bytes": xz_size, "database_sha256": raw_sha, "created_utc": manifest["created_utc"]}))
         pruned = _prune(bdir, cfg["retention_days"], cfg["min_keep"], newest=name)
         log("retention_done", pruned=pruned, retention_days=cfg["retention_days"], min_keep=cfg["min_keep"])
         return 0
@@ -692,13 +692,19 @@ def _confirm_service_stopped(args) -> None:
     unknown = " - service state is UNKNOWN: check `systemctl status` before doing anything else"
     try:
         stop = _systemctl(args.systemctl, "stop", args.service, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except KeyboardInterrupt:
+        log("interrupted_during_stop", note="service state UNKNOWN: check `systemctl status`")
+        raise
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         raise ToolError(f"could not run systemctl stop ({type(exc).__name__}); refusing to continue, no fallback kill is attempted" + unknown) from exc
     if stop.returncode != 0:
         raise ToolError("systemctl stop failed; refusing to continue, no fallback kill is attempted" + unknown)
     try:
         state = _systemctl(args.systemctl, "is-active", args.service, timeout=30).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except KeyboardInterrupt:
+        log("interrupted_during_stop", note="service state UNKNOWN: check `systemctl status`")
+        raise
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         raise ToolError(f"could not confirm the service state ({type(exc).__name__})" + unknown) from exc
     if state not in ("inactive", "failed"):
         raise ToolError(f"service is not confirmed stopped (state: {state or 'unknown'}); it may still be running or half-stopped" + unknown)
@@ -863,6 +869,7 @@ def _replace_database(db: str, tmp_target: str, ddir: str, ts: str) -> None:
                            aside copies are kept so nothing is lost.
     """
     aside: list[tuple[str, str]] = []
+    replaced = False
     try:
         for sfx in SIDECAR_SUFFIXES:
             p = db + sfx
@@ -877,7 +884,12 @@ def _replace_database(db: str, tmp_target: str, ddir: str, ts: str) -> None:
         if aside:
             fsync_dir(ddir)
         os.replace(tmp_target, db)
+        replaced = True                                               # from here on the OLD sidecars must never come back next to the NEW file
     except BaseException as exc:
+        if replaced or not os.path.lexists(tmp_target):               # an interruption AFTER the rename: no rollback (it would pair an old WAL with the new database)
+            raise ToolError("the database file was replaced but the restore was interrupted before it completed: this is NOT a successful restore - "
+                            "do NOT start the service; the previous sidecars are kept as '.restore-aside-' files (do not rename them back), verify the "
+                            "database or restore the pre-restore snapshot named in the log lines") from exc
         stuck = []
         for orig, moved in reversed(aside):
             try:

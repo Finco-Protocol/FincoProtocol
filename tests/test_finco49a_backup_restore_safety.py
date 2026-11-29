@@ -1180,3 +1180,57 @@ def test_f3_a_scheduled_backup_succeeds_only_if_the_published_pair_verifies(env,
     real = tool.verify_backup_file
     monkeypatch.setattr(tool, "verify_backup_file", lambda p, require_manifest=False: (_ for _ in ()).throw(tool.ToolError("injected")) if require_manifest else real(p))
     assert tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]]) == 1
+
+
+# ── ninth pass: an interruption AFTER the rename must never pair old sidecars with the new database ───────────────────────────
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, OSError])
+def test_f1_interruption_after_the_rename_never_restores_old_sidecars_next_to_the_new_database(tmp_path, monkeypatch, exc_type):
+    tool = _load_tool()
+    d, db, new = _plain_set(tmp_path)
+    real_replace = tool.os.replace
+
+    def replace_then_interrupt(a, b, *k):
+        real_replace(a, b, *k)
+        if str(b) == db:
+            raise exc_type(_errno.EIO, "x") if exc_type is OSError else KeyboardInterrupt()
+    monkeypatch.setattr(tool.os, "replace", replace_then_interrupt)
+    with pytest.raises(tool.ToolError, match="NOT a successful restore"):
+        tool._replace_database(db, new, str(d), "TS")
+    snap = _snapshot(d)
+    assert snap["x.db"] == b"NEW-DB"
+    assert "x.db-wal" not in snap and "x.db-shm" not in snap and "x.db-journal" not in snap, "old sidecars must NOT be put back next to the new database"
+    assert sum(n.endswith(".restore-aside-TS") for n in snap) == 3, "they are kept aside, nothing lost"
+
+
+def test_f1_end_to_end_interruption_after_the_rename_reports_failure_and_old_state_stays_in_snapshot(wal_case, monkeypatch):
+    tool = _load_tool()
+    real_replace = tool.os.replace
+
+    def replace_then_interrupt(a, b, *k):
+        real_replace(a, b, *k)
+        if str(b) == wal_case["live"]:
+            raise KeyboardInterrupt()
+    monkeypatch.setattr(tool.os, "replace", replace_then_interrupt)
+    rc = _inproc_restore(tool, wal_case)
+    assert rc == 1
+    pre = list(Path(wal_case["bdir"]).glob("pre_restore_*.db"))
+    assert len(pre) == 1 and _logical_rows_of_file(str(pre[0])) == wal_case["rows_before"], "the verified pre-restore snapshot holds the committed old state"
+    assert not [p for p in Path(wal_case["live"]).parent.iterdir() if p.name in ("live.db-wal", "live.db-shm")], "no old sidecar next to the new database"
+
+
+def test_f3_the_success_line_is_printed_only_after_the_published_pair_verified(env, monkeypatch, capsys):
+    tool = _load_tool()
+    real = tool.verify_backup_file
+    monkeypatch.setattr(tool, "verify_backup_file", lambda p, require_manifest=False: (_ for _ in ()).throw(tool.ToolError("injected")) if require_manifest else real(p))
+    assert tool.main(["backup", "--db", env["db"], "--backup-dir", env["bdir"]]) == 1
+    assert '"backup":' not in capsys.readouterr().out, "no success JSON on stdout when the run failed"
+
+
+def test_f2_ctrl_c_during_the_stop_reports_unknown_state_and_propagates(env, monkeypatch, capsys):
+    assert backup(env).returncode == 0
+    (xz,) = published(env)
+    tool = _load_tool()
+    monkeypatch.setattr(tool, "_systemctl", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        tool.main(_svc_args(env, xz, _fake_systemctl(env["tmp"], 0, "inactive")))
+    assert "UNKNOWN" in capsys.readouterr().err
