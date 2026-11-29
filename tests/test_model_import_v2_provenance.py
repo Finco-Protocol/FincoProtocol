@@ -16,6 +16,7 @@ from app.persistence.run_history_repository import get_run_history
 from app.persistence.workspace_repository import get_workspace_state
 from app.workbook.input_set import ProjectInputSet
 from app.workbook.registry import WORKBOOK
+from tests.migration_routes_support import scalar_owned_import_categories
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
 from tests.test_model_financing_f2 import save
 from tests.test_model_import_v2_review_security import (  # noqa: F401
@@ -151,7 +152,7 @@ CSV = TAB + "capex.C.epc_contract\t120000\tEUR\nInsurance (annual)\t42,5\tkEUR/y
 
 
 def test_confirm_and_result_pages_show_truthful_original_to_approved_provenance(env):
-    project = env.create("solar")
+    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
     history = tuple(h.history_id for h in get_run_history(OWNER, project.project_id))
     _, ticket = _preview(env, project, CSV)
     untouched = _confirm(env, project, ticket, keep_0="on", field_0="capex.C.epc_contract", unit_0="EUR")
@@ -176,7 +177,7 @@ def test_confirm_and_result_pages_show_truthful_original_to_approved_provenance(
 
 
 def test_tampered_ticket_stale_composite_and_all_or_nothing_still_hold(env):
-    project = env.create("solar")
+    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
     _, ticket = _preview(env, project, CSV)
     confirm = _confirm(env, project, ticket, keep_0="on", field_0="capex.C.epc_contract", unit_0="EUR")
     approved = _approved_ticket(confirm)
