@@ -21,7 +21,7 @@ from app.workbook.input_set import ProjectInputSet
 from app.workbook.registry import WORKBOOK
 from tests import migration_fixtures as F
 from tests.migration_routes_support import (
-    FIELDS, assess, confirm, hidden, ids_for, recon_detail, recon_rows, reconcile, review_slice, run_model, slice_ticket, apply, ws_of,
+    FIELDS, scalar_owned_import_categories, assess, confirm, hidden, ids_for, recon_detail, recon_rows, reconcile, review_slice, run_model, slice_ticket, apply, ws_of,
 )
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
 
@@ -171,7 +171,7 @@ EXPECTED = {"capex.C.grid_connection": 1200.0005, "capex.D.audit_legal": 45.5, "
 
 
 def apply_benchmark(env, kind, approve_audit):
-    project = env.create(kind)
+    project = scalar_owned_import_categories(env.create(kind))
     assessed = assess(env, project, european_workbook(kind))
     assert assessed.status_code == 200
     reviewed = review_slice(env, project, slice_ticket(assessed, "SINGLE_CASE"), hidden(assessed, "manifest_token"))

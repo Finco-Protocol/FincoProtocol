@@ -15,6 +15,7 @@ const REASON_TEXT: Array<[RegExp, string]> = [
   [/DUPLICATE_TARGET/, "Another row in the file points to the same assumption. Keep only one."],
   [/FORMULA_NOT_AUTHORITATIVE/, "The cell holds a formula without a stored value."],
   [/UNSUPPORTED_FOR_APPLY/, "This item is edited in its own place (for example contracts or financing)."],
+  [/COST_CATEGORY_LINE_OWNED/, "This CAPEX/OPEX total is made up of cost lines, so a value here would not change the results. Edit the individual cost lines instead."],
 ];
 const reasonText = (reason: string | null) => (reason ? (REASON_TEXT.find(([re]) => re.test(reason))?.[1] ?? "This row needs your review.") : "");
 

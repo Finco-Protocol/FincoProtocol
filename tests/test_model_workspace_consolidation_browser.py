@@ -450,6 +450,7 @@ from tests.model_react_rcux_capex_acceptance import *  # noqa: E402,F401,F403
 from tests.model_react_rcux_product_acceptance import *  # noqa: E402,F401,F403
 from tests.model_react_rcux_whatif_acceptance import *  # noqa: E402,F401,F403
 from tests.model_react_rcux_import_acceptance import *  # noqa: E402,F401,F403
+from tests.model_react_finco49b_acceptance import *  # noqa: E402,F401,F403  # FINCO49B C1F-A-1 / P1-OPEX-02 refusals
 from tests.model_react_rcux_navigation_acceptance import *  # noqa: E402,F401,F403
 from tests.model_react_rcux_analysis_acceptance import *  # noqa: E402,F401,F403
 

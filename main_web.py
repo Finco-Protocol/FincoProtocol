@@ -5925,12 +5925,21 @@ async def scenario_report_export_endpoint(
     if not user:
         return RedirectResponse(url="/login", status_code=302)
 
+    from app.services.sensitivity_service import SensitivitySourceError
+    if not (project or "").strip():
+        # C1-Q-10: a missing project is a malformed request, not a calculation fault.
+        return JSONResponse({"state": "REPORT_PROJECT_REQUIRED", "message": "Choose a project to export."},
+                            status_code=422, headers={"Cache-Control": "no-store"})
     try:
         proj, scenario_name = _resolve_report_project(user, project, scenario_id)
         result = await _run_model_thread(_run_base_result, proj)
         cov_periods = build_covenant_periods(result)
     except _ModelBusy:  # P0-A: BUSY is not a calculation error; the 429 handler answers
         raise
+    except SensitivitySourceError as exc:
+        # C1-Q-10: the resolver's typed refusals (unknown/unavailable project or scenario, 404/422...) keep their truthful status; nothing is run.
+        return JSONResponse({"state": exc.code, "message": "Report unavailable. Reload the project and check its inputs."},
+                            status_code=exc.status, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         _logger.exception("Report export failed: %s", exc)
         return Response(content="Export failed — please check your inputs.", status_code=500, media_type="text/plain")

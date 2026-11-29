@@ -121,8 +121,9 @@ class FieldValidationResult:
 class BatchApplyError(WorkbookUpdateError):
     """Typed, fail-closed batch rejection."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", *, fields: tuple[str, ...] = ()) -> None:
         self.code = code
+        self.fields = tuple(fields)             # stable per-field attribution (e.g. the blocked line-owned cost fields)
         super().__init__(f"{code}: {message}" if message else code)
 
 
@@ -730,10 +731,9 @@ class WorkbookUpdateService:
             validate_proposed_p90_p50_snapshot(snap)
 
         if reject_line_owned:
-            line_owned = find_line_owned_cost_fields(ws.project_id, seen_ids)
-            if line_owned:
-                first_fid, first_reason = next(iter(line_owned.items()))
-                raise BatchApplyError("COST_CATEGORY_LINE_OWNED", f"{first_fid}: {first_reason}")
+            # Early typed refusal (all blocked fields, before any transaction).  The AUTHORITATIVE enforcement is repeated inside the
+            # exclusive transaction below (v2_apply_batch_draft_update_in_tx), against ownership as it is at commit time.
+            assert_no_line_owned_cost_fields(ws.project_id, seen_ids)
 
         # C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically
         if (
@@ -786,6 +786,7 @@ class WorkbookUpdateService:
             expected_workbook_version=workbook_version,
             updates=updates,
             in_tx_after_apply=in_tx_after_apply,
+            reject_line_owned=reject_line_owned,
         )
         return ProjectInputSet.from_snapshot(result.draft_snapshot, workbook=WORKBOOK)
 
@@ -979,6 +980,24 @@ def _is_diagnosed_legacy_repair(ws, field_id: str) -> bool:
     if recovery is None:
         return False
     return any(getattr(i, "field_id", None) == field_id for i in recovery.issues)
+
+
+LINE_OWNED_USER_MESSAGE = (
+    "These CAPEX/OPEX totals are made up of cost lines, so a category value here would not change the results. "
+    "Edit the individual cost lines in the CAPEX / OPEX editors instead."
+)
+
+
+def assert_no_line_owned_cost_fields(project_id: str | None, field_ids, *, cur=None) -> None:
+    """C1F-A-1 / P1-OPEX-02: refuse every batch that targets a category scalar owned by active cost lines.
+
+    With ``cur`` the ownership is read on the caller's own cursor, i.e. inside the exclusive transaction that also performs the write,
+    so the decision and the write see the same state.  Raises ``BatchApplyError('COST_CATEGORY_LINE_OWNED')`` carrying EVERY blocked
+    field (stable ``.fields``); nothing is written by this function.
+    """
+    owned = find_line_owned_cost_fields(project_id, list(field_ids), cur=cur)
+    if owned:
+        raise BatchApplyError("COST_CATEGORY_LINE_OWNED", LINE_OWNED_USER_MESSAGE, fields=tuple(sorted(owned)))
 
 
 def find_line_owned_cost_fields(project_id: str | None, field_ids, *, cur=None) -> dict[str, str]:

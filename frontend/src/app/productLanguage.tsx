@@ -71,6 +71,7 @@ const FRIENDLY: Array<[RegExp, string]> = [
   [/IMPORT_FILE_SIZE_INVALID|IMPORT_BODY_SIZE_INVALID|IMPORT_CONTENT_LENGTH_REQUIRED/i, "This file is empty or larger than 2 MB. Choose a smaller file."],
   [/IMPORT_PROPOSAL_LIMIT_EXCEEDED|IMPORT_TABLE_LIMIT_EXCEEDED/i, "This file has too many rows to review at once. Split it into smaller files."],
   [/IMPORT_PREVIEW_STALE/i, "The project changed after this file was read. Read the file again to review it against the latest version."],
+  [/COST_CATEGORY_LINE_OWNED/i, "This CAPEX/OPEX total is made up of cost lines, so a value here would not change the results. Edit the individual cost lines instead. Nothing was changed."],
   [/IMPORT_APPROVED_FIELD_COUNT_INVALID/i, "Select between 1 and 50 rows to import."],
   [/IMPORT_MAPPING_UNRESOLVED/i, "Choose where each selected row should go."],
   [/IMPORT_DUPLICATE_TARGET|IMPORT_DUPLICATE_CANONICAL_AUTHORITY/i, "Two selected rows would change the same assumption. Keep only one of them."],

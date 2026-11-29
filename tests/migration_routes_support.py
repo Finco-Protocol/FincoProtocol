@@ -166,3 +166,17 @@ def recon_detail(response):
         out[re.search(r"<strong>([^<]+)</strong>", body).group(1)] = {
             "status": status, "reasons": re.findall(r"<code>([A-Z_]{8,})</code>", body), "cells": text}
     return out
+
+
+def scalar_owned_import_categories(project):
+    """FINCO49B (C1F-A-1): Import → Apply refuses CAPEX/OPEX category scalars while active cost lines own the category
+    (tests/test_finco49b_three_defects.py).  Suites that exercise the scalar-import mechanics (tickets, CAS, benchmark Run)
+    run on an explicit synthetic scalar-owned project: only the seeded cost lines of the imported categories (grid
+    connection C.03, audit & legal C.08/C.11, insurance B.06) are removed at the persistence boundary."""
+    import sqlite3
+    from app.persistence import db
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("DELETE FROM capex_sub_lines WHERE project_id=? AND parent_category_code IN ('C.03','C.08','C.11')",
+                     (project.project_id,))
+        conn.execute("DELETE FROM opex_sub_lines WHERE project_id=? AND parent_group_code='B.06'", (project.project_id,))
+    return project

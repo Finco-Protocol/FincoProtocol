@@ -46,6 +46,7 @@ from app.workbook.update_service import (
     VersionMismatchError,
     WorkbookUpdateService,
     _assert_batch_field_applicable,
+    find_line_owned_cost_fields,
 )
 from app.workbook.workbook_identity import assemble_consistent_for_get
 
@@ -106,9 +107,14 @@ def _resolve(request: Request, project: str):
 
 
 def _cell_verdicts(record, cells: list[GridCell]) -> list[dict[str, Any]]:
-    """Canonical per-cell verdicts (no persistence).  Duplicates are rejected, never merged."""
+    """Canonical per-cell verdicts (no persistence).  Duplicates are rejected, never merged.
+
+    P1-OPEX-02: ownership by active cost lines is part of the verdict, so ``validate`` and ``save`` agree cell by cell with the single-field
+    Save and Save-All (a category scalar that cost lines own is refused with COST_CATEGORY_LINE_OWNED and the way out).  The writer repeats the
+    check atomically inside its transaction (``reject_line_owned=True``)."""
     verdicts: list[dict[str, Any]] = []
     seen: set[str] = set()
+    owned = find_line_owned_cost_fields(getattr(record, "project_id", None), [c.field_id for c in cells])
     for cell in cells:
         verdict: dict[str, Any] = {"field_id": cell.field_id, "ok": True}
         try:
@@ -127,6 +133,8 @@ def _cell_verdicts(record, cells: list[GridCell]) -> list[dict[str, Any]]:
             verdict.update(ok=False, code=type(exc).__name__, message=str(exc), error_class=None)
         except BatchApplyError as exc:
             verdict.update(ok=False, code=exc.code, message=str(exc), error_class=None)
+        if verdict["ok"] and cell.field_id in owned:
+            verdict.update(ok=False, code="COST_CATEGORY_LINE_OWNED", message=owned[cell.field_id], error_class=None)
         verdicts.append(verdict)
     return verdicts
 
@@ -172,6 +180,7 @@ async def grid_save(body: GridSaveRequest, request: Request,
             workbook_version=body.workbook_version,
             expected_scenario_id=body.scenario_id,
             project_record=record, actor_user_id=user.user_id,
+            reject_line_owned=True,
         )
     except (StaleContentError, VersionMismatchError) as exc:
         return _json({"ok": False, "code": getattr(exc, "args", ["STALE"])[0] or "STALE_CONTENT",
@@ -184,7 +193,17 @@ async def grid_save(body: GridSaveRequest, request: Request,
         from app.input_adapter import rate_unit_error_code
         return _json({"ok": False, "code": rate_unit_error_code(exc) or "FIELD_INVALID", "message": str(exc),
                       "error_class": exc.error_class.value if exc.error_class else None}, 422)
-    except (BatchApplyError, UnknownFieldError, NonEditableFieldError) as exc:
+    except BatchApplyError as exc:
+        if exc.code == "COST_CATEGORY_LINE_OWNED":
+            # Ownership changed between the pre-check and the transaction (a cost line appeared): same typed answer, per-cell attribution, nothing saved.
+            from app.workbook.update_service import LINE_OWNED_USER_MESSAGE
+            blocked = set(exc.fields)
+            return _json({"ok": False, "code": "GRID_VALIDATION_FAILED", "message": LINE_OWNED_USER_MESSAGE + " Nothing was saved.",
+                          "cells": [{"field_id": c.field_id, "ok": c.field_id not in blocked,
+                                     **({"code": "COST_CATEGORY_LINE_OWNED", "message": LINE_OWNED_USER_MESSAGE} if c.field_id in blocked else {})}
+                                    for c in body.cells]}, 422)
+        return _json({"ok": False, "code": exc.code, "message": str(exc)}, 422)
+    except (UnknownFieldError, NonEditableFieldError) as exc:
         return _json({"ok": False, "code": getattr(exc, "code", type(exc).__name__),
                       "message": str(exc)}, 422)
     except ValueError as exc:

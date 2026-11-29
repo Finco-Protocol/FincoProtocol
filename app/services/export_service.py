@@ -808,6 +808,17 @@ def build_institutional_workbook_export(
         # The authority carries both project_inputs and current_snapshot from
         # the same read, preventing torn-snapshot workbooks.
         authority = resolve_export_authority(project_record, user_id)
+        # C1-Q-10: with no saved project and no factory of that name there is nothing to export.  Answer a bounded typed 404 BEFORE any model
+        # work; do not let the factory lookup raise a KeyError that surfaces as a generic 500.  The submitted name is never echoed.
+        from app.export.runtime_summary import PROJECT_FACTORIES
+        if authority.project_inputs is None and runtime_project_code not in PROJECT_FACTORIES:
+            return ExportResponse(
+                status_code=404,
+                error_content=(
+                    "<html><body><h2>Institutional workbook export unavailable</h2>"
+                    "<p>PROJECT_NOT_FOUND: no such project in your account.</p><a href='/'>Back</a></body></html>"
+                ),
+            )
         bundle = _build_export_bundle(
             runtime_project_code,
             project_inputs=authority.project_inputs,
