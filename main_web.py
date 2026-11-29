@@ -5938,6 +5938,7 @@ async def scenario_report_export_endpoint(
         raise
     except SensitivitySourceError as exc:
         # C1-Q-10: the resolver's typed refusals (unknown/unavailable project or scenario, 404/422...) keep their truthful status; nothing is run.
+        _logger.warning("Report export refused: %s (status %s) cause=%r", exc.code, exc.status, exc.__cause__)
         return JSONResponse({"state": exc.code, "message": "Report unavailable. Reload the project and check its inputs."},
                             status_code=exc.status, headers={"Cache-Control": "no-store"})
     except Exception as exc:

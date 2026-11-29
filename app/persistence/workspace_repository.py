@@ -1427,6 +1427,7 @@ def v2_apply_batch_draft_update_in_tx(
     updates: list[tuple[str, str]],
     skip_cas: bool = False,
     reject_line_owned: bool = False,
+    legacy_repair_exempt: bool = False,
 ) -> "WorkspaceStateRecord":
     """The Workbook V2 batch on the CALLER's cursor and exclusive transaction (no BEGIN/COMMIT/ROLLBACK here).
 
@@ -1539,7 +1540,8 @@ def v2_apply_batch_draft_update_in_tx(
     # registry and duplicate-field validation; before ANY financial write.
     if reject_line_owned:
         from app.workbook.update_service import assert_no_line_owned_cost_fields
-        assert_no_line_owned_cost_fields(project_id, seen_ids, cur=cur, draft_snapshot=snapshot)      # ownership AS OF THIS TRANSACTION, before any write
+        assert_no_line_owned_cost_fields(
+            project_id, seen_ids, cur=cur, draft_snapshot=snapshot if legacy_repair_exempt else None)      # ownership AS OF THIS TRANSACTION, before any write
 
     selected_f3_scope = _assert_f3_editor_authority(
         cursor=cur, persisted_workspace=row, persisted_snapshot=snapshot,
@@ -1663,6 +1665,7 @@ def v2_atomic_batch_draft_update(
     updates: list[tuple[str, str]],
     in_tx_after_apply: Optional[Any] = None,
     reject_line_owned: bool = False,
+    legacy_repair_exempt: bool = False,
 ) -> "WorkspaceStateRecord":
     """Exclusive all-or-nothing Workbook V2 batch; no alternative writer.
 
@@ -1684,7 +1687,8 @@ def v2_atomic_batch_draft_update(
         result = v2_apply_batch_draft_update_in_tx(
             cur, user_id=user_id, project_id=project_id, expected_workspace_id=expected_workspace_id,
             expected_scenario_id=expected_scenario_id, expected_content_hash=expected_content_hash,
-            expected_workbook_version=expected_workbook_version, updates=updates, reject_line_owned=reject_line_owned)
+            expected_workbook_version=expected_workbook_version, updates=updates, reject_line_owned=reject_line_owned,
+            legacy_repair_exempt=legacy_repair_exempt)
         if in_tx_after_apply is not None:
             in_tx_after_apply(cur, result)
         conn.execute("COMMIT")

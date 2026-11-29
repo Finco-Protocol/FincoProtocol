@@ -184,6 +184,7 @@ async def grid_save(body: GridSaveRequest, request: Request,
             expected_scenario_id=body.scenario_id,
             project_record=record, actor_user_id=user.user_id,
             reject_line_owned=True,
+            legacy_repair_exempt=True,       # same recovery exception as single-field Save (repairing a corrupt stored value)
         )
     except (StaleContentError, VersionMismatchError) as exc:
         return _json({"ok": False, "code": getattr(exc, "args", ["STALE"])[0] or "STALE_CONTENT",

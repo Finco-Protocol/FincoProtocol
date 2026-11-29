@@ -450,6 +450,53 @@ def test_p1opex02_line_free_project_still_accepts_scalar_capex_through_grid(env)
     assert second.runtime_summary["total_capex_keur"] - first.runtime_summary["total_capex_keur"] == pytest.approx(1000.0)
 
 
+def _poison_epc(env, rec, value="-1"):
+    with sqlite3.connect(env.db_path) as conn:
+        raw = conn.execute("SELECT draft_snapshot_json FROM workspace_states WHERE project_id=?", (rec.project_id,)).fetchone()[0]
+        snap = json.loads(raw)
+        snap["capex_epc_contract_keur"] = value
+        conn.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps(snap), rec.project_id))
+
+
+def test_p1opex02_grid_keeps_the_single_save_recovery_exception_only_for_a_diagnosed_corrupt_value(env):
+    """A stored value that is itself diagnosed invalid may be REPAIRED through the grid (single-Save parity, React recovery flow);
+    a healthy line-owned value never is, and only the corrupt field is exempt."""
+    rec = env.create()
+    _poison_epc(env, rec)
+    recovery = env.client.get("/v2/model-react/inputs", params={"project": rec.project_code})
+    assert recovery.status_code == 409 and recovery.json()["code"] == "WORKING_COPY_RECOVERY_REQUIRED"
+    save = recovery.json()["save"]
+
+    def post(cells):
+        return env.client.post(save["url"], json={"project": rec.project_code, "csrf_token": save["csrf_token"],
+                                                  "content_hash": save["content_hash"], "workbook_version": save["workbook_version"],
+                                                  "scenario_id": save["scenario_id"], "cells": cells})
+
+    other = post([{"field_id": OWNED_CAPEX, "value": "5000"}])                 # healthy line-owned field in a corrupt draft: no bypass
+    assert other.status_code == 422 and _verdicts(other)[OWNED_CAPEX]["code"] == "COST_CATEGORY_LINE_OWNED"
+    mixed = post([{"field_id": "capex.C.epc_contract", "value": "10"}, {"field_id": OWNED_CAPEX, "value": "5000"}])
+    assert mixed.status_code == 422                                              # all-or-none: the repair is not applied either
+    assert _snapshot(rec)["capex_epc_contract_keur"] == "-1"
+    repaired = post([{"field_id": "capex.C.epc_contract", "value": "10"}])
+    assert repaired.status_code == 200 and float(_snapshot(rec)["capex_epc_contract_keur"]) == 10.0
+
+
+def test_c1fa1_import_apply_has_no_recovery_exception_but_the_grid_flag_does(env):
+    """Import policy is 'refuse': even against a diagnosed-corrupt stored value the batch writer refuses unless the caller (grid) opts in."""
+    rec = env.create()
+    _poison_epc(env, rec)
+    ws = get_workspace_state(OWNER, rec.project_id)
+    kw = dict(ws=ws, updates=[("capex.C.epc_contract", "10")], content_hash=_composite(rec), workbook_version=WORKBOOK.version,
+              expected_scenario_id=None, project_record=rec, actor_user_id=OWNER, reject_line_owned=True)
+    fp = _fingerprint(env)
+    with pytest.raises(BatchApplyError) as exc:
+        WorkbookUpdateService.apply_batch_draft_update(**kw)
+    assert exc.value.code == "COST_CATEGORY_LINE_OWNED"
+    assert _fingerprint(env) == fp
+    WorkbookUpdateService.apply_batch_draft_update(**kw, legacy_repair_exempt=True)
+    assert float(_snapshot(rec)["capex_epc_contract_keur"]) == 10.0
+
+
 def test_assert_helper_is_a_noop_for_non_cost_and_unowned_fields(env):
     from app.workbook.update_service import assert_no_line_owned_cost_fields
 
@@ -547,3 +594,15 @@ def test_c1q10_genuine_server_faults_are_not_masked(web, monkeypatch):
     r = web.get("/scenarios/report/export", params={"project": "generic_solar_reference"}, follow_redirects=False)
     assert r.status_code == 500
     assert "genuine internal fault" not in r.text and "secret.py" not in r.text
+
+
+def test_c1q10_export_guard_only_answers_not_found_when_there_is_no_project_record(tmp_path, monkeypatch):
+    from app.persistence import db
+    from app.services.export_service import build_institutional_workbook_export
+
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "q10b.db"))
+    db.init_db()
+    missing = build_institutional_workbook_export("zz-nonexistent", project_record=None, user_id="nobody")
+    assert missing.status_code == 404 and "zz-nonexistent" not in (missing.error_content or "")
+    known = build_institutional_workbook_export("Generic_Solar_Reference ", project_record=None, user_id="nobody")
+    assert known.status_code != 404                      # the factory key is normalised exactly like the workbook builder

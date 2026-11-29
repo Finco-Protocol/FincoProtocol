@@ -671,6 +671,7 @@ class WorkbookUpdateService:
         project_record,
         actor_user_id: str,
         reject_line_owned: bool = False,
+        legacy_repair_exempt: bool = False,
         in_tx_after_apply: Optional[Any] = None,
     ) -> ProjectInputSet:
         """Atomic canonical update of a bounded *approved* set of fields.
@@ -733,7 +734,8 @@ class WorkbookUpdateService:
         if reject_line_owned:
             # Early typed refusal (all blocked fields, before any transaction).  The AUTHORITATIVE enforcement is repeated inside the
             # exclusive transaction below (v2_apply_batch_draft_update_in_tx), against ownership as it is at commit time.
-            assert_no_line_owned_cost_fields(ws.project_id, seen_ids, draft_snapshot=ws.draft_snapshot)
+            assert_no_line_owned_cost_fields(
+                ws.project_id, seen_ids, draft_snapshot=ws.draft_snapshot if legacy_repair_exempt else None)
 
         # C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically
         if (
@@ -786,7 +788,7 @@ class WorkbookUpdateService:
             expected_workbook_version=workbook_version,
             updates=updates,
             in_tx_after_apply=in_tx_after_apply,
-            reject_line_owned=reject_line_owned,
+            reject_line_owned=reject_line_owned, legacy_repair_exempt=legacy_repair_exempt,
         )
         return ProjectInputSet.from_snapshot(result.draft_snapshot, workbook=WORKBOOK)
 
