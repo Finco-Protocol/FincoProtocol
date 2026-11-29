@@ -227,7 +227,10 @@ def test_seeded_line_owned_capex_scalar_is_refused_without_mutation(env):
 
 
 def test_resaving_the_current_positive_value_is_an_effective_noop(env):
-    record = env.create()
+    # FINCO49B (P1-OPEX-02): the grid refuses category scalars owned by active cost lines, exactly like single Save and
+    # Save-All, so this scalar round-trip uses the explicit scalar-owned fixture (the line-owned refusal is covered by
+    # tests/test_finco49b_three_defects.py and test_seeded_line_owned_capex_scalar_is_refused_without_mutation above).
+    record = env.create_line_free()
     seed = [{"field_id": "capex.C.epc_contract", "value": "21000"}, {"field_id": "capex.C.grid_connection", "value": "2500.5"}]
     assert _grid_save(env, record, seed).status_code == 200
     before_inputs = build_projectinputs_from_snapshot(_snapshot(record))
@@ -253,7 +256,7 @@ def test_other_technologies_and_cost_line_authorities_unchanged(env):
 def test_stored_invalid_snapshot_is_not_rewritten_by_this_change(env):
     """Legacy unreadable drafts stay exactly as stored: reads, identity computation and an unrelated Save do not
     migrate, clean or reject-by-rewrite the stored negative value (no automatic repair in this PR)."""
-    record = env.create()
+    record = env.create_line_free()               # FINCO49B: scalar-owned fixture — the explicit repair below is a scalar Save
     rendered = _page_tokens(env, record)          # authentic server-issued tokens, captured while the page still renders
     with sqlite3.connect(env.db_path) as conn:
         raw = conn.execute("SELECT draft_snapshot_json FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()[0]

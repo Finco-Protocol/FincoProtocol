@@ -121,8 +121,9 @@ class FieldValidationResult:
 class BatchApplyError(WorkbookUpdateError):
     """Typed, fail-closed batch rejection."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", *, fields: tuple[str, ...] = ()) -> None:
         self.code = code
+        self.fields = tuple(fields)             # stable per-field attribution (e.g. the blocked line-owned cost fields)
         super().__init__(f"{code}: {message}" if message else code)
 
 
@@ -670,6 +671,7 @@ class WorkbookUpdateService:
         project_record,
         actor_user_id: str,
         reject_line_owned: bool = False,
+        legacy_repair_exempt: bool = False,
         in_tx_after_apply: Optional[Any] = None,
     ) -> ProjectInputSet:
         """Atomic canonical update of a bounded *approved* set of fields.
@@ -730,10 +732,10 @@ class WorkbookUpdateService:
             validate_proposed_p90_p50_snapshot(snap)
 
         if reject_line_owned:
-            line_owned = find_line_owned_cost_fields(ws.project_id, seen_ids)
-            if line_owned:
-                first_fid, first_reason = next(iter(line_owned.items()))
-                raise BatchApplyError("COST_CATEGORY_LINE_OWNED", f"{first_fid}: {first_reason}")
+            # Early typed refusal (all blocked fields, before any transaction).  The AUTHORITATIVE enforcement is repeated inside the
+            # exclusive transaction below (v2_apply_batch_draft_update_in_tx), against ownership as it is at commit time.
+            assert_no_line_owned_cost_fields(
+                ws.project_id, seen_ids, draft_snapshot=ws.draft_snapshot if legacy_repair_exempt else None)
 
         # C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically
         if (
@@ -786,6 +788,7 @@ class WorkbookUpdateService:
             expected_workbook_version=workbook_version,
             updates=updates,
             in_tx_after_apply=in_tx_after_apply,
+            reject_line_owned=reject_line_owned, legacy_repair_exempt=legacy_repair_exempt,
         )
         return ProjectInputSet.from_snapshot(result.draft_snapshot, workbook=WORKBOOK)
 
@@ -968,17 +971,46 @@ def _validate_ppa_book_against_proposed_snapshot(proposed_snapshot: dict) -> Non
         ) from exc
 
 
-def _is_diagnosed_legacy_repair(ws, field_id: str) -> bool:
-    """True only when the current stored draft is diagnosed unrepairable-by-load and ``field_id`` is one of its issues."""
+def _snapshot_diagnoses_field(draft_snapshot, field_id: str) -> bool:
+    """True only when the stored draft is diagnosed unrepairable-by-load and ``field_id`` is one of its issues."""
     try:
         from app.workbook.draft_recovery import diagnose_draft
 
-        recovery = diagnose_draft(dict(ws.draft_snapshot or {}))
+        recovery = diagnose_draft(dict(draft_snapshot or {}))
     except Exception:  # noqa: BLE001 - fail closed: no bypass
         return False
     if recovery is None:
         return False
     return any(getattr(i, "field_id", None) == field_id for i in recovery.issues)
+
+
+def _is_diagnosed_legacy_repair(ws, field_id: str) -> bool:
+    """True only when the current stored draft is diagnosed unrepairable-by-load and ``field_id`` is one of its issues."""
+    return _snapshot_diagnoses_field(ws.draft_snapshot, field_id)
+
+
+LINE_OWNED_USER_MESSAGE = (
+    "These CAPEX/OPEX totals are made up of cost lines, so a category value here would not change the results. "
+    "Edit the individual cost lines in the CAPEX / OPEX editors instead."
+)
+
+
+def assert_no_line_owned_cost_fields(project_id: str | None, field_ids, *, cur=None, draft_snapshot=None) -> None:
+    """C1F-A-1 / P1-OPEX-02: refuse every batch that targets a category scalar owned by active cost lines.
+
+    With ``cur`` the ownership is read on the caller's own cursor, i.e. inside the exclusive transaction that also performs the write,
+    so the decision and the write see the same state.  Raises ``BatchApplyError('COST_CATEGORY_LINE_OWNED')`` carrying EVERY blocked
+    field (stable ``.fields``); nothing is written by this function.
+
+    ``draft_snapshot`` (the stored draft as seen by the caller, inside the transaction for the writer) keeps the single-field Save's legacy
+    recovery exception: a field whose STORED value is itself diagnosed invalid may be repaired, because that corrects corrupt state rather
+    than editing active cost authority (see ``apply_draft_update`` / ``_is_diagnosed_legacy_repair``).
+    """
+    owned = find_line_owned_cost_fields(project_id, list(field_ids), cur=cur)
+    if owned and draft_snapshot is not None:
+        owned = {f: r for f, r in owned.items() if not _snapshot_diagnoses_field(draft_snapshot, f)}
+    if owned:
+        raise BatchApplyError("COST_CATEGORY_LINE_OWNED", LINE_OWNED_USER_MESSAGE, fields=tuple(sorted(owned)))
 
 
 def find_line_owned_cost_fields(project_id: str | None, field_ids, *, cur=None) -> dict[str, str]:

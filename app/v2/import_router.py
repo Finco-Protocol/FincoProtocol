@@ -59,8 +59,11 @@ def _field_options(project) -> list[dict]:
 EXACT_MAPPING_METHODS = frozenset({"exact_field_id", "unique_exact_registry_label"})
 
 
+LINE_OWNED_ROW_REASON = "COST_CATEGORY_LINE_OWNED"
+
+
 def _context(request, user, project, ws, *, stage, proposals=None, error=None,
-             detected=0, totals=None, digest=None):
+             detected=0, totals=None, digest=None, error_detail=None):
     pis = ProjectInputSet.from_snapshot(ws.draft_snapshot, workbook=WORKBOOK)
     identity = assemble_consistent_for_get(ws.user_id, project.project_id, WORKBOOK.version)
     rows = []
@@ -74,7 +77,12 @@ def _context(request, user, project, ws, *, stage, proposals=None, error=None,
         q = dict(p)
         q["current_value"] = pis.get(p["field_id"]) if p["field_id"] else None
         if q.get("field_id") in line_owned_map:
+            # C1F-A-1: a category value that active cost lines own would be saved but could never change a Run.  The row is shown as
+            # not importable (same status the review table already renders as "Cannot be imported here"), with the reason and the way out.
             q["line_owned_warning"] = line_owned_map[q["field_id"]]
+            q["status"] = "unsupported_for_apply"
+            q["reason"] = LINE_OWNED_ROW_REASON
+            q["explanation"] = list(q.get("explanation") or []) + [line_owned_map[q["field_id"]]]
         if q["status"] == "ready" and q["normalized_value"] is not None:
             check = WorkbookUpdateService.validate_field_update(q["field_id"], q["normalized_value"])
             if check.is_valid and check.typed_value == q["current_value"]:
@@ -92,7 +100,7 @@ def _context(request, user, project, ws, *, stage, proposals=None, error=None,
         "request": request, "user": user,
         "project": project, "project_code": project.project_code,
         "stage": stage, "csrf_token": generate_csrf_token(),
-        "error": error, "proposals": rows, "detected": detected,
+        "error": error, "error_detail": error_detail, "proposals": rows, "detected": detected,
         "totals": dict(Counter(r["status"] for r in rows)) if rows else (totals or {}),
         # UX-026: "exact" is every unambiguous exact match (the field id, or a registry label that matches one field exactly) - the same notion the review
         # table calls "exact label". The counters come only from the proposals the import transaction produced.
@@ -233,6 +241,10 @@ async def model_input_import_confirm(
                 or preview["content_hash"] != current.composite_hash
                 or preview["workbook_version"] != WORKBOOK.version):
             raise ImportReviewError("IMPORT_PREVIEW_STALE")
+        # C1F-A-1: the FINAL targets (including a target the user picked by hand) are checked against cost-line ownership now; nothing is
+        # sealed and nothing is silently dropped - the whole selection is refused with every blocked field named.
+        from app.workbook.update_service import assert_no_line_owned_cost_fields
+        assert_no_line_owned_cost_fields(record.project_id, [row["field_id"] for row in approved])
         pis = ProjectInputSet.from_snapshot(ws.draft_snapshot, workbook=WORKBOOK)
         for row in approved:
             old = pis.get(row["field_id"])
@@ -253,8 +265,17 @@ async def model_input_import_confirm(
         code = getattr(exc, "code", "IMPORT_REVIEW_INVALID")
         return _templates.TemplateResponse(
             request=request, name="import_review.html",
-            context=_context(request, user, record, ws, stage="upload", error=code),
+            context=_context(request, user, record, ws, stage="upload", error=code, error_detail=_error_detail(exc)),
             status_code=409 if code == "IMPORT_PREVIEW_STALE" else 422)
+
+
+def _error_detail(exc) -> dict | None:
+    """Bounded, typed detail for a refusal: only the stable blocked field ids and the fixed user message - never exception text."""
+    fields = getattr(exc, "fields", ())
+    if getattr(exc, "code", None) == "COST_CATEGORY_LINE_OWNED" and fields:
+        from app.workbook.update_service import LINE_OWNED_USER_MESSAGE
+        return {"fields": list(fields)[:50], "message": LINE_OWNED_USER_MESSAGE}
+    return None
 
 
 @router.post("/workbook/import/apply", response_class=HTMLResponse)
@@ -347,6 +368,9 @@ async def model_input_import_apply(
             expected_scenario_id=signed["scenario_id"],
             project_record=record, actor_user_id=user.user_id,
             in_tx_after_apply=_record_receipt_in_tx,
+            # C1F-A-1: ownership is re-read inside the SAME exclusive transaction as the write (and the receipt), so a ticket sealed before a
+            # cost line appeared is refused: nothing saved, no receipt, no scenario/CAS/run-history change.
+            reject_line_owned=True,
         )
         fresh = get_workspace_state(owner, record.project_id)
         if fresh is None:
@@ -407,7 +431,7 @@ async def model_input_import_apply(
         ) else 422
         return _templates.TemplateResponse(
             request=request, name="import_review.html",
-            context=_context(request, user, record, ws, stage="upload", error=code),
+            context=_context(request, user, record, ws, stage="upload", error=code, error_detail=_error_detail(exc)),
             status_code=status)
 
 

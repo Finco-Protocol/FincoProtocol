@@ -1426,8 +1426,14 @@ def v2_apply_batch_draft_update_in_tx(
     expected_workbook_version: str,
     updates: list[tuple[str, str]],
     skip_cas: bool = False,
+    reject_line_owned: bool = False,
+    legacy_repair_exempt: bool = False,
 ) -> "WorkspaceStateRecord":
     """The Workbook V2 batch on the CALLER's cursor and exclusive transaction (no BEGIN/COMMIT/ROLLBACK here).
+
+    ``reject_line_owned`` (C1F-A-1 / P1-OPEX-02): refuse, atomically with the CAS and the write, any CAPEX/OPEX category scalar that is
+    currently owned by active cost lines.  Off by default so the established callers (Save-All, which checks on the same cursor itself)
+    keep their exact behaviour; the grid and import writers pass True.
 
     ``skip_cas`` is for a composing caller (Save All) that already compared the composite identity once under its own
     transaction.  Every other check, validator and side-effect guard is the single-writer one, unchanged.
@@ -1532,6 +1538,11 @@ def v2_apply_batch_draft_update_in_tx(
     # F3 scope and competing-editor authority on the exact transactional
     # current snapshot, shared with the scalar Save CAS. Run only after all
     # registry and duplicate-field validation; before ANY financial write.
+    if reject_line_owned:
+        from app.workbook.update_service import assert_no_line_owned_cost_fields
+        assert_no_line_owned_cost_fields(
+            project_id, seen_ids, cur=cur, draft_snapshot=snapshot if legacy_repair_exempt else None)      # ownership AS OF THIS TRANSACTION, before any write
+
     selected_f3_scope = _assert_f3_editor_authority(
         cursor=cur, persisted_workspace=row, persisted_snapshot=snapshot,
         user_id=user_id, project_id=project_id, field_ids=seen_ids,
@@ -1653,6 +1664,8 @@ def v2_atomic_batch_draft_update(
     expected_workbook_version: str,
     updates: list[tuple[str, str]],
     in_tx_after_apply: Optional[Any] = None,
+    reject_line_owned: bool = False,
+    legacy_repair_exempt: bool = False,
 ) -> "WorkspaceStateRecord":
     """Exclusive all-or-nothing Workbook V2 batch; no alternative writer.
 
@@ -1674,7 +1687,8 @@ def v2_atomic_batch_draft_update(
         result = v2_apply_batch_draft_update_in_tx(
             cur, user_id=user_id, project_id=project_id, expected_workspace_id=expected_workspace_id,
             expected_scenario_id=expected_scenario_id, expected_content_hash=expected_content_hash,
-            expected_workbook_version=expected_workbook_version, updates=updates)
+            expected_workbook_version=expected_workbook_version, updates=updates, reject_line_owned=reject_line_owned,
+            legacy_repair_exempt=legacy_repair_exempt)
         if in_tx_after_apply is not None:
             in_tx_after_apply(cur, result)
         conn.execute("COMMIT")

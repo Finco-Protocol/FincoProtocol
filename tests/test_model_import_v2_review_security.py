@@ -16,6 +16,7 @@ from app.persistence.workspace_repository import get_workspace_state
 from app.workbook.input_set import ProjectInputSet
 from app.workbook.registry import WORKBOOK
 from app.workbook.workbook_identity import assemble_consistent_for_get
+from tests.migration_routes_support import scalar_owned_import_categories
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
 from tests.test_model_financing_f2 import save
 
@@ -123,7 +124,7 @@ def test_read_only_rows_cannot_be_approved_without_a_deliberate_scalar_mapping(e
 
 
 def test_mixed_accept_reject_apply_is_exact_and_leaves_run_history_untouched(env):
-    project = env.create("solar")
+    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (see tests/test_finco49b_three_defects.py)
     history = tuple(h.history_id for h in get_run_history(OWNER, project.project_id))
     _, ticket = _preview(env, project)
     # approve rows 0 and 1, reject 2 (structured) and 3 (unmapped, not chosen); user-modified mapping for row 3
@@ -150,7 +151,7 @@ def test_one_invalid_approved_row_rejects_the_whole_set_all_or_nothing(env):
 
 
 def test_stale_composite_between_review_and_apply_rejects_everything(env):
-    project = env.create("solar")
+    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (see tests/test_finco49b_three_defects.py)
     _, ticket = _preview(env, project)
     confirm = _confirm(env, project, ticket, keep_0="on", field_0="capex.C.grid_connection", unit_0="kEUR")
     approved = _approved_ticket(confirm)
@@ -165,7 +166,7 @@ def test_stale_composite_between_review_and_apply_rejects_everything(env):
 
 
 def test_tampered_replayed_and_foreign_tickets_are_refused(env):
-    project = env.create("solar")
+    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (see tests/test_finco49b_three_defects.py)
     _, ticket = _preview(env, project)
     tampered = _confirm(env, project, ticket[:-3] + "xyz", keep_0="on", field_0="capex.C.grid_connection", unit_0="kEUR")
     assert tampered.status_code == 422 and "IMPORT_REVIEW_EXPIRED_OR_TAMPERED" in tampered.text

@@ -97,6 +97,11 @@ def _legacy_failure(response) -> Optional[JSONResponse]:
     code = context.get("error")
     if code:
         status = response.status_code if isinstance(response.status_code, int) and response.status_code >= 400 else 422
+        detail = context.get("error_detail")
+        if str(code) == "COST_CATEGORY_LINE_OWNED" and isinstance(detail, dict):
+            # C1F-A-1: a typed, actionable refusal.  Names the blocked assumptions and the way out; never reports success.
+            return _json({"ok": False, "code": "COST_CATEGORY_LINE_OWNED", "fields": detail.get("fields", []),
+                          "message": str(detail.get("message", "")) + " Nothing was changed."}, status)
         return _json({"ok": False, "code": str(code), "message": "The file could not be used. Nothing was changed."}, status)
     return None
 
