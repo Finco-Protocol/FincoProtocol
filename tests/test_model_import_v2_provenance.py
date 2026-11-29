@@ -152,7 +152,7 @@ CSV = TAB + "capex.C.epc_contract\t120000\tEUR\nInsurance (annual)\t42,5\tkEUR/y
 
 
 def test_confirm_and_result_pages_show_truthful_original_to_approved_provenance(env):
-    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
+    project = scalar_owned_import_categories(env.create("solar"), extra_capex_codes=("C.02",))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
     history = tuple(h.history_id for h in get_run_history(OWNER, project.project_id))
     _, ticket = _preview(env, project, CSV)
     untouched = _confirm(env, project, ticket, keep_0="on", field_0="capex.C.epc_contract", unit_0="EUR")
@@ -177,7 +177,7 @@ def test_confirm_and_result_pages_show_truthful_original_to_approved_provenance(
 
 
 def test_tampered_ticket_stale_composite_and_all_or_nothing_still_hold(env):
-    project = scalar_owned_import_categories(env.create("solar"))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
+    project = scalar_owned_import_categories(env.create("solar"), extra_capex_codes=("C.02",))   # FINCO49B: line-owned categories are refused (tests/test_finco49b_three_defects.py)
     _, ticket = _preview(env, project, CSV)
     confirm = _confirm(env, project, ticket, keep_0="on", field_0="capex.C.epc_contract", unit_0="EUR")
     approved = _approved_ticket(confirm)
