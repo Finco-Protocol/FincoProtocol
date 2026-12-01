@@ -7,7 +7,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import "../../styles/ws2-editing.css";
-import { WorkflowDialog } from "../workflow/workflowShared";
+import { WorkflowDialog, useDirtyTotal } from "../workflow/workflowShared";
 import { useChanges } from "./ChangesProvider";
 import { EDIT_SECTIONS, SECTION_LABEL, type EditSection, type PendingEdit } from "./pendingEdits";
 import { saveAllAvailability, type SaveAllCapability } from "./saveAll";
@@ -50,12 +50,16 @@ export interface ChangesDrawerProps {
 
 export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting = false }: ChangesDrawerProps) {
   const changes = useChanges();
+  const dirtyTotal = useDirtyTotal();
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const panelId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
   const availability = saveAllAvailability(capability);
   const grouped = EDIT_SECTIONS.map((section) => ({ section, edits: changes.edits.filter((e) => e.section === section) })).filter((g) => g.edits.length > 0);
+  const shlPolicyBlocking = (dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
+    || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy");
+  const shlPolicyReason = "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All.";
 
   // Escape closes the panel and returns focus to its toggle.
   useEffect(() => {
@@ -67,8 +71,9 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
     return () => window.removeEventListener("keydown", onKey);
   }, [open, confirm]);
 
-  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || saving || waiting || !onSaveAll;
+  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || shlPolicyBlocking || saving || waiting || !onSaveAll;
   const saveReason = waiting ? "Updating to the latest saved version… Save changes is available again in a moment; your edits are kept."
+    : shlPolicyBlocking ? shlPolicyReason
     : availability.state === "blocked" ? availability.reason : changes.blocking;
   // Mirror the one Save All action into the top bar (same handler, same availability); removed again when this panel unmounts.
   useEffect(() => {
@@ -116,7 +121,7 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
             {saving ? "Saving…" : `Save all ${changes.total || ""} changes`}
           </button>
           <p id={`${panelId}-why`} className="rx-note" data-save-all-reason="true" role={availability.state === "blocked" ? "note" : undefined}>
-            {saveDisabled && changes.total > 0 ? saveReason : "All sections are saved together or not at all. Saving never runs the model; the last Run becomes outdated."}
+            {saveDisabled && (changes.total > 0 || shlPolicyBlocking) ? saveReason : "All sections are saved together or not at all. Saving never runs the model; the last Run becomes outdated."}
           </p>
         </footer>
       </section>

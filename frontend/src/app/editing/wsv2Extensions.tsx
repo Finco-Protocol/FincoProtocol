@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { fetchWorkspace } from "../api";
 import type { WorkspaceExtensionContext, WorkspaceExtensions } from "../workspaceExtensions";
-import { useRegisterDiscard, useReportPending } from "../workflow/workflowShared";
+import { useDirtyTotal, useRegisterDiscard, useReportPending } from "../workflow/workflowShared";
 import { ChangesDrawer } from "./ChangesDrawer";
 import { ChangesProvider, useChanges } from "./ChangesProvider";
 import type { EditIdentity, EditSection } from "./pendingEdits";
@@ -67,6 +67,7 @@ function useSaveAllCapability(project: string, contentHash: string): SaveAllCapa
 
 function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const changes = useChanges();
+  const dirtyTotal = useDirtyTotal();
   const capability = useSaveAllCapability(context.projectId, context.contentHash);
   const session = useRef(createSaveAllSession());
   const [saving, setSaving] = useState(false);
@@ -76,6 +77,10 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const save = useCallback(async () => {
     const availability = saveAllAvailability(capability);
     if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing) return;
+    if ((dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy")) {
+      setMessage({ tone: "error", text: "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All." });
+      return;
+    }
     const built = buildSaveAllRequest(changes.state, changes.identity, availability.csrfToken, "pending");
     if (!built.ok) { setMessage({ tone: "error", text: built.reason }); return; }
     const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);

@@ -1,11 +1,22 @@
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, reportEvidence } from "../reportFormatting";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-financing.css";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import type { SheetFieldsPayload } from "../types";
-import { StatusNote, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
+import { StatusNote, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
+import {
+  buildNextPolicyDoc,
+  draftFromPolicy,
+  EMPTY_POLICY_DRAFT,
+  parseFinV23Policy,
+  samePolicyDraft,
+  verifyCommittedPolicy,
+  type FinV23PolicyDoc,
+  type ShlPolicyDraft,
+  type ShlTimingBasis,
+} from "./shlPolicy";
 import type { InvestorPayload, SponsorMetric } from "./types";
 
 type Read = { ok: true; data: InvestorPayload } | { ok: false; code: string; message?: string };
@@ -55,6 +66,10 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [inFlight, setInFlight] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("sheet-debt-investors");
+  const [shlLocked, setShlLocked] = useUnresolvedLock("sheet-debt-shl-policy");
+  const [shlDirty, setShlDirty] = useState(false);
+  const [shlInFlight, setShlInFlight] = useState(false);
+  const [shlDiscardNonce, setShlDiscardNonce] = useState(0);
   const [shlPolicy, setShlPolicy] = useState<{
     state: "loading" | "ready" | "unavailable" | "historical";
     raw: string;
@@ -162,9 +177,9 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const ownershipTotal = draft.investors.reduce((sum, r) => sum + (r.ownershipPct.trim() === "" ? 0 : Number(r.ownershipPct) || 0), 0);
 
   const requestHistorySelection = (targetHistoryId: string | null) => {
-    if (inFlight || locked) return;
+    if (inFlight || shlInFlight || locked || shlLocked) return;
     setConfirmRemove(false);
-    if (targetHistoryId !== null && !isHistorical && dirty) {
+    if (targetHistoryId !== null && !isHistorical && (dirty || shlDirty)) {
       setPendingHistoryTarget(targetHistoryId);
       return;
     }
@@ -269,7 +284,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
               ? `Read-only historical Run ${data.identity.snapshot_id || data.selected_history_id} · scenario ${data.identity.scenario_name || "Base"}${data.identity.ran_at ? ` · ran ${data.identity.ran_at}` : ""}${data.identity.content_hash ? ` · hash ${data.identity.content_hash.slice(0, 12)}` : ""}.`
               : "Read-only: templates cannot be edited. Start a project from this template to define an agreement."}
           </p>
-          {isHistorical && dirty && (
+          {isHistorical && (dirty || shlDirty) && (
             <p className="rx-note" data-investor-draft-parked="true">
               Unsaved changes in your working draft remain preserved locally until you return to Last Run / Working agreement.
             </p>
@@ -413,6 +428,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
                     const target = pendingHistoryTarget;
                     setPendingHistoryTarget(undefined);
                     setDraft(workingBaseline);
+                    setShlDiscardNonce((n) => n + 1);
                     setStatus(null);
                     setSelectedHistoryId(target ?? null);
                   }}
@@ -463,9 +479,19 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
             <div><dt>Principal eligibility starts (period)</dt><dd>{sponsor.eligibility ?? "—"}</dd></div>
             <div><dt>SHL maturity (period)</dt><dd>{sponsor.maturity ?? "—"}</dd></div>
           </dl>
-          <ShlPolicyReadOnly project={project} policy={shlPolicy} onSaved={() => { void load(null); onSaved(); }} />
         </>
       )}
+      <ShlPolicyReadOnly
+        project={project}
+        policy={shlPolicy}
+        locked={shlLocked}
+        setLocked={setShlLocked}
+        saving={shlInFlight}
+        setSaving={setShlInFlight}
+        onDirtyChange={setShlDirty}
+        discardNonce={shlDiscardNonce}
+        onSaved={() => { void load(null); onSaved(); }}
+      />
 
       {isHistorical && (
         <>
@@ -488,74 +514,89 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   );
 }
 
-interface ParsedShlPolicy {
-  schema_version: string;
-  rate_unit: string;
-  shl_timing_basis: "ABSOLUTE_INDEX" | "COD_RELATIVE";
-  project: {
-    authority_label: string;
-    discount_convention: string;
-    discount_rate_pct?: number | null;
-    valuation_date_policy: string;
-    explicit_valuation_date: string | null;
-    [k: string]: unknown;
-  } | null;
-  coverage?: Record<string, unknown> | null;
-  sponsor: {
-    authority_label: string;
-    discount_convention: string;
-    discount_rate_pct?: number | null;
-    valuation_date_policy: string;
-    explicit_valuation_date: string | null;
-  } | null;
-}
-
-function parseFinV23Policy(raw: string): ParsedShlPolicy | null {
-  try {
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-    if (obj.schema_version !== "FIN_V2_3_POLICY_V1" || obj.rate_unit !== "human_percent_v1") return null;
-    if (obj.shl_timing_basis !== "ABSOLUTE_INDEX" && obj.shl_timing_basis !== "COD_RELATIVE") return null;
-    for (const k of ["project", "coverage", "sponsor"] as const) {
-      if (!(k in obj)) return null;
-      if (obj[k] !== null && (typeof obj[k] !== "object" || Array.isArray(obj[k]))) return null;
-    }
-    return obj as unknown as ParsedShlPolicy;
-  } catch {
-    return null;
-  }
-}
-
-function ShlPolicyReadOnly({ project, policy, onSaved }: {
+function ShlPolicyReadOnly({
+  project,
+  policy,
+  locked,
+  setLocked,
+  saving,
+  setSaving,
+  onDirtyChange,
+  discardNonce,
+  onSaved,
+}: {
   project: string;
   policy: { state: "loading" | "ready" | "unavailable" | "historical"; raw: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
+  locked: boolean;
+  setLocked: (locked: boolean) => void;
+  saving: boolean;
+  setSaving: (saving: boolean) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  discardNonce: number;
   onSaved: () => void;
 }) {
-  const [basis, setBasis] = useState<"ABSOLUTE_INDEX" | "COD_RELATIVE">("ABSOLUTE_INDEX");
-  const [authority, setAuthority] = useState("FINANCIAL_OWNER:");
-  const [projectRate, setProjectRate] = useState("");
-  const [sponsorRate, setSponsorRate] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<ShlPolicyDraft>({ ...EMPTY_POLICY_DRAFT });
   const [status, setStatus] = useState<StatusMessage | null>(null);
+  const singleFlight = useSingleFlight();
+  const registerDiscard = useRegisterDiscard();
+  const seenRaw = useRef<string | null>(null);
+  const ownCommit = useRef(false);
 
-  const parsed = policy.state === "ready" && policy.raw ? parseFinV23Policy(policy.raw) : null;
+  const parsed = useMemo(
+    () => (policy.state === "ready" && policy.raw ? parseFinV23Policy(policy.raw) : null),
+    [policy.state, policy.raw],
+  );
   const invalid = policy.state === "ready" && policy.raw !== "" && parsed === null;
+  const baselineDraft = useMemo(() => draftFromPolicy(parsed), [parsed]);
+  const dirty = policy.state === "ready" && !invalid && !samePolicyDraft(draft, baselineDraft);
 
-  useEffect(() => { setStatus(null); }, [project]);
+  useReportDirty("sheet-debt-shl-policy", dirty ? 1 : 0);
+  useReportPending("sheet-debt-shl-policy", saving || locked);
 
   useEffect(() => {
-    if (!parsed) {
-      setBasis("ABSOLUTE_INDEX");
-      setAuthority("FINANCIAL_OWNER:");
-      setProjectRate("");
-      setSponsorRate("");
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    seenRaw.current = null;
+    ownCommit.current = false;
+    setDraft({ ...EMPTY_POLICY_DRAFT });
+    setStatus(null);
+  }, [project]);
+
+  useEffect(() => {
+    if (discardNonce === 0) return;
+    setDraft(baselineDraft);
+    setStatus(null);
+  }, [discardNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => registerDiscard((keys) => {
+    if (!keys.includes("sheet-debt-shl-policy")) return;
+    setDraft(baselineDraft);
+    setStatus(null);
+  }), [registerDiscard, baselineDraft]);
+
+  useEffect(() => {
+    if (policy.state !== "ready") return;
+    if (ownCommit.current) {
+      ownCommit.current = false;
+      seenRaw.current = policy.raw;
+      setDraft(baselineDraft);
       return;
     }
-    setBasis(parsed.shl_timing_basis);
-    setAuthority(parsed.project?.authority_label ?? parsed.sponsor?.authority_label ?? "FINANCIAL_OWNER:");
-    setProjectRate(parsed.project?.discount_rate_pct !== null && parsed.project?.discount_rate_pct !== undefined ? String(parsed.project.discount_rate_pct) : "");
-    setSponsorRate(parsed.sponsor?.discount_rate_pct !== null && parsed.sponsor?.discount_rate_pct !== undefined ? String(parsed.sponsor.discount_rate_pct) : "");
-  }, [policy.state, policy.raw]);
+    if (seenRaw.current === null) {
+      seenRaw.current = policy.raw;
+      setDraft(baselineDraft);
+      return;
+    }
+    if (seenRaw.current === policy.raw) return;
+    seenRaw.current = policy.raw;
+    if (!dirty && !locked) {
+      setDraft(baselineDraft);
+    } else if (dirty && !locked) {
+      setStatus({ tone: "conflict", text: "Saved Valuation & SHL timing policy changed. Your edits are kept; review before saving." });
+    }
+  }, [policy.state, policy.raw, baselineDraft, dirty, locked]);
 
   if (policy.state === "historical") return null;
   if (policy.state === "loading") return <p className="rx-note" data-shl-policy-panel="loading">Loading Valuation &amp; SHL timing policy…</p>;
@@ -568,95 +609,85 @@ function ShlPolicyReadOnly({ project, policy, onSaved }: {
   }
 
   const canEdit = !policy.protectedRef && Boolean(policy.save);
+  const fieldsDisabled = saving || locked || invalid;
+
+  const updateDraft = (patch: Partial<ShlPolicyDraft>) => {
+    if (fieldsDisabled) return;
+    setDraft((prev) => ({ ...prev, ...patch }));
+    setStatus(null);
+  };
 
   async function savePolicy(clear: boolean) {
-    if (!policy.save || saving) return;
+    if (!policy.save || saving || locked) return;
+    if (!clear && invalid) {
+      setStatus({ tone: "error", text: "Stored policy is invalid or unsupported. Clear policy before saving a new configuration." });
+      return;
+    }
+
+    let expectedDoc: FinV23PolicyDoc | null = null;
     let payloadValue = "";
     if (!clear) {
-      const auth = authority.trim();
-      if (!auth.startsWith("FINANCIAL_OWNER:") || !auth.slice("FINANCIAL_OWNER:".length).trim() || /RESEARCH/i.test(auth)) {
-        setStatus({ tone: "error", text: "Authority label must start with FINANCIAL_OWNER: followed by owner identification." });
+      const built = buildNextPolicyDoc(parsed, draft);
+      if (!built.ok) {
+        setStatus({ tone: "error", text: built.error });
         return;
       }
-      const parseRate = (rawText: string, label: string): number | null | "invalid" => {
-        const t = rawText.trim();
-        if (t === "") return null;
-        const n = Number(t);
-        if (!Number.isFinite(n) || n <= -100 || n > 1000) {
-          setStatus({ tone: "error", text: `${label} must be a finite percentage strictly above -100 and at most 1000.` });
-          return "invalid";
+      expectedDoc = built.doc;
+      payloadValue = JSON.stringify(expectedDoc);
+    }
+
+    await singleFlight(async () => {
+      if (!policy.save) return;
+      setSaving(true);
+      setStatus(null);
+      try {
+        const saveCfg = policy.save;
+        const result = await saveWorkbookField({
+          updateUrl: saveCfg.url,
+          project,
+          fieldId: "debt.valuation.configuration",
+          value: payloadValue,
+          sheetId: "project_setup",
+          workbookVersion: saveCfg.workbook_version,
+          contentHash: saveCfg.content_hash,
+          csrfToken: saveCfg.csrf_token,
+          financingCsrfToken: saveCfg.financing_csrf_token,
+          verifyCommitted: async () => {
+            const fresh = await fetchSheetFields(project, "project_setup");
+            if (fresh.ok !== true) return false;
+            return verifyCommittedPolicy(fresh.fields, expectedDoc);
+          },
+        });
+        if ("kind" in result) {
+          setLocked(true);
+          setStatus({ tone: "conflict", text: result.message });
+          return;
         }
-        return n;
-      };
-      const pRate = parseRate(projectRate, "Project valuation rate");
-      if (pRate === "invalid") return;
-      const sRate = parseRate(sponsorRate, "Sponsor valuation rate");
-      if (sRate === "invalid") return;
-
-      const doc: ParsedShlPolicy = {
-        schema_version: "FIN_V2_3_POLICY_V1",
-        rate_unit: "human_percent_v1",
-        shl_timing_basis: basis,
-        project: pRate === null
-          ? (parsed?.project ? { ...parsed.project, authority_label: auth, discount_rate_pct: null } : null)
-          : {
-              ...(parsed?.project ?? {}),
-              authority_label: auth,
-              discount_convention: parsed?.project?.discount_convention ?? "ACT_365_FIXED",
-              discount_rate_pct: pRate,
-              valuation_date_policy: parsed?.project?.valuation_date_policy ?? "FIRST_PROJECT_CASHFLOW_DATE",
-              explicit_valuation_date: parsed?.project?.explicit_valuation_date ?? null,
-            },
-        coverage: parsed?.coverage ?? null,
-        sponsor: sRate === null
-          ? (parsed?.sponsor ? { ...parsed.sponsor, authority_label: auth, discount_rate_pct: null } : null)
-          : {
-              ...(parsed?.sponsor ?? {}),
-              authority_label: auth,
-              discount_convention: "ACT_365_FIXED",
-              discount_rate_pct: sRate,
-              valuation_date_policy: parsed?.sponsor?.valuation_date_policy ?? "FINANCIAL_CLOSE",
-              explicit_valuation_date: parsed?.sponsor?.explicit_valuation_date ?? null,
-            },
-      };
-      payloadValue = JSON.stringify(doc);
-    }
-
-    setSaving(true);
-    setStatus(null);
-    const saveCfg = policy.save;
-    const result = await saveWorkbookField({
-      updateUrl: saveCfg.url,
-      project,
-      fieldId: "debt.valuation.configuration",
-      value: payloadValue,
-      sheetId: "project_setup",
-      workbookVersion: saveCfg.workbook_version,
-      contentHash: saveCfg.content_hash,
-      csrfToken: saveCfg.csrf_token,
-      financingCsrfToken: saveCfg.financing_csrf_token,
-      verifyCommitted: async () => {
-        const fresh = await fetchSheetFields(project, "project_setup");
-        if (fresh.ok !== true) return false;
-        const field = fresh.fields.find((f) => f.field_id === "debt.valuation.configuration");
-        const actual = String(field?.value ?? "").trim();
-        if (clear) return actual === "";
-        return actual !== "";
-      },
+        if (result.ok) {
+          ownCommit.current = true;
+          setStatus({
+            tone: "ok",
+            text: clear
+              ? "Valuation & SHL timing policy cleared. Results are now out of date (STALE); the model was not run."
+              : "Valuation & SHL timing policy saved. Results are now out of date (STALE); the model was not run.",
+          });
+          onSaved();
+        } else {
+          setStatus({ tone: "error", text: result.message });
+        }
+      } finally {
+        setSaving(false);
+      }
     });
-    setSaving(false);
-    if ("kind" in result) {
-      setStatus({ tone: "conflict", text: result.message });
-    } else if (result.ok) {
-      setStatus({ tone: "ok", text: clear ? "Valuation & SHL timing policy cleared. Results are now out of date (STALE); the model was not run." : "Valuation & SHL timing policy saved. Results are now out of date (STALE); the model was not run." });
-      onSaved();
-    } else {
-      setStatus({ tone: "error", text: result.message });
-    }
   }
 
   return (
     <div data-shl-policy-wrapper="true">
+      {locked && (
+        <p className="rx-status rx-status-conflict" role="alert" data-shl-policy-locked="true">
+          A previous Valuation &amp; SHL timing policy Save has an unknown outcome. Reload the workspace to reconcile before saving or clearing again.
+        </p>
+      )}
       {invalid ? (
         <div data-shl-policy-panel="invalid">
           <dl className="rcm-facts">
@@ -672,8 +703,24 @@ function ShlPolicyReadOnly({ project, policy, onSaved }: {
         <div data-shl-policy-panel="configured">
           <dl className="rcm-facts">
             <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed.shl_timing_basis}</dd></div>
-            {parsed.project && <div><dt>Project valuation rate</dt><dd>{parsed.project.discount_rate_pct !== null && parsed.project.discount_rate_pct !== undefined ? `${parsed.project.discount_rate_pct}%` : "Not set"}</dd></div>}
-            {parsed.sponsor && <div><dt>Sponsor valuation rate</dt><dd>{parsed.sponsor.discount_rate_pct !== null && parsed.sponsor.discount_rate_pct !== undefined ? `${parsed.sponsor.discount_rate_pct}%` : "Not set"}</dd></div>}
+            {parsed.project && (
+              <div>
+                <dt>Project valuation rate</dt>
+                <dd>{parsed.project.discount_rate_pct !== null && parsed.project.discount_rate_pct !== undefined ? `${parsed.project.discount_rate_pct}%` : "Not set"} · {parsed.project.discount_convention} · {parsed.project.authority_label}</dd>
+              </div>
+            )}
+            {parsed.sponsor && (
+              <div>
+                <dt>Sponsor valuation rate</dt>
+                <dd>{parsed.sponsor.discount_rate_pct !== null && parsed.sponsor.discount_rate_pct !== undefined ? `${parsed.sponsor.discount_rate_pct}%` : "Not set"} · {parsed.sponsor.discount_convention} · {parsed.sponsor.authority_label}</dd>
+              </div>
+            )}
+            {parsed.coverage && (
+              <div>
+                <dt>Coverage valuation policy</dt>
+                <dd>{parsed.coverage.cfads_case ?? "None"} · {parsed.coverage.discount_convention} (preserved)</dd>
+              </div>
+            )}
           </dl>
           <details className="rx-tech"><summary>Contract JSON (read-only)</summary><pre className="fm-mono" style={{ fontSize: "11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{policy.raw}</pre></details>
         </div>
@@ -681,32 +728,44 @@ function ShlPolicyReadOnly({ project, policy, onSaved }: {
       {canEdit && (
         <details className="rx-tech" data-shl-policy-editor="true" style={{ marginTop: "0.5rem" }}>
           <summary>Edit Valuation &amp; SHL timing policy</summary>
+          {invalid && (
+            <p className="rx-note" role="alert">
+              Stored policy does not satisfy the canonical FIN_V2_3_POLICY_V1 contract. Clear policy to reset before editing.
+            </p>
+          )}
           <div className="rcm-controls" style={{ marginTop: "0.5rem" }}>
             <label className="rcm-field">SHL timing basis
-              <select value={basis} disabled={saving} data-shl-timing-basis="true" onChange={(e) => setBasis(e.target.value as "ABSOLUTE_INDEX" | "COD_RELATIVE")}>
+              <select value={draft.basis} disabled={fieldsDisabled} data-shl-timing-basis="true" onChange={(e) => updateDraft({ basis: e.target.value as ShlTimingBasis })}>
                 <option value="ABSOLUTE_INDEX">ABSOLUTE_INDEX</option>
                 <option value="COD_RELATIVE">COD_RELATIVE</option>
               </select>
             </label>
-            <label className="rcm-field">Authority label
-              <input type="text" value={authority} disabled={saving} data-shl-authority="true" placeholder="FINANCIAL_OWNER:..."
-                onChange={(e) => setAuthority(e.target.value)} />
+            <label className="rcm-field">Project authority label
+              <input type="text" value={draft.projectAuthority} disabled={fieldsDisabled} data-shl-authority="true" data-shl-project-authority="true" placeholder="FINANCIAL_OWNER:..."
+                onChange={(e) => updateDraft({ projectAuthority: e.target.value })} />
             </label>
             <label className="rcm-field">Project discount rate (%)
-              <input type="text" inputMode="decimal" value={projectRate} disabled={saving} data-shl-project-rate="true" placeholder="Not set"
-                onChange={(e) => setProjectRate(e.target.value)} />
+              <input type="text" inputMode="decimal" value={draft.projectRate} disabled={fieldsDisabled} data-shl-project-rate="true" placeholder="Not set"
+                onChange={(e) => updateDraft({ projectRate: e.target.value })} />
+            </label>
+            <label className="rcm-field">Sponsor authority label
+              <input type="text" value={draft.sponsorAuthority} disabled={fieldsDisabled} data-shl-sponsor-authority="true" placeholder="FINANCIAL_OWNER:..."
+                onChange={(e) => updateDraft({ sponsorAuthority: e.target.value })} />
             </label>
             <label className="rcm-field">Sponsor discount rate (%)
-              <input type="text" inputMode="decimal" value={sponsorRate} disabled={saving} data-shl-sponsor-rate="true" placeholder="Not set"
-                onChange={(e) => setSponsorRate(e.target.value)} />
+              <input type="text" inputMode="decimal" value={draft.sponsorRate} disabled={fieldsDisabled} data-shl-sponsor-rate="true" placeholder="Not set"
+                onChange={(e) => updateDraft({ sponsorRate: e.target.value })} />
             </label>
           </div>
           <div className="rcm-controls-actions" style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <button type="button" className="rx-button" disabled={saving} data-shl-policy-save="true" onClick={() => void savePolicy(false)}>
+            <button type="button" className="rx-button" disabled={fieldsDisabled} data-shl-policy-save="true" onClick={() => void savePolicy(false)}>
               {saving ? "Saving…" : "Save policy"}
             </button>
+            <button type="button" className="rx-button rx-button-secondary" disabled={!dirty || saving || locked} data-shl-policy-discard="true" onClick={() => { setDraft(baselineDraft); setStatus(null); }}>
+              Discard policy edits
+            </button>
             {(Boolean(parsed) || invalid) && (
-              <button type="button" className="rx-button rx-button-secondary" disabled={saving} data-shl-policy-clear="true" onClick={() => void savePolicy(true)}>
+              <button type="button" className="rx-button rx-button-secondary" disabled={saving || locked} data-shl-policy-clear="true" onClick={() => void savePolicy(true)}>
                 Clear policy
               </button>
             )}

@@ -65,15 +65,15 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved }: {
     // Internal document navigation discards only the mounted local document.
     // Shared scalar drafts remain in ChangesProvider; global shell navigation
     // retains its existing guard and discard semantics.
-    const documentKey = tab === 'investors' ? 'sheet-debt-investors'
-      : tab === 'workspace' || tab === 'bankability' ? 'sheet-debt-bankability' : null;
-    const relevant = (key: string) => key === documentKey || key === 'sheet-debt' || key === 'sheet-debt-inline';
+    const documentKeys = tab === 'investors' ? ['sheet-debt-investors', 'sheet-debt-shl-policy']
+      : tab === 'workspace' || tab === 'bankability' ? ['sheet-debt-bankability'] : [];
+    const relevant = (key: string) => documentKeys.includes(key) || key === 'sheet-debt' || key === 'sheet-debt-inline';
     if (pendingKeys.some(key => relevant(key) && !isUnresolved(key))) {
       setNavigationNotice('A Financing Save is in progress. Wait for its result before changing views.');
       return;
     }
     setNavigationNotice(null);
-    if (documentKey && ((breakdown[documentKey] ?? 0) > 0 || pendingKeys.includes(documentKey))) {
+    if (documentKeys.some((k) => (breakdown[k] ?? 0) > 0 || pendingKeys.includes(k))) {
       setLeaveDocument(next);
       return;
     }
