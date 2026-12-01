@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-financing.css";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import type { SheetFieldsPayload } from "../types";
-import { StatusNote, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
+import { StatusNote, useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
 import {
   buildNextPolicyDoc,
@@ -67,7 +67,13 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("sheet-debt-investors");
   const [shlLocked, setShlLocked] = useUnresolvedLock("sheet-debt-shl-policy");
+  const { getLiveState, isUnresolved } = useDirtyTotal();
   const [shlDirty, setShlDirty] = useState(false);
+  const shlDirtyRef = useRef(false);
+  const onShlDirtyChange = useCallback((d: boolean) => {
+    shlDirtyRef.current = d;
+    setShlDirty(d);
+  }, []);
   const [shlInFlight, setShlInFlight] = useState(false);
   const [shlDiscardNonce, setShlDiscardNonce] = useState(0);
   const [shlPolicy, setShlPolicy] = useState<{
@@ -175,9 +181,16 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const ownershipTotal = draft.investors.reduce((sum, r) => sum + (r.ownershipPct.trim() === "" ? 0 : Number(r.ownershipPct) || 0), 0);
 
   const requestHistorySelection = (targetHistoryId: string | null) => {
-    if (inFlight || shlInFlight || locked || shlLocked) return;
+    const live = getLiveState();
+    if (
+      inFlight || shlInFlight || locked || shlLocked
+      || isUnresolved("sheet-debt-investors")
+      || isUnresolved("sheet-debt-shl-policy")
+      || live.pendingKeys.includes("sheet-debt-shl-policy")
+    ) return;
     setConfirmRemove(false);
-    if (targetHistoryId !== null && !isHistorical && (dirty || shlDirty)) {
+    const hasShlDirty = shlDirty || shlDirtyRef.current || (live.breakdown["sheet-debt-shl-policy"] ?? 0) > 0;
+    if (targetHistoryId !== null && !isHistorical && (dirty || hasShlDirty)) {
       setPendingHistoryTarget(targetHistoryId);
       return;
     }
@@ -487,7 +500,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         setLocked={setShlLocked}
         saving={shlInFlight}
         setSaving={setShlInFlight}
-        onDirtyChange={setShlDirty}
+        onDirtyChange={onShlDirtyChange}
         discardNonce={shlDiscardNonce}
         onSaved={() => { void load(null); onSaved(); }}
       />
@@ -536,7 +549,10 @@ function ShlPolicyReadOnly({
   discardNonce: number;
   onSaved: () => void;
 }) {
+  const { register } = useDirtyTotal();
   const [draft, setDraft] = useState<ShlPolicyDraft>({ ...EMPTY_POLICY_DRAFT });
+  const draftRef = useRef<ShlPolicyDraft>({ ...EMPTY_POLICY_DRAFT });
+  const userTouchedRef = useRef(false);
   const [status, setStatus] = useState<StatusMessage | null>(null);
   const singleFlight = useSingleFlight();
   const registerDiscard = useRegisterDiscard();
@@ -561,21 +577,34 @@ function ShlPolicyReadOnly({
   useEffect(() => {
     seenRaw.current = null;
     ownCommit.current = false;
-    setDraft({ ...EMPTY_POLICY_DRAFT });
+    userTouchedRef.current = false;
+    const empty = { ...EMPTY_POLICY_DRAFT };
+    draftRef.current = empty;
+    register("sheet-debt-shl-policy", 0);
+    onDirtyChange(false);
+    setDraft(empty);
     setStatus(null);
-  }, [project]);
+  }, [project, register, onDirtyChange]);
 
   useEffect(() => {
     if (discardNonce === 0) return;
+    userTouchedRef.current = false;
+    draftRef.current = baselineDraft;
+    register("sheet-debt-shl-policy", 0);
+    onDirtyChange(false);
     setDraft(baselineDraft);
     setStatus(null);
   }, [discardNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => registerDiscard((keys) => {
     if (!keys.includes("sheet-debt-shl-policy")) return;
+    userTouchedRef.current = false;
+    draftRef.current = baselineDraft;
+    register("sheet-debt-shl-policy", 0);
+    onDirtyChange(false);
     setDraft(baselineDraft);
     setStatus(null);
-  }), [registerDiscard, baselineDraft]);
+  }), [registerDiscard, baselineDraft, register, onDirtyChange]);
 
   useEffect(() => {
     if (policy.state !== "ready") {
@@ -585,22 +614,30 @@ function ShlPolicyReadOnly({
     if (ownCommit.current) {
       ownCommit.current = false;
       seenRaw.current = policy.raw;
+      userTouchedRef.current = false;
+      draftRef.current = baselineDraft;
+      register("sheet-debt-shl-policy", 0);
+      onDirtyChange(false);
       setDraft(baselineDraft);
       return;
     }
     if (seenRaw.current === null) {
       seenRaw.current = policy.raw;
-      setDraft(baselineDraft);
+      if (!userTouchedRef.current) {
+        draftRef.current = baselineDraft;
+        setDraft(baselineDraft);
+      }
       return;
     }
     if (seenRaw.current === policy.raw) return;
     seenRaw.current = policy.raw;
-    if (!dirty && !locked) {
+    if (!dirty && !userTouchedRef.current && !locked) {
+      draftRef.current = baselineDraft;
       setDraft(baselineDraft);
-    } else if (dirty && !locked) {
+    } else if ((dirty || userTouchedRef.current) && !locked) {
       setStatus({ tone: "conflict", text: "Saved Valuation & SHL timing policy changed. Your edits are kept; review before saving." });
     }
-  }, [policy.state, policy.raw, baselineDraft, dirty, locked]);
+  }, [policy.state, policy.raw, baselineDraft, dirty, locked, register, onDirtyChange]);
 
   if (historical) return null;
   if (policy.state === "loading") return <p className="rx-note" data-shl-policy-panel="loading">Loading Valuation &amp; SHL timing policy…</p>;
@@ -617,7 +654,13 @@ function ShlPolicyReadOnly({
 
   const updateDraft = (patch: Partial<ShlPolicyDraft>) => {
     if (fieldsDisabled) return;
-    setDraft((prev) => ({ ...prev, ...patch }));
+    userTouchedRef.current = true;
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    const nextDirty = policy.state === "ready" && !invalid && !samePolicyDraft(next, baselineDraft);
+    register("sheet-debt-shl-policy", nextDirty ? 1 : 0);
+    onDirtyChange(nextDirty);
+    setDraft(next);
     setStatus(null);
   };
 
@@ -631,7 +674,7 @@ function ShlPolicyReadOnly({
     let expectedDoc: FinV23PolicyDoc | null = null;
     let payloadValue = "";
     if (!clear) {
-      const built = buildNextPolicyDoc(parsed, draft);
+      const built = buildNextPolicyDoc(parsed, draftRef.current);
       if (!built.ok) {
         setStatus({ tone: "error", text: built.error });
         return;
@@ -768,7 +811,20 @@ function ShlPolicyReadOnly({
             <button type="button" className="rx-button" disabled={fieldsDisabled} data-shl-policy-save="true" onClick={() => void savePolicy(false)}>
               {saving ? "Saving…" : "Save policy"}
             </button>
-            <button type="button" className="rx-button rx-button-secondary" disabled={!dirty || saving || locked} data-shl-policy-discard="true" onClick={() => { setDraft(baselineDraft); setStatus(null); }}>
+            <button
+              type="button"
+              className="rx-button rx-button-secondary"
+              disabled={!dirty || saving || locked}
+              data-shl-policy-discard="true"
+              onClick={() => {
+                userTouchedRef.current = false;
+                draftRef.current = baselineDraft;
+                register("sheet-debt-shl-policy", 0);
+                onDirtyChange(false);
+                setDraft(baselineDraft);
+                setStatus(null);
+              }}
+            >
               Discard policy edits
             </button>
             {(Boolean(parsed) || invalid) && (

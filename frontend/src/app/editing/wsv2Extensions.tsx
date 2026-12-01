@@ -77,7 +77,13 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const save = useCallback(async () => {
     const availability = saveAllAvailability(capability);
     if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing) return;
-    if ((dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy")) {
+    const live = dirtyTotal.getLiveState();
+    if (
+      (dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
+      || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy")
+      || (live.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
+      || live.pendingKeys.includes("sheet-debt-shl-policy")
+    ) {
       setMessage({ tone: "error", text: "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All." });
       return;
     }

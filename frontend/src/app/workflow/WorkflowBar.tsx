@@ -47,7 +47,7 @@ const MEANING: Record<string, string> = {
 
 export function WorkflowBar({ project, freshness, protectedReference, contentHash, workbookVersion, onRan, onReload, reconciliationBlocked = false, identityRefreshing = false, projectName, technology, scenarioName, children }: Props) {
   const saveAll = useSaveAllBridge();
-  const { total, breakdown, pendingKeys, confirmIfDirty } = useDirtyTotal();
+  const { total, breakdown, pendingKeys, confirmIfDirty, getLiveState } = useDirtyTotal();
   const fetcher = useCallback(() => fetchRuns(project), [project]);
   const read = useCanonicalRead<RunsPayload>(fetcher, [project]);
   const [status, setStatus] = useState<StatusMessage | null>(null);
@@ -88,7 +88,9 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
 
   async function run(resume = false) {
     if (inFlight.current || !contract || protectedReference) return;
-    if (resume ? pending === null : Boolean(blockedReason)) return;
+    const live = getLiveState();
+    const liveBlocked = !resume && (live.total > 0 || live.pendingKeys.some((k) => k !== "run"));
+    if (resume ? pending === null : (Boolean(blockedReason) || liveBlocked)) return;
     inFlight.current = true;
     setRunning(true);
     setStatus(null);

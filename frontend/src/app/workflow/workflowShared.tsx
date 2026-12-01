@@ -2,12 +2,14 @@
 // registry, accessible dialogs, status notes and a canonical read hook.
 
 import {
-  createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState,
+  createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode,
 } from "react";
 import "../../styles/wf-react-2.css";
 import { splitLabelUnit } from "../fieldLabel";
 import { friendlyMessage } from "../productLanguage";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export type Tone = "ok" | "error" | "conflict";
 export interface StatusMessage { tone: Tone; text: string }
@@ -53,6 +55,8 @@ interface DirtyContextValue {
   /** Unsaved edit count (staged but not saved). */
   total: number;
   breakdown: Record<string, number>;
+  /** Synchronous snapshot across refs for same-turn activation guards before paint. */
+  getLiveState: () => { total: number; breakdown: Record<string, number>; pendingKeys: string[] };
   /** A mutation is in flight or its outcome is unresolved (UNKNOWN / CAS conflict). */
   registerPending: (key: string, pending: boolean) => void;
   /** Keys with a mutation in flight OR an unresolved outcome (union). */
@@ -68,6 +72,7 @@ interface DirtyContextValue {
 
 const DirtyContext = createContext<DirtyContextValue>({
   register: () => undefined, total: 0, breakdown: {},
+  getLiveState: () => ({ total: 0, breakdown: {}, pendingKeys: [] }),
   registerPending: () => undefined, pendingKeys: [],
   isUnresolved: () => false, setUnresolved: () => undefined,
   confirmIfDirty: (proceed) => proceed(),
@@ -90,13 +95,17 @@ export function DirtyProvider({ children }: { children: ReactNode }) {
   const inFlightRef = useRef<Set<string>>(new Set());
   const [unresolved, setUnresolvedState] = useState<string[]>([]);
   const register = useCallback((key: string, count: number) => {
-    setCounts((prev) => {
-      if ((prev[key] ?? 0) === count) return prev;
-      const next = { ...prev };
-      if (count > 0) next[key] = count; else delete next[key];
-      countsRef.current = next;
-      return next;
-    });
+    if ((countsRef.current[key] ?? 0) === count) return;
+    const next = { ...countsRef.current };
+    if (count > 0) next[key] = count; else delete next[key];
+    countsRef.current = next;
+    setCounts(next);
+  }, []);
+  const getLiveState = useCallback(() => {
+    const breakdown = { ...countsRef.current };
+    const total = Object.values(breakdown).reduce((sum, n) => sum + n, 0);
+    const pendingKeys = Array.from(new Set([...inFlightRef.current, ...unresolvedRef.current]));
+    return { total, breakdown, pendingKeys };
   }, []);
   const setUnresolved = useCallback((key: string, value: boolean) => {
     if (value) unresolvedRef.current.add(key); else unresolvedRef.current.delete(key);
@@ -134,8 +143,8 @@ export function DirtyProvider({ children }: { children: ReactNode }) {
 
   const pendingKeys = useMemo(() => Array.from(new Set([...Object.keys(pending), ...unresolved])), [pending, unresolved]);
   const value = useMemo(
-    () => ({ register, total, breakdown: counts, registerPending, pendingKeys, isUnresolved, setUnresolved, confirmIfDirty, registerDiscard }),
-    [register, total, counts, registerPending, pendingKeys, isUnresolved, setUnresolved, confirmIfDirty, registerDiscard],
+    () => ({ register, total, breakdown: counts, getLiveState, registerPending, pendingKeys, isUnresolved, setUnresolved, confirmIfDirty, registerDiscard }),
+    [register, total, counts, getLiveState, registerPending, pendingKeys, isUnresolved, setUnresolved, confirmIfDirty, registerDiscard],
   );
   return (
     <DirtyContext.Provider value={value}>
@@ -168,8 +177,8 @@ export const useRegisterDiscard = () => useContext(DirtyContext).registerDiscard
 /** Report this editor's unsaved-edit count; cleared on unmount. */
 export function useReportDirty(key: string, count: number) {
   const { register } = useContext(DirtyContext);
-  useEffect(() => { register(key, count); }, [register, key, count]);
-  useEffect(() => () => register(key, 0), [register, key]);
+  useIsomorphicLayoutEffect(() => { register(key, count); }, [register, key, count]);
+  useIsomorphicLayoutEffect(() => () => register(key, 0), [register, key]);
 }
 
 /** Sticky lock for an UNKNOWN / conflicting outcome.  The lock lives in the provider,
@@ -185,8 +194,8 @@ export function useUnresolvedLock(key: string): [boolean, (locked: boolean) => v
 /** Report that this editor has a mutation in flight or an unresolved outcome. */
 export function useReportPending(key: string, pending: boolean) {
   const { registerPending } = useContext(DirtyContext);
-  useEffect(() => { registerPending(key, pending); }, [registerPending, key, pending]);
-  useEffect(() => () => registerPending(key, false), [registerPending, key]);
+  useIsomorphicLayoutEffect(() => { registerPending(key, pending); }, [registerPending, key, pending]);
+  useIsomorphicLayoutEffect(() => () => registerPending(key, false), [registerPending, key]);
 }
 
 /** Synchronous single-flight guard: a second activation before the first

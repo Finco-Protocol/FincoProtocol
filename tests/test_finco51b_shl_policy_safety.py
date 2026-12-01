@@ -6,6 +6,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 import pytest
+from playwright.sync_api import expect
 
 from tests.model_react_mvp_acceptance import session
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
@@ -241,6 +242,13 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
             except Exception:
                 pass
 
+        forbidden_posts: list[str] = []
+
+        def track_forbidden(req):
+            if req.method == "POST" and ("/v2/workbook/run" in req.url or "/v2/workbook/save-all" in req.url):
+                forbidden_posts.append(req.url)
+
+        page.on("request", track_forbidden)
         page.route("**/v2/model-react/workspace*", handle_workspace)
         _open_investors(page, live_server, record.project_code, "unconfigured")
         _open_policy_editor(page)
@@ -248,12 +256,12 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         page.locator("[data-shl-project-rate='true']").fill("8.2")
 
         # 1. Run is blocked while SHL policy edit is dirty.
-        assert page.locator("[data-wf-run='true']").is_disabled()
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
 
         # 2. Save All in top bar and Changes drawer is disabled and states SHL policy reason.
-        assert page.locator("[data-bar-save-all='true']").is_disabled()
+        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
         page.locator("[data-changes-toggle='true']").click()
-        assert page.locator("[data-save-all='true']").is_disabled()
+        expect(page.locator("[data-save-all='true']")).to_be_disabled()
         assert "policy" in page.locator("[data-save-all-reason='true']").inner_text().lower()
         page.locator("[data-changes-toggle='true']").click()
 
@@ -269,6 +277,7 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         assert "valuation & shl timing policy" in page.locator("[role='dialog'], [role='alertdialog']").first.inner_text().lower()
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
+        assert forbidden_posts == []
 
         # 4. Single-flight: rapid repeat click during in-flight POST triggers only 1 POST request.
         post_count = 0
@@ -367,8 +376,8 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         page.wait_for_selector("[data-inv-history-dirty-prompt='true']", timeout=15000)
         page.locator("[data-inv-history-keep-draft='true']").click()
         page.wait_for_selector("[data-investor-workflow='HISTORICAL']", timeout=30000)
-        assert page.locator("[data-investor-draft-parked='true']").count() == 1
-        assert page.locator("[data-wf-run='true']").is_disabled()
+        expect(page.locator("[data-investor-draft-parked='true']")).to_have_count(1)
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
         assert page.locator("[data-shl-policy-panel]").count() == 0
         page.locator("[data-inv-history-current-banner='true']").click()
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
@@ -417,6 +426,156 @@ def test_finco51b_invalid_stored_policy_fails_closed_on_save_allows_clear(live_s
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert _api_read_policy(context, live_server, record.project_code) == ""
         assert not errors, errors
+    finally:
+        try:
+            page.unroute_all(behavior="ignoreErrors")
+        except Exception:
+            pass
+        context.close()
+
+
+def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_server, browser):  # noqa: F811
+    """Adversarial proof: same-turn edit + immediate Run/Save-All/navigation/history click & delayed workspace read never bypass SHL guards."""
+    context, page, record, errors = session(browser, live_server, "finco51c-same-turn", "wind")
+    try:
+        # First create 1 committed Run so Run History exists, then verify guards with Run enabled initially.
+        page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
+        page.wait_for_selector("[data-wf-run='true']", timeout=30000)
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled()
+        page.locator("[data-wf-run='true']").click()
+        page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
+
+        ws_hits = 0
+        delayed_ws_resolved = False
+        forbidden_posts: list[str] = []
+
+        def track_forbidden(req):
+            if req.method == "POST" and ("/v2/workbook/run" in req.url or "/v2/workbook/save-all" in req.url):
+                forbidden_posts.append(req.url)
+
+        def handle_workspace(route):
+            nonlocal ws_hits, delayed_ws_resolved
+            ws_hits += 1
+            hit = ws_hits
+            try:
+                if hit >= 2:
+                    page.wait_for_timeout(250)
+                resp = route.fetch()
+                data = json.loads(resp.text())
+                data["save_all"] = {
+                    "available": True,
+                    "url": "/v2/workbook/save-all",
+                    "csrf_token": "synthetic-test-token",
+                    "sections": ["inputs", "financing", "capex", "opex", "ppa"],
+                }
+                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
+                if hit >= 2:
+                    delayed_ws_resolved = True
+            except Exception:
+                pass
+
+        page.on("request", track_forbidden)
+        page.route("**/v2/model-react/workspace*", handle_workspace)
+        _open_investors(page, live_server, record.project_code, "unconfigured")
+        _open_policy_editor(page)
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled()
+
+        # 1. Same-turn edit + immediate Run click -> zero POST /v2/workbook/run and Run settles disabled.
+        page.evaluate("""() => {
+            const setInput = (sel, val) => {
+                const el = document.querySelector(sel);
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, val);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+            setInput("[data-shl-project-authority='true'], [data-shl-authority='true']", "FINANCIAL_OWNER:SameTurn");
+            setInput("[data-shl-project-rate='true']", "8.2");
+            document.querySelector("[data-wf-run='true']").click();
+        }""")
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.2")
+        assert forbidden_posts == []
+
+        # 2. Same-turn immediate Save All click cannot fire POST /v2/workbook/save-all.
+        page.locator("[data-shl-policy-discard='true']").click()
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled()
+        page.evaluate("""() => {
+            const el = document.querySelector("[data-shl-project-rate='true']");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.3");
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector("[data-bar-save-all='true']").click();
+        }""")
+        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.3")
+        assert forbidden_posts == []
+
+        # 3. Same-turn immediate Financing tab switch opens leave dialog instead of dropping draft.
+        page.evaluate("""() => {
+            const el = document.querySelector("[data-shl-project-rate='true']");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.4");
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector("[data-financing-tab-button='terms']").click();
+        }""")
+        page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
+        page.locator("button:has-text('Stay and keep editing')").click()
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.4")
+
+        # 4. Same-turn global navigation (#overview) opens leave dialog + delayed /workspace resolution preserves draft.
+        page.evaluate("""() => {
+            const el = document.querySelector("[data-shl-project-rate='true']");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.5");
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector("a[data-workspace-destination='overview'], a[href='#overview']").click();
+        }""")
+        page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
+        page.locator("button:has-text('Stay and keep editing')").click()
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.5")
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        if ws_hits >= 2:
+            assert delayed_ws_resolved is True
+
+        # 5. Same-turn immediate History selection opens dirty prompt & parked draft keeps Run blocked.
+        page.locator("[data-shl-policy-discard='true']").click()
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled()
+        page.locator("[data-investor-history='true'] > summary").click()
+        page.wait_for_selector("[data-inv-history-id]", timeout=15000)
+        page.evaluate("""() => {
+            const el = document.querySelector("[data-shl-project-rate='true']");
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.6");
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector("[data-inv-history-id]").click();
+        }""")
+        page.wait_for_selector("[data-inv-history-dirty-prompt='true']", timeout=15000)
+        page.locator("[data-inv-history-keep-draft='true']").click()
+        page.wait_for_selector("[data-investor-workflow='HISTORICAL']", timeout=30000)
+        expect(page.locator("[data-investor-draft-parked='true']")).to_have_count(1)
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        page.evaluate("""() => { document.querySelector("[data-wf-run='true']").click(); }""")
+        page.locator("[data-inv-history-current-banner='true']").click()
+        page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
+        _open_policy_editor(page)
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.6")
+
+        # 6. UNKNOWN lock keeps Run blocked and issues 0 forbidden POSTs even on programmatic click.
+        def stale_fields(route):
+            try:
+                resp = route.fetch()
+                data = json.loads(resp.text())
+                for f in data.get("fields", []):
+                    if f.get("field_id") == "debt.valuation.configuration":
+                        f["value"] = ""
+                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
+            except Exception:
+                pass
+
+        page.route("**/v2/model-react/fields/project_setup*", stale_fields)
+        page.locator("[data-shl-project-authority='true'], [data-shl-authority='true']").first.fill("FINANCIAL_OWNER:SameTurnLock")
+        page.locator("[data-shl-policy-save='true']").click()
+        page.wait_for_selector("[data-shl-policy-status='conflict']", timeout=30000)
+        expect(page.locator("[data-shl-policy-locked='true']")).to_have_count(1)
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        page.evaluate("""() => { document.querySelector("[data-wf-run='true']").click(); }""")
+        assert forbidden_posts == []
+        assert not [e for e in errors if "Failed to load resource" not in e and "ERR_FAILED" not in e], errors
     finally:
         try:
             page.unroute_all(behavior="ignoreErrors")

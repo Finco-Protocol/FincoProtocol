@@ -39,7 +39,7 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved }: {
   const [error, setError] = useState<{ code: string; message?: string } | null>(null);
   const [nonce, setNonce] = useState(0);
   const guard = useLeaveGuard();
-  const { pendingKeys, breakdown, isUnresolved } = useDirtyTotal();
+  const { pendingKeys, breakdown, isUnresolved, getLiveState } = useDirtyTotal();
   const [leaveDocument, setLeaveDocument] = useState<Tab | null>(null);
   const [navigationNotice, setNavigationNotice] = useState<string | null>(null);
   useEffect(() => { setLeaveDocument(null); setNavigationNotice(null); }, [project, scenarioId]);
@@ -67,17 +67,19 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved }: {
     // retains its existing guard and discard semantics.
     const documentKeys = tab === 'investors' ? ['sheet-debt-investors', 'sheet-debt-shl-policy']
       : tab === 'workspace' || tab === 'bankability' ? ['sheet-debt-bankability'] : [];
+    const live = getLiveState();
+    const mergedPending = Array.from(new Set([...pendingKeys, ...live.pendingKeys]));
     const relevant = (key: string) => documentKeys.includes(key) || key === 'sheet-debt' || key === 'sheet-debt-inline';
-    if (pendingKeys.some(key => relevant(key) && !isUnresolved(key))) {
+    if (mergedPending.some(key => relevant(key) && !isUnresolved(key))) {
       setNavigationNotice('A Financing Save is in progress. Wait for its result before changing views.');
       return;
     }
     setNavigationNotice(null);
-    if (documentKeys.some((k) => (breakdown[k] ?? 0) > 0 || pendingKeys.includes(k))) {
+    if (documentKeys.some((k) => (breakdown[k] ?? 0) > 0 || (live.breakdown[k] ?? 0) > 0 || mergedPending.includes(k))) {
       setLeaveDocument(next);
       return;
     }
-    guard(() => adopt(next), { ignore: key => !['sheet-debt', 'sheet-debt-inline'].includes(key) || !pendingKeys.includes(key) });
+    guard(() => adopt(next), { ignore: key => !['sheet-debt', 'sheet-debt-inline'].includes(key) || !mergedPending.includes(key) });
   }
 
   return (
