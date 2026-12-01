@@ -29,10 +29,12 @@ const BINDING_REASON = BINDING_PLAIN;
 const SHEET_SECTION: Partial<Record<Props["sheet"], EditSection>> = { project_setup: "inputs", debt: "financing" };
 
 /** Structured configuration payloads owned by dedicated typed editors (Capital
- *  Stack proposal, bankability configuration, valuation & SHL contract). They are
- *  stored as JSON documents; a free-text box would be raw JSON mutation, so they stay read-only here. */
-const STRUCTURED_PAYLOAD_FIELDS = new Set(["debt.financing.instruments", "debt.bankability.configuration", "debt.valuation.configuration"]);
+ *  Stack proposal, bankability configuration). They are stored as JSON documents;
+ *  a free-text box would be raw JSON mutation, so they stay read-only here. */
+const STRUCTURED_PAYLOAD_FIELDS = new Set(["debt.financing.instruments", "debt.bankability.configuration"]);
 const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "project_setup.technical.construction_months"]);
+/** Delegated to the typed Valuation & SHL timing policy editor in Financing -> Investors & sponsor. */
+const INVESTOR_POLICY_DELEGATED_FIELDS = new Set(["debt.valuation.configuration"]);
 const STRUCTURED_REASON = STRUCTURED_PLAIN;
 
 export function validateSheetField(field: SheetFieldPayload, value: string): string | null {
@@ -115,7 +117,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const sections = useMemo(() => {
     const map = new Map<string, { label: string; fields: SheetFieldPayload[] }>();
     for (const field of data?.fields ?? []) {
-      if (sheet === "project_setup" && (field.section_id === "financial_core" || field.field_id === "debt.valuation.configuration")) continue;
+      if (sheet === "project_setup" && INVESTOR_POLICY_DELEGATED_FIELDS.has(field.field_id)) continue;
       const id = field.section_id ?? "other";
       const entry = map.get(id) ?? { label: field.section_label ?? "Other", fields: [] };
       entry.fields.push(field);
@@ -230,30 +232,35 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                              : BINDING_REASON[field.binding_label] ?? help.hint}>
                     {(p) => canEdit ? (
                       field.field_type === "select" && field.options?.length ? (
-                        <select {...p} className="fm-input" value={current} disabled={locked || inFlight !== null}
+                        <select {...p} data-field-id={field.field_id} className="fm-input" value={current} disabled={locked || inFlight !== null}
                                 onChange={(e) => setDraft(field, e.target.value, persisted)}>
                           {!field.options.includes(current) && <option value={current}>{current || "—"}</option>}
                           {field.options.map((o) => <option key={o} value={o}>{field.option_labels?.[o] ?? plainOptionLabel(field.field_id, o) ?? o}</option>)}
                         </select>
                       ) : (
-                        <input {...p} className="fm-input" type="text" autoComplete="off"
+                        <input {...p} data-field-id={field.field_id} className="fm-input" type="text" autoComplete="off"
                                inputMode={NUMERIC.has(field.field_type ?? "") ? "decimal" : undefined}
                                value={current} disabled={locked || inFlight !== null}
                                onChange={(e) => setDraft(field, e.target.value, persisted)}
                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveField(field); } }} />
                       )
                     ) : (
-                      <output {...p} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
+                      <output {...p} data-field-id={field.field_id} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
                     )}
                   </Field>
                   {delegated && (
                     <p className="wf-hint" style={{ margin: "2px 0 0" }}>
-                      <a className="ci-link" href="#wf-inputs-timing" onClick={(e) => {
+                      <a className="ci-link" href="#wf-inputs-timing" data-open-timing-from-setup={field.field_id} onClick={(e) => {
                         e.preventDefault();
                         const el = document.getElementById("wf-inputs-timing");
                         if (el instanceof HTMLDetailsElement) el.open = true;
                         el?.scrollIntoView({ block: "nearest" });
-                        document.querySelector<HTMLElement>("[data-timing-start]")?.focus({ preventScroll: true });
+                        const focusTiming = (tries: number) => {
+                          const target = document.querySelector<HTMLElement>("[data-timing-start]");
+                          if (target) target.focus({ preventScroll: true });
+                          else if (tries > 0) window.requestAnimationFrame(() => focusTiming(tries - 1));
+                        };
+                        focusTiming(15);
                       }}>Edit in Construction timing ↓</a>
                     </p>
                   )}

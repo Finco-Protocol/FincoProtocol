@@ -33,6 +33,7 @@ function CapexStudioView({ project }: { project: string }) {
   const [bulk, setBulk] = useState("UNIFORM");
   const [focusKey, setFocusKey] = useState<string | null>(() => takeProfileFocus());
   const [lineNames, setLineNames] = useState<Record<string, string>>({});
+  const [groupTotals, setGroupTotals] = useState<Record<string, number | null> | null>(null);
   const [groupOrder, setGroupOrder] = useState<string[]>(["C.01", "C.02", "C.03", "C.04", "C.05", "C.06", "C.07", "C.08", "C.09", "C.10", "C.11", "C.12", "C.14", "C.15", "C.16"]);
   useEffect(() => {
     const abort = new AbortController();
@@ -42,8 +43,14 @@ function CapexStudioView({ project }: { project: string }) {
         const names: Record<string, string> = {};
         for (const line of body?.projection?.lines ?? []) if (line.finco_display_code) names[line.finco_display_code] = line.label;
         setLineNames(names);
-        const groups = (body?.projection?.groups ?? []).map((g: { code: string }) => g.code).filter(Boolean);
-        if (groups.length) setGroupOrder(groups);
+        const groups = (body?.projection?.groups ?? []) as Array<{ code?: string; saved_total_keur?: number | null }>;
+        const order = groups.map((g) => g.code ?? "").filter(Boolean);
+        if (order.length) setGroupOrder(order);
+        const totals: Record<string, number | null> = {};
+        for (const g of groups) {
+          if (g.code) totals[g.code] = typeof g.saved_total_keur === "number" && Number.isFinite(g.saved_total_keur) ? g.saved_total_keur : null;
+        }
+        setGroupTotals(Object.keys(totals).length ? totals : null);
       }).catch(() => undefined);
     return () => abort.abort();
   }, [project]);
@@ -100,15 +107,15 @@ function CapexStudioView({ project }: { project: string }) {
           <tbody>
             {(() => {
               const cats = [...groupOrder.filter((cat) => data.items.some((i) => i.category_code === cat)),
-                ...Array.from(new Set(data.items.map((i) => i.category_code))).filter((cat) => !groupOrder.includes(cat))];
+                ...Array.from(new Set(data.items.map((i) => i.category_code))).filter((cat) => !groupOrder.includes(cat)).sort()];
               return cats.map((cat) => {
                 const members = data.items.filter((i) => i.category_code === cat);
-                const subtotal = members.reduce((sum, m) => sum + (Number(String(m.amount_keur).replace(/,/g, "")) || 0), 0);
+                const serverTotal = groupTotals?.[cat] ?? null;
                 return (
                   <Fragment key={cat}>
                   <tr className="u2-opex-group" data-capex-group={cat}>
                     <th scope="rowgroup" className="rcm-sticky">{groupDisplayName(cat, "")} <span className="rcm-delta" style={{ display: "inline", marginLeft: 6 }}>{members.length} item{members.length === 1 ? "" : "s"}</span></th>
-                    <td>{fmt(String(subtotal))}</td>
+                    <td data-capex-group-total={cat}>{serverTotal !== null ? fmt(String(serverTotal)) : ""}</td>
                     <td colSpan={2} className="rcm-left" />
                   </tr>
                   {members.map((item) => {

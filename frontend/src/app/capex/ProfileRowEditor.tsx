@@ -8,8 +8,8 @@ export function ProfileShapeSelect({ itemKey, label }: { itemKey: string; label:
   const c = useCapexProfileDraft(false);
   const row = (c.scopeMismatch ? c.saved[itemKey] : c.draft[itemKey]) ?? emptyProfileRow();
   return <select value={row.shape} disabled={!c.editable(itemKey)} data-capex-shape={itemKey} data-pr2b-shape={itemKey}
-    title={SHAPE_LABEL[row.shape] ?? "Default — per-category construction timing"} aria-label={`Shape for ${label}`} onChange={e => c.changeShape(itemKey, e.target.value)}>
-    <option value="">Default</option>
+    title={SHAPE_LABEL[row.shape] ?? "Default (category timing) — uses this category's model construction timing"} aria-label={`Shape for ${label}`} onChange={e => c.changeShape(itemKey, e.target.value)}>
+    <option value="">Default (category timing)</option>
     {c.data?.shapes.map(shape => <option key={shape} value={shape}>{SHAPE_LABEL[shape] ?? shape}</option>)}
   </select>;
 }
@@ -126,7 +126,7 @@ export function ProfileRowEditor({ itemKey, label, showShape = true, monthsIniti
         onChange={e => c.change(itemKey, { milestone: e.target.value })} />
       {c.problems.filter(p => p.key === itemKey).map(p => <span key={p.message} role="alert">{p.message}</span>)}
     </label>}
-    {!["EXPLICIT", "MILESTONE"].includes(row.shape) && <span className="rx-note">{row.shape ? `${SHAPE_LABEL[row.shape] ?? row.shape} (computed on preview/Run)` : "Default — per-category timing"}</span>}
+    {!["EXPLICIT", "MILESTONE"].includes(row.shape) && <span className="rx-note">{row.shape ? `${SHAPE_LABEL[row.shape] ?? row.shape} (computed on preview/Run)` : "Category default timing"}</span>}
     {inline && <>
       {c.plan && <div data-pr2b-preview="server" data-pr2b-preview-state={c.outdated ? "stale" : "current"}>
         <strong>{c.outdated ? "Stale preview — preview again" : "Preview — not Saved / Last Run"}</strong>

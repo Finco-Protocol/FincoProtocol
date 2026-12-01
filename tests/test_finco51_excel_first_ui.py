@@ -1,10 +1,40 @@
-"""FINCO51 Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
+"""FINCO51 / FINCO51A Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
 from __future__ import annotations
 
 import pytest
 
-from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
+from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F811
 from tests.model_react_mvp_acceptance import session
+
+
+def _wait_stable_inputs_geometry(page) -> list[dict[str, float]]:
+    page.wait_for_selector("[data-sheet-editor='project_setup']", timeout=30000)
+    page.wait_for_selector("[data-timing='ready']", timeout=30000)
+    page.wait_for_selector("[data-ci-cost-cards='true']", timeout=30000)
+    page.wait_for_selector("[data-input-grid='canonical']", timeout=30000)
+    page.wait_for_function("""async () => {
+        if (document.fonts && document.fonts.ready) await document.fonts.ready;
+        const secs = Array.from(document.querySelectorAll('[data-ci-sections] > details'));
+        if (secs.length < 2) return false;
+        const a = secs[0].getBoundingClientRect();
+        const b = secs[1].getBoundingClientRect();
+        return a.height > 20 && b.height > 20;
+    }""", timeout=30000)
+    page.wait_for_function("""() => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            const secs = Array.from(document.querySelectorAll('[data-ci-sections] > details'));
+            const r0 = secs[0].getBoundingClientRect();
+            const r1 = secs[1].getBoundingClientRect();
+            resolve(r0.height > 0 && r1.height > 0);
+        }));
+    })""", timeout=30000)
+    return page.evaluate("""() => {
+        const secs = Array.from(document.querySelectorAll('[data-ci-sections] > details'));
+        return secs.slice(0, 2).map(el => {
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, width: r.width, height: r.height };
+        });
+    }""")
 
 
 def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_server, browser):  # noqa: F811
@@ -28,8 +58,41 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-timing='ready']", timeout=30000)
         proj_editor = page.locator("[data-sheet-editor='project_setup']")
         assert proj_editor.locator("[data-timeline-reflected='true']").count() == 2
-        assert proj_editor.locator("#wf-project_setup-project-setup-technical-cod-date").evaluate("el => el.tagName") == "OUTPUT"
-        assert proj_editor.locator("#wf-project_setup-project-setup-technical-construction-months").evaluate("el => el.tagName") == "OUTPUT"
+        assert proj_editor.locator("[data-field-id='project_setup.technical.cod_date']").evaluate("el => el.tagName") == "OUTPUT"
+        assert proj_editor.locator("[data-field-id='project_setup.technical.construction_months']").evaluate("el => el.tagName") == "OUTPUT"
+        assert page.locator("[data-grid-cell='project_setup.technical.construction_months']").count() == 0
+        assert page.locator("[data-grid-row='project_setup.technical.construction_months'][data-delegated-to='construction-timing']").count() == 1
+
+        # Searching Assumptions still finds Construction Duration and delegation links open & focus ConstructionTiming.
+        page.locator("[data-ci-search='true']").fill("Construction")
+        assert page.locator("[data-grid-row='project_setup.technical.construction_months']").is_visible()
+        page.locator("[data-ci-search='true']").fill("")
+        page.locator("[data-timing-section] > summary").click()
+        assert page.locator("[data-timing-section]").get_attribute("open") is None
+        page.locator("[data-open-timing-from-grid='true']").click()
+        page.wait_for_function("() => document.activeElement?.matches('[data-timing-start]')", timeout=15000)
+        assert page.locator("[data-timing-section]").get_attribute("open") is not None
+
+        page.locator("[data-timing-section] > summary").click()
+        proj_editor.locator("[data-open-timing-from-setup='project_setup.technical.construction_months']").click()
+        page.wait_for_function("() => document.activeElement?.matches('[data-timing-start]')", timeout=15000)
+        assert page.locator("[data-timing-section]").get_attribute("open") is not None
+
+        # Atomic timing validation & Save (never runs model), then reload readback.
+        page.locator("[data-timing-start]").fill("2029-07-01")
+        page.locator("[data-timing-months='true']").fill("0")
+        page.locator("[data-timing-unit='true']").select_option("months")
+        page.wait_for_selector("[data-timing-plan='invalid']", timeout=15000)
+        assert page.locator("[data-timing-save='true']").is_disabled()
+        page.locator("[data-timing-months='true']").fill("24")
+        page.wait_for_selector("[data-timing-plan='valid']", timeout=15000)
+        page.locator("[data-timing-save='true']").click()
+        page.wait_for_selector("[data-timing-outcome='ok']", timeout=30000)
+        page.reload()
+        page.wait_for_selector("[data-timing='ready']", timeout=30000)
+        assert page.locator("[data-timing-cod]").inner_text().strip() == "2031-07-01"
+        assert page.locator("[data-timing-duration]").inner_text().strip() == "2 years"
+        assert len(context.request.get(f"{live_server}/v2/model-react/runs?project={record.project_code}").json()["runs"]) == 0
 
         # Capacity Factor copy matches server p50_hours / 8760 semantics (never capacity_mw in denominator).
         for det in proj_editor.locator("details.rx-tech > summary").all():
@@ -39,7 +102,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "8760 × capacity_mw" not in proj_text
         assert "8,760" in proj_text or "8760" in proj_text
 
-        # Valuation and SHL timing policy moved out of Project into Financing -> Investors & sponsor.
+        # Valuation and SHL timing policy lives in Financing -> Investors & sponsor with typed editor + historical isolation.
         assert "Valuation and SHL timing policy" not in proj_text
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
@@ -48,6 +111,42 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert "Not configured" in page.locator("[data-shl-policy-panel='unconfigured']").inner_text()
         assert page.locator("[data-shl-policy-panel='unconfigured'] input").count() == 0
+
+        # Configure via typed controls -> persist -> reload -> clear -> still 0 Runs.
+        page.locator("[data-shl-policy-editor='true'] > summary").click()
+        page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
+        page.locator("[data-shl-authority='true']").fill("FINANCIAL_OWNER:FINCO51A acceptance")
+        page.locator("[data-shl-project-rate='true']").fill("7.5")
+        page.locator("[data-shl-policy-save='true']").click()
+        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
+        page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
+        assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
+        assert "7.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
+        page.reload()
+        page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
+        page.locator("[data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
+        assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
+
+        # Run explicitly once, verify historical selection hides SHL policy completely (no working policy in historical view).
+        page.locator("[data-wf-run='true']").click()
+        page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
+        page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
+        page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
+        page.locator("[data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        page.wait_for_selector("[data-investor-history='true']", timeout=30000)
+        page.locator("[data-investor-history='true'] > summary").click()
+        page.locator("[data-inv-history-id]").first.click()
+        page.wait_for_selector("[data-investor-workflow='HISTORICAL']", timeout=30000)
+        assert page.locator("[data-shl-policy-panel]").count() == 0
+        assert page.locator("[data-shl-policy-editor]").count() == 0
+        page.locator("[data-inv-history-current-banner='true']").click()
+        page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
+        editor_details = page.locator("[data-shl-policy-editor='true']")
+        if editor_details.get_attribute("open") is None:
+            editor_details.locator("> summary").click()
+        page.locator("[data-shl-policy-clear='true']").click()
+        page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert not errors, errors
     finally:
         context.close()
@@ -57,12 +156,10 @@ def test_finco51_assumptions_single_column_hidden_readonly_and_keyboard(live_ser
     context, page, record, errors = session(browser, live_server, "finco51-assumptions", "solar")
     try:
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs")
-        page.wait_for_selector("[data-input-grid='canonical']", timeout=30000)
-        sections = page.locator("[data-ci-sections] > details")
-        assert sections.count() >= 2
-        s0 = sections.nth(0).bounding_box()
-        s1 = sections.nth(1).bounding_box()
-        assert s0 and s1 and s1["y"] >= s0["y"] + s0["height"] - 2, (s0, s1)
+        boxes = _wait_stable_inputs_geometry(page)
+        assert len(boxes) == 2
+        s0, s1 = boxes
+        assert s1["y"] >= s0["y"] + s0["height"] - 1, (s0, s1)
 
         # Read-only-only groups hidden by default and toggleable.
         assert page.locator("[data-grid-section='project_setup-identity']").count() == 0
@@ -97,7 +194,7 @@ def test_finco51_capex_opex_notes_always_on_no_dots_and_monthly_order(live_serve
         assert first_note.input_value() == ""
         assert first_note.get_attribute("placeholder") == "Add note…"
         first_profile = capex.locator("[data-profile-link]").first
-        assert first_profile.inner_text().strip().startswith("Default")
+        assert "Default (category timing)" in first_profile.inner_text()
         assert "end of construction period" not in capex.inner_text()
 
         # Persist a custom note and verify it survives reload while other rows keep neutral empty display.
@@ -118,15 +215,16 @@ def test_finco51_capex_opex_notes_always_on_no_dots_and_monthly_order(live_serve
         assert opex.locator(".ux-comment-presence").count() == 0
         assert opex.locator(".ux-col-notes [data-cost-notes-for]").first.input_value() == ""
 
-        # CAPEX Monthly schedule
+        # CAPEX Monthly schedule uses server-owned group totals & canonical group order.
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/capex/monthly")
         studio = page.locator("[data-capex-studio='ready']")
         studio.wait_for(timeout=30000)
+        page.wait_for_function("() => document.querySelector('[data-capex-group-total=\"C.01\"]')?.innerText.trim().length > 0", timeout=30000)
         groups = [el.get_attribute("data-capex-group") for el in studio.locator("[data-capex-group]").all()]
         assert groups[:2] == ["C.01", "C.02"], groups
         assert "SAVED PROFILE INPUTS" not in studio.inner_text()
         assert "No monthly amount is inferred here." not in studio.inner_text()
-        assert studio.locator("[data-capex-shape]").first.locator("option[value='']").text_content() == "Default"
+        assert studio.locator("[data-capex-shape]").first.locator("option[value='']").text_content() == "Default (category timing)"
         studio.locator("[data-capex-bulk-apply]").click()
         studio.locator("[data-capex-preview]").click()
         page.wait_for_selector("[data-capex-months]", state="visible", timeout=30000)
@@ -141,7 +239,7 @@ def test_finco51_responsive_six_viewports_no_overflow_and_topbar_no_overlap(live
     context, page, record, errors = session(browser, live_server, f"finco51-vp-{width}", "wind")
     try:
         page.set_viewport_size({"width": width, "height": height})
-        for hsh in ("inputs", "inputs/capex", "inputs/capex/monthly", "financing"):
+        for hsh in ("inputs", "inputs/capex", "inputs/capex/monthly", "financing", "statements", "results"):
             page.goto(f"{live_server}/v2/model-react/{record.project_code}#{hsh}")
             page.wait_for_selector("[data-workflow-bar='true']", timeout=30000)
             page.wait_for_timeout(150)

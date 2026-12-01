@@ -19,7 +19,7 @@ const PLAIN_BY_FIELD: Record<string, string> = {
   "project_setup.identity.currency": "Display label only. The model calculates in EUR.",
   "project_setup.identity.scenario": "Label of the scenario this Working Copy is set to. Scenarios are managed in the Scenarios section.",
   "project_setup.technical.capacity_factor": "Calculated by the model from P50 operating hours (P50 hours ÷ 8,760 h/yr).",
-  "debt.valuation.configuration": "Valuation discount policy and Shareholder Loan (SHL) timing basis (FIN-V2-3 structured contract). Viewable in Financing → Investors & sponsor; not edited as free text.",
+  "debt.valuation.configuration": "Valuation discount policy and Shareholder Loan (SHL) timing basis (FIN-V2-3 structured contract). View and edit in Financing → Investors & sponsor.",
   "debt.senior.gearing_pct": "Senior debt as a share of the funding need.",
   "debt.senior.target_dscr": "Target debt service cover, as a multiple. If the detailed financing schedule sets cover period by period, this control is locked and the schedule controls it.",
   "debt.senior.interest_rate_pct": "All-in senior interest rate. If the detailed financing schedule sets the rate, this control is locked: the interest rate is controlled by the detailed financing schedule.",

@@ -10,8 +10,8 @@
 .ci-overview .ci-stale { margin: 4px 0; padding: 2px 8px; border: 1px solid #a15c00; background: #fff7e8; color: #7a4600; font-weight: 600; }
 @media (max-width: 900px) { .ci-overview { grid-template-columns: minmax(0, 1fr); } }
 
-/* Inputs grid sections: clean single-column Excel-like groups so expanding any group never leaves empty whitespace beside it. */
-.ci-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; }
+/* Inputs grid sections: clean single-column Excel-like groups constrained to a readable scan width on desktop. */
+.ci-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; max-width: 980px; }
 .ci-sections .rx-input-section { min-width: 0; }
 [data-input-grid] { font-size: 14px; }
 [data-input-grid][data-density="compact"] { font-size: 13px; }
@@ -75,6 +75,7 @@
 .ci-summary-table .ci-num { text-align: right; font-variant-numeric: tabular-nums; }
 .ci-summary-table tfoot th, .ci-summary-table tfoot td { font-weight: 600; border-top: 1px solid var(--line, #dce3e9); }
 .ci-link { background: none; border: 0; padding: 0; color: var(--accent, #1f5f8b); text-decoration: underline; cursor: pointer; font: inherit; }
+[data-open-timing-from-grid], [data-open-timing-from-setup] { display: inline-flex; align-items: center; min-height: 26px; text-align: left; }
 @media (max-width: 900px) { .ci-summaries { grid-template-columns: minmax(0, 1fr); } }
 
 /* cost table: Code | Line | Amount | per MW | (Inflation) | Payment profile | Status | Row actions */

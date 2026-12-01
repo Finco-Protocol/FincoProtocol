@@ -42,12 +42,12 @@ const MAPPING_NOTE: Record<string, string> = {
 /** What the CAPEX spending-profile document (the existing Studio's saved data) says for each item; absent item = no profile saved for it. */
 type ProfileView = { rows: Record<string, { shape?: string; milestone?: string }>; broken: boolean };
 const GENERIC_SEED_NOTE = "Public generic detail; edit to override.";
-const SHAPE_TEXT: Record<string, string> = { UNIFORM: "Even", FRONT_LOADED: "Front-loaded", BACK_LOADED: "Back-loaded", EXPLICIT: "Monthly % entered" };
+const SHAPE_TEXT: Record<string, string> = { UNIFORM: "Even (monthly)", FRONT_LOADED: "Front-loaded", BACK_LOADED: "Back-loaded", EXPLICIT: "Custom monthly %" };
 function profileText(view: ProfileView, code: string): string {
   if (view.broken) return "Profile error";
   const row = view.rows[code];
-  if (!row) return "Default";
-  if (row.shape === "MILESTONE") return row.milestone ? `One payment, month ${row.milestone}` : "One payment";
+  if (!row) return "Default (category timing)";
+  if (row.shape === "MILESTONE") return row.milestone ? `Month ${row.milestone} (100%)` : "One payment";
   return SHAPE_TEXT[row.shape ?? ""] ?? "Saved profile";
 }
 /** PR-U2a: the profile cell opens the ONE profile editor (CAPEX · Monthly schedule) focused on this item. The old Studios tab it used to look
