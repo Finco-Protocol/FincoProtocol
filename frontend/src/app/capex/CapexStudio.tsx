@@ -21,10 +21,10 @@ export function normalizePastedWeights(text: string): string {
  *  The preview is the canonical allocation of a DRAFT — never a Run result.  Save writes the Working Copy through the existing
  *  canonical route (CSRF + composite CAS) and never runs the model; IDC and Sources & Uses change only at the next Run. */
 export function CapexStudio(props: { project: string; reloadKey?: number; onSaved: () => void }) {
-  return <EnsureCapexProfileDraft {...props}><CapexStudioView project={props.project} /></EnsureCapexProfileDraft>;
+  return <EnsureCapexProfileDraft {...props}><CapexStudioView project={props.project} reloadKey={props.reloadKey} /></EnsureCapexProfileDraft>;
 }
 
-function CapexStudioView({ project }: { project: string }) {
+function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: number }) {
   const { precision } = useReportPrecision();
   // Amounts follow the report precision (default 0 decimals); exports and the saved document keep the exact server text.
   const fmt = (text: string | null | undefined) => (text === null || text === undefined || text === "—" || text === "" ? "—" : formatMoneyText(text.replace(/,/g, ""), "kEUR", "kEUR", precision));
@@ -53,7 +53,7 @@ function CapexStudioView({ project }: { project: string }) {
         setGroupTotals(Object.keys(totals).length ? totals : null);
       }).catch(() => undefined);
     return () => abort.abort();
-  }, [project]);
+  }, [project, reloadKey]);
   useEffect(() => {
     if (!data || !focusKey) return;
     const el = document.querySelector<HTMLElement>(`[data-capex-shape="${CSS.escape(focusKey)}"]`);
