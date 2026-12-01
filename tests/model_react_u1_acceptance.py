@@ -287,15 +287,16 @@ def check_moved_studio_tools_are_reachable_in_their_new_homes(browser, base):
         settle_inputs(page)
         assert page.locator("[data-input-studios], [data-studio-tab]").count() == 0, "the Studios container is gone"
         page.wait_for_selector("[data-revenue-assumptions='true'] [data-sheet-editor='revenue']", timeout=60000)      # Revenue assumptions in Revenue / PPA
-        page.locator("[data-timing-section] > summary").click()                                                       # Construction timing in Project & Timeline
+        if page.locator("[data-timing-section]").get_attribute("open") is None:
+            page.locator("[data-timing-section] > summary").click()                                                       # Construction timing in Project & Timeline
         page.wait_for_selector("[data-timing='ready']", timeout=60000)
         page.locator("[data-inputs-import] > summary").click()                                                        # Import: global Inputs section
         page.wait_for_selector("[data-import-workspace='true']", timeout=60000)
         _goto(page, base, record.project_code, "inputs/capex/monthly")                                                # CAPEX profile in CAPEX > Monthly schedule
         page.wait_for_selector("[data-capex-studio='ready']", timeout=60000)
         assert page.locator("[data-capex-studio]").count() == 1                                                       # one live instance
-        assert "Model default" in page.locator("[data-capex-shape]").first.inner_text()                               # D6: the default is named honestly
-        assert "Even" not in page.locator("[data-capex-shape]").first.inner_text().split("Model default")[0]
+        assert "Default" in page.locator("[data-capex-shape]").first.inner_text()                                     # concise honest default label
+        assert "Even" not in page.locator("[data-capex-shape]").first.inner_text().split("Default")[0]
         page.locator("[data-cw-import]").click()                                                                      # Import also in the workbench toolbar
         page.wait_for_selector("[data-cw-import-panel] [data-import-workspace='true']", timeout=60000)
         _goto(page, base, record.project_code, "inputs/opex/years")

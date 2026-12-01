@@ -41,12 +41,13 @@ const MAPPING_NOTE: Record<string, string> = {
 };
 /** What the CAPEX spending-profile document (the existing Studio's saved data) says for each item; absent item = no profile saved for it. */
 type ProfileView = { rows: Record<string, { shape?: string; milestone?: string }>; broken: boolean };
-const SHAPE_TEXT: Record<string, string> = { UNIFORM: "Even", FRONT_LOADED: "Front-loaded", BACK_LOADED: "Back-loaded", EXPLICIT: "Monthly % entered" };
+const GENERIC_SEED_NOTE = "Public generic detail; edit to override.";
+const SHAPE_TEXT: Record<string, string> = { UNIFORM: "Even (monthly)", FRONT_LOADED: "Front-loaded", BACK_LOADED: "Back-loaded", EXPLICIT: "Custom monthly %" };
 function profileText(view: ProfileView, code: string): string {
   if (view.broken) return "Profile error";
   const row = view.rows[code];
-  if (!row) return "Model default — end of construction period";
-  if (row.shape === "MILESTONE") return row.milestone ? `One payment, month ${row.milestone}` : "One payment";
+  if (!row) return "Default (category timing)";
+  if (row.shape === "MILESTONE") return row.milestone ? `Month ${row.milestone} (100%)` : "One payment";
   return SHAPE_TEXT[row.shape ?? ""] ?? "Saved profile";
 }
 /** PR-U2a: the profile cell opens the ONE profile editor (CAPEX · Monthly schedule) focused on this item. The old Studios tab it used to look
@@ -113,7 +114,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   const [profileInspector, setProfileInspector] = useState(false);
   const activateProfiles = profileDraft?.activate;
   useEffect(() => { if (profileEditing) activateProfiles?.(); }, [profileEditing, activateProfiles]);
-  const [showComments, setShowComments] = useState(false);
+  const [showComments, setShowComments] = useState(true);
   const [inspector, setInspector] = useState<{ project: string; sheet: Sheet; line: string } | null>(null);
   const commentDialog = useRef<HTMLDialogElement>(null);
   const [loadedKey, setLoadedKey] = useState(-1);
@@ -387,7 +388,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     const ths = Array.from(wrap.querySelectorAll<HTMLTableCellElement>("thead th.ci-h-tl"));
     if (!ths.length) { setTlWindow({ first: 1, last: 0 }); return; }
     const wrapR = wrap.getBoundingClientRect();
-    const contentLeft = denseWorkbench ? wrapR.left + 410 : wrapR.left;      // sticky Line (288) + Amount (112) columns
+    const contentLeft = denseWorkbench ? wrapR.left + 422 : wrapR.left;      // sticky Line (310) + Amount (112) columns
     let first = 0, last = 0;
     ths.forEach((th, i) => {
       const r = th.getBoundingClientRect();
@@ -436,20 +437,28 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     return edit ? (edit.canonical ?? (edit.error ? null : edit.value)) : undefined;
   };
 
-  const notesField = (line: CostLinePayload) => <input className="fm-input ux-comment-input" aria-label={`Notes for ${line.label}`}
-    data-cost-notes-for={line.sub_line_id} disabled={!editableLine(line)}
-    value={changes.get(section, `${line.sub_line_id}#notes`)?.value ?? (line.notes ?? "")}
-    onChange={(event) => changes.stage({
-      section, key: `${line.sub_line_id}#notes`, label: `${line.label} — notes`, unit: "", baseline: line.notes ?? "",
-      value: event.target.value, rowVersion: line.row_version, meta: { label: line.label, amount_keur: textOf(line.amount_keur) },
-    }, { coalesce: true })} />;
+  const notesField = (line: CostLinePayload) => {
+    const rawNote = line.notes ?? "";
+    const isSeedBoilerplate = rawNote.trim() === GENERIC_SEED_NOTE;
+    const staged = changes.get(section, `${line.sub_line_id}#notes`);
+    const displayValue = staged !== undefined ? staged.value : (isSeedBoilerplate ? "" : rawNote);
+    return (
+      <input className="fm-input ux-comment-input" aria-label={`Notes for ${line.label}`}
+        placeholder="Add note…" data-cost-notes-for={line.sub_line_id} disabled={!editableLine(line)}
+        value={displayValue}
+        onChange={(event) => changes.stage({
+          section, key: `${line.sub_line_id}#notes`, label: `${line.label} — notes`, unit: "", baseline: rawNote,
+          value: event.target.value, rowVersion: line.row_version, meta: { label: line.label, amount_keur: textOf(line.amount_keur) },
+        }, { coalesce: true })} />
+    );
+  };
   const openComment = (line: CostLinePayload) => {
     setProfileInspector(false);
     setShowComments(true);
     if (narrow) setInspector({ project, sheet, line: line.sub_line_id });
     else window.requestAnimationFrame(() => container.current?.querySelector<HTMLInputElement>(`[data-cost-notes-for="${CSS.escape(line.sub_line_id)}"]`)?.focus());
   };
-  const closeInspector = () => { setInspector(null); setShowComments(false); commentDialog.current?.close(); };
+  const closeInspector = () => { setInspector(null); setShowComments(true); commentDialog.current?.close(); };
   const infoState = (line: CostLinePayload) => lineInfo.get(line.sub_line_id)?.mapping_status === "UNRESOLVED"
     ? "To be confirmed" : !editableLine(line) ? "Locked" : "";
   const inputTd = (line: CostLinePayload, col: "label" | "amount" | "inflation", r: number, c: number) => {
@@ -481,10 +490,11 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
               {denseWorkbench && <>
                 {(!line.active || isChanged(line) || infoState(line)) && <span className="ux-line-state" title={infoState(line) || undefined}>
                   {!line.active ? "Inactive" : isChanged(line) ? "Staged" : infoState(line)}</span>}
-                {(narrow || Boolean(line.notes) || changes.get(section, `${line.sub_line_id}#notes`) !== undefined) &&
-                  <button type="button" className="ux-comment-presence" data-comment-presence={Boolean(line.notes) ? "saved" : "none"}
-                    aria-label={`${narrow ? "Details and comment" : "Show comment"} for ${line.label}`} title={line.notes ? "Saved comment" : "Line details and comment"}
-                    onClick={() => openComment(line)}>{narrow ? "⋯" : "●"}</button>}
+                {narrow && (
+                  <button type="button" className="ux-comment-presence" data-comment-presence={Boolean(line.notes) && (line.notes ?? "").trim() !== GENERIC_SEED_NOTE ? "saved" : "none"}
+                    aria-label={`Details and notes for ${line.label}`} title="Line details and notes"
+                    onClick={() => openComment(line)}>⋯</button>
+                )}
               </>}
             </div>
           : col === "amount" ? <span className="ci-amt">{field}<span className="ci-amt-shown" aria-hidden="true" data-amt-shown="true">{showKeur(raw, "kEUR", precision)}</span></span>
@@ -521,11 +531,18 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
               <button type="button" className="ci-link" data-pr2b-open={line.sub_line_id} aria-label={`Edit profile percentages or milestone for ${line.label}`}
                 aria-expanded={profileLine === line.sub_line_id} onClick={() => profileLine === line.sub_line_id && !narrow ? setProfileLine(null) : openInlineProfile(line)}>Edit % / month</button></>
               : <span data-pr2b-unavailable={line.sub_line_id}>{!profileDraft.data ? profileDraft.loadError ? "Not available — profile eligibility could not be loaded" : "Loading profile eligibility…" : "Not available — inactive or unsupported line"}</span>}
-          </div> : profiles === null ? "—" : (
-            <button type="button" className="ci-link ci-profile" title="The saved spending profile of this line. Opens CAPEX · Monthly schedule on this line." data-profile-link={line.sub_line_id}
-                    onClick={() => openProfileEditor(info?.finco_display_code ?? "", onOpenProfile)}>
-              {profileText(profiles, info?.finco_display_code ?? "")} ▸
-            </button>)}
+          </div> : profiles === null ? "—" : (() => {
+            const pKey = info?.finco_display_code ?? "";
+            const hasOverride = Boolean(profiles.rows[pKey]);
+            return (
+              <button type="button" className="ci-link ci-profile"
+                      title={hasOverride ? "Custom saved monthly profile — click to edit in Monthly schedule." : "Default — per-category construction timing (no profile override). Click to customize."}
+                      data-profile-link={line.sub_line_id}
+                      onClick={() => openProfileEditor(pKey, onOpenProfile)}>
+                {profileText(profiles, pKey)} ▸
+              </button>
+            );
+          })()}
         </td>);
       case "status": return (
         <td key={id} className="ci-col-status" data-cost-status={line.sub_line_id}>
@@ -567,7 +584,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                title={known ? undefined : line.active ? "Not in the saved projection yet (save the line, then reload)" : "Inactive line"}>{known ? fmtKeur(raw as number) : "—"}</td>;
   };
 
-  const HEAD: Record<Exclude<ColId, `tl:${number}`>, string> = { line: "Line", amount: "Amount (kEUR)", perMw: perMwLabel(unit, perYear), infl: "Inflation (%)", profile: "Payment profile", status: "Status", menu: "", notes: "Comments", sigma: "Σ %" };
+  const HEAD: Record<Exclude<ColId, `tl:${number}`>, string> = { line: "Line", amount: "Amount (kEUR)", perMw: perMwLabel(unit, perYear), infl: "Inflation (%)", profile: "Payment profile", status: "Status", menu: "", notes: "Notes", sigma: "Σ %" };
   const headOf = (id: ColId) => id.startsWith("tl:") ? `${sheet === "capex" ? "M" : "Y"}${id.slice(3)}` : HEAD[id as Exclude<ColId, `tl:${number}`>];
   const baseTr = (cat: string, row: CostLineGroupBase) => {
     const id = row.field_id;
@@ -649,12 +666,6 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
           ))}
         </span>
         <CostUnitSelect />
-        {denseWorkbench && <button type="button" className="fm-btn" data-cost-comments="true" aria-pressed={showComments}
-          onClick={() => {
-            if (showComments) closeInspector();
-            else if (filtered.length) openComment(filtered.find((line) => Boolean(line.notes)) ?? filtered[0]);
-            else setShowComments(true);
-          }}>{showComments ? "Hide comments" : "Show comments"}</button>}
         {denseWorkbench && narrow && sheet === "capex" && profileDraft && <button type="button" className="fm-btn" data-pr2b-toggle="mobile" aria-pressed={profileEditing} onClick={toggleProfileEditing}>Edit profiles</button>}
         {denseWorkbench && !narrow && <button type="button" className="fm-btn" data-cost-timeline-toggle={sheet} aria-pressed={timelineOn}
           title={sheet === "capex" ? "Show the saved payment profile as months M1..Mn next to each line (read-only server preview)" : "Show the saved-line projection as years Y1..Yn next to each line (read-only server numbers)"}
@@ -666,8 +677,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         <button type="button" className="fm-btn" data-cost-expand="true" onClick={() => setCollapsed(collapsed.size ? new Set() : new Set(groupOrder))}>{collapsed.size ? "Expand all" : "Collapse all"}</button>
         <span className="ci-shown" data-cost-shown="true" role="status">{filtered.length} of {allLines.length} lines shown</span>
       </div>
-      {denseWorkbench && <dialog ref={commentDialog} className="ux-line-inspector" aria-label="Line details and comment"
-        onCancel={(event) => { event.preventDefault(); closeInspector(); }} onClose={() => { setInspector(null); setShowComments(false); }}>
+      {denseWorkbench && <dialog ref={commentDialog} className="ux-line-inspector" aria-label="Line details and notes"
+        onCancel={(event) => { event.preventDefault(); closeInspector(); }} onClose={() => { setInspector(null); setShowComments(true); }}>
         {inspected && <>
           <header><h2>{inspected.label}</h2><button type="button" className="fm-btn" aria-label="Close line details" onClick={closeInspector}>Close</button></header>
           <p>{valueOf(inspected, "amount")} kEUR{perYear ? " / year" : ""} · {editableLine(inspected) ? "Editable" : "Read-only"}</p>
@@ -677,8 +688,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
             </select></label>
             <ProfileRowEditor key={profileKey(inspected)} itemKey={profileKey(inspected)} label={inspected.label} inline />
             <ProfileDraftNotice /><ProfileDraftActions />
-          </> : <><label>Comment{notesField(inspected)}</label>
-          <p>Comment edits stay staged until you save the line changes. Closing this view does not discard them.</p>
+          </> : <><label>Notes{notesField(inspected)}</label>
+          <p>Note edits stay staged until you save the line changes. Closing this view does not discard them.</p>
           {sheet === "capex" && <div>{staticTd("profile", inspected).props.children}</div>}
           </>}
           <p className="rx-note" data-inspector-timeline-hint="true">{sheet === "capex" ? "Monthly amounts" : "Yearly amounts"} are shown on wider screens (Show {sheet === "capex" ? "months" : "years"}); they are read-only server numbers.</p>
@@ -700,7 +711,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         </div>)}
       <div ref={container} className="fm-table-wrap rx-lines-scroll" role="region" tabIndex={0} aria-label={`${title} line items, scrollable`} data-lines-scroll={sheet}>
         <table className="fm-table ws2-grid" data-pr2b-editing={profileEditing && sheet === "capex" || undefined}>
-          {denseWorkbench && !narrow && <colgroup>{cols.map(id => <col key={id} style={{width: ({line: 288, amount:112, perMw:120, menu:32, notes:240, infl:96, sigma:72, ...(profileEditing ? {profile:280} : {})} as Partial<Record<ColId,number>>)[id] ?? (id.startsWith("tl:") ? 88 : undefined)}} />)}</colgroup>}
+          {denseWorkbench && !narrow && <colgroup>{cols.map(id => <col key={id} style={{width: ({line: 310, amount:112, perMw:104, menu:32, notes:240, infl:92, sigma:72, ...(profileEditing ? {profile:280} : {profile:136})} as Partial<Record<ColId,number>>)[id] ?? (id.startsWith("tl:") ? 88 : undefined)}} />)}</colgroup>}
           <caption className="fm-sr-only">{title} line items. Amounts are entered in kEUR; totals and per-MW figures are shown in {unit}.</caption>
           <thead><tr>{cols.map((id) => (
             <th key={id} scope="col" className={`ci-h-${id.startsWith("tl:") ? "tl" : id}${id === "amount" || id === "perMw" || id === "sigma" || id.startsWith("tl:") ? " ci-num" : ""}`}
@@ -718,7 +729,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                     <th scope="colgroup" className={denseWorkbench ? "ci-col-line" : undefined} colSpan={Math.max(amountAt, 1)}>
                       <button type="button" className="ci-twisty" aria-expanded={!isCollapsed} aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${costGroupLabel(cat, data.line_management?.eligible_groups ?? [])}`} data-cost-twisty={cat}
                               onClick={() => { const next = new Set(collapsed); if (isCollapsed) next.delete(cat); else next.add(cat); setCollapsed(next); }} />
-                      <span className="ws2-group-name">{costGroupLabel(cat, data.line_management?.eligible_groups ?? [])}</span>
+                      <span className="ws2-group-name" title={costGroupLabel(cat, data.line_management?.eligible_groups ?? [])}>{costGroupLabel(cat, data.line_management?.eligible_groups ?? [])}</span>
                       <span className="ws2-group-meta" data-group-meta={cat}>
                         <span className="ci-n">{members.length} line{members.length === 1 ? "" : "s"}</span>
                         {g && g.mapping_status !== "PROVEN" && <span className="ws2-chip" data-mapping-status={g.mapping_status} title={MAPPING_NOTE[g.mapping_status]}>{g.mapping_status === "DERIVED" ? "Calculated" : "To be confirmed"}</span>}

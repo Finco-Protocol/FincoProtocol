@@ -8,8 +8,8 @@ export function ProfileShapeSelect({ itemKey, label }: { itemKey: string; label:
   const c = useCapexProfileDraft(false);
   const row = (c.scopeMismatch ? c.saved[itemKey] : c.draft[itemKey]) ?? emptyProfileRow();
   return <select value={row.shape} disabled={!c.editable(itemKey)} data-capex-shape={itemKey} data-pr2b-shape={itemKey}
-    title={SHAPE_LABEL[row.shape] ?? "Model default — no override"} aria-label={`Shape for ${label}`} onChange={e => c.changeShape(itemKey, e.target.value)}>
-    <option value="">Model default — no override</option>
+    title={SHAPE_LABEL[row.shape] ?? "Default (category timing) — uses this category's model construction timing"} aria-label={`Shape for ${label}`} onChange={e => c.changeShape(itemKey, e.target.value)}>
+    <option value="">Default (category timing)</option>
     {c.data?.shapes.map(shape => <option key={shape} value={shape}>{SHAPE_LABEL[shape] ?? shape}</option>)}
   </select>;
 }
@@ -78,8 +78,8 @@ export function ProfileRowEditor({ itemKey, label, showShape = true, monthsIniti
         if (e.key.toLowerCase() === "y") { e.preventDefault(); c.redo(); }
       }
     }} onPaste={e => e.stopPropagation()}>
-    <div className="pr2b-row-heading">{showShape && <label>Payment profile <ProfileShapeSelect itemKey={itemKey} label={label} /></label>}
-      <span className="rcm-badge">{changed ? "UNSAVED PROFILE" : "SAVED PROFILE INPUTS"}</span></div>
+    {(showShape || changed) && <div className="pr2b-row-heading">{showShape && <label>Payment profile <ProfileShapeSelect itemKey={itemKey} label={label} /></label>}
+      {changed && <span className="rcm-badge">UNSAVED PROFILE</span>}</div>}
     {isUserLineKey(itemKey) && <p className="rx-note" data-capex-user-line={itemKey}>A line you added: its profile is kept under the line's code. If you retire the line while it still has a profile, the next Run stops until that profile is cleared.</p>}
     {row.shape === "EXPLICIT" && <div data-capex-explicit-tools={itemKey}>
       <label className="rcm-field">Weights, % per month ({values.length} of {c.data.months} entered)
@@ -126,7 +126,7 @@ export function ProfileRowEditor({ itemKey, label, showShape = true, monthsIniti
         onChange={e => c.change(itemKey, { milestone: e.target.value })} />
       {c.problems.filter(p => p.key === itemKey).map(p => <span key={p.message} role="alert">{p.message}</span>)}
     </label>}
-    {!["EXPLICIT", "MILESTONE"].includes(row.shape) && <p className="rx-note">{row.shape ? `${SHAPE_LABEL[row.shape] ?? row.shape}: allocation is computed by the server preview, not in this editor.` : "Model default timing — no profile override. No monthly amount is inferred here."}</p>}
+    {!["EXPLICIT", "MILESTONE"].includes(row.shape) && <span className="rx-note">{row.shape ? `${SHAPE_LABEL[row.shape] ?? row.shape} (computed on preview/Run)` : "Category default timing"}</span>}
     {inline && <>
       {c.plan && <div data-pr2b-preview="server" data-pr2b-preview-state={c.outdated ? "stale" : "current"}>
         <strong>{c.outdated ? "Stale preview — preview again" : "Preview — not Saved / Last Run"}</strong>

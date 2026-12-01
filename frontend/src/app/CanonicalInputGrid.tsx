@@ -56,25 +56,41 @@ function flattenRows(payload: InputsPayload): GridRowPayload[] {
  * default.  Every editable cell stays in the DOM and in the tab order of an open section.
  */
 
-type RowState = "editable" | "derived" | "unavailable";
+/** Explicit UI delegation map: Construction Duration is owned by the single canonical ConstructionTiming editor above. */
+const DELEGATED_GRID_TIMING = new Set(["project_setup.technical.construction_months"]);
+
+function focusConstructionTiming() {
+  const el = document.getElementById("wf-inputs-timing");
+  if (el instanceof HTMLDetailsElement) el.open = true;
+  el?.scrollIntoView({ block: "nearest" });
+  const focusTiming = (tries: number) => {
+    const target = document.querySelector<HTMLElement>("[data-timing-start]");
+    if (target) target.focus({ preventScroll: true });
+    else if (tries > 0) window.requestAnimationFrame(() => focusTiming(tries - 1));
+  };
+  focusTiming(15);
+}
+
+type RowState = "editable" | "derived" | "unavailable" | "delegated";
 
 const DERIVED_REASON = /sum of line items|calculated|linked to|derived|locked by the model|computed/i;
 
 function rowState(row: GridRowPayload, gridEditable: boolean): RowState {
+  if (DELEGATED_GRID_TIMING.has(row.field_id)) return "delegated";
   if (row.editable && gridEditable) return "editable";
   if (row.reason && DERIVED_REASON.test(row.reason)) return "derived";
   if (!row.value && !row.reason) return "unavailable";
   return row.reason ? "unavailable" : "derived";
 }
 
-const STATE_TEXT: Record<RowState, string> = { editable: "Editable", derived: "Calculated", unavailable: "Read-only" };
+const STATE_TEXT: Record<RowState, string> = { editable: "Editable", derived: "Calculated", unavailable: "Read-only", delegated: "Delegated" };
 
 /** A server-labelled legacy reference is not a second editor or an effective-price projection. */
 export const isLegacyReference = (row: Pick<GridRowPayload, "field_id" | "label" | "editable">) =>
   !row.field_id && !row.editable && /\(legacy key\)/i.test(row.label);
 
 function sectionCounts(section: GridSectionPayload, gridEditable: boolean) {
-  const counts: Record<RowState, number> = { editable: 0, derived: 0, unavailable: 0 };
+  const counts: Record<RowState, number> = { editable: 0, derived: 0, unavailable: 0, delegated: 0 };
   for (const category of section.categories) for (const row of category.rows) counts[rowState(row, gridEditable)] += 1;
   return counts;
 }
@@ -257,17 +273,19 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
     || (drafts[row.field_id || row.code] !== undefined && drafts[row.field_id || row.code] !== row.value);
   const visibleCategories = (section: GridSectionPayload) => section.categories
     .map((category) => ({ ...category, rows: category.rows.filter(rowVisible) })).filter((category) => category.rows.length > 0);
-  const editableCount = rows.filter((r) => r.editable && payload.grid.editable).length;
+  const editableCount = rows.filter((r) => r.editable && payload.grid.editable && !DELEGATED_GRID_TIMING.has(r.field_id)).length;
   const sections = payload.grid.sections.map((section) => ({ section, counts: sectionCounts(section, payload.grid.editable) }));
   // Sections with something to edit start open; purely derived ones start collapsed.  A read-only
   // grid (protected reference) has nothing editable, so every section starts open: its values ARE the content.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [showAllSections, setShowAllSections] = useState(false);
   const readOnlyGrid = protectedRef || payload.grid.editable === false;
   const defaultOpen = (counts: Record<RowState, number>) => counts.editable > 0 || readOnlyGrid;
   const isOpen = (id: string, counts: Record<RowState, number>) => opened[id] ?? defaultOpen(counts);
   // A section holding unsaved edits can neither collapse nor hide them: Save writes every staged cell, so each must stay visible.
   const stagedIn = (section: GridSectionPayload) => section.categories.reduce((sum, category) => sum
     + category.rows.filter((row) => dirtyCodes.includes(row.field_id || row.code)).length, 0);
+  const hiddenSectionCount = sections.filter(({ section, counts }) => !readOnlyGrid && counts.editable === 0 && stagedIn(section) === 0).length;
 
   return (
     <section className="rx-card" aria-labelledby="rx-grid-heading" data-input-grid="canonical" data-density={density}>
@@ -290,14 +308,23 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
       <div className="rx-toolbar-compact">
         {rows.some(isLegacyReference) && <button type="button" className="rx-button rx-button-secondary" data-grid-legacy-toggle="true" aria-pressed={showLegacy}
           onClick={() => setShowLegacy((value) => !value)}>{showLegacy ? "Hide" : "Show"} reference values</button>}
+        {hiddenSectionCount > 0 && (
+          <button type="button" className="rx-button rx-button-secondary" data-grid-show-all-sections="true" aria-pressed={showAllSections}
+            onClick={() => setShowAllSections((v) => !v)}>
+            {showAllSections ? `Hide ${hiddenSectionCount} read-only group${hiddenSectionCount === 1 ? "" : "s"}` : `Show ${hiddenSectionCount} read-only group${hiddenSectionCount === 1 ? "" : "s"}`}
+          </button>
+        )}
         <button type="button" className="rx-button rx-button-secondary" data-grid-expand-all="true"
-          onClick={() => setOpened(Object.fromEntries(sections.map(({ section }) => [section.section_id, true])))}>Expand all sections</button>
+          onClick={() => { setShowAllSections(true); setOpened(Object.fromEntries(sections.map(({ section }) => [section.section_id, true]))); }}>Expand all sections</button>
         <button type="button" className="rx-button rx-button-secondary" data-grid-collapse-derived="true"
-          onClick={() => setOpened(Object.fromEntries(sections.map(({ section, counts }) => [section.section_id, defaultOpen(counts)])))}>Show editable sections only</button>
+          onClick={() => { setShowAllSections(false); setOpened(Object.fromEntries(sections.map(({ section, counts }) => [section.section_id, defaultOpen(counts)]))); }}>Show editable sections only</button>
         <button type="button" className="rx-button rx-button-secondary" aria-pressed={density === "compact"} data-density-toggle="true" onClick={toggleDensity}>Compact rows</button>
       </div>
       <div className="ci-sections" data-ci-sections="true">
-      {sections.map(({ section, counts }, sectionIndex) => q && visibleCategories(section).length === 0 ? null : (
+      {sections.map(({ section, counts }, sectionIndex) => {
+        if (q && visibleCategories(section).length === 0) return null;
+        if (!q && !readOnlyGrid && !showAllSections && counts.editable === 0 && stagedIn(section) === 0) return null;
+        return (
         <details key={section.section_id} className="rx-input-section" data-grid-section={section.section_id}
           open={Boolean(q) || isOpen(section.section_id, counts) || stagedIn(section) > 0}
           onToggle={(event) => {
@@ -338,10 +365,12 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                     const rowKey = row.field_id || row.code;
                     const staged = drafts[rowKey];
                     const value = staged !== undefined ? staged : row.value;
+                    const delegatedTiming = DELEGATED_GRID_TIMING.has(row.field_id);
                     const state = rowState(row, payload.grid.editable);
                     const editableRow = state === "editable";
                     return (
                       <tr key={`${row.code}:${row.field_id}`} data-grid-row={row.field_id || row.code} data-row-state={state}
+                          data-delegated-to={delegatedTiming ? "construction-timing" : undefined}
                           hidden={isLegacyReference(row) && !showLegacy && !q && staged === undefined} data-legacy-reference={isLegacyReference(row) || undefined}
                           className={activeCode === rowKey ? "rx-active" : undefined}>
                         <th scope="row" className="rx-rowhead">{plain(row.label)}</th>
@@ -369,19 +398,30 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                               }}
                             />
                           ) : (
-                            <span data-locked-value={row.field_id || row.code} title={row.reason || "Read-only"}>{value || "—"}</span>
+                            <span data-locked-value={row.field_id || row.code} title={delegatedTiming ? "Managed in Construction timing above" : (row.reason || "Read-only")}>{value || "—"}</span>
                           )}
                         </td>
                         <td>{row.unit}</td>
                         <td className="rx-note rx-status-cell">
-                          <span className={`rx-state rx-state-${state}`}>{STATE_TEXT[state]}</span>
-                          {row.reason
-                            ? <span className="rx-state-reason"> {row.reason}</span>
-                            : row.modified_since_run
-                              ? <span className="rx-state-reason"> Changed since Last Run (was {row.baseline || "—"})</span>
-                              : staged !== undefined && staged !== row.value
-                                ? <span className="rx-state-reason"> Staged edit</span>
-                                : null}
+                          {delegatedTiming ? (
+                            <button type="button" className="ci-link" data-open-timing-from-grid="true" onClick={focusConstructionTiming}>
+                              Edit in Construction timing ↑
+                            </button>
+                          ) : editableRow ? (
+                            <>
+                              <span className="rx-state rx-state-editable rx-state-editable-sr">{STATE_TEXT[state]}</span>
+                              {row.modified_since_run
+                                ? <span className="rx-state-reason">Changed since Last Run (was {row.baseline || "—"})</span>
+                                : staged !== undefined && staged !== row.value
+                                  ? <span className="rx-state-reason">Staged edit</span>
+                                  : null}
+                            </>
+                          ) : (
+                            <>
+                              <span className={`rx-state rx-state-${state}`}>{STATE_TEXT[state]}</span>
+                              {row.reason && <span className="rx-state-reason"> {row.reason}</span>}
+                            </>
+                          )}
                         </td>
                       </tr>
                     );
@@ -391,7 +431,8 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
             </table>
           </div>
         </details>
-      ))}
+        );
+      })}
       </div>
       {(highTariffWarning || saveWarnings.length > 0) && (
         <div

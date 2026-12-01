@@ -38,20 +38,20 @@
 [data-ux-pr1] [data-dense-workbench] .ci-linebar input { min-height:26px; padding:3px 6px; font-size:12px }
 [data-ux-pr1] [data-dense-workbench] .ci-linesearch { flex:1 1 150px; max-width:260px }
 [data-ux-pr1] [data-dense-workbench] .ci-shown { font-size:11px }
-[data-ux-pr1] [data-dense-workbench] .rx-lines-scroll { max-height:none; overflow:auto; scroll-padding-left:410px }
+[data-ux-pr1] [data-dense-workbench] .rx-lines-scroll { max-height:none; overflow:auto; scroll-padding-left:422px }
 [data-ux-pr1] [data-dense-workbench] .ws2-grid { font-size:13px; table-layout:fixed; width:100%; min-width:760px }
 [data-ux-pr1] [data-dense-workbench] .ws2-grid th, [data-ux-pr1] [data-dense-workbench] .ws2-grid td { padding:2px 5px; height:26px; line-height:20px }
 [data-ux-pr1] [data-dense-workbench] .ws2-grid .fm-input { min-height:22px; height:22px; padding:0 4px; font-size:13px; line-height:20px }
-[data-ux-pr1] [data-dense-workbench] .ci-h-line { width:288px }
+[data-ux-pr1] [data-dense-workbench] .ci-h-line { width:310px }
 [data-ux-pr1] [data-dense-workbench] .ci-h-amount { width:112px }
-[data-ux-pr1] [data-dense-workbench] .ci-h-perMw { width:120px }
+[data-ux-pr1] [data-dense-workbench] .ci-h-perMw { width:104px }
 [data-ux-pr1] [data-dense-workbench] .ci-h-profile { width:136px }
-[data-ux-pr1] [data-dense-workbench] .ci-h-infl { width:96px }
+[data-ux-pr1] [data-dense-workbench] .ci-h-infl { width:92px }
 [data-ux-pr1] [data-dense-workbench] .ci-h-menu { width:32px }
 [data-ux-pr1] [data-dense-workbench] .ci-h-notes { width:240px }
-[data-ux-pr1] [data-dense-workbench]:has(.ci-h-notes) .ws2-grid { min-width:1020px }
+@media (min-width:901px) { [data-ux-pr1] [data-dense-workbench]:has(.ci-h-notes) .ws2-grid { min-width:1020px } }
 [data-ux-pr1] [data-dense-workbench] .ci-col-line, [data-ux-pr1] [data-dense-workbench] .ci-h-line { position:sticky; left:0; z-index:2; background:var(--surface) }
-[data-ux-pr1] [data-dense-workbench] .ci-col-amount, [data-ux-pr1] [data-dense-workbench] .ci-h-amount { position:sticky; left:288px; z-index:2; background:var(--surface) }
+[data-ux-pr1] [data-dense-workbench] .ci-col-amount, [data-ux-pr1] [data-dense-workbench] .ci-h-amount { position:sticky; left:310px; z-index:2; background:var(--surface) }
 [data-ux-pr1] [data-dense-workbench] thead th { position:sticky; top:0; background:var(--surface-2,var(--surface)); z-index:3 }
 [data-ux-pr1] [data-dense-workbench] thead .ci-h-line, [data-ux-pr1] [data-dense-workbench] thead .ci-h-amount { z-index:4 }
 [data-ux-pr1] [data-dense-workbench] .ws2-label-wrap { display:flex; flex-wrap:nowrap; gap:3px; align-items:center; min-height:22px }
@@ -86,6 +86,7 @@
  [data-ux-pr1] .ux-project-actions { flex-basis:100% }
  [data-ux-pr1] .ux-project-actions a { padding:9px 0 }
  [data-ux-pr1] [data-dense-workbench] .ws2-grid { min-width:0; table-layout:fixed }
+ [data-ux-pr1] [data-dense-workbench] .ci-h-notes, [data-ux-pr1] [data-dense-workbench] .ux-col-notes { display:none }
  [data-ux-pr1] [data-dense-workbench] .ci-h-line { width:auto }
  [data-ux-pr1] [data-dense-workbench] .ci-h-amount { width:96px }
  [data-ux-pr1] [data-dense-workbench] .ci-h-infl { width:72px }
@@ -123,8 +124,8 @@
 [data-ux-pr1] [data-dense-workbench] .ci-h-profile { width:auto }
 [data-ux-pr1] [data-dense-workbench][data-density="compact"] .ws2-grid td,
 [data-ux-pr1] [data-dense-workbench][data-density="compact"] .ws2-grid th { height:26px; padding-top:0; padding-bottom:0 }
-[data-ux-pr1] [data-dense-workbench][data-density="compact"] .ws2-grid .ws2-group-row th { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-[data-ux-pr1] [data-dense-workbench] .ws2-group-meta { display:inline-flex; white-space:nowrap; gap:4px }
+[data-ux-pr1] [data-dense-workbench][data-density="compact"] .ws2-grid .ws2-group-row th { white-space:normal; }
+[data-ux-pr1] [data-dense-workbench] .ws2-group-meta { display:inline-flex; white-space:nowrap; gap:4px; margin-left:6px }
 [data-ux-pr1] [data-dense-workbench] .ws2-group-meta .ws2-chip { font-size:10px; padding:0 3px }
 [data-ux-pr1] .cw-head { padding-top:0; padding-bottom:0 }
 @media (max-width:900px) {

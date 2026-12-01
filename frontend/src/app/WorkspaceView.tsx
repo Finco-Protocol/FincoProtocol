@@ -162,7 +162,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   // The last cost workbench stays mounted (hidden) while another Inputs view is shown, so its staged edits keep being reported as unsaved work.
   const [lastBench, setLastBench] = useState<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [timingOpen, setTimingOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(true);
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
   const [identityReads, setIdentityReads] = useState(0);
@@ -634,8 +634,6 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div className="ci-main">
                     <InputsOverview project={project} workspace={workspace} reloadKey={dataVersion} query={inputQuery} onQuery={setInputQuery} railOpen={railOpen} onRail={() => setRailOpen((v) => !v)}
                       tools={<details className="ux-input-tools"><summary>Input shortcuts and import</summary><InputsJumpNav onJump={jumpWithinInputs} /></details>} />
-                    <InputsCostCards project={project} workspace={workspace} reloadKey={dataVersion} onOpen={(sheet) => navigateTo(`inputs/${sheet}` as WorkspaceDestination)} />
-                    <SaveScopeGuide />
                     <div id="wf-inputs-setup" tabIndex={-1}>
                       <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} />
                       <details className="rx-card" id="wf-inputs-timing" data-timing-section="true" open={timingOpen}
@@ -644,6 +642,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                         {timingOpen && <ConstructionTiming project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaveCells={saveCells} onSaved={afterMutation} />}
                       </details>
                     </div>
+                    <InputsCostCards project={project} workspace={workspace} reloadKey={dataVersion} onOpen={(sheet) => navigateTo(`inputs/${sheet}` as WorkspaceDestination)} />
                     <div id="wf-inputs-grid" tabIndex={-1}>
                       {route.input === "tax" && !gridPayload.grid.sections.some((item) => item.section_id === "tax-assumptions") &&
                         <p role="status" data-tax-navigation-fallback="true">Tax assumptions are not available in this project's input grid. Showing available assumptions.</p>}
@@ -672,6 +671,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       <summary>Import from Excel / CSV</summary>
                       {importOpen && <ImportWorkspace project={project} protectedReference={protectedReference} onSaved={afterMutation} />}
                     </details>
+                    <SaveScopeGuide />
                   </>
                 </div>
               </>;

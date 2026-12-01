@@ -166,12 +166,14 @@ def check_compact_inputs_overview_is_server_owned_and_two_column(browser, base, 
         # the cards sit side by side on desktop
         c0, c1 = cards.locator("[data-ci-card]").nth(0).bounding_box(), cards.locator("[data-ci-card]").nth(1).bounding_box()
         assert abs(c0["y"] - c1["y"]) < 4 and c1["x"] > c0["x"], (c0, c1)
-        # two columns on desktop: the Inputs sections sit side by side
+        # single-column Excel-like groups on desktop and mobile (FINCO51)
         sums = cards.locator("[data-ci-card]")
         sections = page.locator("[data-ci-sections] > details")
         assert sections.count() >= 2
         s0, s1 = sections.nth(0).bounding_box(), sections.nth(1).bounding_box()
-        assert abs(s0["y"] - s1["y"]) < 4 and s1["x"] > s0["x"], (s0, s1)
+        assert s1["y"] >= s0["y"] + s0["height"] - 2, (s0, s1)
+        setup_box = page.locator("#wf-inputs-setup").bounding_box()
+        assert setup_box["y"] < c0["y"], (setup_box, c0)
         assert page.locator(".rx-input-table .rx-state-editable").count() > 0       # status chips as in the reviewed mockup
         assert page.locator(".rx-input-table .rx-state-derived, .rx-input-table .rx-state-unavailable").count() > 0
         # details panel on wide screens only; opens cleanly on toggle and can be hidden
@@ -303,8 +305,8 @@ def check_search_and_cost_filters_narrow_what_is_shown(browser, base):
         # columns: Code | Line | Amount | per MW | Payment profile | Status | row actions. Basis / Qty / Unit price were cancelled: ONE stored amount per line.
         heads = [t.strip().upper() for t in grid.locator("table.ws2-grid thead th").all_inner_texts()]
         assert heads in (
-            ["LINE", "AMOUNT (KEUR)", "KEUR/MW", "PAYMENT PROFILE", "ROW ACTIONS"],
-            ["LINE", "AMOUNT (KEUR)", "KEUR/MW", "PAYMENT PROFILE · EDIT", "ROW ACTIONS"],
+            ["LINE", "AMOUNT (KEUR)", "KEUR/MW", "PAYMENT PROFILE", "ROW ACTIONS", "NOTES"],
+            ["LINE", "AMOUNT (KEUR)", "KEUR/MW", "PAYMENT PROFILE · EDIT", "ROW ACTIONS", "NOTES"],
         ), heads
         assert not re.search(r"not connected|coming soon|placeholder", page.locator("body").inner_text(), re.I)
         assert grid.locator("tr[data-line] select").count() == 0, "no dead selects (Basis) in the line rows"
@@ -613,7 +615,8 @@ def check_timing_plan_never_sticks_on_pending_or_shows_an_older_answer(browser, 
     try:
         open_section(page, base, record.project_code, "inputs")
         settle_inputs(page)
-        page.locator("[data-timing-section] > summary").click()                                       # PR-U1: the planner lives in Project & Timeline
+        if page.locator("[data-timing-section]").get_attribute("open") is None:
+            page.locator("[data-timing-section] > summary").click()                                       # PR-U1: the planner lives in Project & Timeline
         page.wait_for_selector("[data-timing='ready']", timeout=60000)
         def slow_plan(route):
             if "months=" in route.request.url:

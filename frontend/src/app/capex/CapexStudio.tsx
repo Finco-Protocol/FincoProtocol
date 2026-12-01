@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { copyTsv, downloadCsv } from "../analysis/shared";
 import type { CapexPlan } from "./types";
@@ -21,10 +21,10 @@ export function normalizePastedWeights(text: string): string {
  *  The preview is the canonical allocation of a DRAFT — never a Run result.  Save writes the Working Copy through the existing
  *  canonical route (CSRF + composite CAS) and never runs the model; IDC and Sources & Uses change only at the next Run. */
 export function CapexStudio(props: { project: string; reloadKey?: number; onSaved: () => void }) {
-  return <EnsureCapexProfileDraft {...props}><CapexStudioView project={props.project} /></EnsureCapexProfileDraft>;
+  return <EnsureCapexProfileDraft {...props}><CapexStudioView project={props.project} reloadKey={props.reloadKey} /></EnsureCapexProfileDraft>;
 }
 
-function CapexStudioView({ project }: { project: string }) {
+function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: number }) {
   const { precision } = useReportPrecision();
   // Amounts follow the report precision (default 0 decimals); exports and the saved document keep the exact server text.
   const fmt = (text: string | null | undefined) => (text === null || text === undefined || text === "—" || text === "" ? "—" : formatMoneyText(text.replace(/,/g, ""), "kEUR", "kEUR", precision));
@@ -33,17 +33,27 @@ function CapexStudioView({ project }: { project: string }) {
   const [bulk, setBulk] = useState("UNIFORM");
   const [focusKey, setFocusKey] = useState<string | null>(() => takeProfileFocus());
   const [lineNames, setLineNames] = useState<Record<string, string>>({});
+  const [groupTotals, setGroupTotals] = useState<Record<string, number | null> | null>(null);
+  const [groupOrder, setGroupOrder] = useState<string[]>(["C.01", "C.02", "C.03", "C.04", "C.05", "C.06", "C.07", "C.08", "C.09", "C.10", "C.11", "C.12", "C.14", "C.15", "C.16"]);
   useEffect(() => {
-    if (!orphans.length) return;
     const abort = new AbortController();
     void fetch(`/v2/model-react/costlines?sheet=capex&project=${encodeURIComponent(project)}`, { credentials: "same-origin", cache: "no-store", signal: abort.signal, headers: { Accept: "application/json" } })
       .then(r => r.ok ? r.json() : null).then(body => {
+        if (abort.signal.aborted || !body) return;
         const names: Record<string, string> = {};
         for (const line of body?.projection?.lines ?? []) if (line.finco_display_code) names[line.finco_display_code] = line.label;
-        if (!abort.signal.aborted) setLineNames(names);
+        setLineNames(names);
+        const groups = (body?.projection?.groups ?? []) as Array<{ code?: string; saved_total_keur?: number | null }>;
+        const order = groups.map((g) => g.code ?? "").filter(Boolean);
+        if (order.length) setGroupOrder(order);
+        const totals: Record<string, number | null> = {};
+        for (const g of groups) {
+          if (g.code) totals[g.code] = typeof g.saved_total_keur === "number" && Number.isFinite(g.saved_total_keur) ? g.saved_total_keur : null;
+        }
+        setGroupTotals(Object.keys(totals).length ? totals : null);
       }).catch(() => undefined);
     return () => abort.abort();
-  }, [orphans.join("|"), project]);
+  }, [project, reloadKey]);
   useEffect(() => {
     if (!data || !focusKey) return;
     const el = document.querySelector<HTMLElement>(`[data-capex-shape="${CSS.escape(focusKey)}"]`);
@@ -64,9 +74,10 @@ function CapexStudioView({ project }: { project: string }) {
     <section className="rx-card" data-capex-studio="ready" data-capex-vertical={data.project.vertical} aria-label="CAPEX spending profile">
       <h2>CAPEX spending profile <span className="rcm-badge">PREVIEW IS NOT A RESULT</span></h2>
       <p className="rx-note" data-capex-binding={binding.saved ? (binding.bound ? "bound" : "unbound") : "none"}>
-        {!binding.saved && "No monthly profile is saved: the Run uses the existing per-category construction timing."}
-        {binding.saved && binding.bound && `A profile for ${binding.items} item${binding.items === 1 ? "" : "s"} is saved in the project. The next Run places those items on the monthly timeline; funding, IDC and Total Uses are then recomputed by the canonical engine.`}
+        {!binding.saved && "Default: per-category construction timing (no monthly override saved; no monthly amounts inferred pre-Run)."}
+        {binding.saved && binding.bound && `Saved profile covers ${binding.items} item${binding.items === 1 ? "" : "s"}. Next Run allocates them monthly; funding, IDC and Total Uses recompute on Run.`}
         {binding.saved && !binding.bound && `A saved profile exists but cannot be applied (${binding.code}). The Run will refuse to execute until it is corrected or removed.`}
+        {" "}Construction: {data.months} months ({data.timeline.available ? data.timeline.source : data.timeline.reason}). Save writes only this profile and never runs the model. {data.semantics.idc_and_sources_uses}
       </p>
       {orphans.length > 0 && (
         <div className="rx-banner rx-banner-stale" role="status" data-capex-orphans={orphans.length}>
@@ -76,8 +87,6 @@ function CapexStudioView({ project }: { project: string }) {
         </div>)}
       {data.saved.error && <p className="rx-status rx-status-error" role="alert">The stored profile document is invalid: {data.saved.error}</p>}
       {!data.edit.allowed && <p className="rx-note" data-capex-readonly="true">{data.edit.reason}</p>}
-      <p className="rx-note">{data.project.name} · construction {data.months} months{data.timeline.available ? ` · dates from the project timeline (${data.timeline.source})` : ` · dates unavailable (${data.timeline.reason})`}.
-        {" "}Save writes only this profile and never runs the model. {data.semantics.idc_and_sources_uses}</p>
 
       <div className="rcm-controls" aria-label="Bulk shape tools">
         <label className="rcm-field">Set every item to
@@ -94,21 +103,38 @@ function CapexStudioView({ project }: { project: string }) {
       <p className="rcm-scroll-hint" aria-hidden="true">Swipe or scroll sideways for more columns →</p>
       <div className="rcm-scroll" tabIndex={0} role="region" aria-label="CAPEX items and shapes (scrolls horizontally)">
         <table className="rcm-table" data-capex-items="true">
-          <thead><tr><th scope="col" className="rcm-sticky">Item</th><th scope="col">Amount (kEUR)</th><th scope="col" className="rcm-left">Shape</th><th scope="col" className="rcm-left">Monthly detail</th></tr></thead>
+          <thead><tr><th scope="col" className="rcm-sticky">Item</th><th scope="col">Amount (kEUR)</th><th scope="col" className="rcm-left">Shape</th><th scope="col" className="rcm-left">Timing / Monthly detail</th></tr></thead>
           <tbody>
-            {data.items.map((item) => {
-              const row = draft[item.item_key] ?? emptyProfileRow();
-              const changed = !c.scopeMismatch && !sameDraftRow(row, saved[item.item_key] ?? emptyProfileRow());
-              return (
-                <tr key={item.item_key} data-capex-item={item.item_key} data-capex-changed={changed || undefined}
-                    data-capex-focused={focusKey === item.item_key || undefined} className={focusKey === item.item_key ? "rcm-row-focus" : undefined}>
-                  <th scope="row" className="rcm-sticky">{item.label}<span className="rcm-delta">{groupDisplayName(item.category_code, "")}</span></th>
-                  <td data-exact={item.amount_keur}>{fmt(item.amount_display)}</td>
-                  <td className="rcm-left"><ProfileShapeSelect itemKey={item.item_key} label={item.label} /></td>
-                  <td className="rcm-left" style={{ whiteSpace: "normal" }}><ProfileRowEditor itemKey={item.item_key} label={item.label} showShape={false} monthsInitiallyOpen={false} /></td>
-                </tr>
-              );
-            })}
+            {(() => {
+              const cats = [...groupOrder.filter((cat) => data.items.some((i) => i.category_code === cat)),
+                ...Array.from(new Set(data.items.map((i) => i.category_code))).filter((cat) => !groupOrder.includes(cat)).sort()];
+              return cats.map((cat) => {
+                const members = data.items.filter((i) => i.category_code === cat);
+                const serverTotal = groupTotals?.[cat] ?? null;
+                return (
+                  <Fragment key={cat}>
+                  <tr className="u2-opex-group" data-capex-group={cat}>
+                    <th scope="rowgroup" className="rcm-sticky">{groupDisplayName(cat, "")} <span className="rcm-delta" style={{ display: "inline", marginLeft: 6 }}>{members.length} item{members.length === 1 ? "" : "s"}</span></th>
+                    <td data-capex-group-total={cat}>{serverTotal !== null ? fmt(String(serverTotal)) : ""}</td>
+                    <td colSpan={2} className="rcm-left" />
+                  </tr>
+                  {members.map((item) => {
+                    const row = draft[item.item_key] ?? emptyProfileRow();
+                    const changed = !c.scopeMismatch && !sameDraftRow(row, saved[item.item_key] ?? emptyProfileRow());
+                    return (
+                      <tr key={item.item_key} data-capex-item={item.item_key} data-capex-changed={changed || undefined}
+                          data-capex-focused={focusKey === item.item_key || undefined} className={focusKey === item.item_key ? "rcm-row-focus" : undefined}>
+                        <th scope="row" className="rcm-sticky u2-opex-line">{item.label}</th>
+                        <td data-exact={item.amount_keur}>{fmt(item.amount_display)}</td>
+                        <td className="rcm-left"><ProfileShapeSelect itemKey={item.item_key} label={item.label} /></td>
+                        <td className="rcm-left" style={{ whiteSpace: "normal" }}><ProfileRowEditor itemKey={item.item_key} label={item.label} showShape={false} monthsInitiallyOpen={false} /></td>
+                      </tr>
+                    );
+                  })}
+                  </Fragment>
+                );
+              });
+            })()}
             {!data.items.length && <tr><td colSpan={4} className="rcm-na">No eligible CAPEX items with a positive amount.</td></tr>}
           </tbody>
         </table>
@@ -146,7 +172,7 @@ function CapexStudioView({ project }: { project: string }) {
             </table>
           </div>
           {plan.plan.item_order.length > 0 && (
-            <details className="rx-card ci-expanded-monthly" data-capex-expanded-monthly="true">
+            <details className="rx-card ci-expanded-monthly" data-capex-expanded-monthly="true" open>
               <summary>Expanded monthly view — per-month table with Copy / CSV ({plan.plan.months.length} months, kEUR)</summary>
               <p className="rx-note" data-capex-expanded-note="true">The same canonical server preview as above, full-width. Amounts in kEUR are exact server text; the browser never re-rounds them. With Report precision at 0 decimals the sum of the rounded visible cells can differ slightly from the unrounded canonical total — stored values are never changed for display.</p>
               <div className="rcm-table-actions" style={{ marginTop: 10 }}>

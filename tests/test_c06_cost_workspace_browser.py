@@ -193,10 +193,9 @@ def test_capex_month_navigation_unit_labels_and_expanded_monthly_view(live_serve
         page.locator('[data-capex-preview]').click()
         page.wait_for_selector("[data-capex-plan='current']")
         expanded = page.locator("[data-capex-expanded-monthly='true']")
-        assert expanded.count() == 1 and expanded.get_attribute('open') is None
+        assert expanded.count() == 1 and expanded.get_attribute('open') is not None
         assert expanded.locator('[data-copy-table="true"]').count() == 1
         assert expanded.locator('[data-download-csv="true"]').count() == 1
-        expanded.locator('summary').click()
         assert page.locator('[data-capex-month]').count() >= 1
         assert 'total (keur)' in page.locator('[data-capex-months]').inner_text().lower()
         assert page.evaluate('document.documentElement.scrollWidth - window.innerWidth') <= 1

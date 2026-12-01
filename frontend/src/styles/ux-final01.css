@@ -32,11 +32,12 @@
   .finco-root .fm-top-right select { min-height: 32px; font-size: 12px; max-width: 9rem; }
   .ci-bar .ci-bar-scenario select[disabled] { appearance: none; -webkit-appearance: none; min-height: 0; height: auto; border: 0; background: transparent; padding: 0; color: inherit; font-weight: 600; opacity: 1; }
 
-  /* Top chrome in ONE row: mark + origin chip + theme select + currency. The product name stays available to assistive technology (visually clipped). */
-  .finco-root:has([data-ux-pr1]) > header.fm-topbar { height: auto; min-height: 0; flex-wrap: nowrap; gap: 6px; padding: 3px 8px; }   /* beats ux-pr1-workbench.css (min-height:64px; flex-wrap:wrap) */
-  .finco-root header.fm-topbar .fm-brand { flex: 0 0 auto; gap: 0; }
+  /* Top chrome: row 1 = mark + origin chip + theme select + currency; row 2 = shell nav so nav links never overlap the right controls at 390px/320px. */
+  .finco-root:has([data-ux-pr1]) > header.fm-topbar { height: auto; min-height: 0; flex-wrap: wrap; gap: 4px 6px; padding: 3px 8px; }   /* beats ux-pr1-workbench.css (min-height:64px) */
+  .finco-root header.fm-topbar .fm-brand { flex: 0 0 auto; gap: 0; order: 1; }
   .finco-root header.fm-topbar .fm-brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .finco-root header.fm-topbar .fm-top-right { flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
+  .finco-root header.fm-topbar .fm-top-right { flex: 1 1 auto; min-width: 0; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; order: 2; }
+  .finco-root header.fm-topbar .rx-shell-nav { flex: 1 0 100%; order: 3; }
   .finco-root header.fm-topbar .fm-top-right [data-origin-chip] { font-size: 9px; letter-spacing: 0; padding: 2px 6px; white-space: nowrap; }
   .finco-root header.fm-topbar .fm-top-right select { flex: 0 1 7.5rem; min-width: 0; max-width: 7.5rem; }
   /* Never let the right-hand group overflow to the LEFT over the mark (it did by ~7px at 320px). */

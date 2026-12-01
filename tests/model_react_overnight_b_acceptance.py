@@ -391,17 +391,38 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
         height = page.evaluate("document.documentElement.scrollHeight")
         assert height <= max_height, f"{kind} Inputs at {width}px is {height}px tall (limit {max_height}; audit baseline 11,889 / 15,199)"
         assert not horizontal_overflow(page), "Inputs must not scroll the document sideways"
-        # no editable control was lost to grouping: every editable canonical cell and bound field has its input
+        # no editable control was lost to grouping: every editable canonical cell and bound field has its control or explicit delegated canonical editor
         grid = api(context, base, "inputs", record.project_code)["grid"]
-        editable = [r["field_id"] for s in grid["sections"] for c in s["categories"] for r in c["rows"]
-                    if r["editable"] and grid["editable"] and not r["field_id"].startswith("opex.lines.")]       # PR-U1 (D2): the six OPEX bases are edited in the OPEX workbench
+        grid_delegated_timing = {"project_setup.technical.construction_months"}
+        raw_editable = [r["field_id"] for s in grid["sections"] for c in s["categories"] for r in c["rows"]
+                        if r["editable"] and grid["editable"] and not r["field_id"].startswith("opex.lines.")]       # PR-U1 (D2): the six OPEX bases are edited in the OPEX workbench
+        editable = [fid for fid in raw_editable if fid not in grid_delegated_timing]
         present = set(page.locator("[data-grid-cell]").evaluate_all("els => els.map(e => e.dataset.gridCell)"))
         assert set(editable) <= present and len(present) == len(editable), (sorted(set(editable) - present), sorted(present - set(editable)))
         for cell_id in editable[:5]:
             assert page.locator(f"[data-grid-cell='{cell_id}']").is_enabled()
+        for fid in sorted(set(raw_editable) & grid_delegated_timing):
+            row_loc = page.locator(f"[data-grid-row='{fid}'][data-delegated-to='construction-timing']")
+            assert row_loc.count() == 1 and row_loc.locator("[data-open-timing-from-grid='true']").is_enabled(), fid
+        page.wait_for_selector("[data-timing='ready'] [data-timing-start]", timeout=30000)
+        assert page.locator("[data-timing='ready'] [data-timing-start]").is_enabled()
         setup_fields = api(context, base, "fields/project_setup", record.project_code)["fields"]
         bound = [f for f in setup_fields if f["binding_label"] == "bound"]
-        assert page.locator("[data-sheet-editor='project_setup'] input, [data-sheet-editor='project_setup'] select").count() >= len(bound)
+        setup_delegated_timing = {"project_setup.technical.cod_date", "project_setup.technical.construction_months"}
+        setup_delegated_investor = {"debt.valuation.configuration"}
+        setup_editor = page.locator("[data-sheet-editor='project_setup']")
+        for f in bound:
+            fid = f["field_id"]
+            if fid in setup_delegated_timing:
+                reflected = setup_editor.locator(f"[data-timeline-reflected='true'] [data-field-id='{fid}']")
+                assert reflected.count() == 1, fid
+                assert setup_editor.locator(f"[data-open-timing-from-setup='{fid}']").count() == 1, fid
+            elif fid in setup_delegated_investor:
+                # Explicitly delegated to Financing -> Investors & sponsor typed Valuation & SHL policy editor (tested in test_finco51_excel_first_ui.py)
+                continue
+            else:
+                ctrl = setup_editor.locator(f"input[data-field-id='{fid}'], select[data-field-id='{fid}']")
+                assert ctrl.count() == 1 and ctrl.is_enabled(), fid
         # derived rows are separate from editable ones and still show their authority label
         derived = page.locator("[data-row-state='derived']")
         assert derived.count() > 0 and all(derived.nth(i).locator(".rx-state-reason").count() == 1
