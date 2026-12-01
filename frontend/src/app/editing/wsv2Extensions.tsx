@@ -104,7 +104,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     } else {
       setMessage({ tone: "unknown", text: outcome.message });     // the attempt is kept: pressing Save All again re-sends the identical request
     }
-  }, [capability, changes, context]);
+  }, [capability, changes, context, dirtyTotal]);
 
   return (
     <>

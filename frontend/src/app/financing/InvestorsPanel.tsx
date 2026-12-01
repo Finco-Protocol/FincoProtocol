@@ -71,7 +71,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [shlInFlight, setShlInFlight] = useState(false);
   const [shlDiscardNonce, setShlDiscardNonce] = useState(0);
   const [shlPolicy, setShlPolicy] = useState<{
-    state: "loading" | "ready" | "unavailable" | "historical";
+    state: "loading" | "ready" | "unavailable";
     raw: string;
     save: SheetFieldsPayload["save"] | null;
     protectedRef: boolean;
@@ -94,6 +94,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
     setDraft(EMPTY_DRAFT);
     setStatus(null);
     setRead(null);
+    setShlPolicy({ state: "loading", raw: "", save: null, protectedRef: true });
   }, [project]);
 
   const load = useCallback(async (historyId: string | null = selectedHistoryId): Promise<Read> => {
@@ -128,10 +129,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   }, [load, reloadKey, selectedHistoryId]);
 
   useEffect(() => {
-    if (selectedHistoryId !== null) {
-      setShlPolicy({ state: "historical", raw: "", save: null, protectedRef: true });
-      return;
-    }
+    if (selectedHistoryId !== null) return;
     let live = true;
     setShlPolicy((prev) => (prev.state === "ready" ? prev : { state: "loading", raw: "", save: null, protectedRef: true }));
     void fetchSheetFields(project, "project_setup").then((res) => {
@@ -483,6 +481,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       )}
       <ShlPolicyReadOnly
         project={project}
+        historical={isHistorical}
         policy={shlPolicy}
         locked={shlLocked}
         setLocked={setShlLocked}
@@ -516,6 +515,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
 function ShlPolicyReadOnly({
   project,
+  historical,
   policy,
   locked,
   setLocked,
@@ -526,7 +526,8 @@ function ShlPolicyReadOnly({
   onSaved,
 }: {
   project: string;
-  policy: { state: "loading" | "ready" | "unavailable" | "historical"; raw: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
+  historical: boolean;
+  policy: { state: "loading" | "ready" | "unavailable"; raw: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
   locked: boolean;
   setLocked: (locked: boolean) => void;
   saving: boolean;
@@ -577,7 +578,10 @@ function ShlPolicyReadOnly({
   }), [registerDiscard, baselineDraft]);
 
   useEffect(() => {
-    if (policy.state !== "ready") return;
+    if (policy.state !== "ready") {
+      if (policy.state === "unavailable") ownCommit.current = false;
+      return;
+    }
     if (ownCommit.current) {
       ownCommit.current = false;
       seenRaw.current = policy.raw;
@@ -598,7 +602,7 @@ function ShlPolicyReadOnly({
     }
   }, [policy.state, policy.raw, baselineDraft, dirty, locked]);
 
-  if (policy.state === "historical") return null;
+  if (historical) return null;
   if (policy.state === "loading") return <p className="rx-note" data-shl-policy-panel="loading">Loading Valuation &amp; SHL timing policy…</p>;
   if (policy.state === "unavailable") {
     return (
@@ -642,6 +646,7 @@ function ShlPolicyReadOnly({
       setStatus(null);
       try {
         const saveCfg = policy.save;
+        let freshRawAfterVerify: string | null = null;
         const result = await saveWorkbookField({
           updateUrl: saveCfg.url,
           project,
@@ -655,6 +660,8 @@ function ShlPolicyReadOnly({
           verifyCommitted: async () => {
             const fresh = await fetchSheetFields(project, "project_setup");
             if (fresh.ok !== true) return false;
+            const field = fresh.fields.find((f) => f.field_id === "debt.valuation.configuration");
+            freshRawAfterVerify = String(field?.value ?? "").trim();
             return verifyCommittedPolicy(fresh.fields, expectedDoc);
           },
         });
@@ -664,7 +671,7 @@ function ShlPolicyReadOnly({
           return;
         }
         if (result.ok) {
-          ownCommit.current = true;
+          ownCommit.current = freshRawAfterVerify !== null && freshRawAfterVerify !== policy.raw;
           setStatus({
             tone: "ok",
             text: clear

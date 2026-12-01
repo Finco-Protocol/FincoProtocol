@@ -367,6 +367,8 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         page.wait_for_selector("[data-inv-history-dirty-prompt='true']", timeout=15000)
         page.locator("[data-inv-history-keep-draft='true']").click()
         page.wait_for_selector("[data-investor-workflow='HISTORICAL']", timeout=30000)
+        assert page.locator("[data-investor-draft-parked='true']").count() == 1
+        assert page.locator("[data-wf-run='true']").is_disabled()
         assert page.locator("[data-shl-policy-panel]").count() == 0
         page.locator("[data-inv-history-current-banner='true']").click()
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)

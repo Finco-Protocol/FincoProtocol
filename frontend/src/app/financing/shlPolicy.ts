@@ -116,6 +116,12 @@ function validatePeriodic(part: Record<string, unknown>): boolean {
       && part.first_cashflow_timing === "END_OF_FIRST_PERIOD"
     );
   }
+  const prc = part.periodic_rate_conversion;
+  if (prc !== undefined && prc !== null && prc !== "" && prc !== "AS_QUOTED_PER_MODEL_PERIOD") return false;
+  const ppy = part.periods_per_year;
+  if (ppy !== undefined && ppy !== null && (typeof ppy !== "number" || !Number.isInteger(ppy) || ppy <= 0)) return false;
+  const fct = part.first_cashflow_timing;
+  if (fct !== undefined && fct !== null && fct !== "" && fct !== "END_OF_FIRST_PERIOD") return false;
   return true;
 }
 
