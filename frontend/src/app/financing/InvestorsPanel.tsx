@@ -2,6 +2,7 @@ import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, reportEvidence } from "../reportFormatting";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-financing.css";
+import { fetchSheetFields } from "../api";
 import { StatusNote, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
 import type { InvestorPayload, SponsorMetric } from "./types";
@@ -53,6 +54,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [inFlight, setInFlight] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("sheet-debt-investors");
+  const [shlPolicy, setShlPolicy] = useState<{ state: "loading" | "ready" | "unavailable"; raw: string }>({ state: "loading", raw: "" });
   const singleFlight = useSingleFlight();
   const shown = useRef("");
   const requestSeq = useRef(0);
@@ -103,6 +105,20 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       abortRef.current?.abort();
     };
   }, [load, reloadKey, selectedHistoryId]);
+
+  useEffect(() => {
+    let live = true;
+    setShlPolicy({ state: "loading", raw: "" });
+    void fetchSheetFields(project, "project_setup").then((res) => {
+      if (!live) return;
+      if (res.ok !== true) { setShlPolicy({ state: "unavailable", raw: "" }); return; }
+      const field = res.fields.find((f) => f.field_id === "debt.valuation.configuration");
+      setShlPolicy({ state: "ready", raw: String(field?.value ?? "").trim() });
+    }).catch(() => {
+      if (live) setShlPolicy({ state: "unavailable", raw: "" });
+    });
+    return () => { live = false; };
+  }, [project, reloadKey]);
 
   const data = read && read.ok ? read.data : null;
   const isHistorical = Boolean(data && (data.selected_history_id || data.state === "HISTORICAL"));
@@ -432,6 +448,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
             <div><dt>Principal eligibility starts (period)</dt><dd>{sponsor.eligibility ?? "—"}</dd></div>
             <div><dt>SHL maturity (period)</dt><dd>{sponsor.maturity ?? "—"}</dd></div>
           </dl>
+          <ShlPolicyReadOnly policy={shlPolicy} />
         </>
       )}
 
@@ -453,5 +470,35 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       <h4 className="rcm-h4">Not released</h4>
       <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
     </section>
+  );
+}
+
+function ShlPolicyReadOnly({ policy }: { policy: { state: "loading" | "ready" | "unavailable"; raw: string } }) {
+  if (policy.state === "loading") return <p className="rx-note" data-shl-policy-panel="loading">Loading Valuation &amp; SHL timing policy…</p>;
+  if (policy.state === "unavailable") {
+    return (
+      <div className="rcm-facts" data-shl-policy-panel="unavailable">
+        <div><dt>Valuation &amp; SHL timing policy</dt><dd>Unavailable</dd></div>
+      </div>
+    );
+  }
+  if (!policy.raw) {
+    return (
+      <div className="rcm-facts" data-shl-policy-panel="unconfigured">
+        <div><dt>Valuation &amp; SHL timing policy</dt><dd>Not configured — default model SHL timing applies</dd></div>
+      </div>
+    );
+  }
+  let parsed: { shl_timing_basis?: string; project?: { discount_rate_pct?: number | null } | null; sponsor?: { discount_rate_pct?: number | null } | null } | null = null;
+  try { parsed = JSON.parse(policy.raw); } catch { parsed = null; }
+  return (
+    <div data-shl-policy-panel="configured">
+      <dl className="rcm-facts">
+        <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed?.shl_timing_basis ?? "Configured"}</dd></div>
+        {parsed?.project && <div><dt>Project valuation rate</dt><dd>{parsed.project.discount_rate_pct !== null && parsed.project.discount_rate_pct !== undefined ? `${parsed.project.discount_rate_pct}%` : "Not set"}</dd></div>}
+        {parsed?.sponsor && <div><dt>Sponsor valuation rate</dt><dd>{parsed.sponsor.discount_rate_pct !== null && parsed.sponsor.discount_rate_pct !== undefined ? `${parsed.sponsor.discount_rate_pct}%` : "Not set"}</dd></div>}
+      </dl>
+      <details className="rx-tech"><summary>Contract JSON (read-only)</summary><pre className="fm-mono" style={{ fontSize: "11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{policy.raw}</pre></details>
+    </div>
   );
 }

@@ -29,9 +29,10 @@ const BINDING_REASON = BINDING_PLAIN;
 const SHEET_SECTION: Partial<Record<Props["sheet"], EditSection>> = { project_setup: "inputs", debt: "financing" };
 
 /** Structured configuration payloads owned by dedicated typed editors (Capital
- *  Stack proposal, bankability configuration).  They are stored as JSON documents;
- *  a free-text box would be raw JSON mutation, so they stay read-only here. */
-const STRUCTURED_PAYLOAD_FIELDS = new Set(["debt.financing.instruments", "debt.bankability.configuration"]);
+ *  Stack proposal, bankability configuration, valuation & SHL contract). They are
+ *  stored as JSON documents; a free-text box would be raw JSON mutation, so they stay read-only here. */
+const STRUCTURED_PAYLOAD_FIELDS = new Set(["debt.financing.instruments", "debt.bankability.configuration", "debt.valuation.configuration"]);
+const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "project_setup.technical.construction_months"]);
 const STRUCTURED_REASON = STRUCTURED_PLAIN;
 
 export function validateSheetField(field: SheetFieldPayload, value: string): string | null {
@@ -114,13 +115,14 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const sections = useMemo(() => {
     const map = new Map<string, { label: string; fields: SheetFieldPayload[] }>();
     for (const field of data?.fields ?? []) {
+      if (sheet === "project_setup" && (field.section_id === "financial_core" || field.field_id === "debt.valuation.configuration")) continue;
       const id = field.section_id ?? "other";
       const entry = map.get(id) ?? { label: field.section_label ?? "Other", fields: [] };
       entry.fields.push(field);
       map.set(id, entry);
     }
     return Array.from(map.values());
-  }, [data]);
+  }, [data, sheet]);
 
   const setDraft = (field: SheetFieldPayload, value: string, persisted: string) => {
     const fieldId = field.field_id;
@@ -192,7 +194,8 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   if (read.state === "loading") return <LoadingNote label={`Loading ${title.toLowerCase()}…`} />;
   if (read.state === "error") return <UnavailableNote message={read.message} onRetry={read.reload} />;
   const protectedRef = read.data.project.protected_reference;
-  const editable = (f: SheetFieldPayload) => f.binding_label === "bound" && !protectedRef && !STRUCTURED_PAYLOAD_FIELDS.has(f.field_id);
+  const isDelegatedTimeline = (f: SheetFieldPayload) => sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(f.field_id);
+  const editable = (f: SheetFieldPayload) => f.binding_label === "bound" && !protectedRef && !STRUCTURED_PAYLOAD_FIELDS.has(f.field_id) && !isDelegatedTimeline(f);
   const dirtyCount = Object.keys(drafts).length;
 
   return (
@@ -213,13 +216,16 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
               const persisted = String(field.value ?? "");   // the registry projection may carry a JSON number
               const current = drafts[field.field_id] ?? persisted;
               const id = `wf-${sheet}-${field.field_id.replace(/[^a-z0-9]+/gi, "-")}`;
+              const delegated = isDelegatedTimeline(field);
               const canEdit = editable(field);
               const dirty = drafts[field.field_id] !== undefined;
               const help = plainFieldHelp(field.field_id, field.help_text);
               return (
-                <div key={field.field_id} data-field-binding={field.binding_label} data-dirty={dirty || undefined}>
+                <div key={field.field_id} data-field-binding={field.binding_label} data-dirty={dirty || undefined} data-timeline-reflected={delegated || undefined}>
                   <Field id={id} label={field.label} unit={field.unit ?? undefined} error={errors[field.field_id]}
-                         hint={canEdit ? help.hint
+                         hint={delegated
+                           ? "Managed in Construction timing below."
+                           : canEdit ? help.hint
                            : STRUCTURED_PAYLOAD_FIELDS.has(field.field_id) ? STRUCTURED_REASON
                              : BINDING_REASON[field.binding_label] ?? help.hint}>
                     {(p) => canEdit ? (
@@ -240,6 +246,17 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                       <output {...p} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
                     )}
                   </Field>
+                  {delegated && (
+                    <p className="wf-hint" style={{ margin: "2px 0 0" }}>
+                      <a className="ci-link" href="#wf-inputs-timing" onClick={(e) => {
+                        e.preventDefault();
+                        const el = document.getElementById("wf-inputs-timing");
+                        if (el instanceof HTMLDetailsElement) el.open = true;
+                        el?.scrollIntoView({ block: "nearest" });
+                        document.querySelector<HTMLElement>("[data-timing-start]")?.focus({ preventScroll: true });
+                      }}>Edit in Construction timing ↓</a>
+                    </p>
+                  )}
                   {help.technical && (
                     <details className="rx-tech"><summary>Technical note</summary><p className="wf-hint">{help.technical}</p></details>
                   )}
@@ -259,7 +276,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
           </div>
         </div>
       ))}
-      <p className="fm-info-note" data-save-scope-note={sheet}>Each field has its own Save and saves on its own. If another change was saved in the meantime, your edit is kept on screen and you are asked to reload before saving again. Calculated and fixed fields cannot be edited. Saving never runs the model.</p>
+      <p className="fm-info-note" data-save-scope-note={sheet}>Single-field save (never runs the model). Calculated, fixed, and delegated timing fields are read-only here.</p>
     </section>
   );
 }

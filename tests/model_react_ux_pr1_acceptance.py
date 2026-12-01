@@ -14,7 +14,9 @@ def check_dense_comments_and_responsive(browser,base):
         grid=page.locator('[data-cost-grid="capex"]');grid.wait_for()
         page.wait_for_selector('[data-saved-total]')
         assert page.locator('[data-workspace-destination="inputs/capex"]').get_attribute('aria-current')=='page'
-        assert grid.locator('.ci-h-notes').count()==0 and grid.locator('.ci-h-status').count()==0
+        assert grid.locator('.ci-h-notes').count()==1 and grid.locator('.ci-h-status').count()==0
+        assert grid.locator('.ci-h-notes').text_content().strip()=='Notes'
+        assert grid.locator('[data-cost-comments]').count()==0
         assert grid.locator('thead th').all_text_contents()[:2]==['Line','Amount (kEUR)']
         measures=[]
         for w,h in ((1440,900),(1024,768),(850,844),(390,844)):
@@ -30,6 +32,7 @@ def check_dense_comments_and_responsive(browser,base):
             m=grid.evaluate('''g=>{let rows=[...g.querySelectorAll('tr[data-line],tr[data-group-row]')].filter(e=>!e.hidden);let meaningful=rows.filter(e=>e.hasAttribute('data-line')||e.querySelector('[data-group-saved-total]'));let rects=meaningful.map(e=>e.getBoundingClientRect());return {first:rects[0].top,visible:rects.filter(r=>r.height>0&&r.top>=0&&r.bottom<=innerHeight).length,overflow:document.documentElement.scrollWidth-innerWidth,leafFont:getComputedStyle(g.querySelector('tr[data-line] input')).fontSize}}''')
             assert m['overflow']<=1,m
             if w==1440:
+                assert grid.locator('.ux-comment-presence').count()==0
                 assert m['first']<265,m
                 assert m['visible']>=25,m
                 assert m['leafFont']=='13px',m
@@ -39,9 +42,10 @@ def check_dense_comments_and_responsive(browser,base):
         first=grid.locator('tr[data-line]').first
         line_id=first.get_attribute('data-line')
         saved=next(l for l in _costlines(context,base,record.project_code,'capex')['projection']['lines'] if l['sub_line_id']==line_id)
-        before=saved.get('notes') or ''
+        raw_before=saved.get('notes') or ''
+        before='' if raw_before.strip()=='Public generic detail; edit to override.' else raw_before
         first.locator('.ux-comment-presence').click()
-        dialog=page.get_by_role('dialog',name='Line details and comment')
+        dialog=page.get_by_role('dialog',name='Line details and notes')
         assert dialog.is_visible()
         comment=dialog.locator('[data-cost-notes-for]');assert comment.input_value()==before
         probe='FINCO synthetic comment · unchanged exact text 12.3400'
@@ -50,9 +54,8 @@ def check_dense_comments_and_responsive(browser,base):
         first.locator('.ux-comment-presence').click();assert comment.input_value()==probe
         page.get_by_role('button',name='Close line details').click()
         page.set_viewport_size({'width':1440,'height':900})
-        grid.locator('[data-cost-comments]').click()
-        assert grid.locator('thead th').last.text_content().strip()=='Comments'
-        page.wait_for_function("() => document.activeElement?.hasAttribute('data-cost-notes-for')")
+        page.wait_for_selector('.ci-h-notes')
+        assert grid.locator('thead th').last.text_content().strip()=='Notes'
         notes=grid.locator(f'.ux-col-notes [data-cost-notes-for="{line_id}"]')
         assert notes.input_value()==probe
         page.set_viewport_size({'width':1024,'height':768});page.wait_for_timeout(100)
@@ -68,13 +71,12 @@ def check_dense_comments_and_responsive(browser,base):
         assert abs(group_amount['width']-line_amount['width'])<2
         if evidence: page.screenshot(path=str(evidence/'accepted-comments-sticky-1024.png'))
         page.set_viewport_size({'width':1440,'height':900});page.wait_for_timeout(100)
-        grid.locator('[data-cost-comments]').click();assert grid.locator('.ci-h-notes').count()==0
-        assert next(l for l in _costlines(context,base,record.project_code,'capex')['projection']['lines'] if l['sub_line_id']==line_id).get('notes','')==before
+        assert grid.locator('.ci-h-notes').count()==1
+        assert next(l for l in _costlines(context,base,record.project_code,'capex')['projection']['lines'] if l['sub_line_id']==line_id).get('notes','')==raw_before
         assert page.locator('[data-unsaved-indicator]').is_visible() and page.locator('[data-wf-run]').is_disabled()
         grid.locator('[data-cost-save]').click()
         page.wait_for_function("() => !!document.querySelector('[data-saved-indicator]')",timeout=30000)
-        page.reload();page.wait_for_selector('[data-cost-comments]')
-        page.locator('[data-cost-comments]').click()
+        page.reload();page.wait_for_selector('.ci-h-notes')
         assert page.locator(f'.ux-col-notes [data-cost-notes-for="{line_id}"]').input_value()==probe
         # FINCO45B: the G10 panel is ON by default and is read-only committed-Run evidence: a cost save never
         # fabricates a Run, so this never-run project reports NOT_RUN (the OFF rollback is a typed 404, tested apart).

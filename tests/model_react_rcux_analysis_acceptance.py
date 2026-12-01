@@ -328,7 +328,9 @@ def test_rcux_statements_year_zero_toggle_hides_exactly_the_first_model_period_a
 def _open_timing(page, base, code):
     page.goto(f"{base}/v2/model-react/{code}#inputs")
     page.reload()
-    page.locator("[data-timing-section] > summary").click()       # PR-U1: the planner lives in Project & Timeline
+    page.wait_for_selector("[data-timing-section]", timeout=60000)
+    if page.locator("[data-timing-section]").get_attribute("open") is None:
+        page.locator("[data-timing-section] > summary").click()       # PR-U1: the planner lives in Project & Timeline
     page.wait_for_selector("[data-timing='ready']", timeout=60000)
 
 
@@ -394,7 +396,9 @@ def test_rcux_construction_timing_templates_are_read_only(live_server, an_sessio
     ref = get_reference_by_template_source("generic_solar_reference")
     page.goto(f"{live_server}/v2/model-react/{ref.project_code}#inputs")
     page.reload()
-    page.locator("[data-timing-section] > summary").click()       # PR-U1: the planner lives in Project & Timeline
+    page.wait_for_selector("[data-timing-section]", timeout=60000)
+    if page.locator("[data-timing-section]").get_attribute("open") is None:
+        page.locator("[data-timing-section] > summary").click()       # PR-U1: the planner lives in Project & Timeline
     page.wait_for_selector("[data-timing-readonly='true']", timeout=60000)
     assert page.locator("[data-timing-start]").count() == 0 and page.locator("[data-timing-save]").count() == 0
     assert errors == []

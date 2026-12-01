@@ -262,12 +262,14 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
   // Sections with something to edit start open; purely derived ones start collapsed.  A read-only
   // grid (protected reference) has nothing editable, so every section starts open: its values ARE the content.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [showAllSections, setShowAllSections] = useState(false);
   const readOnlyGrid = protectedRef || payload.grid.editable === false;
   const defaultOpen = (counts: Record<RowState, number>) => counts.editable > 0 || readOnlyGrid;
   const isOpen = (id: string, counts: Record<RowState, number>) => opened[id] ?? defaultOpen(counts);
   // A section holding unsaved edits can neither collapse nor hide them: Save writes every staged cell, so each must stay visible.
   const stagedIn = (section: GridSectionPayload) => section.categories.reduce((sum, category) => sum
     + category.rows.filter((row) => dirtyCodes.includes(row.field_id || row.code)).length, 0);
+  const hiddenSectionCount = sections.filter(({ section, counts }) => !readOnlyGrid && counts.editable === 0 && stagedIn(section) === 0).length;
 
   return (
     <section className="rx-card" aria-labelledby="rx-grid-heading" data-input-grid="canonical" data-density={density}>
@@ -290,14 +292,23 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
       <div className="rx-toolbar-compact">
         {rows.some(isLegacyReference) && <button type="button" className="rx-button rx-button-secondary" data-grid-legacy-toggle="true" aria-pressed={showLegacy}
           onClick={() => setShowLegacy((value) => !value)}>{showLegacy ? "Hide" : "Show"} reference values</button>}
+        {hiddenSectionCount > 0 && (
+          <button type="button" className="rx-button rx-button-secondary" data-grid-show-all-sections="true" aria-pressed={showAllSections}
+            onClick={() => setShowAllSections((v) => !v)}>
+            {showAllSections ? `Hide ${hiddenSectionCount} read-only group${hiddenSectionCount === 1 ? "" : "s"}` : `Show ${hiddenSectionCount} read-only group${hiddenSectionCount === 1 ? "" : "s"}`}
+          </button>
+        )}
         <button type="button" className="rx-button rx-button-secondary" data-grid-expand-all="true"
-          onClick={() => setOpened(Object.fromEntries(sections.map(({ section }) => [section.section_id, true])))}>Expand all sections</button>
+          onClick={() => { setShowAllSections(true); setOpened(Object.fromEntries(sections.map(({ section }) => [section.section_id, true]))); }}>Expand all sections</button>
         <button type="button" className="rx-button rx-button-secondary" data-grid-collapse-derived="true"
-          onClick={() => setOpened(Object.fromEntries(sections.map(({ section, counts }) => [section.section_id, defaultOpen(counts)])))}>Show editable sections only</button>
+          onClick={() => { setShowAllSections(false); setOpened(Object.fromEntries(sections.map(({ section, counts }) => [section.section_id, defaultOpen(counts)]))); }}>Show editable sections only</button>
         <button type="button" className="rx-button rx-button-secondary" aria-pressed={density === "compact"} data-density-toggle="true" onClick={toggleDensity}>Compact rows</button>
       </div>
       <div className="ci-sections" data-ci-sections="true">
-      {sections.map(({ section, counts }, sectionIndex) => q && visibleCategories(section).length === 0 ? null : (
+      {sections.map(({ section, counts }, sectionIndex) => {
+        if (q && visibleCategories(section).length === 0) return null;
+        if (!q && !readOnlyGrid && !showAllSections && counts.editable === 0 && stagedIn(section) === 0) return null;
+        return (
         <details key={section.section_id} className="rx-input-section" data-grid-section={section.section_id}
           open={Boolean(q) || isOpen(section.section_id, counts) || stagedIn(section) > 0}
           onToggle={(event) => {
@@ -391,7 +402,8 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
             </table>
           </div>
         </details>
-      ))}
+        );
+      })}
       </div>
       {(highTariffWarning || saveWarnings.length > 0) && (
         <div

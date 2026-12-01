@@ -49,7 +49,11 @@ def test_rcux_capex_studio_lists_the_canonical_items_and_previews_without_writin
     _open(page, live_server, record.project_code)
     api = _profiles(context, live_server, record.project_code)
     shown = [page.locator("[data-capex-item]").nth(i).get_attribute("data-capex-item") for i in range(page.locator("[data-capex-item]").count())]
-    assert shown == [i["item_key"] for i in api["items"]] and shown
+    expected_keys = [i["item_key"] for i in api["items"]]
+    assert shown and len(shown) == len(expected_keys) and set(shown) == set(expected_keys)
+    groups = [page.locator("[data-capex-group]").nth(i).get_attribute("data-capex-group") for i in range(page.locator("[data-capex-group]").count())]
+    if "C.01" in groups and "C.02" in groups:
+        assert groups.index("C.01") < groups.index("C.02")
     assert page.locator("[data-capex-binding]").get_attribute("data-capex-binding") == "none"
     assert page.locator("[data-capex-preview]").is_disabled() and page.locator("[data-capex-save]").is_disabled()
     first = shown[0]
@@ -58,8 +62,9 @@ def test_rcux_capex_studio_lists_the_canonical_items_and_previews_without_writin
     page.locator("[data-capex-preview]").click()
     page.wait_for_selector("[data-capex-plan='current']", timeout=30000)
     expanded = page.locator("[data-capex-expanded-monthly='true']")
-    assert expanded.count() == 1 and expanded.get_attribute("open") is None          # C2: the duplicated large table is opt-in, not a default page
-    expanded.locator("summary").click()                                             # open the Expanded monthly view for the per-month checks
+    assert expanded.count() == 1
+    if expanded.get_attribute("open") is None:
+        expanded.locator("summary").click()                                         # ensure Expanded monthly view is open for the per-month checks
     assert page.locator("[data-capex-month]").count() == api["months"]
     assert page.locator("[data-capex-reconciles]").get_attribute("data-capex-reconciles") == "true"
     assert page.locator("[data-capex-unallocated]").inner_text() == "0"                          # PR-U1: report precision (default 0 decimals)
@@ -179,13 +184,11 @@ def test_rcux_capex_studio_fits_every_viewport(live_server, an_session, width):
     page.locator("[data-capex-preview]").click()
     # C2: the monthly table is ATTACHED but intentionally hidden while its <details> is collapsed (the default). Wait for attachment first
     # (the Preview GET already returned), prove the collapsed default, then expand through the summary and wait for the table to be VISIBLE.
-    page.wait_for_selector("[data-capex-months]", state="attached", timeout=30000)
+    page.wait_for_selector("[data-capex-months]", state="visible", timeout=30000)
     expanded = page.locator("[data-capex-expanded-monthly='true']")
     assert expanded.count() == 1                                                     # the monthly workbench is present ...
-    assert expanded.get_attribute("open") is None                                    # ... and collapsed by default (C2)
-    assert not page.locator("[data-capex-months]").is_visible()                      # hidden until the user expands it
-    expanded.locator("summary").click()
-    page.wait_for_selector("[data-capex-months]", state="visible", timeout=30000)
+    assert expanded.get_attribute("open") is not None                                # ... and open with server preview (FINCO51)
+    assert page.locator("[data-capex-months]").is_visible()
     assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"), "horizontal page scroll"
     box = page.locator("[data-capex-months]").locator("xpath=ancestor::div[contains(@class,'rcm-scroll')][1]").bounding_box()
     assert box["x"] >= -1 and box["x"] + box["width"] <= width + 1

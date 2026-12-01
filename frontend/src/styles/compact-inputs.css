@@ -10,23 +10,26 @@
 .ci-overview .ci-stale { margin: 4px 0; padding: 2px 8px; border: 1px solid #a15c00; background: #fff7e8; color: #7a4600; font-weight: 600; }
 @media (max-width: 900px) { .ci-overview { grid-template-columns: minmax(0, 1fr); } }
 
-/* Inputs grid sections side by side on wide screens; a section's table keeps its own scroll box. */
-.ci-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 16px; align-items: start; }
-@media (min-width: 1100px) { .ci-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Inputs grid sections: clean single-column Excel-like groups so expanding any group never leaves empty whitespace beside it. */
+.ci-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; }
 .ci-sections .rx-input-section { min-width: 0; }
 [data-input-grid] { font-size: 14px; }
-[data-input-grid] .rx-grid-input { min-height: 32px; }
-[data-input-grid][data-density="compact"] .rx-grid-input { height: 27px; min-height: 27px; padding-top: 0; padding-bottom: 0; line-height: 1.2; }
-[data-input-grid][data-density="compact"] .rx-input-table td, [data-input-grid][data-density="compact"] .rx-input-table th { padding-top: 1px; padding-bottom: 1px; }
+[data-input-grid][data-density="compact"] { font-size: 13px; }
+[data-input-grid] .rx-grid-input { min-height: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+[data-input-grid] [data-locked-value] { display: block; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, #526374); }
+[data-input-grid][data-density="compact"] .rx-grid-input { height: 26px; min-height: 26px; padding: 0 6px; line-height: 1.2; }
+[data-input-grid][data-density="compact"] .rx-input-table td, [data-input-grid][data-density="compact"] .rx-input-table th { padding-top: 2px; padding-bottom: 2px; }
 [data-input-grid] .rx-grid-input:focus-visible, [data-input-grid] [data-density-toggle]:focus-visible { outline: 2px solid var(--accent, #1f5f8b); outline-offset: 1px; }
 /* The default state needs no badge: only dirty / derived / locked / unsupported are shown; the word stays available to assistive technology. */
 .rx-input-table .rx-state-editable-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-/* Half-width tables: give the unit column room so "months" never breaks into "month / s". */
-.ci-sections .rx-input-table .rx-col-field { width: 34%; }
-.ci-sections .rx-input-table .rx-col-value { width: 20%; }
-.ci-sections .rx-input-table .rx-col-unit { width: 16%; }
-.ci-sections .rx-input-table .rx-col-status { width: 30%; }
-.ci-sections .rx-card .rx-input-table td:nth-child(3), .ci-sections .rx-input-table td:nth-child(3) { overflow-wrap: normal; word-break: normal; }
+/* Excel-like fixed proportions: Field | right-aligned Value | Unit | concise neutral Status (scrolls inside .rx-input-scroll on narrow screens). */
+.ci-sections .rx-input-table { table-layout: fixed; width: 100%; min-width: 540px; }
+.ci-sections .rx-input-table .rx-col-field { width: 38%; }
+.ci-sections .rx-input-table .rx-col-value { width: 18%; }
+.ci-sections .rx-input-table .rx-col-unit { width: 12%; }
+.ci-sections .rx-input-table .rx-col-status { width: 32%; }
+.ci-sections .rx-input-table thead th:nth-child(2) { text-align: right; }
+.ci-sections .rx-card .rx-input-table td:nth-child(3), .ci-sections .rx-input-table td:nth-child(3) { overflow-wrap: normal; word-break: normal; color: var(--muted, #526374); }
 
 /* ───────── A+ workbench: top bar, KPI strip, search, summaries, cost table columns ───────── */
 .wsv2-content .wf-bar.ci-bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 12px; margin: 0 0 10px; font-size: 14px; background: var(--surface, #fff); border: 1px solid var(--line, #dce3e9); box-shadow: 0 1px 0 rgba(0,0,0,.04); }
@@ -210,9 +213,11 @@
 .ci-railtoggle { margin-left: auto; min-height: 26px; padding: 1px 10px; font-size: 12px; }
 @media (max-width: 1279px) { .ci-railtoggle { display: none; } }
 .ci-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.rx-input-table .rx-state-editable { background: #e8f5ec; color: #166534; border: 1px solid #b7dcc2; }
-.rx-input-table .rx-state-derived { background: #e7eff8; color: #1e4f8a; border: 1px solid #b9cde6; }
-.rx-input-table .rx-state-unavailable { background: #fdecea; color: #a3221b; border: 1px solid #f1c4c0; }
+/* Quiet neutral status typography instead of noisy colored pills on every row (preserves accessible labels and semantic states). */
+.rx-input-table .rx-state { background: transparent; border: 1px solid var(--line, #dce3e9); color: var(--muted, #526374); font-weight: 500; padding: 0 5px; border-radius: 3px; }
+.rx-input-table .rx-state-editable { color: #166534; border-color: #d1e7d8; background: #f4faf6; }
+.rx-input-table .rx-state-derived { color: #1e4f8a; border-color: #d4e1f0; background: #f4f8fc; }
+.rx-input-table .rx-state-unavailable { color: var(--muted, #526374); border-color: var(--line, #dce3e9); background: var(--paper, #f4f6f7); }
 
 /* column widths (fixed table layout): everything but the description has a set width, so the description gets the rest */
 @media (min-width: 901px) {
