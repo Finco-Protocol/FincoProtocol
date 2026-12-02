@@ -40,7 +40,7 @@ def live(tmp_path, monkeypatch):
     db.init_db()
     monkeypatch.setenv("FINCO_MODEL_REACT_V1", "1")
     rows = tuple(replace(c, runnable=True, cloneable=False, working_copy_editable=True, canonical_last_run=True,
-                         api_available=True, export_available=True) if c.key == "storage" else c for c in pc.PRODUCT_CAPABILITIES)
+                         api_available=False, export_available=False) if c.key == "storage" else c for c in pc.PRODUCT_CAPABILITIES)
     monkeypatch.setattr(pc, "PRODUCT_CAPABILITIES", rows)
     monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", True)
     executor = ModelExecutor(ModelExecutionConfig(mode="thread"))
