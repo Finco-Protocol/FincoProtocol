@@ -89,8 +89,12 @@ function useNarrow(query = "(max-width: 900px)") {
     const mq = window.matchMedia(query);
     const on = () => setNarrow(mq.matches);
     mq.addEventListener("change", on);
+    window.addEventListener("resize", on);
     on();
-    return () => mq.removeEventListener("change", on);
+    return () => {
+      mq.removeEventListener("change", on);
+      window.removeEventListener("resize", on);
+    };
   }, [query]);
   return narrow;
 }
@@ -619,7 +623,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
           <td key={col} className="ci-col-status">{edit ? <span className="ws2-chip ws2-chip-changed">Changed</span> : editable ? <span className="ws2-chip ws2-chip-ok">Editable</span> : <span className="ws2-chip">Locked</span>}</td>
         ) : col === "infl" ? (
           <td key={col} className="ci-num" title="No project-wide OPEX escalation input exists. Each base amount escalates at its factory item's own yearly rate (for example 2% on solar and wind items; driver-derived rows at their driver rate); the projection lists each row's rate.">—</td>
-        ) : <td key={col} />)}
+        ) : <td key={col} className={col === "notes" ? "ux-col-notes" : col === "menu" ? "ci-col-menu" : col.startsWith("tl:") ? "ci-col-tl" : col === "sigma" ? "ci-col-sigma" : col === "profile" ? "ci-col-profile" : undefined} />)}
       </tr>
     );
   };

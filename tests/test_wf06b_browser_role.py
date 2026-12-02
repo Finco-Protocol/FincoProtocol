@@ -104,3 +104,71 @@ def test_wf06b_add_line_waits_for_the_fresh_identity(live_server, browser, rcm_r
 def test_wf06b_timing_plan_never_sticks_or_shows_an_older_answer(live_server, browser, rcm_react_flag):
     from tests.model_react_wf06b_acceptance import check_timing_plan_never_sticks_on_pending_or_shows_an_older_answer
     check_timing_plan_never_sticks_on_pending_or_shows_an_older_answer(browser, live_server)
+
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_wf06b_breakpoint_transition_has_no_transient_grid_overflow(live_server, browser, rcm_react_flag, kind):
+    from tests.model_react_mvp_acceptance import session as vertical_session
+    from tests.model_react_overnight_b_acceptance import horizontal_overflow
+    from tests.model_react_wf06b_acceptance import _open_sheet
+    from tests.model_react_wf1_browser_acceptance import open_section
+
+    context, page, record, errors = vertical_session(browser, live_server, f"wf06b-trans-{kind}", kind)
+    try:
+        for sheet in ("capex", "opex"):
+            # Direct 768x1024 load on a fresh page at 768 before navigation
+            direct_page = context.new_page()
+            try:
+                direct_page.set_viewport_size({"width": 768, "height": 1024})
+                open_section(direct_page, live_server, record.project_code, f"inputs/{sheet}")
+                direct_grid = direct_page.locator(f"[data-cost-grid='{sheet}']")
+                direct_grid.wait_for()
+                direct_page.wait_for_function(
+                    """(s) => { const g = document.querySelector(`[data-cost-grid='${s}']`);
+                        return g && g.querySelector('[data-saved-total]') && g.querySelector('tr.ws2-group-row th'); }""",
+                    arg=sheet,
+                    timeout=60000,
+                )
+                assert not horizontal_overflow(direct_page), f"{kind}/{sheet} direct 768 page overflows"
+                direct_scroller = direct_grid.locator("[data-lines-scroll]")
+                assert direct_scroller.evaluate("el => el.scrollWidth <= el.clientWidth + 2"), (
+                    f"{kind}/{sheet} direct 768 grid scrolls sideways"
+                )
+            finally:
+                direct_page.close()
+
+            # Repeated 1280x800 -> 768x1024 -> 390x844 breakpoint transitions with immediate checks (no sleeps)
+            page.set_viewport_size({"width": 1280, "height": 800})
+            grid = _open_sheet(page, live_server, record.project_code, sheet)
+            scroller = grid.locator("[data-lines-scroll]")
+            for cycle in range(8):
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.wait_for_function(
+                    "(s) => document.querySelectorAll(`[data-cost-grid='${s}'] thead th`).length >= 5",
+                    arg=sheet,
+                )
+                assert not horizontal_overflow(page), f"{kind}/{sheet} overflows at 1280 cycle {cycle}"
+
+                page.set_viewport_size({"width": 768, "height": 1024})
+                assert not horizontal_overflow(page), f"{kind}/{sheet} overflows at 768 cycle {cycle}"
+                assert scroller.evaluate("el => el.scrollWidth <= el.clientWidth + 2"), (
+                    f"{kind}/{sheet} grid scrolls sideways at 768 cycle {cycle}"
+                )
+
+                page.set_viewport_size({"width": 390, "height": 844})
+                assert not horizontal_overflow(page), f"{kind}/{sheet} overflows at 390 cycle {cycle}"
+                assert scroller.evaluate("el => el.scrollWidth <= el.clientWidth + 2"), (
+                    f"{kind}/{sheet} grid scrolls sideways at 390 cycle {cycle}"
+                )
+
+            # Verify settled narrow layout keeps editable amount cells visible and enabled
+            page.wait_for_function(
+                "(s) => document.querySelectorAll(`[data-cost-grid='${s}'] thead th`).length <= 3",
+                arg=sheet,
+            )
+            amount_input = grid.locator("input[data-c='1']").first
+            assert amount_input.is_visible(), f"{kind}/{sheet} amount input hidden at 390"
+            assert amount_input.is_enabled(), f"{kind}/{sheet} amount input disabled at 390"
+        assert not errors, errors
+    finally:
+        context.close()
