@@ -82,7 +82,7 @@ export function ReserveReturnsView({ studio }: { studio: FinancingStudioPayload 
       <p className="rx-note">{reserve.effective_detail ? `${reserve.effective_detail} ` : ""}The configured requirement is the working policy input, separate from Initial cash DSRA funded in the committed Run. {reserve.last_run_target_status || "Per-period dynamic reserve target is not persisted with this Run."} Edit reserve settings in <strong>Debt &amp; Bankability</strong>.</p>
 
       <h4 className="rcm-h4">Sponsor funding <span className="rcm-badge rcm-badge-input">WORKING INPUTS</span></h4>
-      <p className="rx-note" data-sponsor-mode="true">Funding structure: {sponsor.mode}. These assumptions are read-only here; the common-equity agreement is edited under <strong>Investors &amp; sponsor</strong>.</p>
+      <p className="rx-note" data-sponsor-mode="true">Funding structure: {sponsor.mode}. These assumptions are read-only here; the common-equity agreement is edited under <strong>Equity &amp; SHL</strong>.</p>
       <h5 className="rcm-h5">Sponsor equity</h5><Facts items={sponsor.equity} testid="sponsor-equity" />
       <h5 className="rcm-h5">Shareholder loan</h5>
       <Facts items={sponsor.shl} testid="sponsor-shl" />
