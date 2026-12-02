@@ -1,108 +1,116 @@
-# FINCO53 — Standalone merchant BESS: release proposal and owner decisions
+# FINCO53 / FINCO53A — Standalone merchant BESS: release candidate and owner decisions
 
-Status: **PROPOSAL ONLY. `app/workbook/bess_config.py::ACTIVATION_ENABLED` stays the literal `False`; no `RELEASED` inventory
-entry, capability row or tier was changed.** Nothing here is financial-owner approval. Synthetic/generic data only.
+Status: **PROPOSAL / RELEASE CANDIDATE FOR OWNER REVIEW. `app/workbook/bess_config.py::ACTIVATION_ENABLED` stays the literal `False`;
+no `RELEASED` inventory entry, capability row or tier was changed in this PR.** Nothing here is financial-owner approval (the repository
+policy documents — `docs/model_v2/M7_BESS_SUCCESSOR_PROPOSAL.md`, `WF09B_FINANCIAL_OWNER_DECISIONS.md` — still read "financial release not
+approved, activation false"). Synthetic/generic data only. A tested activation patch exists outside Git (evidence pack); it is **not** applied.
 
 ## 1. What this PR adds (all inert while the switch is `False`)
 
 | Piece | Where | Closed behaviour |
 | --- | --- | --- |
-| React JSON projection of the native contract, tokens and committed Last Run evidence | `app/v2/react_bess.py` (`GET /v2/model-react/bess`) | 404 `BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` for every caller and project |
-| Idempotent request-keyed creator of a NEW user-owned Storage project | `create_storage_project_once` in `app/services/reference_seed_service.py`, wired in `app/v2/react_new_project.py` | `creatable=false`, create refused at validation, nothing written |
-| Typed JSON success for React clients on the existing contract writer | `POST /v2/workbook/bess/save` (`Accept: application/json`) | writer itself was already switch-gated |
-| React Storage inputs panel (battery, 24-row dispatch + paste, variable O&M, Last Run evidence, STALE marker) | `frontend/src/app/bess/`, mounted for `storage` projects only | panel hides itself on 404/409 |
-| Tests | `tests/test_finco53_*` | open the switch and registry row only via `monkeypatch` |
+| React JSON projection of the native contract, tokens, full identity and committed Last Run evidence | `app/v2/react_bess.py` (`GET /v2/model-react/bess`) | 404 `BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` for every caller and project; 409 `BESS_PROJECT_NOT_READY` while a create is incomplete |
+| Idempotent request-keyed creator of a NEW user-owned Storage project | `create_storage_project_once` (`reference_seed_service.py`), `react_new_project.py` | `creatable=false`, create refused, nothing written |
+| Typed JSON success/refusal for React clients on the existing contract writer | `POST /v2/workbook/bess/save` (`Accept: application/json`) | writer itself is switch-gated |
+| React Storage panel (battery, dispatch plan, variable O&M, Last Run evidence, canonical freshness) pinned to its originating project/scenario/contract/token identity | `frontend/src/app/bess/` | panel hides itself on 404/409 |
+| Canonical Last Run XLSX export for Storage (`BESS_Assumptions`, `BESS_Operating_Audit`, Storage Inputs/Revenue, Storage debt wording) | `app/export/bess_reporting.py`, `institutional_workbook.py`, `institutional_reporting_v3.py`, `v2_export_service.py` | export row stays `export_available=false` until D1 |
+| Clone refusal of the Storage reference | `app/library/router.py` | refuses regardless of the switch |
+| Interrupted creates hidden from library/recent lists | `projects_repository.py` (`_CREATE_VISIBLE_SQL`) | defect found by tests, fixed |
 
-No financial engine, domain, core, persistence or governance file changed. Save still goes through the existing transactional
-writer (owner / protected-reference / scenario / composite-CAS / base-token checks inside `BEGIN EXCLUSIVE`); Run is the
-existing worker; Run evidence is read back from the committed `last_runtime_summary`.
+Save still goes through the existing transactional writer; Run is the existing worker; Run evidence is read back from the committed
+`last_runtime_summary`. No financial engine, domain, core or governance file changed.
 
-## 2. Supported slice (proven by tests in this PR when the switch is opened in a test)
+## 2. FINCO53A safety corrections (Part A) — proof
 
-* Standalone grid BESS, explicit native contract: battery MW/MWh, SOC limits, efficiencies, degradation, minimum SOH, useful life;
-  fixed daily (24 UTC rows) or explicit hourly plan; explicit buy/sell prices, import/export charges and auxiliary load (EUR/MWh);
-  variable O&M (EUR/DC MWh, explicit zero allowed). Existing CAPEX/OPEX authorities; one Senior facility, equity-only funding;
-  semiannual calendar; plan must cover the complete operating horizon.
-* Lifecycle: wizard create (request-keyed, replay/conflict) → Run refused until an explicit contract is Saved → Save (CAS/CSRF)
-  → Run → CURRENT → edit+Save → STALE (old Run untouched) → re-run → History; foreign user 404, anonymous 401, protected reference
-  immutable, atomic refusal of invalid saves, failed Run leaves Last Run/History unchanged.
-* Numerics: independent 40-digit Decimal oracle over all 50 periods of a 10 MW / 25-year (219 000 h) Run — gross sales, charging
-  and auxiliary purchases, import/export charges, grid MWh, variable O&M, energy residual = 0 (tolerance 1e-9 kEUR). Existing
-  FINCO42 (10 MW / 20 MWh, 2 y) and M7 oracles still pass.
+* **A1 dirty-refresh pinning.** The draft is pinned to `{project, scenario_id, composite_hash, contract_sha256, token}`; a newer read is held
+  as `latest` and never adopted silently. A competing commit shows an explicit reconcile banner (reload/discard); superseded reads are
+  ignored (sequence + abort); project switches reset everything; freshness is the canonical CURRENT/STALE/NOT_RUN and the contract-only
+  comparison is labelled as such; another-scenario Runs are labelled. Chromium tests: another-editor commit, competing tab, project switch.
+* **A2 Save outcomes.** Only a typed 4xx JSON `error` is "refused"; redirects, non-JSON, 5xx, malformed success and lost responses are
+  "unknown": single-flight, persistent unresolved lock (blocks Run/Save All/navigation/scenario), authoritative readback, preserved
+  attempted values. Chromium: lost response after commit (verified), before commit ("did not commit"), malformed success, double click.
+  Red on the previous bundle (5 failed / 2 passed), green on the new bundle (7 passed).
+* **A3 `create_storage_project_once`.** Failure injection at record/workspace/COMPLETE, hidden/not-ready/abandoned-after-lease, replay and
+  reused key, foreign owner, no write on closed/invalid input, legacy-calendar parity with `stamp_new_project_date_authority` (Storage is
+  refused by OD-TIME-01 and stays on the legacy contractual calendar), protected reference not runnable/cloneable/mutable.
 
-## 3. Policy/scope matrix
+## 3. Supported slice
+
+Standalone grid BESS with an explicit native contract (battery MW/MWh, SOC limits, efficiencies, degradation, minimum SOH, useful life);
+fixed daily (24 UTC rows) or explicit hourly plan; explicit buy/sell prices, import/export charges, auxiliary load; variable O&M (EUR/DC
+MWh, explicit zero allowed). Existing total CAPEX/OPEX authorities; one Senior facility, equity-only funding; semiannual calendar; plan must
+cover the horizon. Lifecycle: wizard create → Run refused until a contract is Saved → Save (CAS/CSRF) → Run → CURRENT → edit+Save → STALE
+→ re-run → History → Last Run XLSX export (zero-engine, from the immutable Run).
+
+## 4. Policy/scope matrix
 
 | Case | State | Evidence |
 | --- | --- | --- |
-| Augmentation / replacement events | REFUSED `BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED` | Save refusal test |
+| Augmentation / replacement | REFUSED `BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED` | Save refusal test |
 | Non-zero initial/terminal stored energy | REFUSED `BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED` | Save refusal test |
 | Negative prices | REFUSED `BESS_NUMBER` | Save refusal + Chromium |
-| Incomplete horizon | REFUSED `BESS_FINANCE_AXIS` | Save refusal test |
-| Hybrid generation | REFUSED | Save refusal test, `BESS_HYBRID_NOT_SUPPORTED` |
-| CO2 / multistream revenue beside battery | REFUSED `BESS_DUPLICATE_REVENUE_AUTHORITY`; a stray PPA tariff is neutralised to 0 before the engine and the engine independently rejects any PPA | refusal-matrix test |
-| Infeasible dispatch | REFUSED at Run; Last Run/History unchanged | refusal-matrix test |
-| Zero dispatch / zero debt capacity | REFUSED at Run (`NO_DEBT_CAPACITY`); **no released all-equity path exists** | refusal-matrix test |
-| Quarterly / dated axes, junior debt, floating rate, tolling/ancillary stacks, commercial candidate, LCOS | NOT supported; their switches stay closed; LCOS unavailable (no approved methodology in repo) | `test_financial_activation_flags_closed.py` unchanged |
-| Institutional XLSX export of a Storage Run | **NOT supported** (refused; see §5) | export boundary-lock test |
+| Incomplete horizon / horizon > 300 000 h | REFUSED `BESS_FINANCE_AXIS` / `BESS_HORIZON` (409, nothing written) | refusal + ceiling tests |
+| Hybrid, CO2/multistream beside battery | REFUSED (`BESS_HYBRID_NOT_SUPPORTED`, `BESS_DUPLICATE_REVENUE_AUTHORITY`) | refusal-matrix test |
+| Infeasible dispatch, zero dispatch | REFUSED at Run; Last Run/History unchanged | refusal-matrix test |
+| Debt sizing yields no capacity (`NO_DEBT_CAPACITY`) | REFUSED at Run, never silent zero/fake debt | refusal-matrix test |
+| All-equity / zero Senior gearing | **No released authority** — existing engine/runner fail closed with `ZERO_SENIOR_GEARING_NOT_SUPPORTED` (`app/services/production_financial_authority.py`, tests `test_fable_batch2_f_save_run_consistency.py`, `test_fable_batch3_slice_d_authority_and_save.py`). Not implemented; typed refusal kept | §5 D3 |
+| Quarterly / dated axes, junior debt, floating rate, tolling/ancillary, commercial candidate, LCOS | NOT supported; switches closed; LCOS unavailable | `test_financial_activation_flags_closed.py` unchanged |
 
-## 4. Exact owner decisions required (none is assumed approved)
+## 5. Exact owner decisions required (none is assumed approved; sources named)
 
-| # | Decision | Alternatives | Impact if unresolved |
-| --- | --- | --- | --- |
-| D1 | Release switch: set `ACTIVATION_ENABLED=True` and move the entry from `KNOWN_CLOSED` to `RELEASED` in `tests/test_financial_activation_flags_closed.py` (CODEOWNERS path) | keep closed | Storage remains PREVIEW, everything above stays inert |
-| D2 | Tax: the baseline uses the existing generic 25 % synthetic cash-tax policy and generic accounting policy; it is **not** a statutory jurisdiction rule | require an explicit reviewed country policy before Run; or release labelled "generic tax" | lender-facing numbers carry the generic-tax limitation |
-| D3 | Zero/no-debt capacity: reject (current) vs a reviewed all-equity/no-Senior financing authority | add released all-equity path | a battery that cannot carry debt cannot be Run |
-| D4 | CAPEX provenance for Storage: reference-scaled PER_MW seed (visible, editable) vs required blank explicit entry; per-category (cells / power electronics / civil) editing in React is **not available** for Storage (only total CAPEX; React cards read "Unavailable") | build Storage cost-line ledger; or require explicit CAPEX confirmation before Run | hard-CAPEX categories are not independently editable |
-| D5 | Inventory basis for non-zero initial/terminal energy; post-COD augmentation accounting/tax/funding (see `docs/model_v2/BESS_COMMERCIAL_CANDIDATE_OWNER_DECISION_PACKET.md` B-08/B-09) | approve policies later | excluded |
-| D6 | Release label/tier: proposed "Limited merchant release", registry `PREVIEW` → runnable with `export_available=false`, `api_available=false`, `cloneable=false` | stay PREVIEW non-runnable | users cannot Run Storage |
-| D7 | Maximum horizon / memory ceiling (see §6) | cap horizon lower or optimise engine | ~1 GB RSS at 25 years |
+| # | Decision | Source / state | Alternatives | Impact if unresolved |
+| --- | --- | --- | --- | --- |
+| D1 | Release switch `ACTIVATION_ENABLED=True` + inventory move `KNOWN_CLOSED`→`RELEASED` (CODEOWNERS path) | `M7_BESS_SUCCESSOR_PROPOSAL.md` ("financial release not approved"), `react_workspace_router._PILOT_TIER` comment ("Storage stays closed" is the Financial Owner's stated posture) | keep closed | Storage stays PREVIEW; everything above stays inert |
+| D2 | Tax: Storage Runs use the generic 25 % synthetic cash-tax policy (template `TaxParams`), not a statutory country rule; tax depreciation / loss roll audit fields are **not persisted** for this Run (`Tax_Bridge` says so) | `docs/model_v2/WF09B_FINANCIAL_OWNER_DECISIONS.md` (tax candidates closed), `Tax` sheet | require a reviewed country policy before Run; or release labelled "generic synthetic tax" | lender-facing numbers carry the limitation (now stated in registry copy and workbook) |
+| D3 | Zero/no-Senior capacity: reject (current) vs a reviewed **all-equity / no-Senior financing authority**. Exact narrow decision: *"May a Storage Run with explicit 100 % equity (no Senior facility) be released, with which sources-and-uses, DSRA, DSCR/LLCR not-applicable statuses and equity-IRR basis?"* A failed DSCR sizing must stay a typed refusal and must never become zero debt | engine fail-closed code above | add an explicit all-equity mode distinct from failed sizing | a battery that cannot carry debt cannot be Run |
+| D4 | Hard-CAPEX/OPEX category editing for Storage: no Storage cost taxonomy, asset classes or book lives exist; the canonical cost-line ledger is Solar/Wind/DC/EV only (`costing_wf09b_candidate` is a closed candidate; `C-08/C-09`). Exact decision: *categories (cells / power electronics / BOP / civil / grid / development), asset class and book life per category, and whether augmentation reserve is a category* | none approved | (a) approve a taxonomy then build it on the canonical ledger; (b) keep total-only CAPEX/OPEX with an explicit required confirmation of the reference-scaled seed before Run | categories are not editable; total CAPEX/OPEX is a visible, editable reference-scaled seed |
+| D5 | Inventory basis for non-zero initial/terminal energy; post-COD augmentation accounting/tax/funding; negative-price settlement; advanced tolling/ancillary | `BESS_COMMERCIAL_CANDIDATE_OWNER_DECISION_PACKET.md` B-08/B-09, `WF09B` C-08/C-09 | approve later | excluded, typed refusals + product copy |
+| D6 | Release label/tier: proposed "Limited merchant release", registry `PREVIEW` → runnable, working-copy-editable, canonical Last Run, **export true only after D1**, `cloneable=false`, `api_available=false` | this PR's activation patch (outside Git) | stay PREVIEW non-runnable | users cannot Run Storage |
+| D7 | Capacity: contract ceiling 300 000 physical hours (≈ 34 y) is enforced at Save; measured limits in §6; production container size and executor concurrency are the owner's call | §6 | cap lower / optimise engine | up to ≈ 1.4 GB RSS per Run |
+| D8 | Calendar convention (NEW): Storage dispatch windows are `[previous cash date, cash date)` (point-to-point); the final operating day (Dec 31 of the last year) is not dispatched and the first window excludes the COD period-end day; the engine's fixed-OPEX proration uses inclusive days / days in year while interest uses ACT/360 on point-to-point days. This is the existing contractual calendar used by all verticals, shown here because the oracle exposes it | oracle table | an explicit end-inclusive dispatch window (calendar decision) | ≈ 1/9 132 of revenue over 25 y is not modelled |
 
-## 5. Known implementation gaps (so the verdict is not read as complete)
+## 6. Performance (this container, synthetic 10 MW, one request, in-process thread executor, process-tree RSS sampled every 50 ms)
 
-1. **XLSX export** — `app/export/runtime_summary.py::PROJECT_FACTORIES` has no Storage vertical, so the Last Run export is refused
-   ("Last Run required"). A probe adding `generic_storage_reference` produced a workbook whose statements matched the Run (revenue
-   146.61/149.04 kEUR = audit gross sales; Run Integrity 9/9 PASS) **but** labelled the project `Technology: Wind`, showed template
-   PPA/P50 rows and had no BESS assumption/audit sheet. That is misleading, so it was not shipped; a reviewed BESS workbook
-   projection is required. Current-vs-historical export identity is therefore **not proven** for Storage.
-2. CAPEX/OPEX per-category editors, Scenarios, History, Debt metrics and Statements screens were exercised through the existing
-   server paths (scenario/history in API tests), but only Inputs → Run → CURRENT/STALE is covered in real Chromium for Storage.
-3. The registry limitation text for Storage still says "cannot be run or cloned" until D1/D6 are approved.
+| Horizon | Physical hours | Run wall time | Process-tree peak RSS | Last Run summary | Projection payload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 y | 17 520 | 1.5 s | 205 MB | 33 KB | 11 KB |
+| 10 y | 87 648 | 6.9 s | 505 MB | 72 KB | 20 KB |
+| 15 y | 131 472 | 8.2 s | 692 MB | 96 KB | 26 KB |
+| 25 y | 219 144 | 14.5 s | 1 067 MB | 144 KB | 37 KB |
+| 34 y (maximum, 298 032 h) | 298 032 | 21.5 s | 1 405 MB | 187 KB | 47 KB |
+| 35 y (> 300 000 h) | — | refused at Save (409, nothing written) | 83 MB | — | — |
+
+Existing executor defaults (`app/runtime/model_execution.py`): concurrency 2, 180 s timeout, back-pressure returns 429 (observed when three
+Runs were submitted at once). Worst case measured here is ≈ 12 % of the timeout. Concurrency under the real PROCESS executor could not be
+measured while the switch is closed (worker processes do not see test overrides) and is measured on the scratch activation tree (evidence
+pack). Production capacity is not asserted.
+
+## 7. Independent arithmetic oracle
+
+`tests/test_finco53a_bess_independent_oracle.py` shares no code with the engine: period hours from calendar dates, DC throughput and
+variable O&M from the contract, indexed fixed OPEX, ACT/360 interest, sculpted debt service, PV debt sizing, balance identities and an
+independent Act/365 XIRR (336 comparisons, all PASS; CSV in the evidence pack). Acknowledged non-independent area: tax depreciation and the
+loss roll are not persisted for this Run, so the tax check is a rate check against the persisted taxable profit within a stated tolerance.
+The 25-year (219 000 h) Decimal oracle and the FINCO42/M7 oracles still pass.
+
+## 8. Activation diff (NOT applied in this PR)
+
+Minimal activation (verified on a scratch tree, patch in the evidence pack): (a) `ACTIVATION_ENABLED = True`; (b) registry `storage`:
+`runnable=True, working_copy_editable=True, canonical_last_run=True, cloneable=False, api_available=False`, `export_available=True` only if the
+owner accepts the export, honest limitations; (c) `_PILOT_TIER["storage"]`; (d) flags-test inventory move `KNOWN_CLOSED`→`RELEASED`;
+(e) closure assertions updated to equivalent-or-stronger lifecycle/boundary assertions. All other switches (commercial candidate, quarterly,
+junior debt, advanced products, tax/financing/credit candidates) stay closed.
+
+## 9. Rollback
+
+The switch is a literal: rollback is a one-line revert plus the registry row. Projects created while released stay user-owned drafts, remain
+readable and are refused at Save/Run once closed (writer and creator re-check the switch).
+
+## 10. Known gaps (so the verdict is not read as complete)
+
+1. Category-level CAPEX/OPEX editing: blocked on D4 (no canonical Storage taxonomy); total CAPEX/OPEX only.
+2. No all-equity path (D3).
+3. Tax depreciation/loss roll audit fields are not persisted (D2); Debt metrics/legacy sheets are populated from the Run's persisted summary.
 4. Legacy HTMX `/v2/workbook/bess/*` routes remain; the React panel does not use the HTMX form.
-
-## 6. Performance (this container, synthetic 10 MW, single request)
-
-| Case | Physical hours | Run wall time | Peak RSS (whole test process) | Last Run payload |
-| --- | ---: | ---: | ---: | ---: |
-| 2-year (M7/FINCO42 shape) | 17 520 | ~2 s | n/a | ~12 KB |
-| 25-year semiannual | 219 000 | 14.1 s | ~1 067 MB | 143 658 B (50 period rows) |
-
-Hard limits: ≤ 300 000 physical hours (native contract), ≤ 2 001 000-byte contract, semiannual axis only. No hourly arrays are
-stored in Last Run or sent to the UI. Extrapolating to 300 000 h implies ~1.4 GB RSS; not measured.
-
-## 7. Activation diff (NOT applied) and measured test impact
-
-Minimal proposal: (a) `ACTIVATION_ENABLED = True`; (b) registry `storage`: `runnable=True, working_copy_editable=True,
-canonical_last_run=True, cloneable=False, export_available=False, api_available=False`, honest limitations; (c) flags test
-inventory move (D1); (d) update closure expectations. Applying (a)+(b) in a scratch tree and running every test that mentions
-Storage/capability/bess_config changed **~40 closure assertions** (Storage working-copy contract, P0-4 capability contract,
-SaaS revamp entry, staging acceptance A, ON-BESS-01, new-project release-posture tests, trust-readiness generated registry
-documents, vertical-scope test). Those must be replaced by equivalent-or-stronger lifecycle/boundary assertions in the owner-reviewed
-activation PR; the Storage reference must stay read-only and non-clonable.
-
-## 8. Rollback
-
-Because the switch is a literal, rollback is the one-line revert of D1 plus the registry row; projects created while released stay
-user-owned drafts, remain readable and are refused at Save/Run once closed (writer and creator re-check the switch).
-
-## 9. Independent review (fresh context, against the exact diff)
-
-First review (head `fc51fd5`): CHANGES_REQUESTED. Fixed in this PR: (1) closed-state storage page lost its revenue editor and fired a
-404 — the panel now mounts only when the registry row is runnable and the projection is available; (2) unsaved Storage edits were
-overwritten on refresh and bypassed the leave guard — now registered as `bess-contract` dirty state and never overwritten; (3) hourly
-plans lost row keys — all row keys preserved, hourly plans sent untouched; (4) illustrative starting values required an explicit
-acknowledgement before Save; (5) higher display precision for SOH/residual; (7)/(8) displayed refusal codes aligned, closed
-detection uses typed codes; test integrity: typed refusal codes asserted, non-zero variable O&M in the oracle, mislabelled
-foreign-user test renamed (real cross-user check is in the Chromium suite). Not changed: creator uses sequential commits with COMPLETE
-last (acceptable per reviewer; partial-failure test and `stamp_new_project_date_authority` parity remain open items); duplicate
-starting-document logic vs the legacy HTMX handler (drift risk, noted); the 4 legacy `rc2` bit-exact tests need a git commit absent
-from shallow clones. A follow-up review of the fix commit has not been run.
+5. Real-PROCESS-executor concurrency profile and unmonkeypatched Chromium acceptance exist only on the scratch activation tree.
+6. The 4 legacy `rc2` bit-exact tests need a git commit absent from shallow clones.
