@@ -419,8 +419,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
       setStatements(nextStatements);
       setDataVersion((version) => version + 1);
       setRunRefresh("idle");
-      // A resume may happen with drafts: do not navigate away and destroy them.
-      if (dirtyTotalRef.current === 0) {
+      // A resume may happen with drafts, or from inside Financing where Run refreshes in place.
+      if (dirtyTotalRef.current === 0 && sectionRef.current !== "financing") {
         setSection("results"); setDestination("results");
         window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#results`);
       }

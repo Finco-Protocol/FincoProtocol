@@ -32,9 +32,17 @@ TREES: dict[str, tuple] = {
         _P("group:Equity roll-forward", _P("retained_earnings_keur"), _P("net_dividends_keur")),
     ),
     "cash_flow": (
+        _P("group:Construction financing contributions", _P("share_capital_draw_keur"), _P("shl_cash_draw_keur")),
         _P("fcf_banks_keur", _P("ebitda_cash_keur", _P("revenue_cash_keur"), _P("opex_cash_keur")), _P("cash_tax_keur")),
-        _P("group:Senior debt service and reserves", _P("senior_total_ds_keur"), _P("dsra_funding_keur"), _P("dsra_release_keur")),
-        _P("group:Cash after Senior and distributions", _P("fcf_junior_keur"), _P("fcf_for_distribution_keur"), _P("net_dividends_keur")),
+        _P("group:Senior debt service and reserves",
+           _P("senior_total_ds_keur", _P("senior_interest_keur"), _P("senior_principal_keur")),
+           _P("dsra_funding_keur"), _P("dsra_release_keur")),
+        _P("group:Cash after Senior and distributions",
+           _P("fcf_junior_keur"), _P("fcf_for_distribution_keur"),
+           _P("shl_total_cash_service_keur", _P("shl_cash_interest_keur"), _P("shl_principal_keur")),
+           _P("net_dividends_keur")),
+        _P("group:Closing project cash", _P("closing_cash_keur")),
+        _P("group:Non-cash and sponsor memo", _P("shl_pik_memo_keur"), _P("sponsor_net_cashflow_memo_keur")),
     ),
     "balance_sheet": (
         _P("total_assets_keur", _P("net_fixed_assets_keur"), _P("dsra_balance_keur"), _P("cash_keur")),
@@ -49,11 +57,18 @@ _INPUT_DESTINATION = {
     "revenues_keur": "tab-revenue", "revenue_cash_keur": "tab-revenue",
     "operating_expenses_keur": "tab-opex", "opex_cash_keur": "tab-opex",
     "depreciation_keur": "tab-capex", "net_fixed_assets_keur": "tab-capex",
-    "senior_interest_expense_keur": "tab-debt", "senior_total_ds_keur": "tab-debt", "senior_balance_keur": "tab-debt",
+    "senior_interest_expense_keur": "tab-debt", "senior_interest_keur": "tab-debt",
+    "senior_principal_keur": "tab-debt", "senior_total_ds_keur": "tab-debt", "senior_balance_keur": "tab-debt",
     "dsra_funding_keur": "tab-debt", "dsra_release_keur": "tab-debt", "dsra_balance_keur": "tab-debt",
     "cit_accrual_keur": "tab-tax", "cash_tax_keur": "tab-tax",
 }
-_EXPLANATION_DESTINATION = {"net_dividends_keur": "tab-returns", "fcf_for_distribution_keur": "tab-returns"}
+_EXPLANATION_DESTINATION = {
+    "net_dividends_keur": "tab-returns",
+    "fcf_for_distribution_keur": "tab-returns",
+    "shl_cash_interest_keur": "tab-returns",
+    "shl_principal_keur": "tab-returns",
+    "shl_total_cash_service_keur": "tab-returns",
+}
 
 
 def _destination(row_key: str, context: Mapping[str, Any]) -> dict[str, Any]:
@@ -124,6 +139,8 @@ def _flatten(spec: Sequence[tuple], rows_by_key: Mapping[str, Mapping[str, Any]]
         kids: list[dict[str, Any]] = []
         for child in children:
             kids.extend(build(child, depth + 1, key))
+        if group and not kids:
+            return []
         if key == "revenues_keur":
             kids.extend({"key": s["key"], "label": s["label"], "depth": depth + 1, "parent": key, "kind": "stream",
                          "children": [], "cells": s["cells"], "total": False, "unit": "keur", "css_class": "", "status_title": "",

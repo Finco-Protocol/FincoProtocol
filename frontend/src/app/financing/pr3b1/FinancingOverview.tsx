@@ -74,7 +74,7 @@ export function FinancingOverview({ evidence: e, onReload, onHistoryChange, onOp
               creditTerm('Gearing debt capacity', cov!.capacity.gearing_debt_capacity, runName + ' · capacity.gearing_debt_capacity (kEUR)'),
               creditTerm('Observed annual all-in rate · min', r?.structure.interest?.annual_rate_min, runName + ' · sealed annual rate displayed as %')]} />
             <p>Coverage · {dm?.evaluation?.coverage.status || 'UNAVAILABLE'} · {dm?.evaluation?.coverage.message || dm?.evaluation?.coverage.reason || dm?.reason}</p>
-            <p>DSRA · {dm?.reserves?.dsra.available ? `Initial funding ${number(dm.reserves.dsra.initial_funding_keur)} kEUR` : dm?.reserves?.dsra.reason || 'NOT AVAILABLE'}</p>
+            <p>{gate.state === 'HISTORICAL' ? `DSRA · Selected historical Run${dm?.reserves?.dsra.available ? ` · Initial funding ${number(dm.reserves.dsra.initial_funding_keur)} kEUR` : ` · ${dm?.reserves?.dsra.reason || 'NOT AVAILABLE'}`}` : `DSRA · Effective policy: ${s.reserve_view.support}${dm?.reserves?.dsra.available ? ` · Initial funding ${number(dm.reserves.dsra.initial_funding_keur)} kEUR` : s.reserve_view.last_run_initial_funded?.value != null ? ` · Initial funding ${number(s.reserve_view.last_run_initial_funded.value)} kEUR` : ` · ${dm?.reserves?.dsra.reason || 'NOT AVAILABLE'}`}`}</p>
             <p>Run execution, Model Integrity and coverage are independent server verdicts.</p><p>Reserve draw / required target / top-up ledger · UNAVAILABLE — not persisted in this selected Run.</p>
           </article>
         </>}

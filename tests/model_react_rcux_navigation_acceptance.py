@@ -89,18 +89,12 @@ def _tabs(page) -> int:
 def _click_every_tab(page, label, seen):
     """Visit every tab of every tablist currently rendered (one nesting level at a time) and audit after each."""
     if label == "financing":
-        # The one-screen entry replaces tabs; retain the audit of all seven
-        # existing destinations through their actual compatibility controls.
-        page.locator('[data-financing-read-link][data-financing-tab-button="terms"]').click()
-        page.wait_for_selector('[data-sheet-editor="debt"]')
+        page.wait_for_selector("[data-financing-studio='true']")
         destinations = (
-            ("terms", '[data-sheet-editor="debt"]'),
-            ("overview", '[data-financing-overview]'),
-            ("debt-metrics", '[data-debt-metrics], [data-dm-empty]'),
-            ("bankability", '[data-bankability-editor]'),
-            ("facilities", '[data-capital-stack]'),
+            ("debt-bankability", '[data-financing-editing]'),
+            ("equity-shl", '[data-investors-panel]'),
             ("sources-uses", '[data-sources-uses]'),
-            ("investors", '[data-investors-panel]'),
+            ("term-sheet", '[data-financing-read-layer]'),
         )
         for view, marker in destinations:
             page.locator('[data-financing-tab-button="' + view + '"]').click()
@@ -131,7 +125,7 @@ def test_rcux_nav_every_section_and_subtab_has_only_react_targets(live_server, a
         _section(page, live_server, record.project_code, section)
         audit(page, section, seen)
         visited[section] = _click_every_tab(page, section, seen)
-    assert visited["financing"] >= 6 and visited["analysis"] >= 5, visited      # financing and analysis tools (PR-U1: the Studios tabs are gone)
+    assert visited["financing"] == 4 and visited["analysis"] >= 5, visited      # 4 consolidated Financing tabs + analysis tools (legacy URLs checked below)
     for destination in ("inputs/capex", "inputs/capex/monthly", "inputs/opex", "inputs/opex/years"):        # the two workbenches and their views only link inside React
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#{destination}")
         page.reload()

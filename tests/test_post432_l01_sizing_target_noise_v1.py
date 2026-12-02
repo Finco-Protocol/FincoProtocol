@@ -23,6 +23,9 @@ def _sizing_row(bank, target):
 ORACLE = [
     # (actual, target, expected status)
     (1.1999999999999997, 1.2, "AT_OR_ABOVE_TARGET"),     # the live Wind value
+    (1.199999999925647, 1.2, "AT_OR_ABOVE_TARGET"),      # solver outer fixed-point residual (7.4e-11)
+    (math.nextafter(1.2 - 1e-10, 1.2), 1.2, "AT_OR_ABOVE_TARGET"),  # strictly inside <= 1e-10 display noise boundary
+    (1.2 - 1.1e-10, 1.2, "BELOW_TARGET"),                # just beyond display noise boundary
     (1.2, 1.2, "AT_OR_ABOVE_TARGET"),
     (1.2000000000000002, 1.2, "AT_OR_ABOVE_TARGET"),
     (math.nextafter(1.2, 0.0), 1.2, "AT_OR_ABOVE_TARGET"),
@@ -61,7 +64,7 @@ def test_a_real_shortfall_keeps_a_visible_negative_headroom():
 
 
 def test_the_tolerance_is_bounded_and_only_the_sizing_row_uses_it():
-    assert D.RATIO_NOISE_TOL == 1e-12
+    assert D.RATIO_NOISE_TOL == 1e-10
     row = D._status_row(row_id="X", label="x", role="r", description="d", basis="b", required=1.2, operator="≥", actual=1.1999999999999997,
                         status="s", status_label="l", severity="o")                       # snap_noise defaults to False: strict contractual rows
     assert row["actual"]["d"] == "1.1999999999999997x"

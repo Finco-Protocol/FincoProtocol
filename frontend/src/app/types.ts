@@ -145,6 +145,12 @@ export interface StatementRowPayload {
   annual_v?: Array<number | null>;
 }
 
+export interface StatementSectionPayload {
+  id: string;
+  label: string;
+  rowKeys: string[];
+}
+
 /** Server-adapted StatementSheet — mirrors the harvested statementContract shape. */
 export interface StatementSheetPayload {
   id: string;
@@ -154,9 +160,13 @@ export interface StatementSheetPayload {
   /** Distinct canonical row units of the sheet (e.g. ["keur", "x"]). */
   units?: string[];
   rows: StatementRowPayload[];
+  sections?: StatementSectionPayload[];
   available: boolean;
   note: string;
   unavailable: string[];
+  modelPeriods?: string[];
+  annualPeriods?: string[];
+  periodBands?: Array<{ label: string; span: number }>;
 }
 
 export interface StatementRunStatusPayload {

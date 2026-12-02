@@ -1,6 +1,7 @@
 """F04 local browser proof using a temporary build; never replaces served assets."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import pytest
 from tests.test_workflow_c_browser_v1 import live_server, browser
@@ -13,7 +14,7 @@ from tests.model_react_wf1_browser_acceptance import run_canonical
 def f04_build(tmp_path_factory):
     root = Path(__file__).resolve().parents[1]
     build = tmp_path_factory.mktemp('f04-browser-build')
-    subprocess.run(['npm','run','build','--','--outDir',str(build)], cwd=root/'frontend', check=True, capture_output=True)
+    subprocess.run([shutil.which('npm') or 'npm','run','build','--','--outDir',str(build)], cwd=root/'frontend', check=True, capture_output=True)
     return build
 
 def assets(context, build):
@@ -33,7 +34,7 @@ def test_f04_no_run_and_supported_method_boundary(live_server,fin_session,f04_bu
     writes=[]
     page.on('request',lambda r:writes.append(r.url) if r.method not in ('GET','HEAD') else None)
     base=f'{live_server}/v2/model-react/{record.project_code}'
-    page.goto(base+'#financing')
+    page.goto(base+'?financing=term-sheet#financing')
 
     try:
         page.wait_for_selector('[data-run-state="NOT_RUN"]',timeout=15000)
@@ -45,7 +46,7 @@ def test_f04_no_run_and_supported_method_boundary(live_server,fin_session,f04_bu
     assert panel.locator('tbody tr').count()==5
     assert panel.locator('tbody td').filter(has_text='UNAVAILABLE').count()>=5
     no_page_overflow(page);screenshot(page,f'no-run-{width}')
-    page.locator('[data-financing-tab-button="bankability"]').click()
+    page.goto(base+'?financing=bankability#financing')
     selector=page.locator('[data-bank="sizing_mode"]')
     selector.wait_for()
     assert selector.locator('option:not([disabled])').evaluate_all('(options)=>options.map(o=>o.value)')==['','flat_dscr_sculpted','gearing_cap']
@@ -64,7 +65,7 @@ def test_f04_current_native_periods_and_provenance(live_server,fin_session,f04_b
     run_canonical(context,live_server,record.project_code)
     credit=context.request.get(live_server+'/v2/model-react/analysis/credit-decision',params={'project':record.project_code}).json()
     run=credit['data']['runs'][0]
-    page.goto(f'{live_server}/v2/model-react/{record.project_code}#financing')
+    page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
     page.wait_for_selector('[data-run-state="CURRENT"]',timeout=60000)
     panel=page.locator('[data-f04-debt-provenance]')
     assert run['identity']['history_id'] in panel.inner_text()

@@ -1750,7 +1750,12 @@ def _build_debt_ctx(pis, ws, projection=None, *, context=None) -> dict:
         "debt_actual_senior_keur_display": _actual_senior.display if _actual_senior.value is not None else None,
         "debt_actual_gearing_pct_display": _actual_gearing.display if _actual_gearing.value is not None else None,
         "financing_evidence": financing_evidence,
-        "reserve_view": build_reserve_view(fin),
+        "reserve_view": build_reserve_view(
+            fin,
+            capex=getattr(finance_pi, "capex", None),
+            rr=rr_for_sponsor,
+            freshness=(context.freshness.state.value if context is not None else _runtime_freshness(ws, pis).state.value),
+        ),
         "sponsor_view": build_sponsor_view(fin, rr_for_sponsor),
         "senior_detail_rows": (
             ("Max. gearing cap", _pct(getattr(fin, "gearing_ratio", None)) if fin else None),

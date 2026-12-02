@@ -86,9 +86,17 @@
  [data-ux-pr1] .ux-project-actions { flex-basis:100% }
  [data-ux-pr1] .ux-project-actions a { padding:9px 0 }
  [data-ux-pr1] [data-dense-workbench] .ws2-grid { min-width:0; table-layout:fixed }
- [data-ux-pr1] [data-dense-workbench] .ci-h-notes, [data-ux-pr1] [data-dense-workbench] .ux-col-notes { display:none }
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid colgroup { display:none }
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-perMw, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-col-permw,
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-profile, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-col-profile,
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-sigma, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-col-sigma,
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-tl, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-col-tl,
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-menu, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-col-menu,
+ [data-ux-pr1] [data-dense-workbench] .ws2-grid .ci-h-notes, [data-ux-pr1] [data-dense-workbench] .ws2-grid .ux-col-notes { display:none }
+ [data-ux-pr1] [data-dense-workbench][data-cost-grid="capex"] .ws2-grid .ci-gaction,
+ [data-ux-pr1] [data-dense-workbench][data-cost-grid="capex"] .ws2-grid tfoot td:nth-child(n+3) { display:none }
  [data-ux-pr1] [data-dense-workbench] .ci-h-line { width:auto }
- [data-ux-pr1] [data-dense-workbench] .ci-h-amount { width:96px }
+ [data-ux-pr1] [data-dense-workbench] .ci-h-amount { width:96px; left:auto }
  [data-ux-pr1] [data-dense-workbench] .ci-h-infl { width:72px }
  [data-ux-pr1] [data-dense-workbench] .ci-col-line, [data-ux-pr1] [data-dense-workbench] .ci-col-amount { position:static }
  [data-ux-pr1] [data-dense-workbench] .ws2-grid td { height:44px }
@@ -100,7 +108,7 @@
 }
 /* Override the historical compact stylesheet only inside the new workspace. */
 .rx-page.wsv2-page[data-ux-pr1] { padding:6px 12px 24px; max-width:1424px; }
-.finco-root:has([data-ux-pr1]) > .fm-topbar { height:32px; min-height:32px; box-sizing:border-box; }
+.finco-root:has([data-ux-pr1]) > .fm-topbar { height:auto; min-height:32px; box-sizing:border-box; flex-wrap:wrap; gap:4px 8px; }
 .finco-root:has([data-ux-pr1]) .fm-mark { width:24px; height:24px; }
 [data-ux-pr1] [data-dense-workbench][data-density] .ws2-grid .ws2-cell { font:13px/20px inherit; font-family:inherit; font-size:13px; background:var(--surface); color:var(--ink); }
 [data-ux-pr1] [data-dense-workbench][data-density] .ws2-grid .ws2-cell:focus { background:var(--surface); }
@@ -197,6 +205,9 @@
   .pr2b-import input[type=file] { width: 100%; }
 }
 [data-ux-pr1] [data-dense-workbench] .ws2-grid[data-pr2b-editing] { min-width: 1040px; }
+@media (max-width: 900px) {
+  [data-ux-pr1] [data-dense-workbench] .ws2-grid[data-pr2b-editing] { min-width: 0; }
+}
 .pr2b-profile-cell { overflow: hidden; }
 .pr2b-profile-cell select { flex: 1 1 150px; }
 

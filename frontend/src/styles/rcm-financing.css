@@ -54,3 +54,71 @@
 .wf-date-help small { flex: 1 1 100%; color: var(--muted, #526374); }
 .wf-date-help .fm-btn { min-height: 36px; }
 @media (max-width: 820px) { .wf-date-help .fm-btn { min-height: 44px; } }
+
+/* FINCO55 — 4-tab Financing UX & compact responsive Last Run summary rail */
+.ux-fin-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--line, #dce3e9);
+}
+.ux-fin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ux-fin-tab {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.ux-fin-tab[aria-selected="true"] {
+  background: var(--navy, #183e63);
+  border-color: var(--navy, #183e63);
+  color: #fff;
+}
+.ux-fin-tab:focus-visible,
+.ux-fin-back-btn:focus-visible,
+[data-fin-open-debt-metrics]:focus-visible,
+[data-fin-debt-metrics-link]:focus-visible {
+  outline: 2px solid var(--blue, #35658b);
+  outline-offset: 2px;
+}
+.ux-fin-stack { display: grid; gap: 12px; }
+.ux-fin-subnav { display: flex; justify-content: flex-end; }
+.ux-fin-rail-card { padding: 10px 12px; }
+.ux-fin-rail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.ux-fin-rail-facts { grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 6px; }
+.ux-fin-rail-facts.is-focus-terms > div:first-child,
+.ux-fin-rail-facts.is-focus-repayment > div:nth-child(n+3) {
+  border-color: var(--fo-brand-500, #3b6ff6);
+  background: var(--surface-blue, #edf3f8);
+}
+.ux-fin-rail-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ux-fin-rail-mobile { display: none; }
+.ux-fin-rail-mobile > summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 4px 0; }
+@media (max-width: 1099px) {
+  .ux-fin-rail-desktop { display: none; }
+  .ux-fin-rail-mobile { display: block; }
+}
+@media (max-width: 560px) {
+  .ux-fin-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding-bottom: 4px;
+  }
+  .ux-fin-tab { min-height: 44px; flex: 0 0 auto; }
+}
+.ux-eq-shl-top {
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line, #dce3e9);
+}

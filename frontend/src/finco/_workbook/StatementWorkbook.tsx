@@ -165,6 +165,15 @@ function StatementTable({
     });
     return visible;
   }, [expanded, sheet]);
+  const sectionBeforeRow = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>();
+    for (const sec of sheet.sections ?? []) {
+      if (sec.rowKeys?.length && sec.rowKeys[0] && !map.has(sec.rowKeys[0])) {
+        map.set(sec.rowKeys[0], { id: sec.id, label: sec.label });
+      }
+    }
+    return map;
+  }, [sheet.sections]);
   return <div
     className="fm-sw-region"
     role="region"
@@ -193,6 +202,7 @@ function StatementTable({
       </thead>
       <tbody>
           {rows.map((item, rowIndex) => {
+          const sectionHeader = sectionBeforeRow.get(item.id);
           const isOpen = Boolean(item.children && expanded[`${sheet.id}:${item.id}`]);
           const values = view === "annual" ? item.annual : item.model;
           const numericValues = view === "annual" ? item.annualValues : item.modelValues;
@@ -214,7 +224,12 @@ function StatementTable({
             inputParams.set("returnScrollY", String(Math.round(window.scrollY)));
             const sourceHref = `${fincoBasePath()}ModelWorkspace?${inputParams.toString()}#workbook`;
           return <React.Fragment key={item.id}>
-            <tr data-unit-source={rowUnitSource(item, sheet)} data-row-unit={rowUnit} className={`${item.kind === "section" ? "fm-sw-section" : item.kind === "detail" ? "fm-sw-detail" : ""}${traceOpen ? " fm-sw-row-selected" : ""}`}>
+            {sectionHeader && (
+              <tr className="fm-sw-section" data-section-row={sectionHeader.id}>
+                <th scope="colgroup" colSpan={periods.length + 1} className="fm-sw-label">{sectionHeader.label}</th>
+              </tr>
+            )}
+            <tr data-unit-source={rowUnitSource(item, sheet)} data-row-unit={rowUnit} className={`${item.kind === "detail" ? "fm-sw-detail" : ""}${traceOpen ? " fm-sw-row-selected" : ""}`}>
               <th scope="row" className="fm-sw-label">
                 <span className="fm-sw-row-select">
                   {item.children && <button
@@ -296,15 +311,16 @@ export default function StatementWorkbook({ onSheetChange, onExplain, snapshot, 
     : readProjectContext();
   const identityMissing = canonicalOrigin && (!project.id || !project.name);
   const visibleSheets = snapshot?.sheets ?? [];
-  const visibleAnnualPeriods = snapshot?.annualPeriods ?? [];
-  const visibleModelPeriods = snapshot?.modelPeriods ?? [];
-  const visiblePeriodBands = snapshot?.periodBands ?? [];
   const runStatus = statementStatusText(status);
   const dataOrigin = status.dataOrigin ?? "synthetic-demo";
   const [sheetId, setSheetId] = useState<SheetId>(() => {
     const requested = initialSheet();
     return visibleSheets.some((item) => item.id === requested) ? requested : visibleSheets[0]?.id ?? "pl";
   });
+  const activeSheet = visibleSheets.find((item) => item.id === sheetId) || visibleSheets[0];
+  const visibleAnnualPeriods = activeSheet?.annualPeriods?.length ? activeSheet.annualPeriods : (snapshot?.annualPeriods ?? []);
+  const visibleModelPeriods = activeSheet?.modelPeriods?.length ? activeSheet.modelPeriods : (snapshot?.modelPeriods ?? []);
+  const visiblePeriodBands = activeSheet?.periodBands?.length ? activeSheet.periodBands : (snapshot?.periodBands ?? []);
   const [view, setView] = useState<ViewId>(initialView);
   const [facility, setFacility] = useState<FacilityId>(() => new URLSearchParams(window.location.search).get("returnFacility") === "mezzanine" ? "mezzanine" : "senior");
   const [showInitialPeriod, setShowInitialPeriod] = useState(() => {
@@ -324,7 +340,6 @@ export default function StatementWorkbook({ onSheetChange, onExplain, snapshot, 
   const [unit, setUnit] = useState<UnitDisplay>(() => dataOrigin === "canonical-run" ? defaultDisplayUnit(visibleSheets) : "mEUR");
   const { precision, setPrecision, shared } = useReportPrecision();
   const regionRef = useRef<HTMLDivElement>(null);
-  const activeSheet = visibleSheets.find((item) => item.id === sheetId) || visibleSheets[0];
   const facilityKeys = Object.keys(snapshot?.debtRowsByFacility ?? {});
   const canonicalFacilities = dataOrigin === "canonical-run" && facilityKeys.length > 1;
   const effectiveFacility = (canonicalFacilities && !facilityKeys.includes(facility) ? facilityKeys[0] : facility) as FacilityId;

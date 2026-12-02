@@ -117,12 +117,17 @@ def test_legacy_single_senior_output_is_truthful_about_unexposed_terms(env, kind
     assert 'data-testid="outputs-state" data-state="CURRENT"' in page
     assert page.count('data-testid="out-facility"') == 1 and "Senior debt (aggregate)" in page
     assert "Fees and construction draws are not persisted" in page
-    assert "(not exposed)" in page            # opening balance is not persisted for the aggregate schedule
     from app.workbook.runtime_projection import thaw_runtime_payload
     periods = thaw_runtime_payload(rr.debt_schedule)["periods"]
     senior = tables(page)["debt-1"]
     assert senior["Closing balance"] == pytest.approx([p["senior_balance_keur"] for p in periods], abs=1e-9)
-    assert all(v is None for v in senior["Opening balance"])
+    # Contiguous operating periods carry authoritative opening = prior closing (or sealed opening);
+    # construction / non-operating periods with unexposed opening remain None.
+    for idx, p in enumerate(periods):
+        if not p.get("is_operation"):
+            assert senior["Opening balance"][idx] is None
+        elif idx > 0 and periods[idx - 1].get("is_operation") and periods[idx - 1].get("senior_balance_keur") is not None:
+            assert senior["Opening balance"][idx] == pytest.approx(periods[idx - 1]["senior_balance_keur"], abs=1e-9)
 
 
 # ───────────────────────── freshness, integrity, authority ─────────────────────────

@@ -11,6 +11,11 @@
       </tr></thead>
       <tbody>
       {% for r in table.rows %}
+        {% for sec in (table.sections or []) %}
+          {% if sec.row_keys and sec.row_keys[0] == r.key %}
+          <tr class="out-section-row"><th scope="colgroup" colspan="{{ (table.columns | length) + 1 }}">{{ sec.label }}</th></tr>
+          {% endif %}
+        {% endfor %}
         <tr class="{{ 'out-total' if r.total else '' }} {{ r.css_class or '' }}"{% if testprefix %} data-testid="{{ testprefix }}-row-{{ r.key }}"{% elif r.key == 'balance_check_keur' %} data-testid="out-balance-check"{% endif %}{% if r.status_title %} title="{{ r.status_title }}"{% endif %}>
           <th scope="row" class="{{ 'v2-statement-row-label' if testprefix else 'out-label' }}">{{ r.label }}{% if r.not_exposed %} <small>(not exposed)</small>{% endif %}</th>
           {% for cell in r.cells %}

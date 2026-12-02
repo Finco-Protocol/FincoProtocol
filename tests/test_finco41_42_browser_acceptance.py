@@ -227,9 +227,9 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
         browser = pw.chromium.launch(headless=True)
         try:
             ctx, page, errors = _open_context(browser, server, uid, 1440, 900)
-            page.goto(f"{server}/v2/model-react/{rec.project_code}?financing=investors#financing")
+            page.goto(f"{server}/v2/model-react/{rec.project_code}?financing=equity-shl#financing")
             page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-            page.locator("[data-financing-tab-button='investors']").click()
+            page.locator("[data-financing-tab-button='equity-shl']").click()
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
 
             # Before first Run: Save agreement with paid-in row -> SAVED_NOT_RUN + NOT_RUN (UNVERIFIED_NO_LAST_RUN) advisory (never runs model)
@@ -257,8 +257,8 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             funding1 = api1["funding"]
             assert funding1
             page.reload()
-            page.wait_for_selector("[data-financing-tab-button='investors']", timeout=30000)
-            page.locator("[data-financing-tab-button='investors']").click()
+            page.wait_for_selector("[data-financing-tab-button='equity-shl']", timeout=30000)
+            page.locator("[data-financing-tab-button='equity-shl']").click()
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
 
             page.fill("[data-inv='agreement_id']", "AGR-RET")
@@ -294,8 +294,8 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             # Mutate gearing materially (55%), triggering STALE -> Run 3 produces materially different returns
             _save_debt_cell(ctx, server, rec.project_code, "debt.senior.gearing_pct", "55")
             page.reload()
-            page.wait_for_selector("[data-financing-tab-button='investors']", timeout=30000)
-            page.locator("[data-financing-tab-button='investors']").click()
+            page.wait_for_selector("[data-financing-tab-button='equity-shl']", timeout=30000)
+            page.locator("[data-financing-tab-button='equity-shl']").click()
             page.wait_for_selector("[data-investor-funding-advisory='STALE']", timeout=30000)
             _save_shot(page, "finco41_inv_1440_stale")
 
@@ -306,8 +306,8 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
 
             # Verify historical Run 2 renders strictly Run 2 snapshot/returns, hides editor/save & working facts
             page.reload()
-            page.wait_for_selector("[data-financing-tab-button='investors']", timeout=30000)
-            page.locator("[data-financing-tab-button='investors']").click()
+            page.wait_for_selector("[data-financing-tab-button='equity-shl']", timeout=30000)
+            page.locator("[data-financing-tab-button='equity-shl']").click()
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
             page.locator("[data-investor-history='true'] summary").click()
             page.locator(f"[data-inv-history-id='{hid_run2}']").click()
@@ -396,9 +396,9 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             # Check all 5 viewports
             for w, h in VIEWPORTS:
                 vctx, vpage, verrors = _open_context(browser, server, uid, w, h)
-                vpage.goto(f"{server}/v2/model-react/{rec.project_code}?financing=investors#financing")
-                vpage.wait_for_selector("[data-financing-tab-button='investors']", timeout=30000)
-                vpage.locator("[data-financing-tab-button='investors']").click()
+                vpage.goto(f"{server}/v2/model-react/{rec.project_code}?financing=equity-shl#financing")
+                vpage.wait_for_selector("[data-financing-tab-button='equity-shl']", timeout=30000)
+                vpage.locator("[data-financing-tab-button='equity-shl']").click()
                 vpage.wait_for_selector("[data-investors-panel='true']", timeout=30000)
                 overflow = vpage.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
                 assert overflow <= 2, f"Investor F4 overflow {overflow}px at {w}x{h}"

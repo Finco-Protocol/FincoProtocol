@@ -23,7 +23,7 @@ function toStatementRow(row: StatementRowPayload): Row {
   const { model_v, annual_v, unit, ...rest } = row;
   return {
     ...rest,
-    kind: row.kind === "metric" || row.kind === "section" ? row.kind : "detail",
+    kind: row.kind === "metric" ? "metric" : "detail",
     unit: unit ?? undefined,
     modelValues: model_v,
     annualValues: annual_v && annual_v.length ? annual_v : undefined,
@@ -37,12 +37,13 @@ export function toStatementSnapshot(payload: StatementsPayload): StatementWorkbo
     .map((sheet) => ({
       ...sheet,
       id: sheet.id as StatementSheetId,
-      // The persisted "sponsor" destination is the Run's distribution waterfall;
-      // label it for what it contains (sponsor cash flows are shown in Results).
-      label: sheet.id === "sponsor" ? "Distributions" : sheet.label,
+      // The persisted "sponsor" destination is upgraded to Equity & SHL
+      // (distributions, DSRA, SHL principal roll-forward, and investor cash flows).
+      label: sheet.id === "sponsor" ? "Equity & SHL" : sheet.label,
       note: sheet.note ? plain(sheet.note) : sheet.note,
       unavailable: sheet.unavailable ? sheet.unavailable.map((u) => plain(u)) : sheet.unavailable,
       rows: sheet.rows.map(toStatementRow),
+      sections: sheet.sections,
     }));
   return {
     annualPeriods: payload.snapshot.annualPeriods,

@@ -24,7 +24,7 @@ from tests.react_run_identity import text as run_text
 SHOTS = os.environ.get("ONB_SCREENSHOT_DIR", "")
 KINDS = ("solar", "wind", "data_center", "ev_charging")
 WIDTHS = (320, 390, 768, 1440)
-SHEET_LABELS = ("Profit & Loss", "Balance Sheet", "Cash Flow (PF waterfall)", "CFADS", "Debt", "Distributions")
+SHEET_LABELS = ("Profit & Loss", "Balance Sheet", "Cash Flow (PF waterfall)", "CFADS", "Debt", "Equity & SHL")
 ESCAPE = re.compile(r"\\u[0-9a-fA-F]{4}")
 DOUBLE_UNIT = re.compile(r"\(([^()\s]+)\)\s*\(\1\)")
 
@@ -341,8 +341,8 @@ def check_inputs_save_scope_language_is_accurate_and_free_of_engineering_copy(br
         # editor this check is about via the one-screen entry, then keep the exact-uniqueness assertion.
         studio = page.locator("[data-financing-studio]")
         studio.wait_for(timeout=30000)
-        assert studio.get_attribute("data-financing-tab") == "workspace", "Financing opens its one-screen read layer"
-        page.locator("[data-financing-tab-button='terms']").click()
+        assert studio.get_attribute("data-financing-tab") == "debt-bankability", "Financing opens Debt & Bankability by default"
+        page.goto(f"{base}/v2/model-react/{record.project_code}?financing=terms#financing")
         page.locator("[data-sheet-editor='debt']").wait_for(timeout=30000)
         assert page.locator("[data-save-scope='debt']").count() == 1
         open_section(page, base, record.project_code, "scenarios")
@@ -470,8 +470,7 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
         settle_inputs(page)
         assert page.locator("[data-inputs-overview-host='visible']").count() == 1, "Inputs re-opens on the overview, not on a past workbench click"
         input_jump(page, 'Financing')
-        page.locator("[data-financing-read-link][data-financing-tab-button='terms']").click()
-        page.wait_for_selector("[data-sheet-editor='debt']")
+        page.wait_for_selector("[data-financing-editing='true']")
         assert page.url.endswith("#financing")
         if kind == "solar" or width == 390:
             shot(page, f"inputs-{kind}-{width}")

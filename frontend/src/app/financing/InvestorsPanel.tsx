@@ -171,7 +171,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
   const dirty = !isSame(draft, workingBaseline);
   useReportDirty("sheet-debt-investors", dirty ? 1 : 0);
-  useReportPending("sheet-debt-investors", inFlight || locked || loadingSelection);
+  useReportPending("sheet-debt-investors", inFlight || locked);
 
   const edit = (next: AgreementDraft) => {
     if (isHistorical || loadingSelection) return;
@@ -272,8 +272,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       data-investor-scope={data.identity.scope || (isHistorical ? "HISTORICAL" : "CURRENT")}
       aria-labelledby="rcm-inv-title"
     >
-      <h3 id="rcm-inv-title" className="rcm-h3">Common-equity investor agreement <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span></h3>
-      <p className="rx-note">Residual common equity only. <strong>Ownership %</strong> allocates results between investors and does not change Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with the equity in the financing plan before Run.</p>
+      <h3 id="rcm-inv-title" className="rcm-h3">Equity, SHL &amp; Valuation <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span></h3>
+      <p className="rx-note">Residual common equity, shareholder-loan effective terms, valuation rates &amp; SHL timing policy, and co-investor allocation.</p>
       <p className="rx-status rx-status-conflict" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>
       {loadingSelection && (
         <p className="rx-note" role="status" data-investor-loading="true">Loading selected Run view…</p>
@@ -315,8 +315,47 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       )}
       {locked && <p className="rx-status rx-status-conflict" role="alert" data-investors-locked="true">A previous save has an unknown outcome. Reload the workspace to reconcile before editing again.</p>}
 
+      <ShlPolicyReadOnly
+        project={project}
+        historical={isHistorical}
+        policy={shlPolicy}
+        locked={shlLocked}
+        setLocked={setShlLocked}
+        saving={shlInFlight}
+        setSaving={setShlInFlight}
+        onDirtyChange={onShlDirtyChange}
+        discardNonce={shlDiscardNonce}
+        onSaved={() => { void load(null); onSaved(); }}
+      />
+
+      {!isHistorical && (
+        <div className="ux-eq-shl-top">
+          <h4 className="rcm-h4">Sponsor funding &amp; shareholder loan <span className="rcm-badge rcm-badge-derived">EFFECTIVE · READ ONLY</span></h4>
+          <p className="rx-note" data-shl-readonly="true">No shareholder-loan control is editable under the released authority: Share capital, SHL interest rate, and SHL principal timing/repayment remain read-only because only Valuation &amp; SHL timing policy and Common-equity agreements are authorized by the current typed writer.</p>
+          <dl className="rcm-facts" data-sponsor-facts="true">
+            <div><dt>Funding mode</dt><dd>{sponsor.mode}</dd></div>
+            {[...sponsor.equity, ...sponsor.other, ...sponsor.shl].map((m) => <Metric key={m.label} m={m} />)}
+            <div><dt>SHL repayment</dt><dd>{sponsor.repayment}</dd></div>
+            <div><dt>SHL day count</dt><dd>{sponsor.day_count}</dd></div>
+            <div><dt>Principal eligibility starts (period)</dt><dd>{sponsor.eligibility ?? "—"}</dd></div>
+            <div><dt>SHL maturity (period)</dt><dd>{sponsor.maturity ?? "—"}</dd></div>
+          </dl>
+        </div>
+      )}
+
+      {isHistorical && (
+        <>
+          <h4 className="rcm-h4">Historical financing assumptions <span className="rcm-badge rcm-badge-derived">UNAVAILABLE IN HISTORY</span></h4>
+          <p className="rx-empty" role="status" data-sponsor-inputs-unavailable="true">
+            {sponsor.inputs_unavailable_reason || "Historical financing input assumptions are not persisted in Run History; current working inputs are omitted."}
+          </p>
+        </>
+      )}
+
       {!isHistorical && (
         <>
+          <h4 className="rcm-h4">Common-equity investor agreement &amp; co-investor allocation <span className="rcm-badge rcm-badge-input">WORKING COPY</span></h4>
+          <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
           <fieldset className="rcm-fieldset" disabled={disabled}>
             <legend>Agreement &amp; holders</legend>
             <label className="rcm-field">Agreement ID
@@ -476,42 +515,6 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
             ))}
           </ul>
         </details>
-      )}
-
-      {!isHistorical && (
-        <>
-          <h4 className="rcm-h4">Sponsor funding &amp; shareholder loan <span className="rcm-badge rcm-badge-derived">READ ONLY</span></h4>
-          <p className="rx-note" data-shl-readonly="true">No shareholder-loan control is editable under the released authority. These are the typed financing inputs and the last Run; undistributed shareholder-loan proceeds are not share-capital returns.</p>
-          <dl className="rcm-facts" data-sponsor-facts="true">
-            <div><dt>Funding mode</dt><dd>{sponsor.mode}</dd></div>
-            {[...sponsor.equity, ...sponsor.other, ...sponsor.shl].map((m) => <Metric key={m.label} m={m} />)}
-            <div><dt>SHL repayment</dt><dd>{sponsor.repayment}</dd></div>
-            <div><dt>SHL day count</dt><dd>{sponsor.day_count}</dd></div>
-            <div><dt>Principal eligibility starts (period)</dt><dd>{sponsor.eligibility ?? "—"}</dd></div>
-            <div><dt>SHL maturity (period)</dt><dd>{sponsor.maturity ?? "—"}</dd></div>
-          </dl>
-        </>
-      )}
-      <ShlPolicyReadOnly
-        project={project}
-        historical={isHistorical}
-        policy={shlPolicy}
-        locked={shlLocked}
-        setLocked={setShlLocked}
-        saving={shlInFlight}
-        setSaving={setShlInFlight}
-        onDirtyChange={onShlDirtyChange}
-        discardNonce={shlDiscardNonce}
-        onSaved={() => { void load(null); onSaved(); }}
-      />
-
-      {isHistorical && (
-        <>
-          <h4 className="rcm-h4">Historical financing assumptions <span className="rcm-badge rcm-badge-derived">UNAVAILABLE IN HISTORY</span></h4>
-          <p className="rx-empty" role="status" data-sponsor-inputs-unavailable="true">
-            {sponsor.inputs_unavailable_reason || "Historical financing input assumptions are not persisted in Run History; current working inputs are omitted."}
-          </p>
-        </>
       )}
 
       <h4 className="rcm-h4" data-sponsor-returns-heading="true">
@@ -776,14 +779,14 @@ function ShlPolicyReadOnly({
         </div>
       )}
       {canEdit && (
-        <details className="rx-tech" data-shl-policy-editor="true" style={{ marginTop: "0.5rem" }}>
-          <summary>Edit Valuation &amp; SHL timing policy</summary>
+        <section className="rcm-fieldset" data-shl-policy-editor="true" aria-label="Edit Valuation and SHL timing policy" style={{ marginTop: "0.5rem" }}>
+          <h4 className="rcm-h4" style={{ marginTop: 0 }}>Valuation &amp; SHL timing policy <span className="rcm-badge rcm-badge-input">EDITABLE</span></h4>
           {invalid && (
             <p className="rx-note" role="alert">
               Stored policy does not satisfy the canonical FIN_V2_3_POLICY_V1 contract. Clear policy to reset before editing.
             </p>
           )}
-          <div className="rcm-controls" style={{ marginTop: "0.5rem" }}>
+          <div className="rcm-controls" style={{ marginTop: "0.35rem" }}>
             <label className="rcm-field">SHL timing basis
               <select value={draft.basis} disabled={fieldsDisabled} data-shl-timing-basis="true" onChange={(e) => updateDraft({ basis: e.target.value as ShlTimingBasis })}>
                 <option value="ABSOLUTE_INDEX">ABSOLUTE_INDEX</option>
@@ -838,7 +841,7 @@ function ShlPolicyReadOnly({
               {status.text}
             </p>
           )}
-        </details>
+        </section>
       )}
     </div>
   );

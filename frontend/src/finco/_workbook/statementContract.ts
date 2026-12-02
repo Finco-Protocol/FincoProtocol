@@ -4,6 +4,12 @@ export type StatementSheetId = "pl" | "balance" | "cashflow" | "cfads" | "debt" 
 export type StatementViewId = "annual" | "model";
 export type StatementFacilityId = "senior" | "mezzanine";
 
+export type StatementSection = {
+  id: string;
+  label: string;
+  rowKeys: string[];
+};
+
 export type StatementRow = {
   id: string;
   label: string;
@@ -19,19 +25,24 @@ export type StatementRow = {
   indent?: boolean;
 };
 
+export type StatementPeriodBand = { label: string; span: number };
+
 export type StatementSheet = {
   id: StatementSheetId;
   label: string;
   title: string;
   unit: string;
   rows: StatementRow[];
+  /** Optional presentation-only section groups referencing financial row IDs (zero values/units). */
+  sections?: StatementSection[];
   /** Canonical caveat text persisted with the statement, when supplied. */
   note?: string;
   /** Canonical lines this Run did not persist, when supplied. */
   unavailable?: string[];
+  modelPeriods?: string[];
+  annualPeriods?: string[];
+  periodBands?: StatementPeriodBand[];
 };
-
-export type StatementPeriodBand = { label: string; span: number };
 
 /** Immutable-by-convention read-only snapshot input for the statement presentation. */
 export type StatementWorkbookSnapshot = {

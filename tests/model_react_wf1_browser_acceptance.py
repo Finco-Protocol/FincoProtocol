@@ -157,7 +157,7 @@ def check_statement_units_ratios_negatives_and_rounding_match_canonical_api(seed
     sheets = {s["id"]: s for s in payload["snapshot"]["sheets"]}
     assert set(sheets) == {"pl", "balance", "cashflow", "cfads", "debt", "sponsor"}
     labels = {"pl": "Profit & Loss", "balance": "Balance Sheet", "cashflow": "Cash Flow (PF waterfall)",
-              "cfads": "CFADS", "debt": "Debt", "sponsor": "Distributions"}
+              "cfads": "CFADS", "debt": "Debt", "sponsor": "Equity & SHL"}
     open_section(page, base, record.project_code, "statements")
     compared = ratio_cells = negative_cells = unavailable_cells = zero_cells = 0
     for sheet_id, sheet in sheets.items():
