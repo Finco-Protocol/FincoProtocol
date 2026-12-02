@@ -1,6 +1,6 @@
 # FINCO53 / FINCO53A — Standalone merchant BESS: release candidate and owner decisions
 
-Status: **PROPOSAL / RELEASE CANDIDATE FOR OWNER REVIEW. `app/workbook/bess_config.py::ACTIVATION_ENABLED` stays the literal `False`;
+Status: **PROPOSAL / RELEASE CANDIDATE FOR OWNER REVIEW.** Per-decision status: `BESS_V1_OWNER_DECISION_PACKET.md` (FINCO53B). **`app/workbook/bess_config.py::ACTIVATION_ENABLED` stays the literal `False`;
 no `RELEASED` inventory entry, capability row or tier was changed in this PR.** Nothing here is financial-owner approval (the repository
 policy documents — `docs/model_v2/M7_BESS_SUCCESSOR_PROPOSAL.md`, `WF09B_FINANCIAL_OWNER_DECISIONS.md` — still read "financial release not
 approved, activation false"). Synthetic/generic data only. A tested activation patch exists outside Git (evidence pack); it is **not** applied.
@@ -49,7 +49,8 @@ Save still goes through the existing transactional writer; Run is the existing w
 
 Standalone grid BESS with an explicit native contract (battery MW/MWh, SOC limits, efficiencies, degradation, minimum SOH, useful life);
 fixed daily (24 UTC rows) or explicit hourly plan; explicit buy/sell prices, import/export charges, auxiliary load; variable O&M (EUR/DC
-MWh, explicit zero allowed). Existing total CAPEX/OPEX authorities; one Senior facility, equity-only funding; semiannual calendar; plan must
+MWh, explicit zero allowed). Existing total CAPEX/OPEX authorities; one Senior facility is always sized, and the sponsor's share is ordinary
+equity without a shareholder loan (`SponsorFundingMode.EQUITY_ONLY`); this is **not** all-equity financing (see §4 / D3). Semiannual calendar; plan must
 cover the horizon. Lifecycle: wizard create → Run refused until a contract is Saved → Save (CAS/CSRF) → Run → CURRENT → edit+Save → STALE
 → re-run → History → Last Run XLSX export (zero-engine, from the immutable Run).
 
@@ -72,7 +73,7 @@ cover the horizon. Lifecycle: wizard create → Run refused until a contract is 
 | # | Decision | Source / state | Alternatives | Impact if unresolved |
 | --- | --- | --- | --- | --- |
 | D1 | Release switch `ACTIVATION_ENABLED=True` + inventory move `KNOWN_CLOSED`→`RELEASED` (CODEOWNERS path) | `M7_BESS_SUCCESSOR_PROPOSAL.md` ("financial release not approved"), `react_workspace_router._PILOT_TIER` comment ("Storage stays closed" is the Financial Owner's stated posture) | keep closed | Storage stays PREVIEW; everything above stays inert |
-| D2 | Tax: Storage Runs use the generic 25 % synthetic cash-tax policy (template `TaxParams`), not a statutory country rule; tax depreciation / loss roll audit fields are **not persisted** for this Run (`Tax_Bridge` says so) | `docs/model_v2/WF09B_FINANCIAL_OWNER_DECISIONS.md` (tax candidates closed), `Tax` sheet | require a reviewed country policy before Run; or release labelled "generic synthetic tax" | lender-facing numbers carry the limitation (now stated in registry copy and workbook) |
+| D2 | Tax: Storage Runs use the generic tax template (`GENERIC_MVP_POLICY`; default 25 %, the existing reviewed CIT input binds, 0 % valid — FINCO53B), not a statutory country rule; tax depreciation / loss roll **are persisted** in `financing_evidence.financial_core_v1.tax_provenance_v1` (FINCO53B correction; `last_tax_schedule` does not carry them) | `docs/model_v2/WF09B_FINANCIAL_OWNER_DECISIONS.md` (tax candidates closed), `Tax` sheet | require a reviewed country policy before Run; or release labelled "generic synthetic tax" | lender-facing numbers carry the limitation (now stated in registry copy and workbook) |
 | D3 | Zero/no-Senior capacity: reject (current) vs a reviewed **all-equity / no-Senior financing authority**. Exact narrow decision: *"May a Storage Run with explicit 100 % equity (no Senior facility) be released, with which sources-and-uses, DSRA, DSCR/LLCR not-applicable statuses and equity-IRR basis?"* A failed DSCR sizing must stay a typed refusal and must never become zero debt | engine fail-closed code above | add an explicit all-equity mode distinct from failed sizing | a battery that cannot carry debt cannot be Run |
 | D4 | Hard-CAPEX/OPEX category editing for Storage: no Storage cost taxonomy, asset classes or book lives exist; the canonical cost-line ledger is Solar/Wind/DC/EV only (`costing_wf09b_candidate` is a closed candidate; `C-08/C-09`). Exact decision: *categories (cells / power electronics / BOP / civil / grid / development), asset class and book life per category, and whether augmentation reserve is a category* | none approved | (a) approve a taxonomy then build it on the canonical ledger; (b) keep total-only CAPEX/OPEX with an explicit required confirmation of the reference-scaled seed before Run | categories are not editable; total CAPEX/OPEX is a visible, editable reference-scaled seed |
 | D5 | Inventory basis for non-zero initial/terminal energy; post-COD augmentation accounting/tax/funding; negative-price settlement; advanced tolling/ancillary | `BESS_COMMERCIAL_CANDIDATE_OWNER_DECISION_PACKET.md` B-08/B-09, `WF09B` C-08/C-09 | approve later | excluded, typed refusals + product copy |
@@ -129,7 +130,7 @@ readable and are refused at Save/Run once closed (writer and creator re-check th
 0. The Storage creator is **not atomic**: it commits the record, the workspace and the COMPLETE marker sequentially; recovery relies on the CREATING/ABANDONED lease and the hidden-until-COMPLETE predicate, not on a single transaction.
 1. Category-level CAPEX/OPEX editing: blocked on D4 (no canonical Storage taxonomy); total CAPEX/OPEX only.
 2. No all-equity path (D3).
-3. Tax depreciation/loss roll audit fields are not persisted (D2); Debt metrics/legacy sheets are populated from the Run's persisted summary.
+3. (Corrected in FINCO53B) Tax depreciation/loss roll are persisted in `tax_provenance_v1`; the loss case is now tested (`test_finco53b_bess_tax_loss_oracle.py`). Debt metrics/legacy sheets are populated from the Run's persisted summary.
 4. Legacy HTMX `/v2/workbook/bess/*` routes remain; the React panel does not use the HTMX form.
 5. The real-PROCESS-executor concurrency profile and the unmonkeypatched Chromium acceptance (3 viewports, axe) were run on the scratch activation tree only; one pre-existing, vertical-independent axe finding (`.fm-sw-row-select`, contrast 4.25:1, shared statements workbench) is recorded and excluded there.
 6. The 4 legacy `rc2` bit-exact tests need a git commit absent from shallow clones.

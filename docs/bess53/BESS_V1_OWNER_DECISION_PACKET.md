@@ -1,0 +1,68 @@
+# FINCO53B — BESS V1 owner decision packet (standalone merchant Storage)
+
+Status: **DECISION PACKET — NOTHING BELOW IS APPROVED.** `app/workbook/bess_config.py::ACTIVATION_ENABLED` is the literal `False`;
+registry `storage` stays `PREVIEW / runnable=False`; `_PILOT_TIER["storage"] == "RELEASE_CLOSED"`; the flag inventory in
+`tests/test_financial_activation_flags_closed.py` is unchanged. "Recommended" means the reviewer-preferred proposal prepared for the
+financial owner, not policy. The release proposal (`BESS_V1_RELEASE_PROPOSAL.md`) is evidence, not a decision.
+
+Baseline: `main` `d72db8fada8a722f4c381f7cb2258a76c9e3c969` (tree `e16667f8b2ece3b00d5115b8241e3dd77e645308`), after #496 (FINCO53/53A) and #497 (FINCO55).
+
+## 0. Wording correction (proposal §3 vs §4)
+
+§3 said "one Senior facility, equity-only funding". That referred to `SponsorFundingMode.EQUITY_ONLY` in
+`bess_config.native_base_inputs()`: **the sponsor's share of funding is ordinary equity (no shareholder loan); a Senior facility is always
+sized.** It is not all-equity (no-debt) financing. All-equity / zero Senior gearing is refused at Save
+(`update_service.validate_proposed_financing_horizon_snapshot` → `ZERO_SENIOR_GEARING_NOT_SUPPORTED`) and at Run
+(`production_financial_authority` fail-closed prefix). The proposal now says this, and the truthful product copy is "Senior debt + sponsor
+equity (no SHL)".
+
+## 1. Decision table
+
+| # | Question for the owner | Options | Recommended (proposal only) | Affected code / policy | Financial effect | Tests / evidence | Release impact if not decided | Status |
+|---|---|---|---|---|---|---|---|---|
+| D1 | Release the existing standalone merchant slice? | (a) keep closed; (b) release after D2/D3/D4/D6/D7/D8 are each accepted or recorded as an explicit limitation | (b), only once the acceptance list in §4 is satisfied | `bess_config.ACTIVATION_ENABLED`, `product_capability._storage`, `react_workspace_router._PILOT_TIER`, flag inventory (`KNOWN_CLOSED`→`RELEASED`) | none until flipped | `test_financial_activation_flags_closed.py` (closure), FINCO53/53A lifecycle tests, activation overlay outside Git | Storage stays PREVIEW, non-runnable | **PENDING** |
+| D2 | Tax basis for Storage Runs | (a) generic template default rate, disclosed; (b) **explicit user-entered CIT rate through the existing reviewed input, 0 % valid**, generic template disclosed, no statutory claim; (c) require a reviewed country policy | (b). The 25 % default may stay only as a labelled generic illustrative value | Existing input `tax.assumptions.cit_rate_pct` (`tax_corporate_rate_pct` → `tax.corporate_rate`, `app/workbook/registry.py`); classification `GENERIC_MVP_POLICY`; loss carry-forward 5 y / 100 % cap from the generic `TaxParams` | rate × taxable profit after losses; losses used FIFO before tax becomes payable | **New, FINCO53B:** `tests/test_finco53b_bess_tax_loss_oracle.py`: 0 % and 10 % rates bind; loss-only Run; loss→profit carry-forward ledger replay. Tax depreciation/loss roll **are persisted** (`financing_evidence.financial_core_v1.tax_provenance_v1`); the earlier "not persisted" statement is corrected | lender-facing numbers carry "generic tax template" limitation | **PENDING**. Option (b) needs no new tax math. Whether the CIT input is shown on the Storage React panel was **not verified in Chromium in this PR** |
+| D3 | All-equity (100 % equity, no Senior facility) | (a) keep refusal; (b) narrow Storage-only all-equity authority: `gearing_pct = 0` chosen explicitly, no Senior facility, no DSRA/fees, DSCR/LLCR/PLCR `N/A — no senior debt` (never 0/∞/compliant), project IRR on unlevered flows, equity IRR on dated equity flows, SHL only if explicitly entered | (b) **after owner approval**, kept distinct from `NO_DEBT_CAPACITY` (failed sizing stays a typed refusal) | Shared: `update_service.validate_proposed_financing_horizon_snapshot` (Save gate), `production_financial_authority.run_production_financial_authority` (fail-closed prefix), senior-debt solver entry, `financial_core_evidence` (metrics N/A), S&U / BS serialization. **These overlap FINCO56 shared construction/BS/debt serialization** — sequencing with Gemini required | removes Senior interest/fees/DSRA; changes CFADS→tax interaction; equity contributions = 100 % of uses | existing refusal tests (`test_fable_batch2_f_save_run_consistency.py`, `test_fable_batch3_slice_d_authority_and_save.py`); patch plan §3 | a battery that cannot or should not carry debt cannot be Run | **OWNER_POLICY_BLOCKED** (new shared finance policy; not implemented) |
+| D4 | Storage cost taxonomy | (a) approve taxonomy + asset class + book life per category, build on the canonical cost ledger; (b) **total-only CAPEX/OPEX with explicit confirmation before Run** as a marked limitation | (a) is the target; (b) as the interim limitation if D1 is wanted before (a) | Canonical ledger is Solar/Wind/DC/EV only (`costing_wf09b_candidate` closed; C-08/C-09). No approved Storage asset classes/lives exist. **Generic CAPEX binding is FINCO56 (Gemini) scope — not touched here** | (a) changes book/tax depreciation timing per category | taxonomy proposal §2; none implemented | categories not editable; total CAPEX/OPEX editable | **OWNER_POLICY_BLOCKED** (taxonomy, lives) + **coordination with FINCO56** |
+| D5 | Keep exclusions closed | augmentation/replacement, non-zero initial/terminal inventory, negative prices, hybrid, tolling/ancillary/commercial candidate, quarterly/dated, junior/floating | keep all closed (typed refusals) | `bess_config.apply_config`, native contract parser, flag inventory | none | refusal-matrix tests (FINCO53/53A) | none | **PENDING** (recommended: confirm closed) |
+| D6 | Release label and capabilities | "Limited merchant release": runnable, working-copy-editable, canonical Last Run, statements/scenarios/history, immutable Last Run XLSX; `cloneable=False`, `api_available=False`; no LCOS | as stated | `product_capability._storage` + limitations copy | none | activation overlay (outside Git) | stays PREVIEW | **PENDING** |
+| D7 | Capacity | (a) keep 300 000 h contract ceiling and concurrency 2 with ≥ 3 GB per web instance; (b) cap horizon lower (e.g. 25 y) and/or concurrency 1 | decide from the **real production host/cgroup**, not from this container | `FINCO_MODEL_EXECUTION_CONCURRENCY`, contract horizon ceiling (`BESS_HORIZON`) | none (operational) | measured profile (proposal §6): 25 y ≈ 1.07 GB, 34 y ≈ 1.4 GB, 2 × 34 y ≈ 2.9 GB, 3rd Run 429 | release without a capacity decision is not acceptable | **PENDING — operator input missing** (production RAM/cgroup/worker budget not available to the agent) |
+| D8 | Dispatch window / day-count convention | (a) **keep** existing contractual point-to-point windows `[previous cash date, cash date)` + ACT/360 interest + inclusive-day fixed OPEX proration; (b) end-inclusive dispatch window (new calendar decision) | (a), disclosed | contractual calendar (all verticals) | (a): last operating day not dispatched ≈ 1/9 132 of 25-y revenue; fixed OPEX uses inclusive days | FINCO53A oracle (period hours from calendar dates) | none — (a) is current behaviour | **PENDING** (recommended: accept (a) as disclosed limitation) |
+
+## 2. D4 — proposed Storage cost taxonomy (for review; asset lives deliberately blank)
+
+| Category (CAPEX) | Book/tax life | Note |
+|---|---|---|
+| Battery cells / modules / racks | owner to set | degrades; replacement/augmentation stays excluded (D5) |
+| PCS / inverters / transformers | owner to set | |
+| Electrical BOP / grid connection | owner to set | |
+| Civil works | owner to set | |
+| EPC / installation | owner to set (or follow assets) | |
+| Development / other eligible hard costs | owner to set | |
+
+OPEX categories: fixed O&M, insurance, lease/site, grid fixed charges, other fixed. **Excluded to avoid double counting:** variable O&M
+(already EUR/DC-MWh in the contract), charging energy, auxiliary energy, import/export grid fees (all in the dispatch plan). Augmentation is
+not a category. No weights are guessed. Until approved, Storage uses the existing total CAPEX/OPEX inputs.
+
+## 3. D3 — reviewed patch plan (not applied)
+
+1. Save: allow `gearing_pct == 0` **only** for `project_type == Storage` with an explicit `financing_mode = ALL_EQUITY` token; every
+   other vertical keeps `ZERO_SENIOR_GEARING_NOT_SUPPORTED`.
+2. Run: an all-equity branch that skips Senior sizing (no `NO_DEBT_CAPACITY` path is reachable from it); `NO_DEBT_CAPACITY` under a
+   debt mode stays a refusal.
+3. Evidence: senior schedules empty with status `NOT_APPLICABLE_NO_SENIOR_DEBT`; DSCR/LLCR/PLCR `N/A` with that reason; DSRA/fees
+   absent; S&U equity = total uses; project IRR on unlevered flows; equity IRR on dated equity flows.
+4. Tests: explicit all-equity vs failed sizing; no senior rows/reserves/fees; BS/CF identities; S&U; XLSX shows N/A; other verticals
+   still refused.
+5. Sequencing: steps 2–3 touch the shared runner/serialization that FINCO56 changes — land after FINCO56 or agree symbol ownership first.
+
+## 4. Acceptance list before any activation PR
+
+Explicit D1 approval + accepted D2/D5/D6/D7/D8, D3/D4 either implemented or recorded as approved limitations; exact integrated SHA;
+genuine unmonkeypatched PROCESS-executor + Chromium lifecycle (1440/768/390, axe) on that SHA; exact-head FULL Model CI 23/23;
+fresh-context financial/security review; CODEOWNERS human approval; real host capacity decision; rollback (§5).
+
+## 5. Rollback (operator)
+
+One commit reverting together: `ACTIVATION_ENABLED = False`, registry row, `_PILOT_TIER`, flag inventory. Runs and history are kept;
+Storage projects stay readable and are refused at Save/Run (writer and creator re-check the switch). No automatic DB restore.
