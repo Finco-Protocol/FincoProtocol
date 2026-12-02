@@ -170,3 +170,125 @@ def test_stale_cas_unsupported_and_invalid_saves_leave_state_untouched(released)
         cases[name] = response.status_code
         assert response.status_code in (409, 422), (name, response.status_code, response.text[:200])
     assert get_workspace_state(USER, record.project_id).draft_snapshot == before
+
+
+def test_25_year_horizon_period_arithmetic_matches_independent_decimal_oracle(released):
+    """Practical 10 MW / 25-year (219 000 physical hours) Run vs an independent Decimal recomputation of every period.
+
+    The oracle shares no code with ``domain.bess``: per period, legs = (hours / 24) x sum over the 24 plan rows. Exact equality
+    (tolerance 1e-9 kEUR on 40-digit Decimal) for sales, each purchase/fee leg, grid MWh and variable O&M; energy residual == 0.
+    """
+    from decimal import Decimal, localcontext
+    env = released
+    options = env.client.get(f"{BASE}/options").json()
+    created = env.client.post(f"{BASE}/create", json={
+        "request_id": options["request_id"], "csrf_token": options["csrf_token"], "name": "Battery 25y", "technology": "storage",
+        "country": "XC", "capacity_mw": 10.0, "acknowledge_preview": True}).json()
+    from app.persistence.projects_repository import get_project_by_code
+    from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
+    record = get_project_by_code(USER, created["project"]["code"])
+    ws = get_workspace_state(USER, record.project_id)
+    snapshot = dict(ws.draft_snapshot)
+    snapshot.update(cod_date="2028-01-01", construction_months="12", horizon_years="25", tariff_eur_mwh="0",
+                    ppa_term_years="0", p50_hours="0", total_capex_keur="30000", opex_y1_keur="100",
+                    gearing_pct="50", interest_rate_pct="5.5", tenor_years="15", target_dscr="1.2")
+    save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code,
+                         draft_snapshot=snapshot, saved_snapshot=snapshot, last_runtime_snapshot={},
+                         last_runtime_summary={}, governance_state={})
+    p = _projection(env, record)
+    assert _save(env, record, p["contract"], p).status_code == 303
+    ran, _ = run(env, record)
+    audit = ran.last_runtime_summary["bess_operating_audit"]
+    contract = _projection(env, record)["contract"]
+    rows, vom = contract["configuration"]["dispatch"], Decimal(str(contract["variable_om_eur_per_dc_mwh"]))
+    assert len(audit) == 50 and sum(a["hours"] for a in audit) == 24 * 9131     # 2028-01-01 .. 2052-12-31, leap days included
+    with localcontext() as ctx:
+        ctx.prec = 40
+        d = lambda v: Decimal(str(v))
+        for a in audit:
+            days = Decimal(a["hours"]) / 24
+            sale = sum(d(r["discharge_mw"]) * d(r["sell_price_eur_mwh"]) for r in rows) * days / 1000
+            charge = sum(d(r["charge_mw"]) * d(r["buy_price_eur_mwh"]) for r in rows) * days / 1000
+            aux = sum(d(r["auxiliary_grid_mw"]) * d(r["buy_price_eur_mwh"]) for r in rows) * days / 1000
+            imp_mwh = sum(d(r["charge_mw"]) + d(r["auxiliary_grid_mw"]) for r in rows) * days
+            exp_mwh = sum(d(r["discharge_mw"]) for r in rows) * days
+            imp = sum((d(r["charge_mw"]) + d(r["auxiliary_grid_mw"])) * d(r["import_charge_eur_mwh"]) for r in rows) * days / 1000
+            exp = sum(d(r["discharge_mw"]) * d(r["export_charge_eur_mwh"]) for r in rows) * days / 1000
+            tol = Decimal("1e-9")
+            for key, expected in (("gross_sale_revenue_keur", sale), ("charging_purchase_cost_keur", charge),
+                                  ("auxiliary_purchase_cost_keur", aux), ("grid_import_charge_keur", imp),
+                                  ("grid_export_charge_keur", exp), ("grid_import_mwh", imp_mwh), ("grid_export_mwh", exp_mwh)):
+                assert abs(d(a[key]) - expected) <= tol, (a["period_index"], key, a[key], expected)
+            assert d(a["max_energy_residual_mwh"]) == 0, a["period_index"]
+            assert abs(d(a["variable_om_keur"]) - d(a["dc_throughput_mwh"]) * vom / 1000) <= tol
+    # Last Run payload stays bounded: no hourly arrays are shipped.
+    import json
+    assert len(json.dumps(ran.last_runtime_summary)) < 400_000
+
+
+def _post_run(env, record):
+    from tests.run_clone_csrf import post_valid_csrf
+    from tests.test_model_financing_f2 import _workbook_tokens
+    return post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
+                           data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))
+
+
+def test_run_refusal_matrix_preserves_last_run_and_history(released):
+    """Every unsupported/infeasible case is a typed refusal at Save or Run; the committed Last Run and History never move."""
+    env = released
+    options = env.client.get(f"{BASE}/options").json()
+    created = env.client.post(f"{BASE}/create", json={
+        "request_id": options["request_id"], "csrf_token": options["csrf_token"], "name": "Battery refusals", "technology": "storage",
+        "country": "XC", "capacity_mw": 10.0, "acknowledge_preview": True}).json()
+    from app.persistence.projects_repository import get_project_by_code
+    from app.persistence.run_history_repository import get_run_history
+    from app.persistence.workspace_repository import get_workspace_state
+    record = get_project_by_code(USER, created["project"]["code"])
+    _shorten(env, record)
+    good = _projection(env, record)
+    assert _save(env, record, good["contract"], good).status_code == 303
+    first, _ = run(env, record)
+    history = deepcopy(get_run_history(USER, record.project_id))
+
+    infeasible = deepcopy(good["contract"])
+    infeasible["configuration"]["dispatch"][0]["discharge_mw"] = 9      # discharge before any charge: SOC/energy infeasible
+    zero = deepcopy(good["contract"])
+    for row in zero["configuration"]["dispatch"]:
+        row["charge_mw"] = row["discharge_mw"] = 0                       # zero dispatch -> zero revenue -> no debt capacity
+    for name, contract in {"infeasible_dispatch": infeasible, "zero_dispatch_no_debt_capacity": zero}.items():
+        fresh = _projection(env, record)
+        assert _save(env, record, contract, fresh).status_code == 303, name   # schema-valid: refusal is the engine's, at Run
+        response = _post_run(env, record)
+        after = get_workspace_state(USER, record.project_id)
+        assert after.last_runtime_summary == first.last_runtime_summary, name
+        assert after.last_runtime_snapshot_id == first.last_runtime_snapshot_id, name
+        assert len(get_run_history(USER, record.project_id)) == len(history), name
+        assert after.dirty, name
+        assert "role=\"alert\"" in response.text and "Last Run" in response.text, (name, response.text[:400])
+        assert _projection(env, record)["evidence"]["input_contract_matches_saved"] is False, name
+
+    # Unsupported policies are refused atomically at Save (draft untouched).
+    fresh = _projection(env, record)
+    before = deepcopy(get_workspace_state(USER, record.project_id).draft_snapshot)
+    hybrid_like = deepcopy(fresh["contract"]); hybrid_like["configuration"]["technology"] = "HYBRID_PV_BESS"
+    inventory = deepcopy(fresh["contract"]); inventory["configuration"]["battery"]["terminal_energy_mwh"] = 1
+    for contract in (hybrid_like, inventory):
+        assert _save(env, record, contract, fresh).status_code in (409, 422)
+    assert get_workspace_state(USER, record.project_id).draft_snapshot == before
+
+    # Legacy/mixed revenue authority: certificates/multistream are refused; a stray snapshot PPA is neutralised to ZERO before the
+    # engine (no PPA revenue is ever added beside the battery) and the engine independently rejects any PPA that reaches it.
+    from app.workbook.bess_config import apply_config
+    from app.workbook.input_set import ProjectInputSet
+    from financial_engine.bess import require_native_separation
+    pis = ProjectInputSet.from_snapshot(before).to_projectinputs()
+    with pytest.raises(ValueError, match="BESS_DUPLICATE_REVENUE_AUTHORITY"):
+        apply_config(replace(pis, revenue=replace(pis.revenue, co2_enabled=True)), json.dumps(fresh["contract"]))
+    mixed = replace(pis, revenue=replace(pis.revenue, ppa_base_tariff=50, ppa_term_years=10, ppa_production_share=1))
+    applied = apply_config(mixed, json.dumps(fresh["contract"]))
+    assert (applied.revenue.ppa_base_tariff, applied.revenue.ppa_term_years, applied.revenue.ppa_production_share) == (0, 0, 0)
+    from financial_engine.adapters.project_inputs import from_project_inputs
+    clean = from_project_inputs(applied)
+    require_native_separation(clean)
+    with pytest.raises(ValueError, match="BESS_DUPLICATE_REVENUE_AUTHORITY"):
+        require_native_separation(replace(clean, revenue=replace(clean.revenue, ppa_base_tariff_eur_mwh=50)))
