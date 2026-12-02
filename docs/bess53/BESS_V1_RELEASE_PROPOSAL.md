@@ -15,7 +15,7 @@ approved, activation false"). Synthetic/generic data only. A tested activation p
 | React Storage panel (battery, dispatch plan, variable O&M, Last Run evidence, canonical freshness) pinned to its originating project/scenario/contract/token identity | `frontend/src/app/bess/` | panel hides itself on 404/409 |
 | Canonical Last Run XLSX export for Storage (`BESS_Assumptions`, `BESS_Operating_Audit`, Storage Inputs/Revenue, Storage debt wording) | `app/export/bess_reporting.py`, `institutional_workbook.py`, `institutional_reporting_v3.py`, `v2_export_service.py` | export row stays `export_available=false` until D1 |
 | Clone refusal of the Storage reference | `app/library/router.py` | refuses regardless of the switch |
-| Interrupted creates hidden from library/recent lists | `projects_repository.py` (`_CREATE_VISIBLE_SQL`) | defect found by tests, fixed |
+| Interrupted creates hidden from library/recent lists | `projects_repository.py` (`_CREATE_VISIBLE_SQL`) | defect found by tests, fixed; **note: this predicate applies to the library/recent lists of every vertical, not only Storage** (it hides only rows whose create state is CREATING/ABANDONED, which only the Storage creator writes) |
 
 Save still goes through the existing transactional writer; Run is the existing worker; Run evidence is read back from the committed
 `last_runtime_summary`. No financial engine, domain, core or governance file changed.
@@ -27,9 +27,20 @@ Save still goes through the existing transactional writer; Run is the existing w
   ignored (sequence + abort); project switches reset everything; freshness is the canonical CURRENT/STALE/NOT_RUN and the contract-only
   comparison is labelled as such; another-scenario Runs are labelled. Chromium tests: another-editor commit, competing tab, project switch.
 * **A2 Save outcomes.** Only a typed 4xx JSON `error` is "refused"; redirects, non-JSON, 5xx, malformed success and lost responses are
-  "unknown": single-flight, persistent unresolved lock (blocks Run/Save All/navigation/scenario), authoritative readback, preserved
-  attempted values. Chromium: lost response after commit (verified), before commit ("did not commit"), malformed success, double click.
-  Red on the previous bundle (5 failed / 2 passed), green on the new bundle (7 passed).
+  "unknown": single-flight, persistent unresolved lock, authoritative readback, preserved attempted values. A readback that shows the
+  contract is **unchanged never releases the lock and never says "nothing was changed"**: the message is "No change has been observed on the
+  server yet, but the earlier Save may still complete", with explicit *Check again* and *Unlock to retry* actions (a retry is protected by the
+  server-side composite CAS, so a late first request wins and the retry is refused as a competing commit). A readback that matches the
+  attempted contract is adopted as "committed". After a successful Save the refreshed inputs are re-read once; if that fails the panel stays
+  locked ("committed, but the refreshed inputs could not be read"). Locked/dirty/pending Storage state blocks Run and Save All
+  (`ChangesDrawer`, `wsv2Extensions`). Chromium (8 tests, all green on the bundle with SHA-256 in the evidence pack): lost response after
+  commit (verified), lost response before commit (stays locked, recheck, unlock, CAS-protected retry succeeds), a write that lands after the
+  first readback (found by *Check again*, never overwritten), malformed success/redirect, double click, competing tab, another-editor pin,
+  project switch. Run and the top-bar Save All are asserted disabled while locked; blocking of in-app navigation and scenario switching relies on
+  the shared FINCO51 `useUnresolvedLock` guard and is **not** separately exercised in Chromium here.
+* **Consistent projection snapshot.** `GET /v2/model-react/bess` re-reads the identity and base tokens around the contract read and accepts
+  the snapshot only if they are unchanged (4 attempts, otherwise `409 BESS_STATE_MOVING`), so an old contract is never paired with a newer
+  CAS token. Proven with a competing `save_contracts` commit between the reads (red before, green after).
 * **A3 `create_storage_project_once`.** Failure injection at record/workspace/COMPLETE, hidden/not-ready/abandoned-after-lease, replay and
   reused key, foreign owner, no write on closed/invalid input, legacy-calendar parity with `stamp_new_project_date_authority` (Storage is
   refused by OD-TIME-01 and stays on the legacy contractual calendar), protected reference not runnable/cloneable/mutable.
@@ -91,8 +102,13 @@ Capacity is not asserted beyond these measurements.
 
 `tests/test_finco53a_bess_independent_oracle.py` shares no code with the engine: period hours from calendar dates, DC throughput and
 variable O&M from the contract, indexed fixed OPEX, ACT/360 interest, sculpted debt service, PV debt sizing, balance identities and an
-independent Act/365 XIRR (336 comparisons, all PASS; CSV in the evidence pack). Acknowledged non-independent area: tax depreciation and the
-loss roll are not persisted for this Run, so the tax check is a rate check against the persisted taxable profit within a stated tolerance.
+independent Act/365 XIRR (336 comparisons, all PASS; CSV in the evidence pack). Acknowledged limits of independence: (i) tax depreciation and the
+loss roll are not persisted for this Run, so the tax check is an annual rate check against the persisted taxable profit within a stated
+tolerance; (ii) book depreciation and cash tax feed CFADS/debt service/DSCR, so those checks inherit the engine's tax result within the
+stated tolerances (operating audit 1e-9 kEUR; debt sizing 1e-4 kEUR, i.e. 0.1 EUR solver residual; annual cash tax 0.3 kEUR; taxable-vs-profit-before-tax 5% + 0.5 kEUR; see the `tolerance` column of the oracle CSV);
+(iii) the OPEX day-proration (inclusive days / days in year, 2% indexation) was inferred from the engine's behaviour and then fixed in the
+oracle, not derived from an external authority; (iv) only a profitable case is exercised, so the loss carry-forward is not tested. The
+export's own observational reconciliation uses `0.02 + 0.005 × periods` kEUR (2-dp rounding per period) and is labelled as such in the sheet.
 The 25-year (219 000 h) Decimal oracle and the FINCO42/M7 oracles still pass.
 
 ## 8. Activation diff (NOT applied in this PR)
@@ -110,6 +126,7 @@ readable and are refused at Save/Run once closed (writer and creator re-check th
 
 ## 10. Known gaps (so the verdict is not read as complete)
 
+0. The Storage creator is **not atomic**: it commits the record, the workspace and the COMPLETE marker sequentially; recovery relies on the CREATING/ABANDONED lease and the hidden-until-COMPLETE predicate, not on a single transaction.
 1. Category-level CAPEX/OPEX editing: blocked on D4 (no canonical Storage taxonomy); total CAPEX/OPEX only.
 2. No all-equity path (D3).
 3. Tax depreciation/loss roll audit fields are not persisted (D2); Debt metrics/legacy sheets are populated from the Run's persisted summary.

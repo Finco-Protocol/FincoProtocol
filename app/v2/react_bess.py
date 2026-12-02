@@ -150,15 +150,29 @@ async def react_bess(request: Request, project: str):
                       "message": "This project was not fully created. Create it again from the New Project wizard."}, 409)
     if (record.project_type or "").strip().lower() != "storage":
         return _json({"ok": False, "code": "BESS_STANDALONE_SCOPE_REQUIRED"}, 409)
-    ws, failure = _workspace_or_404(record, owner)
-    if failure is not None:
-        return failure
-    tokens, failure = _identity_tokens(record, owner)
-    if failure is not None:
-        return failure
     from app.workbook.revenue_contracts_service import read_document_token
 
-    raw = _effective_raw(ws, owner)
+    # One consistent snapshot: the contract, the composite CAS hash and the base token are three reads. They are accepted only
+    # when the hash and base token read BEFORE the workspace equal those read AFTER it (a competing Save in between changes
+    # one of them); otherwise retry, and refuse rather than pair an old contract with a new CAS identity.
+    for _attempt in range(4):
+        tokens, failure = _identity_tokens(record, owner)
+        if failure is not None:
+            return failure
+        base_token = read_document_token(owner, record.project_id, bess_config.FIELD_ID)
+        ws, failure = _workspace_or_404(record, owner)
+        if failure is not None:
+            return failure
+        raw = _effective_raw(ws, owner)
+        tokens_after, failure = _identity_tokens(record, owner)
+        if failure is not None:
+            return failure
+        if (tokens_after["content_hash"] == tokens["content_hash"]
+                and read_document_token(owner, record.project_id, bess_config.FIELD_ID) == base_token):
+            break
+    else:
+        return _json({"ok": False, "code": "BESS_STATE_MOVING",
+                      "message": "The project changed while it was being read. Reload to refresh."}, 409)
     try:
         if raw:
             contract = json.loads(bess_config.canonical_json(raw))
@@ -181,5 +195,5 @@ async def react_bess(request: Request, project: str):
                      "composite_hash": tokens["content_hash"], "contract_sha256": _contract_sha(raw)},
         "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
                  "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
-                 "contracts_base_token": read_document_token(owner, record.project_id, bess_config.FIELD_ID)},
+                 "contracts_base_token": base_token},
     })

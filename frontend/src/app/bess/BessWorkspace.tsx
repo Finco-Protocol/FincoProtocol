@@ -108,6 +108,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [unchanged, setUnchanged] = useState(false);
+  const pendingAttempt = useRef<{ base: BessProjection; submitted: BessContract; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Notice | null>(null);
   const [paste, setPaste] = useState("");
@@ -135,14 +137,18 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     setData(next); setLatest(next); setDraft(toDraft(next.contract)); setDirty(false); setAck(false); setState("ok"); onAvailable?.(true);
   }, [onAvailable]);
 
-  const load = useCallback(async (force: boolean) => {
+  const load = useCallback(async (force: boolean): Promise<"ok" | "superseded" | "error"> => {
     const result = await read();
-    if (!result) return;
+    if (!result) return "superseded";
     if (result.kind === "ok") {
-      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) { setLatest(result.data); setState("ok"); return; }
+      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) { setLatest(result.data); setState("ok"); return "ok"; }
       adopt(result.data);
-    } else if (result.kind === "closed") { setState("closed"); onAvailable?.(false); }
-    else if (result.kind === "error") { setState("error"); setMessage(result.message); onAvailable?.(false); }
+      return "ok";
+    }
+    if (result.kind === "closed") { setState("closed"); onAvailable?.(false); return "ok"; }
+    // A failed refresh must not replace an editor that is already showing (e.g. right after a committed Save).
+    if (!dataRef.current) { setState("error"); setMessage("message" in result ? result.message : "The Storage inputs could not be read."); onAvailable?.(false); }
+    return "error";
   }, [read, adopt, onAvailable]);
 
   // Project switch: nothing of the previous project (draft, tokens, evidence, lock text) survives.
@@ -155,7 +161,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   useReportDirty("bess-contract", dirty ? 1 : 0);
   useReportPending("bess-contract", busy || locked);
   const registerDiscard = useRegisterDiscard();
-  useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
+  useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
 
   const readOnly = Boolean(data?.project.read_only);
   const edit = (apply: (d: Draft) => Draft) => { if (lockedRef.current) return; setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
@@ -184,8 +190,15 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     setBusy(true); setStatus(null);
     const result = await saveBess(base.save, project, submitted);
     if (result.kind === "saved") {
-      await load(true);
+      let refreshed = await load(true);
+      if (refreshed !== "ok") refreshed = await load(true);          // one retry: a superseded or failed refresh must not leave stale tokens unexplained
       setBusy(false);
+      if (refreshed !== "ok") {
+        setLocked(true); lockedRef.current = true;
+        setStatus({ tone: "conflict", text: "The Save was committed, but the refreshed inputs could not be read. Editing is locked so stale tokens are never reused. Reload the page to continue. This does not Run the model." });
+        onSaved();
+        return;
+      }
       setStatus({ tone: "ok", text: base.evidence.present ? "Saved. This does not Run the model; the last Run is now out of date until you Run again." : "Saved. This does not Run the model; no Run exists yet." });
       onSaved();
       return;
@@ -200,22 +213,48 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     }
     // UNKNOWN: lock editing, keep the attempted values, and reconcile against an authoritative readback.
     setLocked(true); lockedRef.current = true;
+    pendingAttempt.current = { base, submitted, message: result.message };
     const back = await read();
     setBusy(false);
+    classify(back);
+  }
+
+  // Classify an authoritative readback against the unresolved attempt. A readback that still shows the OLD state can never prove
+  // the request is not in flight (a slow proxy or a queued write can land later), so it keeps the lock: the user rechecks, or
+  // explicitly unlocks to retry (the composite CAS then refuses a stale retry if the first request does land).
+  function classify(back: Awaited<ReturnType<typeof read>>) {
+    const attempt = pendingAttempt.current;
+    if (!attempt) return;
+    const { base, submitted, message: failure } = attempt;
     if (back && back.kind === "ok" && isSameIdentity(back.data, base)) {
       if (sameContract(back.data.contract, submitted) && back.data.identity.contract_sha256 !== base.identity.contract_sha256) {
+        pendingAttempt.current = null; setUnchanged(false);
         setLocked(false); lockedRef.current = false; adopt(back.data); onSaved();
         setStatus({ tone: "ok", text: "The Save had been committed: verified by reading the contract back from the server. This does not Run the model." });
         return;
       }
       if (back.data.identity.composite_hash === base.identity.composite_hash && back.data.identity.contract_sha256 === base.identity.contract_sha256) {
-        setLocked(false); lockedRef.current = false; setLatest(back.data);
-        setStatus({ tone: "conflict", text: "The Save did not commit (verified: the server still holds the previous contract). Your values are kept; you can Save again." });
+        setLatest(back.data); setUnchanged(true);
+        setStatus({ tone: "conflict", text: "No change has been observed on the server yet, but the earlier Save may still complete (a slow or interrupted request cannot be ruled out). Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept." });
         return;
       }
     }
+    setUnchanged(false);
     if (back && back.kind === "ok") setLatest(back.data);
-    setStatus({ tone: "conflict", text: `${result.message} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
+    setStatus({ tone: "conflict", text: `${failure} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
+  }
+
+  async function recheck() {
+    if (busy) return;
+    setBusy(true);
+    const back = await read();
+    setBusy(false);
+    classify(back);
+  }
+
+  function unlockForRetry() {
+    pendingAttempt.current = null; setUnchanged(false); setLocked(false); lockedRef.current = false;
+    setStatus({ tone: "conflict", text: "Unlocked. Saving again is checked by the server against the state this draft started from." });
   }
 
   function applyPaste() {
@@ -238,7 +277,9 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {data.starting_values && <p className="bess-warn" role="status" data-bess-starting="true">These are generic illustrative starting values (a 1 MW example scaled linearly to the declared discharge MW), not saved and not market data. Review every number, then confirm below and Save. A Run needs a Saved plan.</p>}
         {(moved || locked) && <div className="bess-warn" role="alert" data-bess-reconcile="true">
           <p>{locked ? "The outcome of your last Save is unresolved." : "These inputs changed elsewhere (another edit, editor or scenario) after you started editing."} Saving is blocked so a competing change is never overwritten or silently adopted. Your typed values are kept below for reference.</p>
-          <button type="button" className="fm-btn" data-bess-discard="true" onClick={() => { dirtyRef.current = false; lockedRef.current = false; setDirty(false); setLocked(false); void load(true); }}>Discard my edits and load the current inputs</button>
+          {locked && unchanged && <><button type="button" className="fm-btn" data-bess-recheck="true" disabled={busy} onClick={() => void recheck()}>Check the server again</button>{" "}
+            <button type="button" className="fm-btn" data-bess-unlock="true" disabled={busy} onClick={unlockForRetry}>Unlock and retry Save</button>{" "}</>}
+          <button type="button" className="fm-btn" data-bess-discard="true" onClick={() => { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); }}>Discard my edits and load the current inputs</button>
         </div>}
         {readOnly && <p className="bess-warn" role="note">Read-only — editing is unavailable for this project.</p>}
       </header>

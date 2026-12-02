@@ -152,14 +152,14 @@ def test_protected_reference_is_never_run_cloned_or_mutated_even_when_user_stora
     before = deepcopy(get_workspace_state(reference.user_id, reference.project_id))
     # Projection is read-only for the reference.
     projection = env.client.get("/v2/model-react/bess", params={"project": reference.project_code})
-    if projection.status_code == 200:
-        assert projection.json()["project"]["read_only"] is True and projection.json()["project"]["protected_reference"] is True
-        s = projection.json()["save"]
-        saved = env.client.post("/v2/workbook/bess/save", follow_redirects=False, headers={"Accept": "application/json"}, data={
-            "project": reference.project_code, "content_hash": s["content_hash"], "csrf_token": s["csrf_token"],
-            "workbook_version": s["workbook_version"], "configuration": json.dumps(projection.json()["contract"]),
-            "contracts_base_token": s["contracts_base_token"]})
-        assert saved.status_code >= 400 and saved.json().get("ok") is not True
+    assert projection.status_code == 200, projection.text[:300]
+    assert projection.json()["project"]["read_only"] is True and projection.json()["project"]["protected_reference"] is True
+    s = projection.json()["save"]
+    saved = env.client.post("/v2/workbook/bess/save", follow_redirects=False, headers={"Accept": "application/json"}, data={
+        "project": reference.project_code, "content_hash": s["content_hash"], "csrf_token": s["csrf_token"],
+        "workbook_version": s["workbook_version"], "configuration": json.dumps(projection.json()["contract"]),
+        "contracts_base_token": s["contracts_base_token"]})
+    assert saved.status_code >= 400 and saved.json().get("ok") is not True
     # Run on the reference is refused.
     from tests.test_finco53_bess_creator_lifecycle import _post_run
     run = _post_run(env, reference)

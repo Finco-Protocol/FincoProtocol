@@ -87,6 +87,11 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       setMessage({ tone: "error", text: "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All." });
       return;
     }
+    if ((dirtyTotal.breakdown["bess-contract"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("bess-contract")
+      || (live.breakdown["bess-contract"] ?? 0) > 0 || live.pendingKeys.includes("bess-contract")) {
+      setMessage({ tone: "error", text: "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel before Save All." });
+      return;
+    }
     const built = buildSaveAllRequest(changes.state, changes.identity, availability.csrfToken, "pending");
     if (!built.ok) { setMessage({ tone: "error", text: built.reason }); return; }
     const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);

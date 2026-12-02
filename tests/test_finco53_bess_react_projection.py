@@ -77,3 +77,62 @@ def test_anonymous_request_cannot_read_a_project(env, storage):
     response = env.client.get("/v2/model-react/bess", params={"project": storage.project_code},
                               cookies={"finco_session": "invalid"})
     assert response.status_code == 401
+
+
+def _commit_competing_contract(env, record, price):
+    """A real committed competing Save through the production writer (``save_contracts``: composite CAS + base token)."""
+    from app.v2 import react_bess
+    from app.workbook import bess_config
+    from app.workbook.revenue_contracts_service import read_document_token, save_contracts
+    from app.persistence.workspace_repository import get_workspace_state
+    owner = "decision-user"
+    ws = get_workspace_state(owner, record.project_id)
+    raw = react_bess._effective_raw(ws, owner)
+    contract = json.loads(bess_config.canonical_json(raw)) if raw else react_bess._starting_contract(ws.draft_snapshot or {})
+    contract["configuration"]["dispatch"][20]["sell_price_eur_mwh"] = price
+    tokens, failure = react_bess._identity_tokens(record, owner)
+    assert failure is None
+    save_contracts(owner=owner, project_id=record.project_id, expected_hash=tokens["content_hash"], raw=json.dumps(contract),
+                   field_id=bess_config.FIELD_ID, base_token=read_document_token(owner, record.project_id, bess_config.FIELD_ID))
+
+
+def test_a_competing_commit_during_the_read_never_pairs_an_old_contract_with_a_new_cas_identity(env, storage, monkeypatch):
+    """Torn-read guard: the contract, composite hash and base token must describe ONE state, or the read is retried/refused."""
+    from app.v2 import react_bess
+    first = _get(env, storage).json()
+    calls = {"n": 0}
+    original = react_bess._workspace_or_404
+
+    def racing(record, owner):
+        result = original(record, owner)          # reads the OLD contract ...
+        calls["n"] += 1
+        if calls["n"] == 1:
+            _commit_competing_contract(env, storage, 77)     # ... then a competitor commits before the tokens are re-read
+        return result
+
+    monkeypatch.setattr(react_bess, "_workspace_or_404", racing)
+    body = _get(env, storage).json()
+    assert calls["n"] >= 2                                      # the torn attempt was detected and retried
+    # The returned contract is the competitor's committed one and the tokens belong to that same state.
+    assert body["contract"]["configuration"]["dispatch"][20]["sell_price_eur_mwh"] == 77
+    monkeypatch.setattr(react_bess, "_workspace_or_404", original)
+    settled = _get(env, storage).json()
+    assert body["save"]["content_hash"] == settled["save"]["content_hash"]
+    assert body["save"]["contracts_base_token"] == settled["save"]["contracts_base_token"]
+    assert body["identity"]["contract_sha256"] == settled["identity"]["contract_sha256"] != first["identity"]["contract_sha256"]
+
+
+def test_a_state_that_never_settles_is_refused_not_guessed(env, storage, monkeypatch):
+    from app.v2 import react_bess
+    original = react_bess._workspace_or_404
+    price = {"v": 50}
+
+    def always_racing(record, owner):
+        result = original(record, owner)
+        price["v"] += 1
+        _commit_competing_contract(env, storage, price["v"])
+        return result
+
+    monkeypatch.setattr(react_bess, "_workspace_or_404", always_racing)
+    response = _get(env, storage)
+    assert response.status_code == 409 and response.json()["code"] == "BESS_STATE_MOVING"

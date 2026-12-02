@@ -59,7 +59,7 @@ def test_lost_response_after_commit_is_reconciled_by_readback_not_called_a_refus
         context.close(); browser.close()
 
 
-def test_lost_response_before_commit_keeps_values_and_is_verified_as_not_committed(live):
+def test_lost_response_before_commit_stays_locked_cannot_claim_not_committed_and_allows_recheck_or_cas_protected_retry(live):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         context, page, _, code = ready_panel(browser, live, "Unknown not committed")
@@ -67,13 +67,54 @@ def test_lost_response_before_commit_keeps_values_and_is_verified_as_not_committ
         page.locator(CELL).fill("112")
         page.locator("[data-bess-save]").click()
         status = page.locator("[data-bess-status]")
-        expect(status).to_contain_text("did not commit")
+        expect(status).to_contain_text("No change has been observed")
+        text = status.inner_text()
+        assert "did not commit" not in text and "Nothing was changed" not in text and "may still complete" in text
         assert saved_sell_price(code) is None
+        expect(page.locator("[data-bess-reconcile]")).to_be_visible()          # the lock is NOT released by an unchanged readback
+        expect(page.locator("[data-bess-save]")).to_be_disabled()
         expect(page.locator(CELL)).to_have_value("112")                       # attempted value preserved
+        # Run and Save All are blocked while the outcome is unresolved.
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        expect(page.locator("[data-bar-save-all]")).to_be_disabled()           # the top-bar Save All cannot commit the other sections around it
+        page.locator("[data-bess-recheck]").click()                            # still unchanged: still locked
+        expect(status).to_contain_text("No change has been observed")
         page.unroute(SAVE_URL)
-        page.locator("[data-bess-save]").click()                              # unlocked: a retry is allowed and succeeds
+        page.locator("[data-bess-unlock]").click()                             # explicit, CAS-protected retry
+        expect(page.locator("[data-bess-save]")).to_be_enabled()
+        page.locator("[data-bess-save]").click()
         expect(page.locator("[data-bess-status='ok']")).to_contain_text("Saved")
         assert saved_sell_price(code) == 112
+        context.close(); browser.close()
+
+
+def test_a_write_that_lands_after_the_first_readback_is_found_by_recheck_and_never_overwritten(live):
+    """The request is still in flight when the first readback runs; the late commit must be found, not lost or overwritten."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context, page, _, code = ready_panel(browser, live, "Late landing")
+        captured = {}
+
+        def park(route):
+            request = route.request
+            captured.update(url=request.url, headers=dict(request.headers), body=request.post_data)
+            route.abort()                                  # the browser sees a transport failure; nothing reached the server
+        page.route(SAVE_URL, park)
+        page.locator(CELL).fill("114")
+        page.locator("[data-bess-save]").click()
+        expect(page.locator("[data-bess-status]")).to_contain_text("No change has been observed")
+        assert saved_sell_price(code) is None and captured["body"]
+        page.unroute(SAVE_URL)
+        # The very same request is now delivered late (as a slow proxy would) with the real session cookies.
+        late = page.request.post(captured["url"], headers={k: v for k, v in captured["headers"].items()
+                                                           if k.lower() in ("content-type", "accept", "x-csrf-token", "x-requested-with")},
+                                 data=captured["body"], max_redirects=0)
+        assert late.status == 200, late.text()[:300]
+        assert saved_sell_price(code) == 114
+        page.locator("[data-bess-recheck]").click()
+        expect(page.locator("[data-bess-status='ok']")).to_contain_text("committed")
+        expect(page.locator("[data-bess-reconcile]")).to_have_count(0)
+        expect(page.locator(CELL)).to_have_value("114")
         context.close(); browser.close()
 
 
@@ -85,9 +126,10 @@ def test_malformed_success_and_redirect_are_unknown_never_a_definitive_refusal(l
         page.locator(CELL).fill("113")
         page.locator("[data-bess-save]").click()
         status = page.locator("[data-bess-status]")
-        expect(status).to_contain_text("did not commit")
-        assert "Nothing was changed" not in status.inner_text()
+        expect(status).to_contain_text("No change has been observed")
+        assert "Nothing was changed" not in status.inner_text() and "did not commit" not in status.inner_text()
         assert saved_sell_price(code) is None
+        expect(page.locator("[data-bess-save]")).to_be_disabled()
         context.close(); browser.close()
 
 
@@ -137,6 +179,8 @@ def test_another_editor_commit_pins_the_draft_and_requires_explicit_reconciliati
         context, page, _, code = ready_panel(browser, live, "Pinned")
         page.locator("[data-bess-save]").click()
         expect(page.locator("[data-bess-status='ok']")).to_contain_text("Saved")
+        before = saved_sell_price(code)
+        assert before is not None and before != 120
         page.locator(CELL).fill("120")                                         # dirty draft
         name = page.locator("[data-sheet-editor='project_setup'] input[data-field-id='project_setup.identity.project_name']")
         name.fill("Pinned renamed")
@@ -144,7 +188,7 @@ def test_another_editor_commit_pins_the_draft_and_requires_explicit_reconciliati
         expect(page.locator("[data-bess-reconcile]")).to_be_visible(timeout=30000)
         expect(page.locator(CELL)).to_have_value("120")
         expect(page.locator("[data-bess-save]")).to_be_disabled()
-        assert saved_sell_price(code) == 40 or saved_sell_price(code) is not None and saved_sell_price(code) != 120
+        assert saved_sell_price(code) == before                                 # the draft value 120 was never committed
         page.locator("[data-bess-discard]").click()
         expect(page.locator(CELL)).not_to_have_value("120")
         expect(page.locator("[data-bess-reconcile]")).to_have_count(0)
