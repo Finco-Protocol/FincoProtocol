@@ -312,22 +312,3 @@ def test_run_refusal_matrix_preserves_last_run_and_history(released):
     require_native_separation(clean)
     with pytest.raises(ValueError, match="BESS_DUPLICATE_REVENUE_AUTHORITY"):
         require_native_separation(replace(clean, revenue=replace(clean.revenue, ppa_base_tariff_eur_mwh=50)))
-
-
-def test_storage_last_run_export_stays_refused_until_a_reviewed_bess_workbook_exists(released):
-    """Boundary lock: the institutional workbook builder has no Storage vertical (a probe with the factory key added produced a
-    workbook labelled 'Technology: Wind' with template revenue rows), so a Storage Run must not be exportable yet."""
-    env = released
-    options = env.client.get(f"{BASE}/options").json()
-    created = env.client.post(f"{BASE}/create", json={
-        "request_id": options["request_id"], "csrf_token": options["csrf_token"], "name": "Battery export", "technology": "storage",
-        "country": "XC", "capacity_mw": 10.0, "acknowledge_preview": True}).json()
-    from app.persistence.projects_repository import get_project_by_code
-    record = get_project_by_code(USER, created["project"]["code"])
-    _shorten(env, record)
-    p = _projection(env, record)
-    assert _save(env, record, p["contract"], p).status_code == 303
-    run(env, record)
-    from tests.model_mutation_csrf import post_valid_mutation
-    response = post_valid_mutation(env.client, "/v2/workbook/export", data={"project": record.project_code})
-    assert response.status_code == 400 and "spreadsheetml" not in response.headers.get("content-type", "")

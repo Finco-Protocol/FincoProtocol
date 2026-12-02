@@ -1250,6 +1250,8 @@ def _build_generic_ev_charging_reference_context() -> ProjectContext:
     )
 
 
+STORAGE_TECHNOLOGY_LABEL = "Storage (standalone BESS)"
+
 _CONTEXTS: dict[str, ProjectContext] = {
     "generic_wind_reference": _build_generic_wind_reference_context(),
     "generic_solar_reference": _build_generic_solar_reference_context(),
@@ -1352,6 +1354,8 @@ def build_project_context_for_record(
         technology = "Data Center"
     elif resolved_project_type in ("ev charging", "ev_charging"):
         technology = "EV Charging"
+    elif resolved_project_type in ("storage", "bess"):
+        technology = STORAGE_TECHNOLOGY_LABEL
     else:
         technology = "Solar PV" if resolved_project_type == "solar" else "Wind"
     # R5/F04-A: when effective_project_inputs is provided it is the ONE causal

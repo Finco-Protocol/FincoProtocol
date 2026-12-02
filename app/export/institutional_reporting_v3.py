@@ -73,6 +73,11 @@ def _rows(ledger: _Ledger, sheet: str, items: Sequence[tuple]) -> list[tuple]:
     return out
 
 
+def _is_bess(ev: RunEvidence) -> bool:
+    from app.export.bess_reporting import is_bess_run
+    return is_bess_run(ev)
+
+
 def _state_text(ev: RunEvidence) -> str:
     return {"CURRENT": "CURRENT -- Last Run and the Working Copy still agree",
             "STALE": "STALE -- Last Run; the Working Copy has changed since it ran, numbers describe the PRIOR inputs",
@@ -255,9 +260,12 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
          src + ".sizing.limiting_rows",
          "Rows where the DSCR budget covers interest only (no amortisation headroom)", None),
         ("Sizing DSCR target / basis", ds.get("target_dscr"), src + ".dscr.sizing",
-         f"{ds.get('basis') or NOT_AVAILABLE}; requested yield scenario {ds.get('production_yield_scenario_requested') or NOT_AVAILABLE}", None),
+         (f"{ds.get('basis') or NOT_AVAILABLE}; merchant dispatch plan (no production-yield scenario applies)" if _is_bess(cur.ev)
+          else f"{ds.get('basis') or NOT_AVAILABLE}; requested yield scenario {ds.get('production_yield_scenario_requested') or NOT_AVAILABLE}"), None),
         ("Minimum realised sizing-case DSCR", number(ds.get("min_realised_dscr")), src + ".dscr.sizing", ds.get("definition") or "", None),
-        ("Reported DSCR basis", dr.get("basis"), src + ".dscr.reported", dr.get("production_basis") or "", None),
+        ("Reported DSCR basis", dr.get("basis"), src + ".dscr.reported",
+         ("Merchant dispatch plan (standalone BESS): CFADS follows the user-declared plan; there is no P50/P90 production basis"
+          if _is_bess(cur.ev) else (dr.get("production_basis") or "")), None),
         ("Minimum reported DSCR", number(dr.get("min_dscr")), src + ".dscr.reported", dr.get("definition") or "", None),
         ("Sizing case differs from base case", dscr.get("bank_case_distinct_from_base_case"), src + ".dscr",
          "False = the requested sizing case produced the same CFADS as the base case for this Run", None),
@@ -512,6 +520,8 @@ def write_reporting_v3_sheets(wb: Workbook, ev: RunEvidence, *, v2_names: Sequen
     from app.export.financial_core_reporting import write_financial_core
     write_financial_core(wb, ev, ledger, _rows, SHEET_EXECUTIVE, SHEET_LENDER)
     _write_limits(wb, ev, ledger)
+    from app.export.bess_reporting import write_bess_sheets
+    write_bess_sheets(wb, ev)          # FINCO53A: only for a Run that recorded a native BESS contract; absent otherwise
     _write_contents(wb, ev, [*wb.sheetnames])
     guide = wb.sheetnames.index(V2.SHEET_REPORT_GUIDE) if V2.SHEET_REPORT_GUIDE in wb.sheetnames else -1
     front = [SHEET_CONTENTS, SHEET_EXECUTIVE, SHEET_LENDER]
