@@ -727,6 +727,16 @@ def _write_runtime_summary_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     _write_key_value_section(sheet, 6, "Runtime summary values", rows, include_format=True)
 
 
+def _is_storage(bundle: "WorkbookExportBundle") -> bool:
+    from app.ui.project_context import STORAGE_TECHNOLOGY_LABEL
+    return getattr(bundle.context, "technology", "") == STORAGE_TECHNOLOGY_LABEL
+
+
+# Renewable-shaped rows of the generic input summary that do not exist for a standalone battery (never shown as zero placeholders).
+_STORAGE_HIDDEN_INPUT_FIELDS = frozenset({"PPA Term (years)", "P50 Hours", "PPA Tariff", "PPA Index", "Availability", "Degradation",
+                                          "Technology"})
+
+
 def _write_inputs_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     _write_metadata_block(sheet, bundle, "runtime + template assumptions")
     rows = [
@@ -751,7 +761,11 @@ def _write_inputs_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     inputs_rows = [
         (record["Field"], record["Value"], "template assumption", "Existing input summary helper.")
         for record in bundle.inputs_summary.to_dict(orient="records")
+        if not (_is_storage(bundle) and record["Field"] in _STORAGE_HIDDEN_INPUT_FIELDS)
     ]
+    if _is_storage(bundle):
+        inputs_rows.append(("Revenue and dispatch basis", "User-declared BESS dispatch plan; see BESS_Assumptions and BESS_Operating_Audit",
+                            "run evidence", "A standalone battery has no contracted tariff, energy-yield or generation-availability input."))
     _write_key_value_section(sheet, next_row, "Existing input summary table", inputs_rows)
 
 
@@ -908,6 +922,15 @@ def _write_capex_sheet(sheet, bundle: WorkbookExportBundle) -> None:
 def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     _write_metadata_block(sheet, bundle, "runtime + template assumptions")
     revenue = bundle.project_inputs.revenue
+    if _is_storage(bundle):
+        # Standalone Storage: revenue is the user-declared dispatch plan's gross sales (BESS_Operating_Audit). No renewable
+        # placeholders; the persisted runtime total is the one authority.
+        rows = [
+            ("Revenue authority", "Native BESS dispatch plan (user-declared; no forecast, no optimisation)", "run evidence", "See BESS_Assumptions."),
+            ("Runtime total revenue", bundle.runtime_result.total_revenue_keur, "runtime", "Persisted Last Run output.", K_EUR_FORMAT),
+        ]
+        _write_key_value_section(sheet, 6, "Revenue totals", rows, include_format=True)
+        return
     if bundle.context.technology == "Data Center":
         # Data Center contract: no PPA/CO2/merchant revenue abstraction. The
         # service price is all-in commercial revenue (EUR/kW/month); power is

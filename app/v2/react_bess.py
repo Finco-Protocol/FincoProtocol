@@ -1,0 +1,199 @@
+"""React JSON projection for the native standalone BESS contract editor.
+
+Read-only presentation adapter over the EXISTING canonical authorities:
+
+* the contract itself is persisted ONLY by the existing transactional writer
+  (``POST /v2/workbook/bess/save`` -> ``revenue_contracts_service.save_contracts``: owner / protected-reference /
+  scenario / composite-CAS / base-token checks inside ``BEGIN EXCLUSIVE``);
+* every number shown after a Run is read back from the committed ``last_runtime_summary`` (the Run's own immutable
+  evidence), never recomputed here;
+* nothing in this module saves, runs or calculates anything. An unsaved project shows a labelled generic starting document
+  (never persisted by a read; the user must acknowledge and Save it).
+
+The projection is available only while ``bess_config.ACTIVATION_ENABLED`` is the literal released switch. While it is closed the
+route answers a typed refusal, so the React panel can only ever show a lifecycle that actually works.
+"""
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Request
+
+from app.v2.react_workspace_router import (
+    _identity_tokens, _is_protected, _json, _resolve_project, _workspace_or_404,
+)
+from app.workbook import bess_config
+
+router = APIRouter()
+
+# Exact, human-readable boundary of the released slice (shown in the panel; the server refusals below are the authority).
+SUPPORTED_SCOPE = (
+    "Standalone grid-connected battery with a user-declared fixed daily (24 UTC rows) or explicit hourly dispatch plan.",
+    "Explicit prices, grid charges and auxiliary load in EUR/MWh; no price forecast and no dispatch optimisation.",
+    "Semiannual operating calendar; the plan must cover the complete operating horizon.",
+    "One Senior facility with debt sizing by the existing solver; equity-only sponsor funding.",
+)
+UNSUPPORTED_SCOPE = (
+    ("BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED", "Augmentation / replacement events"),
+    ("BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED", "Non-zero initial or terminal stored energy"),
+    ("BESS_DUPLICATE_REVENUE_AUTHORITY", "PPA, certificates or multistream revenue beside the battery"),
+    ("BESS_HYBRID_NOT_SUPPORTED", "Hybrid generation + storage"),
+    ("BESS_NUMBER", "Negative prices (and any non-finite or negative number)"),
+    ("NO_DEBT_CAPACITY", "Zero financial debt capacity (refused at Run; no released all-equity path)"),
+)
+LIMITS = {"max_horizon_hours": 300_000, "max_contract_bytes": 2_001_000, "calendar": "SEMIANNUAL"}
+_PERIOD_AUDIT_KEYS = (
+    "period_index", "cash_date", "hours", "gross_sale_revenue_keur", "charging_purchase_cost_keur",
+    "auxiliary_purchase_cost_keur", "grid_import_charge_keur", "grid_export_charge_keur", "variable_om_keur",
+    "net_after_variable_om_keur", "dc_throughput_mwh", "grid_import_mwh", "grid_export_mwh",
+    "opening_energy_mwh", "closing_energy_mwh", "closing_soh", "cumulative_efc", "max_energy_residual_mwh",
+)
+
+
+def _closed():
+    return _json({"ok": False, "code": "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED",
+                  "message": "Standalone Storage/BESS financial modelling is not released."}, 404)
+
+
+def _starting_contract(snapshot: dict) -> dict:
+    """Generic illustrative starting document over the project's real operating axis (never saved by a read)."""
+    from dateutil.relativedelta import relativedelta
+    from domain.bess.synthetic import example
+    from finco_core.engine.period_engine import PeriodEngine
+
+    cod = date.fromisoformat(str(snapshot.get("cod_date") or "2031-01-01"))
+    months = int(snapshot.get("construction_months") or 12)
+    horizon = int(snapshot.get("horizon_years") or 25)
+    axis = tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
+                 if p.is_operation)
+    config = example(axis[0].start_date.isoformat() + "T00:00:00Z", axis[-1].end_date.isoformat() + "T00:00:00Z")
+    config["battery"]["useful_life_years"] = horizon
+    # The declared project discharge power sizes the generic 1 MW starting document linearly (power and energy keep the duration).
+    try:
+        ratio = float(snapshot.get("capacity_mw") or 1.0)
+    except (TypeError, ValueError):
+        ratio = 1.0
+    if ratio > 0 and ratio != 1.0:
+        battery = config["battery"]
+        for key in ("charge_power_mw", "discharge_power_mw", "grid_import_limit_mw", "grid_export_limit_mw",
+                    "installed_energy_mwh", "usable_energy_mwh"):
+            battery[key] = round(battery[key] * ratio, 9)
+        for row in config["dispatch"]:
+            for key in ("charge_mw", "discharge_mw", "auxiliary_grid_mw"):
+                row[key] = round(row[key] * ratio, 9)
+    return {"version": 1, "configuration": config, "variable_om_eur_per_dc_mwh": 0}
+
+
+def _effective_raw(ws, owner: str):
+    from app.persistence.scenarios_repository import get_scenario
+
+    raw = (ws.draft_snapshot or {}).get(bess_config.SNAPSHOT_KEY)
+    selected = get_scenario(ws.active_scenario_id, owner) if ws.active_scenario_id else None
+    if selected is not None and selected.project_id == ws.project_id and not selected.archived:
+        raw = (selected.overrides or {}).get(bess_config.SNAPSHOT_KEY, raw)
+    return raw
+
+
+def _contract_sha(raw) -> str | None:
+    """Canonical digest of the effective contract (None when no contract is saved) - the editor's contract identity."""
+    import hashlib
+    if not raw:
+        return None
+    try:
+        return hashlib.sha256(bess_config.canonical_json(raw).encode("utf-8")).hexdigest()
+    except ValueError:
+        return None
+
+
+def _evidence(ws, effective_raw, *, composite_hash: str) -> dict[str, Any]:
+    """Committed Last Run evidence only; absent values stay absent (never zero).
+
+    Freshness is the CANONICAL ``resolve_runtime_freshness`` verdict over the full workbook identity (inputs, costs, financing,
+    scenario, contract), never a contract-only comparison. ``input_contract_matches_saved`` is kept as a clearly narrower
+    detail: whether the contract recorded by the Last Run equals the contract the editor shows. ``last_run_scenario_id`` is
+    reported so a Run that belongs to another scenario is never presented as this scenario's result.
+    """
+    from app.workbook.runtime_authority import resolve_runtime_freshness
+
+    summary = ws.last_runtime_summary or {}
+    rows = summary.get("bess_operating_audit") or []
+    periods = [{key: row.get(key) for key in _PERIOD_AUDIT_KEYS} for row in rows if isinstance(row, dict)]
+    matches = False
+    if periods and summary.get("bess_input_contract") and effective_raw:
+        try:
+            matches = (bess_config.canonical_json(summary["bess_input_contract"]) == bess_config.canonical_json(effective_raw))
+        except ValueError:
+            matches = False
+    freshness = resolve_runtime_freshness(ws, current_composite_hash=composite_hash)
+    run_scenario = getattr(ws, "last_runtime_scenario_id", None) or None
+    active_scenario = getattr(ws, "active_scenario_id", None) or None
+    return {"present": bool(periods), "periods": periods, "input_contract_matches_saved": matches,
+            "freshness": freshness.state.value, "snapshot_id": getattr(ws, "last_runtime_snapshot_id", None) or "",
+            "last_run_scenario_id": run_scenario, "same_scenario_as_editor": run_scenario == active_scenario}
+
+
+@router.get("/model-react/bess")
+async def react_bess(request: Request, project: str):
+    if not bess_config.ACTIVATION_ENABLED:
+        return _closed()
+    user, record, owner, failure = _resolve_project(request, project)
+    if failure is not None:
+        return failure
+    assert record is not None and owner is not None
+    from app.persistence.projects_repository import CREATE_REQUEST_KEY
+
+    create_state = str(((record.replay_metadata or {}).get(CREATE_REQUEST_KEY) or {}).get("state") or "COMPLETE")
+    if create_state != "COMPLETE":     # an interrupted create is never shown as a project (it is hidden from the library too)
+        return _json({"ok": False, "code": "BESS_PROJECT_NOT_READY",
+                      "message": "This project was not fully created. Create it again from the New Project wizard."}, 409)
+    if (record.project_type or "").strip().lower() != "storage":
+        return _json({"ok": False, "code": "BESS_STANDALONE_SCOPE_REQUIRED"}, 409)
+    from app.workbook.revenue_contracts_service import read_document_token
+
+    # One consistent snapshot: the contract, the composite CAS hash and the base token are three reads. They are accepted only
+    # when the hash and base token read BEFORE the workspace equal those read AFTER it (a competing Save in between changes
+    # one of them); otherwise retry, and refuse rather than pair an old contract with a new CAS identity.
+    for _attempt in range(4):
+        tokens, failure = _identity_tokens(record, owner)
+        if failure is not None:
+            return failure
+        base_token = read_document_token(owner, record.project_id, bess_config.FIELD_ID)
+        ws, failure = _workspace_or_404(record, owner)
+        if failure is not None:
+            return failure
+        raw = _effective_raw(ws, owner)
+        tokens_after, failure = _identity_tokens(record, owner)
+        if failure is not None:
+            return failure
+        if (tokens_after["content_hash"] == tokens["content_hash"]
+                and read_document_token(owner, record.project_id, bess_config.FIELD_ID) == base_token):
+            break
+    else:
+        return _json({"ok": False, "code": "BESS_STATE_MOVING",
+                      "message": "The project changed while it was being read. Reload to refresh."}, 409)
+    try:
+        if raw:
+            contract = json.loads(bess_config.canonical_json(raw))
+        else:
+            contract = _starting_contract(ws.draft_snapshot or {})
+    except Exception:  # noqa: BLE001 - fail closed: never present an unvalidated document as the saved one
+        return _json({"ok": False, "code": "BESS_CONTRACT_UNAVAILABLE",
+                      "message": "The Storage contract could not be read. Reload to refresh."}, 503)
+    readonly = _is_protected(record) or owner != user.user_id
+    return _json({
+        "ok": True,
+        "project": {"code": record.project_code, "protected_reference": _is_protected(record), "read_only": readonly},
+        "contract": contract,
+        "starting_values": not raw,
+        "supported_scope": list(SUPPORTED_SCOPE),
+        "unsupported": [{"code": c, "label": label} for c, label in UNSUPPORTED_SCOPE],
+        "limits": LIMITS,
+        "evidence": _evidence(ws, raw, composite_hash=tokens["content_hash"]),
+        "identity": {"project": record.project_code, "scenario_id": getattr(ws, "active_scenario_id", None) or None,
+                     "composite_hash": tokens["content_hash"], "contract_sha256": _contract_sha(raw)},
+        "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
+                 "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
+                 "contracts_base_token": base_token},
+    })

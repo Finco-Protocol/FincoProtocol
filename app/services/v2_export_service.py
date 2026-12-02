@@ -455,6 +455,13 @@ def build_canonical_last_run_institutional_workbook_export(
 
         # Build adapters from persisted data — ZERO engine execution.
         result_adapter = _RuntimeResultAdapter(rr.runtime_summary, rr.debt_schedule)
+        # Storage only: the Run persists its coverage metrics under debt_schedule.summary; surface the SAME persisted
+        # values on the legacy summary sheets instead of "None". Never recomputed; absent stays unavailable.
+        if hasattr(rr.runtime_summary, "get") and "bess_operating_audit" in rr.runtime_summary and hasattr(rr.debt_schedule, "get"):
+            persisted = rr.debt_schedule.get("summary") or {}
+            for key in ("actual_min_dscr", "actual_avg_dscr"):
+                if result_adapter._rs.get(key) is None and persisted.get(key) is not None:
+                    result_adapter._rs[key] = persisted[key]
         statements_adapter = (
             _StatementsAdapter(rr.financial_statements) if rr.financial_statements else None
         )

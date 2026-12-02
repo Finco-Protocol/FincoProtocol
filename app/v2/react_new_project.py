@@ -175,12 +175,15 @@ _TECHNOLOGIES: dict[str, tuple[str, str]] = {
     "wind": ("generic_wind_reference", "XB"),
     "data_center": ("generic_data_center_reference", "XD"),
     "ev_charging": ("generic_ev_charging_reference", "XE"),
+    # Standalone Storage/BESS: creatable ONLY while the literal BESS activation switch is released AND the registry says runnable.
+    "storage": ("generic_storage_reference", "XC"),
 }
 _CAPACITY_LABEL = {
     "solar": "Installed capacity (MW)",
     "wind": "Installed capacity (MW)",
     "data_center": "IT capacity (MW)",
     "ev_charging": "Charging capacity (MW)",
+    "storage": "Discharge power (MW)",
 }
 
 def _json(payload: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -217,6 +220,10 @@ def _capability(technology: str) -> dict[str, Any]:
 
 
 def _reference(technology: str):
+    if technology == "storage":
+        from app.project_factories import create_generic_storage_reference
+
+        return create_generic_storage_reference()
     from app.services.reference_seed_service import _reference_inputs
 
     return _reference_inputs(_TECHNOLOGIES[technology][0])
@@ -234,7 +241,12 @@ def _creatable(technology: str) -> tuple[bool, str]:
 
     if technology not in _TECHNOLOGIES:
         return False, "This technology is not released for working copies."
-    if _TECHNOLOGIES[technology][0] not in CLONEABLE_SEED_TEMPLATE_SOURCES:
+    if technology == "storage":
+        from app.workbook import bess_config
+
+        if not bess_config.ACTIVATION_ENABLED:
+            return False, "Standalone Storage/BESS financial modelling is not released."
+    elif _TECHNOLOGIES[technology][0] not in CLONEABLE_SEED_TEMPLATE_SOURCES:
         return False, "This technology has no cloneable canonical reference."
     if not _capability(technology)["runnable"]:
         return False, "This technology is not released for Runs."
@@ -456,13 +468,18 @@ async def react_new_project_create(request: Request):
                 return _json({"ok": False, "code": "RATE_LIMITED", "retry_after": wait}, 429)
 
     from app.services.project_library_service import CreateRequestConflict
-    from app.services.reference_seed_service import create_reference_seeded_project_once
+    from app.services.reference_seed_service import create_reference_seeded_project_once, create_storage_project_once
 
     try:
-        record, outcome = create_reference_seeded_project_once(
-            user_id=user.user_id, template_source=_TECHNOLOGIES[normalised["technology"]][0],
-            requested_name=normalised["name"], capacity_mw=normalised["capacity_mw"],
-            country_market=normalised["country"], create_request_id=body.request_id, purpose=PURPOSE)
+        if normalised["technology"] == "storage":
+            record, outcome = create_storage_project_once(
+                user_id=user.user_id, requested_name=normalised["name"], capacity_mw=normalised["capacity_mw"],
+                country_market=normalised["country"], create_request_id=body.request_id, purpose=PURPOSE)
+        else:
+            record, outcome = create_reference_seeded_project_once(
+                user_id=user.user_id, template_source=_TECHNOLOGIES[normalised["technology"]][0],
+                requested_name=normalised["name"], capacity_mw=normalised["capacity_mw"],
+                country_market=normalised["country"], create_request_id=body.request_id, purpose=PURPOSE)
     except CreateRequestConflict:
         return _json({"ok": False, "code": "REQUEST_ID_REUSED",
                       "message": "This request id was already used with different inputs. Nothing was created."}, 409)

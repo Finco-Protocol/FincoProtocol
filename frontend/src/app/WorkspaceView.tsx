@@ -30,6 +30,7 @@ import { ConstructionTiming } from "./timing/ConstructionTiming";
 import { FriendlyError, resultStatus, RESULT_STATUS_HELP } from "./productLanguage";
 import { RunIdentityLabel } from "./runIdentity";
 import { VerticalScopeBanner } from "./VerticalScope";
+import BessWorkspace from "./bess/BessWorkspace";
 import "../styles/rc-react-mvp.css";
 import "../styles/ux-pr1-workbench.css";
 import { ModelExportView } from "./workflow/ModelExportView";
@@ -162,6 +163,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   // The last cost workbench stays mounted (hidden) while another Inputs view is shown, so its staged edits keep being reported as unsaved work.
   const [lastBench, setLastBench] = useState<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
@@ -618,6 +620,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               // assumptions grid are not rendered (the registry fields and every calculation are unchanged).
               // Only Solar and Wind have the cost-line ledger (and its group base rows). Any other technology keeps its CAPEX / OPEX amounts in the
               // Assumptions grid, which stays their one editor, so no base amount ever loses its editor.
+              const isStorageProject = (workspace.project.project_type ?? "").trim().toLowerCase() === "storage";
               const ledgerTechnology = ["solar", "wind"].includes((workspace.project.project_type ?? "").trim().toLowerCase());
               const gridPayload: InputsPayload = ledgerTechnology ? { ...displayedInputs, grid: { ...displayedInputs.grid,
                 sections: displayedInputs.grid.sections.filter((sec) => sec.section_id !== "capex" && sec.section_id !== "opex") } } : displayedInputs;
@@ -651,7 +654,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     </div>
                     {railOpen && <InputsRail project={project} reloadKey={dataVersion} focus={focusInfo} />}
                     </div>
-                    <div id="wf-inputs-revenue" tabIndex={-1}>
+                    {isStorageProject && workspace.vertical?.runnable === true && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
+                    {!(isStorageProject && bessActive) && <div id="wf-inputs-revenue" tabIndex={-1}>
                       <div data-revenue-assumptions="true">
                         <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} />
                       </div>
@@ -665,7 +669,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                           onSaved={afterMutation}
                         />
                       )}
-                    </div>
+                    </div>}
                     <details className="rx-card" id="wf-inputs-import" tabIndex={-1} data-inputs-import="true" open={importOpen}
                              onToggle={(event) => setImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
                       <summary>Import from Excel / CSV</summary>

@@ -1,0 +1,353 @@
+// FINCO53 - standalone Storage/BESS inputs (limited merchant release). Presentation only: every validation, Save and Run stays
+// server-authoritative; values shown after a Run are the committed Last Run's own evidence, never recomputed here.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
+import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
+import "./bess.css";
+
+const BATTERY_FIELDS: Array<[string, string, string]> = [
+  ["discharge_power_mw", "Discharge power", "MW"], ["charge_power_mw", "Charge power", "MW"],
+  ["grid_import_limit_mw", "Grid import limit", "MW"], ["grid_export_limit_mw", "Grid export limit", "MW"],
+  ["installed_energy_mwh", "Installed energy", "MWh"], ["usable_energy_mwh", "Usable DC energy", "MWh"],
+  ["duration_hours", "Duration (usable MWh / discharge MW)", "hours"], ["soc_min", "Minimum state of charge", "fraction"],
+  ["soc_max", "Maximum state of charge", "fraction"], ["charge_efficiency", "Charge efficiency", "fraction"],
+  ["discharge_efficiency", "Discharge efficiency", "fraction"], ["round_trip_efficiency", "Round-trip efficiency", "fraction"],
+  ["calendar_loss_per_year", "Calendar loss per year", "fraction/year"], ["cycle_loss_per_efc", "Cycle loss per full cycle", "fraction/EFC"],
+  ["minimum_soh", "Minimum state of health", "fraction"], ["useful_life_years", "Physical useful life", "years"],
+];
+const DISPATCH_COLUMNS: Array<[string, string, string]> = [
+  ["charge_mw", "Charge", "MW"], ["discharge_mw", "Discharge", "MW"], ["auxiliary_grid_mw", "Auxiliary grid", "MW"],
+  ["buy_price_eur_mwh", "Buy price", "EUR/MWh"], ["sell_price_eur_mwh", "Sell price", "EUR/MWh"],
+  ["import_charge_eur_mwh", "Import charge", "EUR/MWh"], ["export_charge_eur_mwh", "Export charge", "EUR/MWh"],
+];
+const EVIDENCE_COLUMNS: Array<[string, string]> = [
+  ["gross_sale_revenue_keur", "Gross sales kEUR"], ["charging_purchase_cost_keur", "Charging purchases kEUR"],
+  ["auxiliary_purchase_cost_keur", "Auxiliary purchases kEUR"], ["grid_import_charge_keur", "Import charges kEUR"],
+  ["grid_export_charge_keur", "Export charges kEUR"], ["variable_om_keur", "Variable O&M kEUR"],
+  ["net_after_variable_om_keur", "Net before fixed OPEX kEUR"], ["grid_import_mwh", "Grid import MWh"],
+  ["grid_export_mwh", "Grid export MWh"], ["dc_throughput_mwh", "DC throughput MWh"], ["closing_soh", "Closing SOH"],
+  ["cumulative_efc", "Cumulative cycles"], ["max_energy_residual_mwh", "Max energy residual MWh"],
+];
+
+type Draft = { battery: Record<string, string>; rows: Array<Record<string, string>>; rowMeta: Array<Record<string, unknown>>; variableOm: string; sourceRef: string };
+
+function toDraft(contract: BessContract): Draft {
+  const battery = Object.fromEntries(Object.entries(contract.configuration.battery).map(([k, v]) => [k, String(v)]));
+  const dispatch = contract.configuration.dispatch ?? [];
+  return {
+    battery, variableOm: String(contract.variable_om_eur_per_dc_mwh), sourceRef: contract.configuration.source_ref,
+    rows: dispatch.map((row) => Object.fromEntries(DISPATCH_COLUMNS.map(([key]) => [key, String(row[key])]))),
+    rowMeta: dispatch.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !DISPATCH_COLUMNS.some(([c]) => c === key)))),
+  };
+}
+
+function isSameIdentity(a: BessProjection, b: BessProjection): boolean {
+  return a.identity.project === b.identity.project && a.identity.scenario_id === b.identity.scenario_id;
+}
+
+function num(text: string): number | null {
+  const t = text.trim();
+  if (t === "" || !/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t)) return null;
+  const v = Number(t);
+  return Number.isFinite(v) ? v : null;
+}
+
+function fromDraft(base: BessContract, draft: Draft): { contract: BessContract } | { error: string } {
+  const battery: Record<string, number> = {};
+  for (const [key, label] of BATTERY_FIELDS) {
+    const v = num(draft.battery[key] ?? "");
+    if (v === null) return { error: `${label}: enter a number in the stated unit.` };
+    battery[key] = v;
+  }
+  for (const key of ["initial_energy_mwh", "terminal_energy_mwh"]) battery[key] = base.configuration.battery[key] ?? 0;
+  const dispatch = (base.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN" ? (base.configuration.dispatch ?? []) : draft.rows.map((row, i) => {
+    const out: Record<string, string | number | boolean> = { ...(draft.rowMeta[i] as Record<string, string | number | boolean>) };
+    for (const [key, label] of DISPATCH_COLUMNS) {
+      const v = num(row[key] ?? "");
+      if (v === null) throw new Error(`Hour ${draft.rowMeta[i].utc_hour} · ${label}: enter a number in the stated unit.`);
+      out[key] = v;
+    }
+    return out;
+  });
+  const variable = num(draft.variableOm);
+  if (variable === null) return { error: "Variable O&M: enter a number in EUR per DC MWh (0 is allowed)." };
+  if (!draft.sourceRef.trim()) return { error: "Source reference: describe where the plan comes from (required)." };
+  return { contract: { ...base, variable_om_eur_per_dc_mwh: variable,
+    configuration: { ...base.configuration, source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
+}
+
+/** Parse an Excel/CSV paste: 24 lines x 7 columns in the table's column order (an optional header line is ignored). */
+export function parseDispatchPaste(text: string): { rows: string[][] } | { error: string } {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const rows = lines.map((l) => l.split(/\t|;|,(?=\s*[-\d.])/).map((c) => c.trim())).filter((cells) => cells.some((c) => num(c) !== null));
+  if (rows.length !== 24) return { error: `Paste exactly 24 data rows (UTC hours 0-23); found ${rows.length}.` };
+  for (const [i, cells] of rows.entries()) {
+    if (cells.length !== DISPATCH_COLUMNS.length) return { error: `Row ${i + 1} has ${cells.length} columns; expected ${DISPATCH_COLUMNS.length} (${DISPATCH_COLUMNS.map((c) => c[1]).join(", ")}).` };
+    const bad = cells.findIndex((c) => num(c) === null);
+    if (bad >= 0) return { error: `Row ${i + 1}, ${DISPATCH_COLUMNS[bad][1]}: "${cells[bad]}" is not a number.` };
+  }
+  return { rows };
+}
+
+// Invariant columns (state of health, energy residual) keep up to 9 decimals so a small non-zero value is never displayed as 0 or 1.
+const PRECISE_COLUMNS = new Set(["closing_soh", "max_energy_residual_mwh", "cumulative_efc"]);
+function fmt(value: unknown, key = ""): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: PRECISE_COLUMNS.has(key) ? 9 : 3 }) : String(value);
+}
+
+type Notice = { tone: "ok" | "error" | "conflict"; text: string };
+
+export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable }: { project: string; reloadKey: number; onSaved: () => void; onAvailable?: (available: boolean) => void }) {
+  // `data` is the projection the DRAFT was started from (its CAS/base tokens, contract and evidence stay pinned to it).
+  // `latest` is the newest projection read; it is NEVER adopted while the draft is dirty or a Save outcome is unresolved.
+  const [data, setData] = useState<BessProjection | null>(null);
+  const [latest, setLatest] = useState<BessProjection | null>(null);
+  const [state, setState] = useState<"loading" | "closed" | "error" | "ok">("loading");
+  const [message, setMessage] = useState("");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [unchanged, setUnchanged] = useState(false);   // true while an unresolved Save can be rechecked/unlocked (readback unchanged OR unreadable)
+  const pendingAttempt = useRef<{ base: BessProjection; submitted: BessContract; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<Notice | null>(null);
+  const [paste, setPaste] = useState("");
+  const [ack, setAck] = useState(false);
+  const [locked, setLocked] = useUnresolvedLock("bess-contract");
+  const dirtyRef = useRef(false); dirtyRef.current = dirty;
+  const lockedRef = useRef(false); lockedRef.current = locked;
+  const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
+  const sequence = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const singleFlight = useSingleFlight();
+
+  // A superseded or aborted read can never overwrite a newer one, and a read for another project is never shown.
+  const read = useCallback(async (): Promise<BessRead | null> => {
+    const mine = ++sequence.current;
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
+    const result = await fetchBess(project, abort.signal);
+    if (mine !== sequence.current || result.kind === "aborted") return null;
+    return result;
+  }, [project]);
+
+  const adopt = useCallback((next: BessProjection) => {
+    setData(next); setLatest(next); setDraft(toDraft(next.contract)); setDirty(false); setAck(false); setState("ok"); onAvailable?.(true);
+  }, [onAvailable]);
+
+  const load = useCallback(async (force: boolean): Promise<"ok" | "superseded" | "error"> => {
+    const result = await read();
+    if (!result) return "superseded";
+    if (result.kind === "ok") {
+      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) { setLatest(result.data); setState("ok"); return "ok"; }
+      adopt(result.data);
+      return "ok";
+    }
+    if (result.kind === "closed") { setState("closed"); onAvailable?.(false); return "ok"; }
+    // A failed refresh must not replace an editor that is already showing (e.g. right after a committed Save).
+    if (!dataRef.current) { setState("error"); setMessage("message" in result ? result.message : "The Storage inputs could not be read."); onAvailable?.(true); }   // a transient error never reveals the legacy revenue editor for a Storage project
+    return "error";
+  }, [read, adopt, onAvailable]);
+
+  // Project switch: nothing of the previous project (draft, tokens, evidence, lock text) survives.
+  useEffect(() => {
+    sequence.current += 1; controller.current?.abort();
+    setData(null); setLatest(null); setDraft(null); setDirty(false); setStatus(null); setPaste(""); setAck(false); setState("loading");
+  }, [project]);
+  useEffect(() => { void load(false); }, [load, reloadKey]);
+  useEffect(() => () => { sequence.current += 1; controller.current?.abort(); }, []);
+  useReportDirty("bess-contract", dirty ? 1 : 0);
+  useReportPending("bess-contract", busy || locked);
+  const registerDiscard = useRegisterDiscard();
+  useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
+
+  const readOnly = Boolean(data?.project.read_only);
+  const edit = (apply: (d: Draft) => Draft) => { if (lockedRef.current) return; setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
+
+  const hourly = (data?.contract.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN";
+  // The identity the draft was started from versus the newest server state: any difference (a competing edit, another editor, a
+  // scenario switch) means this draft's tokens are no longer authoritative.
+  const moved = !!data && !!latest && (latest.identity.composite_hash !== data.identity.composite_hash
+    || latest.identity.scenario_id !== data.identity.scenario_id || latest.identity.contract_sha256 !== data.identity.contract_sha256);
+  const evidence = data?.evidence;
+  const runStale = evidence ? evidence.present && evidence.freshness === "STALE" : false;
+  const otherScenarioRun = evidence ? evidence.present && !evidence.same_scenario_as_editor : false;
+  const contractDiffers = evidence ? evidence.present && !evidence.input_contract_matches_saved : false;
+
+  async function save() {
+    await singleFlight(runSave);
+  }
+
+  async function runSave() {
+    if (!data || !draft || busy || locked || moved) return;
+    let built: ReturnType<typeof fromDraft>;
+    try { built = fromDraft(data.contract, draft); } catch (e) { setStatus({ tone: "error", text: (e as Error).message }); return; }
+    if ("error" in built) { setStatus({ tone: "error", text: built.error }); return; }
+    const submitted = built.contract;
+    const base = data;
+    setBusy(true); setStatus(null);
+    const result = await saveBess(base.save, project, submitted);
+    if (result.kind === "saved") {
+      let refreshed = await load(true);
+      if (refreshed !== "ok") refreshed = await load(true);          // one retry: a superseded or failed refresh must not leave stale tokens unexplained
+      setBusy(false);
+      if (refreshed !== "ok") {
+        setLocked(true); lockedRef.current = true;
+        setStatus({ tone: "conflict", text: "The Save was committed, but the refreshed inputs could not be read. Editing is locked so stale tokens are never reused. Reload the page to continue. This does not Run the model." });
+        onSaved();
+        return;
+      }
+      setStatus({ tone: "ok", text: base.evidence.present ? "Saved. This does not Run the model; the last Run is now out of date until you Run again." : "Saved. This does not Run the model; no Run exists yet." });
+      onSaved();
+      return;
+    }
+    if (result.kind === "refused") {
+      setStatus({ tone: "error", text: result.message });
+      // A typed refusal is atomic; re-read (never adopt) so a competing change that caused it is shown as such.
+      const back = await read();
+      if (back && back.kind === "ok") setLatest(back.data);
+      setBusy(false);
+      return;
+    }
+    // UNKNOWN: lock editing, keep the attempted values, and reconcile against an authoritative readback.
+    setLocked(true); lockedRef.current = true;
+    pendingAttempt.current = { base, submitted, message: result.message };
+    const back = await read();
+    setBusy(false);
+    classify(back);
+  }
+
+  // Classify an authoritative readback against the unresolved attempt. A readback that still shows the OLD state can never prove
+  // the request is not in flight (a slow proxy or a queued write can land later), so it keeps the lock: the user rechecks, or
+  // explicitly unlocks to retry (the composite CAS then refuses a stale retry if the first request does land).
+  function classify(back: Awaited<ReturnType<typeof read>>) {
+    const attempt = pendingAttempt.current;
+    if (!attempt) return;
+    const { base, submitted, message: failure } = attempt;
+    if (back && back.kind === "ok" && isSameIdentity(back.data, base)) {
+      if (sameContract(back.data.contract, submitted) && back.data.identity.contract_sha256 !== base.identity.contract_sha256) {
+        pendingAttempt.current = null; setUnchanged(false);
+        setLocked(false); lockedRef.current = false; adopt(back.data); onSaved();
+        setStatus({ tone: "ok", text: "The Save had been committed: verified by reading the contract back from the server. This does not Run the model." });
+        return;
+      }
+      if (back.data.identity.composite_hash === base.identity.composite_hash && back.data.identity.contract_sha256 === base.identity.contract_sha256) {
+        setLatest(back.data); setUnchanged(true);
+        setStatus({ tone: "conflict", text: "No change has been observed on the server yet, but the earlier Save may still complete (a slow or interrupted request cannot be ruled out). Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept." });
+        return;
+      }
+    }
+    if (!back || back.kind !== "ok") {
+      // Nothing could be read (outage, or this read was superseded): the outcome is still unknown, so recheck and unlock stay available.
+      setUnchanged(true);
+      setStatus({ tone: "conflict", text: `${failure} The server could not be read to verify the outcome, so the earlier Save may or may not have been committed. Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept.` });
+      return;
+    }
+    setUnchanged(false);
+    setLatest(back.data);
+    setStatus({ tone: "conflict", text: `${failure} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
+  }
+
+  async function recheck() {
+    if (busy) return;
+    setBusy(true);
+    const back = await read();
+    setBusy(false);
+    classify(back);
+  }
+
+  function unlockForRetry() {
+    pendingAttempt.current = null; setUnchanged(false); setLocked(false); lockedRef.current = false;
+    setStatus({ tone: "conflict", text: "Unlocked. Saving again is checked by the server against the state this draft started from." });
+  }
+
+  function applyPaste() {
+    const parsed = parseDispatchPaste(paste);
+    if ("error" in parsed) { setStatus({ tone: "error", text: parsed.error }); return; }
+    edit((d) => ({ ...d, rows: parsed.rows.map((cells) => Object.fromEntries(DISPATCH_COLUMNS.map(([key], i) => [key, cells[i]]))) }));
+    setPaste(""); setStatus({ tone: "ok", text: "Pasted 24 rows into the table. Review them, then Save." });
+  }
+
+  const periods = useMemo(() => data?.evidence.periods ?? [], [data]);
+  if (state === "closed") return null;
+  if (state === "loading") return <p className="rx-boot-loading" role="status">Loading the Storage inputs…</p>;
+  if (state === "error" || !data || !draft) return <div className="rx-banner" role="alert"><p>{message}</p><button type="button" className="fm-btn" data-bess-retry-read="true" onClick={() => { setState("loading"); void load(true); }}>Try again</button></div>;
+
+  return (
+    <section className="rx-card bess-panel" id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true" aria-label="Storage battery and dispatch inputs">
+      <header className="bess-head">
+        <h3>Storage · battery, dispatch and prices <span className="bess-badge" data-bess-release="limited-merchant">Limited merchant release</span></h3>
+        <p className="bess-note">Explicit user-declared plan. FINCO does not forecast prices or optimise dispatch. Save does not Run.</p>
+        {data.starting_values && <p className="bess-warn" role="status" data-bess-starting="true">These are generic illustrative starting values (a 1 MW example scaled linearly to the declared discharge MW), not saved and not market data. Review every number, then confirm below and Save. A Run needs a Saved plan.</p>}
+        {(moved || locked) && <div className="bess-warn" role="alert" data-bess-reconcile="true">
+          <p>{locked ? "The outcome of your last Save is unresolved." : "These inputs changed elsewhere (another edit, editor or scenario) after you started editing."} Saving is blocked so a competing change is never overwritten or silently adopted. Your typed values are kept below for reference.</p>
+          {locked && unchanged && <><button type="button" className="fm-btn" data-bess-recheck="true" disabled={busy} onClick={() => void recheck()}>Check the server again</button>{" "}
+            <button type="button" className="fm-btn" data-bess-unlock="true" disabled={busy} onClick={unlockForRetry}>Unlock and retry Save</button>{" "}</>}
+          <button type="button" className="fm-btn" data-bess-discard="true" onClick={() => { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); }}>Discard my edits and load the current inputs</button>
+        </div>}
+        {readOnly && <p className="bess-warn" role="note">Read-only — editing is unavailable for this project.</p>}
+      </header>
+      <details className="bess-scope"><summary>Supported scope and exclusions</summary>
+        <ul>{data.supported_scope.map((s) => <li key={s}>{s}</li>)}</ul>
+        <p>Not supported (refused with a typed message, never approximated):</p>
+        <ul>{data.unsupported.map((u) => <li key={u.code}>{u.label} <code>{u.code}</code></li>)}</ul>
+      </details>
+
+      <fieldset disabled={readOnly || busy || locked || moved} className="bess-fieldset">
+        <legend>Battery (explicit units)</legend>
+        <div className="bess-grid">
+          {BATTERY_FIELDS.map(([key, label, unit]) => (
+            <label key={key} className="bess-field"><span>{label} <small>{unit}</small></span>
+              <input inputMode="decimal" value={draft.battery[key] ?? ""} data-bess-field={key} aria-label={`${label} (${unit})`}
+                onChange={(e) => edit((d) => ({ ...d, battery: { ...d.battery, [key]: e.target.value } }))} />
+            </label>))}
+          <label className="bess-field"><span>Variable O&amp;M <small>EUR/DC MWh</small></span>
+            <input inputMode="decimal" value={draft.variableOm} data-bess-field="variable_om" aria-label="Variable O&M (EUR per DC MWh)"
+              onChange={(e) => edit((d) => ({ ...d, variableOm: e.target.value }))} /></label>
+          <label className="bess-field"><span>Plan source reference <small>text</small></span>
+            <input value={draft.sourceRef} data-bess-field="source_ref" aria-label="Plan source reference"
+              onChange={(e) => edit((d) => ({ ...d, sourceRef: e.target.value }))} /></label>
+        </div>
+        <p className="bess-note">Plan window {data.contract.configuration.start} → {data.contract.configuration.end} (UTC, end exclusive) must cover the full operating horizon. Initial and terminal stored energy are fixed at 0 MWh in this release.</p>
+      </fieldset>
+
+      <fieldset disabled={readOnly || busy || locked || moved || hourly} className="bess-fieldset">
+        <legend>Daily dispatch plan and prices (UTC hour, repeated every day)</legend>
+        {hourly ? <p className="bess-warn">An explicit hourly plan ({data.contract.configuration.dispatch_mode}) is kept unchanged when you Save and is not editable in this table.</p> : <>
+          <div className="bess-table-scroll"><table className="bess-table" data-bess-dispatch="true">
+            <thead><tr><th scope="col">UTC hour</th>{DISPATCH_COLUMNS.map(([k, l, u]) => <th key={k} scope="col">{l}<small> {u}</small></th>)}</tr></thead>
+            <tbody>{draft.rows.map((row, i) => <tr key={i}><th scope="row">{String(draft.rowMeta[i].utc_hour).padStart(2, "0")}:00</th>
+              {DISPATCH_COLUMNS.map(([key, label, unit]) => <td key={key}><input inputMode="decimal" value={row[key]} data-bess-cell={`${i}:${key}`}
+                aria-label={`Hour ${draft.rowMeta[i].utc_hour} ${label} (${unit})`}
+                onChange={(e) => edit((d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, [key]: e.target.value } : r)) }))} /></td>)}</tr>)}</tbody>
+          </table></div>
+          <details className="bess-paste"><summary>Paste 24 rows from Excel / CSV</summary>
+            <p className="bess-note">One line per UTC hour 0-23, columns in this order: {DISPATCH_COLUMNS.map((c) => `${c[1]} (${c[2]})`).join(", ")}. Nothing is saved until you press Save.</p>
+            <textarea value={paste} rows={6} aria-label="Paste dispatch rows" onChange={(e) => setPaste(e.target.value)} />
+            <button type="button" className="fm-btn" onClick={applyPaste} disabled={!paste.trim()}>Apply paste to table</button>
+          </details></>}
+      </fieldset>
+
+      <div className="bess-actions">
+        <button type="button" className="fm-btn fm-btn-primary" onClick={() => void save()} disabled={readOnly || busy || locked || moved || (!dirty && !data.starting_values) || (data.starting_values && !ack)} data-bess-save="true">{busy ? "Saving…" : "Save Storage inputs"}</button>
+        {data.starting_values && !readOnly && <label className="bess-note"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I reviewed every price, power and efficiency above; they are my inputs, not market data.</label>}
+        {dirty && <span className="bess-note" role="status">Unsaved changes</span>}
+        {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
+      </div>
+
+      <section className="bess-evidence" aria-label="Last Run Storage evidence" data-bess-evidence={data.evidence.present ? "present" : "absent"}>
+        <h4>Last Run · merchant dispatch evidence {runStale && <span className="bess-badge bess-stale" data-bess-stale="true">STALE — the workbook changed after this Run</span>}</h4>
+        {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}
+        {contractDiffers && !runStale && <p className="bess-note" data-bess-contract-differs="true">The battery contract recorded by this Run differs from the contract shown. Workbook freshness is {evidence?.freshness}.</p>}
+        {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll">
+          <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
+            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>
+              {EVIDENCE_COLUMNS.map(([k]) => <td key={k} title={String(p[k] ?? "")}>{fmt(p[k], k)}</td>)}</tr>)}</tbody></table></div>}
+        <p className="bess-note">The STALE badge is the canonical workbook freshness (inputs, costs, financing, scenario and Storage contract); the contract-only comparison is shown separately.</p>
+        <p className="bess-note">EBITDA, CFADS, debt service, IRR and checks are in Results / Statements / Debt metrics from the same Run. Gross sales and every purchase/auxiliary/network cost are shown separately; no spread is netted.</p>
+      </section>
+    </section>
+  );
+}

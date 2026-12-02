@@ -20,6 +20,7 @@ from app.project_factories import (
     create_default_wind_project,
     create_generic_data_center_reference,
     create_generic_ev_charging_reference,
+    create_generic_storage_reference,
 )
 
 
@@ -68,6 +69,10 @@ PROJECT_FACTORIES = {
     "generic_solar": create_default_solar_project,
     "generic_wind": create_default_wind_project,
     "generic_ev_charging_reference": create_generic_ev_charging_reference,
+    # FINCO53A: standalone Storage serializer key (the factory is only a key/label source; a user project always exports its own
+    # persisted Last Run inputs and evidence, never the factory).
+    "generic_storage_reference": create_generic_storage_reference,
+    "generic_storage": create_generic_storage_reference,
 }
 
 
