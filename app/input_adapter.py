@@ -575,15 +575,11 @@ _SCALAR_CAPEX_MAP: dict[str, str] = {
 # depreciable basis (which keys components by item name) rejects the duplicate code.  The placeholder
 # is given the category's registry label instead (identifier only: amount, asset class, spending
 # profile and useful life are untouched, so no depreciation or financing quantity changes).
-_PLACEHOLDER_CAPEX_NAME = "Unused"
-_SCALAR_CAPEX_ITEM_NAMES: dict[str, str] = {
-    "epc_contract": "EPC Contract", "production_units": "Production Units", "epc_other": "EPC Other",
-    "grid_connection": "Grid Connection", "ops_prep": "Operations Preparation", "insurances": "Insurances",
-    "lease_tax": "Lease & Tax", "construction_mgmt_a": "Construction Management A",
-    "commissioning": "Commissioning", "taxes": "Import Taxes", "project_acquisition": "Project Acquisition",
-    "project_rights": "Project Rights", "audit_legal": "Audit & Legal",
-    "construction_mgmt_b": "Construction Management B",
-}
+from app.persistence.capex_sub_lines import (
+    _PLACEHOLDER_CAPEX_NAME,
+    _SCALAR_CAPEX_ITEM_NAMES,
+    activate_placeholder_capex_item,
+)
 
 
 def _apply_scalar_capex(
@@ -598,15 +594,25 @@ def _apply_scalar_capex(
     NOT the snapshot key.  Values must already be floats.
     """
     new_capex = proj.capex
+    deferred: list[tuple[str, float]] = []
     for field_name, amount_keur in scalars.items():
         current_item = getattr(new_capex, field_name)
-        updates: dict = {"amount_keur": float(amount_keur)}
-        if getattr(current_item, "name", None) == _PLACEHOLDER_CAPEX_NAME and field_name in _SCALAR_CAPEX_ITEM_NAMES:
-            label = _SCALAR_CAPEX_ITEM_NAMES[field_name]
-            taken = {getattr(getattr(new_capex, other), "name", None)
-                     for other in _SCALAR_CAPEX_ITEM_NAMES if other != field_name and hasattr(new_capex, other)}
-            updates["name"] = label if label not in taken else f"{label} [{field_name}]"
-        new_item = dc_replace(current_item, **updates)
+        amount = float(amount_keur)
+        if amount > 1e-12 and (
+            abs(float(getattr(current_item, "y0_share", 0.0) or 0.0)
+                + sum(float(x) for x in (getattr(current_item, "spending_profile", ()) or ())) - 1.0)
+            > 0.001
+        ):
+            deferred.append((field_name, amount))
+            continue
+        new_item = activate_placeholder_capex_item(
+            new_capex, field_name, amount, rename_zero=True
+        )
+        new_capex = dc_replace(new_capex, **{field_name: new_item})
+    for field_name, amount in deferred:
+        new_item = activate_placeholder_capex_item(
+            new_capex, field_name, amount, basis_capex=new_capex, rename_zero=True
+        )
         new_capex = dc_replace(new_capex, **{field_name: new_item})
     return dc_replace(proj, capex=new_capex)
 

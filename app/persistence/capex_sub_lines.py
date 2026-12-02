@@ -564,6 +564,83 @@ def resolve_effective_sub_line_amount(
     return result
 
 
+_PLACEHOLDER_CAPEX_NAME = "Unused"
+_SCALAR_CAPEX_ITEM_NAMES: dict[str, str] = {
+    "epc_contract": "EPC Contract",
+    "production_units": "Production Units",
+    "epc_other": "EPC Other",
+    "grid_connection": "Grid Connection",
+    "ops_prep": "Operations Preparation",
+    "insurances": "Insurances",
+    "lease_tax": "Lease & Tax",
+    "construction_mgmt_a": "Construction Management A",
+    "commissioning": "Commissioning",
+    "taxes": "Import Taxes",
+    "project_acquisition": "Project Acquisition",
+    "project_rights": "Project Rights",
+    "audit_legal": "Audit & Legal",
+    "construction_mgmt_b": "Construction Management B",
+}
+_CONTINGENCIES_FIELD = "contingencies"
+
+
+def _item_has_valid_spending(item: Any) -> bool:
+    y0 = float(getattr(item, "y0_share", 0.0) or 0.0)
+    prof = tuple(getattr(item, "spending_profile", ()) or ())
+    return abs(y0 + sum(float(x) for x in prof) - 1.0) <= 0.001
+
+
+def _unique_capex_item_label(capex: Any, field_name: str) -> Optional[str]:
+    label = _SCALAR_CAPEX_ITEM_NAMES.get(field_name)
+    if label is None and field_name == _CONTINGENCIES_FIELD:
+        label = "Contingencies"
+    if label is None:
+        return None
+    taken = {
+        getattr(getattr(capex, other, None), "name", None)
+        for other in (*_SCALAR_CAPEX_ITEM_NAMES, _CONTINGENCIES_FIELD)
+        if other != field_name and hasattr(capex, other)
+    }
+    return label if label not in taken else f"{label} [{field_name}]"
+
+
+def activate_placeholder_capex_item(
+    capex: Any,
+    field_name: str,
+    new_amount_keur: float,
+    *,
+    basis_capex: Any = None,
+    rename_zero: bool = False,
+) -> Any:
+    """Return a replacement ``CapexItem`` for ``field_name`` with ``new_amount_keur``.
+
+    Factory placeholders share ``name="Unused"`` and empty spending timing
+    ``(y0_share=0.0, spending_profile=())``.  Populating one assigns a unique
+    category name (for book depreciable basis) and inherits pro-rata construction
+    spending from ``basis_capex`` without inventing asset class or useful life.
+    """
+    import dataclasses
+
+    existing_item = getattr(capex, field_name)
+    updates: dict[str, Any] = {"amount_keur": float(new_amount_keur)}
+    is_nonzero = float(new_amount_keur) > 1e-12
+    if getattr(existing_item, "name", None) == _PLACEHOLDER_CAPEX_NAME and (
+        is_nonzero or rename_zero
+    ):
+        unique_name = _unique_capex_item_label(capex, field_name)
+        if unique_name:
+            updates["name"] = unique_name
+    if is_nonzero and not _item_has_valid_spending(existing_item):
+        from app.contingency_authority import _basis_weighted_spending
+
+        y0, prof = _basis_weighted_spending(
+            basis_capex if basis_capex is not None else capex
+        )
+        updates["y0_share"] = y0
+        updates["spending_profile"] = prof
+    return dataclasses.replace(existing_item, **updates)
+
+
 def fold_sub_lines_into_capex(
     capex: Any,
     user_sub_lines: Sequence[CapexSubLine],
@@ -636,18 +713,35 @@ def fold_sub_lines_into_capex(
 
     # Build a new CapexStructure. ``CapexStructure`` is a
     # frozen dataclass, so we use ``dataclasses.replace``.
+    # Pass 1 applies categories that already carry valid spending shares so that
+    # Pass 2 (newly populated "Unused" placeholders) derives pro-rata timing from
+    # the active CAPEX structure.
     import dataclasses
-    import copy
+
+    active_deltas = {
+        field_name: delta
+        for field_name, delta in deltas.items()
+        if abs(delta) >= 1e-12
+    }
     updates: dict[str, Any] = {}
-    for field_name, delta in deltas.items():
-        if abs(delta) < 1e-12:
-            continue
+    deferred: list[tuple[str, float]] = []
+    for field_name, delta in active_deltas.items():
         existing_item = getattr(capex, field_name)
-        # CapexItem has a single amount field; we make a
-        # shallow copy with the new amount.
-        new_item = dataclasses.replace(existing_item, amount_keur=existing_item.amount_keur + delta)
-        updates[field_name] = new_item
-    return dataclasses.replace(capex, **updates)
+        new_amount = existing_item.amount_keur + delta
+        if new_amount > 1e-12 and not _item_has_valid_spending(existing_item):
+            deferred.append((field_name, new_amount))
+            continue
+        updates[field_name] = activate_placeholder_capex_item(
+            capex, field_name, new_amount
+        )
+
+    current_capex = dataclasses.replace(capex, **updates) if updates else capex
+    for field_name, new_amount in deferred:
+        new_item = activate_placeholder_capex_item(
+            current_capex, field_name, new_amount, basis_capex=current_capex
+        )
+        current_capex = dataclasses.replace(current_capex, **{field_name: new_item})
+    return current_capex
 
 
 # ---------------------------------------------------------------------------

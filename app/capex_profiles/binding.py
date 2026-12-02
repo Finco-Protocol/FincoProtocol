@@ -86,23 +86,69 @@ def month_grid(construction: ConstructionFinancingInput, construction_months: in
         raise BindingUnsupported("CAPEX_BINDING_NO_PERIODS")
     if isinstance(construction_months, bool) or not isinstance(construction_months, int) or construction_months < 1:
         raise BindingUnsupported("CAPEX_BINDING_DURATION_INVALID", repr(construction_months))
-    fc = periods[0].start_date
-    boundaries = [fc + relativedelta(months=k) for k in range(construction_months + 1)]
-    if periods[-1].end_date + timedelta(days=1) != boundaries[-1]:
-        raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED",
-                                 f"construction ends {periods[-1].end_date} but financial close + {construction_months} months is {boundaries[-1]}")
-    starts = tuple(boundaries[:-1])
-    ends = tuple(b - timedelta(days=1) for b in boundaries[1:])
+    for i, p in enumerate(periods):
+        if p.end_date < p.start_date:
+            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"period {i} ends before it starts ({p.start_date}..{p.end_date})")
+        if i > 0 and p.start_date != periods[i - 1].end_date + timedelta(days=1):
+            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"gap or overlap before period {i} ({periods[i - 1].end_date}..{p.start_date})")
+
+    starts_list: list[date] = []
+    ends_list: list[date] = []
     month_to_period: list[int] = []
-    for start, end in zip(starts, ends):
-        owner = next((i for i, p in enumerate(periods) if p.start_date <= start and end <= p.end_date), None)
-        if owner is None:
-            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"month {start}..{end} crosses a construction period boundary")
-        month_to_period.append(owner)
-    last = tuple(max(k for k, o in enumerate(month_to_period) if o == p) for p in range(len(periods)))
+    last_idx = len(periods) - 1
+    for p_idx, p in enumerate(periods):
+        p_excl = p.end_date + timedelta(days=1)
+        if p_idx < last_idx:
+            step = 1
+            while True:
+                b = p.start_date + relativedelta(months=step)
+                if b == p_excl:
+                    break
+                if b > p_excl:
+                    raise BindingUnsupported(
+                        "CAPEX_BINDING_AXIS_MISALIGNED",
+                        f"construction period {p.start_date}..{p.end_date} does not end on a month-grid boundary",
+                    )
+                step += 1
+            if len(starts_list) + step >= construction_months:
+                raise BindingUnsupported(
+                    "CAPEX_BINDING_AXIS_MISALIGNED",
+                    f"construction periods exceed {construction_months} months before final period",
+                )
+            bounds = [p.start_date + relativedelta(months=k) for k in range(step + 1)]
+        else:
+            rem = construction_months - len(starts_list)
+            if rem < 1:
+                raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", "a construction period contains no month")
+            bounds = [p.start_date + relativedelta(months=k) for k in range(rem + 1)]
+            if bounds[-1] != p_excl:
+                # Two approved PeriodEngine mechanisms shift only the final boundary by <= 6 days:
+                # 1) COD strictly < 7 days before Jun 30 / Dec 31 rolls onto that semiannual boundary;
+                # 2) fc day-of-month clamping (e.g. 31st -> 30th across intermediate 6-month steps)
+                #    vs canonical cod = fc + relativedelta(months=construction_months).
+                stub_days = (p_excl - bounds[-1]).days
+                cod_roll = 0 < stub_days < 7 and (p_excl.month, p_excl.day) in ((6, 30), (12, 31))
+                day_clamp = 0 < stub_days <= 3 and periods[0].start_date + relativedelta(months=construction_months) == p_excl
+                if not (cod_roll or day_clamp):
+                    raise BindingUnsupported(
+                        "CAPEX_BINDING_AXIS_MISALIGNED",
+                        f"construction ends {p.end_date} (next boundary {p_excl}) but month grid ends {bounds[-1]}",
+                    )
+                bounds[-1] = p_excl
+        for k in range(len(bounds) - 1):
+            starts_list.append(bounds[k])
+            ends_list.append(bounds[k + 1] - timedelta(days=1))
+            month_to_period.append(p_idx)
+
+    if len(starts_list) != construction_months:
+        raise BindingUnsupported(
+            "CAPEX_BINDING_AXIS_MISALIGNED",
+            f"month grid length {len(starts_list)} != construction_months {construction_months}",
+        )
     if len(set(month_to_period)) != len(periods):
         raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", "a construction period contains no month")
-    return MonthGrid(starts, ends, tuple(month_to_period), last)
+    last = tuple(max(k for k, o in enumerate(month_to_period) if o == p) for p in range(len(periods)))
+    return MonthGrid(tuple(starts_list), tuple(ends_list), tuple(month_to_period), last)
 
 
 def _refuse_unsupported(construction: ConstructionFinancingInput) -> None:

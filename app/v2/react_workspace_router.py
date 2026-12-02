@@ -862,6 +862,67 @@ def _eligible_cost_groups(sheet: str) -> list[dict[str, str]]:
         labels = {}
     return [{"code": code, "label": labels.get(code, code)} for code in codes]
 
+
+def _costlines_contingency_info(
+    request: Request,
+    record: Any,
+    owner: str,
+    sheet: str,
+    tokens: Mapping[str, str],
+    *,
+    project_param: str = "",
+    ws: Any = None,
+    pis: Any = None,
+) -> dict[str, Any]:
+    from app.contingency_authority import (
+        CAPEX_BASIS_OTHER_ELIGIBLE,
+        OPEX_BASIS_SAME_PERIOD,
+        resolve_pct,
+    )
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.scenario_authority import resolve_active_scenario_overrides
+
+    ws = ws if ws is not None else get_workspace_state(owner, record.project_id)
+    scenario_overrides, scenario_err = resolve_active_scenario_overrides(record, ws, owner)
+    pct, source = resolve_pct(getattr(record, "replay_metadata", None), scenario_overrides, sheet)
+    reference_pct: float | None = None
+    if sheet == "opex":
+        try:
+            from app.ui.project_context import build_project_context_for_record
+            from app.workbook.service import WorkbookService
+
+            if pis is None and ws is not None:
+                pis = WorkbookService.build_draft_input_set_from_workspace(ws)
+            snap = pis.to_snapshot() if pis is not None else dict(getattr(ws, "draft_snapshot", None) or {})
+            ctx = build_project_context_for_record(
+                project_code=record.project_code,
+                project_name=getattr(record, "project_name", None) or record.project_code,
+                project_type=getattr(record, "project_type", "") or "",
+                project_origin=getattr(record, "project_origin", "") or "",
+                template_source=getattr(record, "template_source", None),
+                baseline_snapshot=snap,
+            )
+            reference_pct = float(getattr(ctx, "opex_contingency_pct", 0.0) or 0.0)
+        except Exception:  # noqa: BLE001 - informational fallback only
+            reference_pct = None
+    protected = _is_protected(record)
+    editable = (not protected) and (source != "scenario_override") and (not scenario_err)
+    return {
+        "kind": sheet,
+        "target": "C.13" if sheet == "capex" else "B.13",
+        "pct": pct,
+        "source": source,
+        "reference_pct": reference_pct,
+        "basis_mode": CAPEX_BASIS_OTHER_ELIGIBLE if sheet == "capex" else OPEX_BASIS_SAME_PERIOD,
+        "editable": editable,
+        "scenario_error": scenario_err or None,
+        "url": "/v2/model-react/costlines/contingency",
+        "csrf_token": mutation_token(request, project_param or record.project_code, "capex-contingency"),
+        "content_hash": tokens["content_hash"],
+        "workbook_version": tokens["workbook_version"],
+    }
+
+
 @router.get("/model-react/costlines")
 async def react_cost_lines(request: Request, sheet: str = "capex", project: str = ""):
     """CAPEX/OPEX line-item projection + the canonical batch Save contract.
@@ -939,6 +1000,9 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
     except Exception:  # noqa: BLE001 - fail closed, never fabricate line items
         return _json({"ok": False, "code": "COST_LINES_UNAVAILABLE",
                       "message": "Cost lines could not be projected. Reload to refresh."}, 503)
+    contingency = _costlines_contingency_info(
+        request, record, owner, sheet, tokens, project_param=project
+    )
     return _json({
         "ok": True,
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -947,6 +1011,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
                     "protected_reference": _is_protected(record)},
         "lines": lines,
         "projection": projection,
+        "contingency": contingency,
         "save": {"url": "/v2/workbook/grid/cost-lines/save",
                  "method": "form",
                  "csrf_token": mutation_token(request, project, "grid-cost-lines-save"),
@@ -966,6 +1031,90 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
             "eligible_groups": eligible_groups,
             "csrf_note": "Line requests require session/project/operation-bound CSRF, composite CAS and row versions.",
         },
+    })
+
+
+@router.post("/model-react/costlines/contingency")
+async def react_costlines_contingency_set(request: Request):
+    """Set or clear the typed C.13 (capex) or B.13 (opex) contingency %."""
+    from app.persistence.projects_repository import get_project_by_id
+    from app.v2.capex_commands import (
+        CapexCommandError,
+        CapexInvalidAmountError,
+        CapexStaleIdentityError,
+        set_contingency_percentage,
+    )
+    from app.workbook.mutation_csrf import validate_mutation_token
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "Invalid JSON body."}, 400)
+        if not isinstance(body, Mapping):
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "JSON object expected."}, 400)
+    else:
+        body = await request.form()
+
+    project = str(body.get("project") or "").strip()
+    user, record, owner, failure = _resolve_project(request, project)
+    if failure is not None:
+        return failure
+    assert record is not None and owner is not None
+
+    if not validate_mutation_token(request, project, body.get("csrf_token"), "capex-contingency"):
+        return _json({"ok": False, "code": "CSRF_INVALID", "message": "Invalid mutation CSRF token."}, 403)
+
+    kind = str(body.get("kind") or "").strip().lower()
+    if kind not in ("capex", "opex"):
+        return _json({"ok": False, "code": "INVALID_CONTINGENCY_KIND", "message": f"Unknown contingency kind {kind!r}."}, 422)
+    if _is_protected(record):
+        return _json({"ok": False, "code": "PROTECTED_REFERENCE", "message": "Reference projects are read-only."}, 403)
+
+    clear_val = body.get("clear")
+    clear_flag = clear_val is True or str(clear_val or "").strip().lower() in ("1", "true", "yes")
+    raw_pct = None if clear_flag else body.get("contingency_pct")
+    if raw_pct is None or (isinstance(raw_pct, str) and raw_pct.strip() == ""):
+        pct: float | None = None
+    elif isinstance(raw_pct, bool):
+        return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": "Contingency percentage must be between 0 and 100."}, 422)
+    else:
+        try:
+            pct = float(str(raw_pct).strip())
+        except (TypeError, ValueError):
+            return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": "Contingency percentage must be a valid number."}, 422)
+
+    workbook_version = str(body.get("workbook_version") or "").strip()
+    content_hash = str(body.get("content_hash") or "").strip()
+    try:
+        set_contingency_percentage(
+            project_record=record,
+            user_id=owner,
+            kind=kind,
+            pct=pct,
+            workbook_version=workbook_version,
+            expected_content_hash=content_hash,
+        )
+    except CapexStaleIdentityError:
+        return _json({"ok": False, "code": "STALE_WORKBOOK", "message": "The workbook changed since this page loaded. Reload to refresh."}, 409)
+    except (CapexInvalidAmountError, ValueError) as exc:
+        return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": str(exc)}, 422)
+    except CapexCommandError as exc:
+        return _json({"ok": False, "code": "CONTINGENCY_SAVE_REFUSED", "message": str(exc)}, 422)
+
+    updated = get_project_by_id(record.project_id) or record
+    tokens, failure = _identity_tokens(updated, owner)
+    if failure is not None:
+        return failure
+    return _json({
+        "ok": True,
+        "kind": kind,
+        "contingency": _costlines_contingency_info(
+            request, updated, owner, kind, tokens, project_param=project
+        ),
+        "content_hash": tokens["content_hash"],
+        "workbook_version": tokens["workbook_version"],
     })
 
 

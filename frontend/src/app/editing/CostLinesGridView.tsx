@@ -11,7 +11,7 @@
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../../styles/ws2-editing.css";
-import { fetchCostLines, saveCostLinesBatch } from "../api";
+import { fetchCostLines, saveCostContingency, saveCostLinesBatch } from "../api";
 import { buildCostLineEdits, classifyBatchAttempt, sameDecimalText, type CostLineEditWire } from "../costLinePayload";
 import { friendlyMessage } from "../productLanguage";
 import { divideDecimalText, perMwLabel, showKeur, showPerMwKeur } from "../costAmounts";
@@ -180,6 +180,60 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   useEffect(() => { setData(null); setLoadedKey(-1); setStatus(null); setUnknownBatch(null); void load(); }, [load]);
   useEffect(() => { if (reloadKey > 0) void load(); }, [reloadKey, load]);
 
+  const contingency = data?.contingency ?? null;
+  const [contInput, setContInput] = useState("");
+  const [contBusy, setContBusy] = useState(false);
+  useEffect(() => {
+    const c = data?.contingency;
+    setContInput(c && c.pct !== null && c.pct !== undefined ? String(c.pct) : "");
+  }, [data?.contingency]);
+
+  const saveContingency = (clear: boolean) => singleFlight(async () => {
+    const c = data?.contingency;
+    if (!c || inFlight || contBusy) return;
+    const raw = contInput.trim();
+    if (!clear && raw !== "") {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+        setStatus({ tone: "error", text: "Contingency percentage must be a finite number between 0 and 100." });
+        return;
+      }
+    }
+    const pctToSave = clear || raw === "" ? null : Number(raw);
+    setContBusy(true);
+    setStatus(null);
+    try {
+      const res = await saveCostContingency({
+        url: c.url,
+        project,
+        kind: c.kind,
+        contingencyPct: pctToSave,
+        csrfToken: c.csrf_token,
+        contentHash: c.content_hash,
+        workbookVersion: c.workbook_version,
+      });
+      if (!res.ok) {
+        setStatus({ tone: res.status === 409 ? "conflict" : "error", text: res.message });
+        return;
+      }
+      setData((prev) => (prev ? {
+        ...prev,
+        contingency: res.contingency,
+        save: { ...prev.save, content_hash: res.content_hash, workbook_version: res.workbook_version },
+      } : prev));
+      setStatus({
+        tone: "ok",
+        text: res.contingency.pct === null
+          ? `Cleared ${sheet === "capex" ? "CAPEX" : "OPEX"} percentage contingency (reference rule). The model was not run.`
+          : `Saved ${sheet === "capex" ? "CAPEX" : "OPEX"} contingency ${res.contingency.pct}%. The model was not run.`,
+      });
+      await load();
+      onMutated?.();
+    } finally {
+      setContBusy(false);
+    }
+  });
+
   useEffect(() => {
     setProfiles(null);
     if (sheet !== "capex") return undefined;
@@ -202,7 +256,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   // One dirty count per staged LINE so the shell's leave guard reads the same number the old editor reported.
   const stagedLines = new Set(mine.map((e) => e.key.split("#")[0])).size;
   useReportDirty(`cost-lines-${sheet}`, stagedLines);
-  useReportPending(`cost-lines-${sheet}`, inFlight);
+  useReportPending(`cost-lines-${sheet}`, inFlight || contBusy);
   // OPEX base amounts are canonical cells (same field ids and writer as the Assumptions grid) staged in the same store.
   const bases: ReadonlyArray<CostLineGroupBase> = sheet === "opex" ? (data?.projection?.bases ?? []) : [];
   const baseIds = new Set(bases.map((b) => b.field_id));
@@ -649,6 +703,65 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         <div className="fm-info-note" role="status" data-opex-bases-unavailable="true">The six group base amounts could not be loaded, so they are not listed here. Reload to try again; saved base amounts are not changed.</div>)}
       {status && <div className="fm-info-note" role={status.tone === "ok" ? "status" : "alert"} data-tone={status.tone}>{status.text}</div>}
       {pasteNote && <div className="fm-info-note" role="status" data-paste-note="true">{pasteNote}</div>}
+      {contingency && (
+        <div className="ci-contingency-bar" data-contingency-editor={sheet} data-contingency-target={contingency.target} data-contingency-source={contingency.source}>
+          <span className="ci-contingency-title">
+            <strong>{sheet === "capex" ? "CAPEX contingency" : "OPEX contingency"}</strong>{" "}
+            <span className="rx-note">
+              {contingency.source === "project" && contingency.pct !== null
+                ? `Project authority: ${contingency.pct}% (${sheet === "capex" ? "eligible CAPEX categories" : "same-period OPEX"})`
+                : contingency.source === "scenario_override" && contingency.pct !== null
+                  ? `Scenario override: ${contingency.pct}% (${sheet === "capex" ? "eligible CAPEX categories" : "same-period OPEX"})`
+                  : contingency.reference_pct !== null
+                    ? `Unset (reference rule: ${contingency.reference_pct}%)`
+                    : "Unset (reference amount)"}
+            </span>
+          </span>
+          <span className="ci-contingency-controls">
+            <input
+              type="text"
+              inputMode="decimal"
+              className="fm-input ci-contingency-input"
+              data-contingency-input={sheet}
+              aria-label={`${contingency.target} contingency percentage`}
+              placeholder={contingency.reference_pct !== null ? String(contingency.reference_pct) : "0"}
+              value={contInput}
+              disabled={!contingency.editable || refreshing || contBusy || locked}
+              onChange={(e) => { setStatus(null); setContInput(e.target.value); }}
+            />
+            <span aria-hidden="true">%</span>
+            <button
+              type="button"
+              className="fm-btn"
+              data-contingency-save={sheet}
+              disabled={!contingency.editable || refreshing || contBusy || locked}
+              onClick={() => void saveContingency(false)}
+            >
+              {contBusy ? "Saving…" : "Save %"}
+            </button>
+            {contingency.source === "project" && contingency.editable && (
+              <button
+                type="button"
+                className="fm-btn"
+                data-contingency-clear={sheet}
+                disabled={refreshing || contBusy || locked}
+                onClick={() => void saveContingency(true)}
+              >
+                Clear
+              </button>
+            )}
+            {!contingency.editable && (
+              <span className="rx-note" data-contingency-lock-note="true">
+                {contingency.scenario_error
+                  ? contingency.scenario_error
+                  : readOnlyProject
+                    ? "Read-only reference."
+                    : "Controlled by active scenario override."}
+              </span>
+            )}
+          </span>
+        </div>
+      )}
       {denseWorkbench && !narrow && timelineOn && (() => {
         const tl = sheet === "capex" ? capexTl : opexTl;
         if (tl.project !== project || tl.kind === "idle" || tl.kind === "loading") return <div className="fm-info-note" role="status" data-timeline-note="loading">Loading the saved timeline from the server…</div>;

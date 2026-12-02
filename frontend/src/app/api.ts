@@ -162,6 +162,7 @@ export async function createWorkingCopy(args: CreateWorkingCopyArgs): Promise<Cr
 // ── UX-04/05/06 canonical surface fetchers ──────────────────────────────────
 
 import type {
+  CostLineContingencyInfo,
   CostLinesPayload,
   DiagnosticsPayload,
   RevenueContractsPayload,
@@ -628,4 +629,55 @@ export async function saveRevenueContracts(args: RevenueContractsSaveArgs): Prom
     };
   }
   return { ok: true };
+}
+
+export interface SaveCostContingencyArgs {
+  url: string;
+  project: string;
+  kind: "capex" | "opex";
+  contingencyPct: number | null;
+  csrfToken: string;
+  contentHash: string;
+  workbookVersion: string;
+}
+
+export type SaveCostContingencyResult =
+  | { ok: true; contingency: CostLineContingencyInfo; content_hash: string; workbook_version: string }
+  | { ok: false; status: number; code: string; message: string };
+
+/** Save or clear the typed C.13 / B.13 percentage contingency (never runs the model). */
+export async function saveCostContingency(args: SaveCostContingencyArgs): Promise<SaveCostContingencyResult> {
+  const body = new URLSearchParams({
+    project: args.project,
+    kind: args.kind,
+    contingency_pct: args.contingencyPct === null ? "" : String(args.contingencyPct),
+    clear: args.contingencyPct === null ? "true" : "false",
+    csrf_token: args.csrfToken,
+    content_hash: args.contentHash,
+    workbook_version: args.workbookVersion,
+  });
+  const response = await postForm(args.url, body);
+  if (response === null) {
+    return { ok: false, status: 0, code: "NETWORK_ERROR", message: "Could not reach the server. Contingency was not changed." };
+  }
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch {
+    payload = null;
+  }
+  if (!response.ok || !payload || payload.ok !== true) {
+    return {
+      ok: false,
+      status: response.status,
+      code: String(payload?.code ?? "CONTINGENCY_SAVE_REFUSED"),
+      message: String(payload?.message ?? `Could not save contingency (HTTP ${response.status}).`),
+    };
+  }
+  return {
+    ok: true,
+    contingency: payload.contingency as CostLineContingencyInfo,
+    content_hash: String(payload.content_hash ?? ""),
+    workbook_version: String(payload.workbook_version ?? ""),
+  };
 }

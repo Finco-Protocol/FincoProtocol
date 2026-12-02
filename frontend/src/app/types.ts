@@ -426,6 +426,21 @@ export interface CostLinesProjection {
 
 export interface CostLineGroupBase { group: string; field_id: string; value: string; editable: boolean; used_by_run: boolean; note: string | null }
 
+export interface CostLineContingencyInfo {
+  kind: "capex" | "opex";
+  target: "C.13" | "B.13";
+  pct: number | null;
+  source: "project" | "scenario_override" | "reference_amount";
+  reference_pct: number | null;
+  basis_mode: string;
+  editable: boolean;
+  scenario_error?: string | null;
+  url: string;
+  csrf_token: string;
+  content_hash: string;
+  workbook_version: string;
+}
+
 export interface CostLinesPayload {
   ok: true;
   sheet: "capex" | "opex";
@@ -433,6 +448,8 @@ export interface CostLinesPayload {
   lines: CostLinePayload[];
   /** WF-06B additive ledger classification and saved group subtotals; `null` when unavailable (never fabricated). */
   projection?: CostLinesProjection | null;
+  /** FINCO56: typed C.13 / B.13 percentage contingency authority & Save contract. */
+  contingency?: CostLineContingencyInfo | null;
   save: {
     url: string;
     method: string;

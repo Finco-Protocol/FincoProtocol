@@ -116,9 +116,13 @@ def test_legacy_single_senior_output_is_truthful_about_unexposed_terms(env, kind
     page = get_outputs(env, record)
     assert 'data-testid="outputs-state" data-state="CURRENT"' in page
     assert page.count('data-testid="out-facility"') == 1 and "Senior debt (aggregate)" in page
-    assert "Fees and construction draws are not persisted" in page
+    assert "Construction: dated draws and capitalised costs (kEUR)" in page
+    assert "per-facility F3 splits are not persisted" in page
+    from types import SimpleNamespace as _NS
+    from app.v2.output_workspace_projection import build_output_workspace as _build_out
     from app.workbook.runtime_projection import thaw_runtime_payload
-    periods = thaw_runtime_payload(rr.debt_schedule)["periods"]
+    ds_thawed = thaw_runtime_payload(rr.debt_schedule)
+    periods = ds_thawed["periods"]
     senior = tables(page)["debt-1"]
     assert senior["Closing balance"] == pytest.approx([p["senior_balance_keur"] for p in periods], abs=1e-9)
     # Contiguous operating periods carry authoritative opening = prior closing (or sealed opening);
@@ -128,6 +132,15 @@ def test_legacy_single_senior_output_is_truthful_about_unexposed_terms(env, kind
             assert senior["Opening balance"][idx] is None
         elif idx > 0 and periods[idx - 1].get("is_operation") and periods[idx - 1].get("senior_balance_keur") is not None:
             assert senior["Opening balance"][idx] == pytest.approx(periods[idx - 1]["senior_balance_keur"], abs=1e-9)
+    # Legacy pre-FINCO56 runs without persisted construction_periods keep fees_supported=False.
+    legacy_ds = {"periods": [{k: v for k, v in p.items() if k != "senior_opening_keur"} for p in periods], "summary": ds_thawed.get("summary", {})}
+    legacy_rr = _NS(snapshot_id="legacy", ran_at="", financial_statements=rr.financial_statements, debt_schedule=legacy_ds,
+                    tax_schedule=rr.tax_schedule, distribution_schedule=rr.distribution_schedule, sponsor_schedule=rr.sponsor_schedule,
+                    runtime_summary={})
+    legacy_ws = _NS(last_runtime_identity={}, last_runtime_composite_hash="", last_integrity_evidence={}, replay_metadata={})
+    legacy_out = _build_out(runtime_result=legacy_rr, workspace=legacy_ws, freshness=_NS(state=_NS(value="CURRENT")), last_run_scenario="Base")
+    assert legacy_out["debt"]["facilities"][0]["fees_supported"] is False
+    assert legacy_out["debt"]["facilities"][0]["construction"]["available"] is False
 
 
 # ───────────────────────── freshness, integrity, authority ─────────────────────────
@@ -188,8 +201,24 @@ def test_unavailable_values_are_not_rendered_as_zero(env):
     rendered = parsed["balance_sheet"]["Total Assets"]
     assert [v is None for v in rendered] == [v is None for v in persisted]
     assert 'class="out-num out-na"' in page and "not available</span>" in page
-    # A row that is unavailable in every period is disclosed in words, not only as dashes.
-    assert 'data-testid="out-unavailable-balance_sheet"' in page and "Total Assets" in page.split('data-testid="out-unavailable-balance_sheet"')[1][:400]
+    # Operating periods now carry authoritative Balance Sheet totals; legacy runs missing them in EVERY period
+    # must disclose Total Assets as unavailable rather than silently rendering 0.
+    assert any(v is not None and v > 0 for v in rendered)
+    from types import SimpleNamespace as _NS
+    from app.v2.output_workspace_projection import build_output_workspace as _build_out
+    from app.workbook.runtime_projection import thaw_runtime_payload
+    fs_raw = thaw_runtime_payload(rr.financial_statements)
+    legacy_bs = [{k: v for k, v in p.items() if k not in (
+        "total_assets_keur", "total_liabilities_equity_keur", "distribution_account_keur",
+        "share_premium_keur", "additional_equity_keur", "legal_reserve_keur", "net_cit_payable_keur",
+    )} for p in fs_raw["balance_sheet"]["periods"]]
+    legacy_fs = {**fs_raw, "balance_sheet": {"periods": legacy_bs}}
+    legacy_rr = _NS(snapshot_id="legacy", ran_at="", financial_statements=legacy_fs, debt_schedule=rr.debt_schedule,
+                    tax_schedule=rr.tax_schedule, distribution_schedule=rr.distribution_schedule, sponsor_schedule=rr.sponsor_schedule,
+                    runtime_summary=rr.runtime_summary)
+    legacy_ws = _NS(last_runtime_identity={}, last_runtime_composite_hash="", last_integrity_evidence={}, replay_metadata={})
+    legacy_out = _build_out(runtime_result=legacy_rr, workspace=legacy_ws, freshness=_NS(state=_NS(value="CURRENT")), last_run_scenario="Base")
+    assert "Total Assets" in legacy_out["statements"][1]["unavailable"]
 
 
 def test_get_is_read_only_runs_no_engine_and_is_owner_scoped(env, monkeypatch):
