@@ -1,8 +1,8 @@
 // FINCO53 - standalone Storage/BESS inputs (limited merchant release). Presentation only: every validation, Save and Run stays
 // server-authoritative; values shown after a Run are the committed Last Run's own evidence, never recomputed here.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRegisterDiscard, useReportDirty } from "../workflow/workflowShared";
-import { fetchBess, saveBess, type BessContract, type BessProjection } from "./bessApi";
+import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
+import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import "./bess.css";
 
 const BATTERY_FIELDS: Array<[string, string, string]> = [
@@ -39,6 +39,10 @@ function toDraft(contract: BessContract): Draft {
     rows: dispatch.map((row) => Object.fromEntries(DISPATCH_COLUMNS.map(([key]) => [key, String(row[key])]))),
     rowMeta: dispatch.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !DISPATCH_COLUMNS.some(([c]) => c === key)))),
   };
+}
+
+function isSameIdentity(a: BessProjection, b: BessProjection): boolean {
+  return a.identity.project === b.identity.project && a.identity.scenario_id === b.identity.scenario_id;
 }
 
 function num(text: string): number | null {
@@ -93,53 +97,125 @@ function fmt(value: unknown, key = ""): string {
   return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: PRECISE_COLUMNS.has(key) ? 9 : 3 }) : String(value);
 }
 
+type Notice = { tone: "ok" | "error" | "conflict"; text: string };
+
 export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable }: { project: string; reloadKey: number; onSaved: () => void; onAvailable?: (available: boolean) => void }) {
+  // `data` is the projection the DRAFT was started from (its CAS/base tokens, contract and evidence stay pinned to it).
+  // `latest` is the newest projection read; it is NEVER adopted while the draft is dirty or a Save outcome is unresolved.
   const [data, setData] = useState<BessProjection | null>(null);
+  const [latest, setLatest] = useState<BessProjection | null>(null);
   const [state, setState] = useState<"loading" | "closed" | "error" | "ok">("loading");
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [status, setStatus] = useState<Notice | null>(null);
   const [paste, setPaste] = useState("");
   const [ack, setAck] = useState(false);
-  const [changedElsewhere, setChangedElsewhere] = useState(false);
-  const dirtyRef = useRef(false);
-  dirtyRef.current = dirty;
+  const [locked, setLocked] = useUnresolvedLock("bess-contract");
+  const dirtyRef = useRef(false); dirtyRef.current = dirty;
+  const lockedRef = useRef(false); lockedRef.current = locked;
+  const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
+  const sequence = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const singleFlight = useSingleFlight();
 
-  const load = useCallback(async (force = true) => {
-    const result = await fetchBess(project);
+  // A superseded or aborted read can never overwrite a newer one, and a read for another project is never shown.
+  const read = useCallback(async (): Promise<BessRead | null> => {
+    const mine = ++sequence.current;
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
+    const result = await fetchBess(project, abort.signal);
+    if (mine !== sequence.current || result.kind === "aborted") return null;
+    return result;
+  }, [project]);
+
+  const adopt = useCallback((next: BessProjection) => {
+    setData(next); setLatest(next); setDraft(toDraft(next.contract)); setDirty(false); setAck(false); setState("ok"); onAvailable?.(true);
+  }, [onAvailable]);
+
+  const load = useCallback(async (force: boolean) => {
+    const result = await read();
+    if (!result) return;
     if (result.kind === "ok") {
-      // Typed edits are never overwritten silently: while the draft is dirty a refresh only keeps the new tokens and evidence.
-      if (!force && dirtyRef.current) { setData(result.data); setChangedElsewhere(true); setState("ok"); onAvailable?.(true); return; }
-      setData(result.data); setDraft(toDraft(result.data.contract)); setDirty(false); setAck(false); setChangedElsewhere(false); setState("ok"); onAvailable?.(true);
+      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) { setLatest(result.data); setState("ok"); return; }
+      adopt(result.data);
     } else if (result.kind === "closed") { setState("closed"); onAvailable?.(false); }
-    else { setState("error"); setMessage(result.message); onAvailable?.(false); }
-  }, [project, onAvailable]);
+    else if (result.kind === "error") { setState("error"); setMessage(result.message); onAvailable?.(false); }
+  }, [read, adopt, onAvailable]);
+
+  // Project switch: nothing of the previous project (draft, tokens, evidence, lock text) survives.
+  useEffect(() => {
+    sequence.current += 1; controller.current?.abort();
+    setData(null); setLatest(null); setDraft(null); setDirty(false); setStatus(null); setPaste(""); setAck(false); setState("loading");
+  }, [project]);
   useEffect(() => { void load(false); }, [load, reloadKey]);
+  useEffect(() => () => { sequence.current += 1; controller.current?.abort(); }, []);
   useReportDirty("bess-contract", dirty ? 1 : 0);
+  useReportPending("bess-contract", busy || locked);
   const registerDiscard = useRegisterDiscard();
-  useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; setDirty(false); void load(true); } }), [registerDiscard, load]);
+  useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
 
   const readOnly = Boolean(data?.project.read_only);
-  const edit = (apply: (d: Draft) => Draft) => { setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
+  const edit = (apply: (d: Draft) => Draft) => { if (lockedRef.current) return; setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
 
   const hourly = (data?.contract.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN";
-  const evidenceStale = data ? data.evidence.present && !data.evidence.input_contract_matches_saved : false;
+  // The identity the draft was started from versus the newest server state: any difference (a competing edit, another editor, a
+  // scenario switch) means this draft's tokens are no longer authoritative.
+  const moved = !!data && !!latest && (latest.identity.composite_hash !== data.identity.composite_hash
+    || latest.identity.scenario_id !== data.identity.scenario_id || latest.identity.contract_sha256 !== data.identity.contract_sha256);
+  const evidence = data?.evidence;
+  const runStale = evidence ? evidence.present && evidence.freshness === "STALE" : false;
+  const otherScenarioRun = evidence ? evidence.present && !evidence.same_scenario_as_editor : false;
+  const contractDiffers = evidence ? evidence.present && !evidence.input_contract_matches_saved : false;
 
   async function save() {
-    if (!data || !draft || busy) return;
+    await singleFlight(runSave);
+  }
+
+  async function runSave() {
+    if (!data || !draft || busy || locked || moved) return;
     let built: ReturnType<typeof fromDraft>;
     try { built = fromDraft(data.contract, draft); } catch (e) { setStatus({ tone: "error", text: (e as Error).message }); return; }
     if ("error" in built) { setStatus({ tone: "error", text: built.error }); return; }
-    setBusy(true);
-    const result = await saveBess(data.save, project, built.contract);
-    setBusy(false);
+    const submitted = built.contract;
+    const base = data;
+    setBusy(true); setStatus(null);
+    const result = await saveBess(base.save, project, submitted);
     if (result.kind === "saved") {
-      setStatus({ tone: "ok", text: data.evidence.present ? "Saved. This does not Run the model; the last Run is now out of date until you Run again." : "Saved. This does not Run the model; no Run exists yet." });
-      await load();
+      await load(true);
+      setBusy(false);
+      setStatus({ tone: "ok", text: base.evidence.present ? "Saved. This does not Run the model; the last Run is now out of date until you Run again." : "Saved. This does not Run the model; no Run exists yet." });
       onSaved();
-    } else setStatus({ tone: "error", text: result.message });
+      return;
+    }
+    if (result.kind === "refused") {
+      setStatus({ tone: "error", text: result.message });
+      // A typed refusal is atomic; re-read (never adopt) so a competing change that caused it is shown as such.
+      const back = await read();
+      if (back && back.kind === "ok") setLatest(back.data);
+      setBusy(false);
+      return;
+    }
+    // UNKNOWN: lock editing, keep the attempted values, and reconcile against an authoritative readback.
+    setLocked(true); lockedRef.current = true;
+    const back = await read();
+    setBusy(false);
+    if (back && back.kind === "ok" && isSameIdentity(back.data, base)) {
+      if (sameContract(back.data.contract, submitted) && back.data.identity.contract_sha256 !== base.identity.contract_sha256) {
+        setLocked(false); lockedRef.current = false; adopt(back.data); onSaved();
+        setStatus({ tone: "ok", text: "The Save had been committed: verified by reading the contract back from the server. This does not Run the model." });
+        return;
+      }
+      if (back.data.identity.composite_hash === base.identity.composite_hash && back.data.identity.contract_sha256 === base.identity.contract_sha256) {
+        setLocked(false); lockedRef.current = false; setLatest(back.data);
+        setStatus({ tone: "conflict", text: "The Save did not commit (verified: the server still holds the previous contract). Your values are kept; you can Save again." });
+        return;
+      }
+    }
+    if (back && back.kind === "ok") setLatest(back.data);
+    setStatus({ tone: "conflict", text: `${result.message} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
   }
 
   function applyPaste() {
@@ -160,7 +236,10 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         <h3>Storage · battery, dispatch and prices <span className="bess-badge" data-bess-release="limited-merchant">Limited merchant release</span></h3>
         <p className="bess-note">Explicit user-declared plan. FINCO does not forecast prices or optimise dispatch. Save does not Run.</p>
         {data.starting_values && <p className="bess-warn" role="status" data-bess-starting="true">These are generic illustrative starting values (a 1 MW example scaled linearly to the declared discharge MW), not saved and not market data. Review every number, then confirm below and Save. A Run needs a Saved plan.</p>}
-        {changedElsewhere && <p className="bess-warn" role="status" data-bess-changed-elsewhere="true">The project changed elsewhere while you were editing. Your typed values are kept; Save may be refused as stale. Discard your edits to reload the current inputs.</p>}
+        {(moved || locked) && <div className="bess-warn" role="alert" data-bess-reconcile="true">
+          <p>{locked ? "The outcome of your last Save is unresolved." : "These inputs changed elsewhere (another edit, editor or scenario) after you started editing."} Saving is blocked so a competing change is never overwritten or silently adopted. Your typed values are kept below for reference.</p>
+          <button type="button" className="fm-btn" data-bess-discard="true" onClick={() => { dirtyRef.current = false; lockedRef.current = false; setDirty(false); setLocked(false); void load(true); }}>Discard my edits and load the current inputs</button>
+        </div>}
         {readOnly && <p className="bess-warn" role="note">Read-only — editing is unavailable for this project.</p>}
       </header>
       <details className="bess-scope"><summary>Supported scope and exclusions</summary>
@@ -169,7 +248,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         <ul>{data.unsupported.map((u) => <li key={u.code}>{u.label} <code>{u.code}</code></li>)}</ul>
       </details>
 
-      <fieldset disabled={readOnly || busy} className="bess-fieldset">
+      <fieldset disabled={readOnly || busy || locked || moved} className="bess-fieldset">
         <legend>Battery (explicit units)</legend>
         <div className="bess-grid">
           {BATTERY_FIELDS.map(([key, label, unit]) => (
@@ -187,7 +266,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         <p className="bess-note">Plan window {data.contract.configuration.start} → {data.contract.configuration.end} (UTC, end exclusive) must cover the full operating horizon. Initial and terminal stored energy are fixed at 0 MWh in this release.</p>
       </fieldset>
 
-      <fieldset disabled={readOnly || busy || hourly} className="bess-fieldset">
+      <fieldset disabled={readOnly || busy || locked || moved || hourly} className="bess-fieldset">
         <legend>Daily dispatch plan and prices (UTC hour, repeated every day)</legend>
         {hourly ? <p className="bess-warn">An explicit hourly plan ({data.contract.configuration.dispatch_mode}) is kept unchanged when you Save and is not editable in this table.</p> : <>
           <div className="bess-table-scroll"><table className="bess-table" data-bess-dispatch="true">
@@ -205,19 +284,21 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
       </fieldset>
 
       <div className="bess-actions">
-        <button type="button" className="fm-btn fm-btn-primary" onClick={() => void save()} disabled={readOnly || busy || (!dirty && !data.starting_values) || (data.starting_values && !ack)} data-bess-save="true">{busy ? "Saving…" : "Save Storage inputs"}</button>
+        <button type="button" className="fm-btn fm-btn-primary" onClick={() => void save()} disabled={readOnly || busy || locked || moved || (!dirty && !data.starting_values) || (data.starting_values && !ack)} data-bess-save="true">{busy ? "Saving…" : "Save Storage inputs"}</button>
         {data.starting_values && !readOnly && <label className="bess-note"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I reviewed every price, power and efficiency above; they are my inputs, not market data.</label>}
         {dirty && <span className="bess-note" role="status">Unsaved changes</span>}
         {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
       </div>
 
       <section className="bess-evidence" aria-label="Last Run Storage evidence" data-bess-evidence={data.evidence.present ? "present" : "absent"}>
-        <h4>Last Run · merchant dispatch evidence {evidenceStale && <span className="bess-badge bess-stale" data-bess-stale="true">STALE — inputs changed after this Run</span>}</h4>
+        <h4>Last Run · merchant dispatch evidence {runStale && <span className="bess-badge bess-stale" data-bess-stale="true">STALE — the workbook changed after this Run</span>}</h4>
+        {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}
+        {contractDiffers && !runStale && <p className="bess-note" data-bess-contract-differs="true">The battery contract recorded by this Run differs from the contract shown. Workbook freshness is {evidence?.freshness}.</p>}
         {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll">
           <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
             <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>
               {EVIDENCE_COLUMNS.map(([k]) => <td key={k} title={String(p[k] ?? "")}>{fmt(p[k], k)}</td>)}</tr>)}</tbody></table></div>}
-        <p className="bess-note">This badge only compares the Storage contract. CAPEX, financing and timeline changes after a Run are shown by the workflow freshness indicator.</p>
+        <p className="bess-note">The STALE badge is the canonical workbook freshness (inputs, costs, financing, scenario and Storage contract); the contract-only comparison is shown separately.</p>
         <p className="bess-note">EBITDA, CFADS, debt service, IRR and checks are in Results / Statements / Debt metrics from the same Run. Gross sales and every purchase/auxiliary/network cost are shown separately; no spread is netted.</p>
       </section>
     </section>

@@ -96,12 +96,27 @@ def _effective_raw(ws, owner: str):
     return raw
 
 
-def _evidence(ws, effective_raw) -> dict[str, Any]:
+def _contract_sha(raw) -> str | None:
+    """Canonical digest of the effective contract (None when no contract is saved) - the editor's contract identity."""
+    import hashlib
+    if not raw:
+        return None
+    try:
+        return hashlib.sha256(bess_config.canonical_json(raw).encode("utf-8")).hexdigest()
+    except ValueError:
+        return None
+
+
+def _evidence(ws, effective_raw, *, composite_hash: str) -> dict[str, Any]:
     """Committed Last Run evidence only; absent values stay absent (never zero).
 
-    ``input_contract_matches_saved`` compares the Run's own recorded contract with the contract the editor currently shows
-    (draft / selected-scenario effective, canonical form): False means the Run is older than the inputs (STALE).
+    Freshness is the CANONICAL ``resolve_runtime_freshness`` verdict over the full workbook identity (inputs, costs, financing,
+    scenario, contract), never a contract-only comparison. ``input_contract_matches_saved`` is kept as a clearly narrower
+    detail: whether the contract recorded by the Last Run equals the contract the editor shows. ``last_run_scenario_id`` is
+    reported so a Run that belongs to another scenario is never presented as this scenario's result.
     """
+    from app.workbook.runtime_authority import resolve_runtime_freshness
+
     summary = ws.last_runtime_summary or {}
     rows = summary.get("bess_operating_audit") or []
     periods = [{key: row.get(key) for key in _PERIOD_AUDIT_KEYS} for row in rows if isinstance(row, dict)]
@@ -111,7 +126,12 @@ def _evidence(ws, effective_raw) -> dict[str, Any]:
             matches = (bess_config.canonical_json(summary["bess_input_contract"]) == bess_config.canonical_json(effective_raw))
         except ValueError:
             matches = False
-    return {"present": bool(periods), "periods": periods, "input_contract_matches_saved": matches}
+    freshness = resolve_runtime_freshness(ws, current_composite_hash=composite_hash)
+    run_scenario = getattr(ws, "last_runtime_scenario_id", None) or None
+    active_scenario = getattr(ws, "active_scenario_id", None) or None
+    return {"present": bool(periods), "periods": periods, "input_contract_matches_saved": matches,
+            "freshness": freshness.state.value, "snapshot_id": getattr(ws, "last_runtime_snapshot_id", None) or "",
+            "last_run_scenario_id": run_scenario, "same_scenario_as_editor": run_scenario == active_scenario}
 
 
 @router.get("/model-react/bess")
@@ -122,6 +142,12 @@ async def react_bess(request: Request, project: str):
     if failure is not None:
         return failure
     assert record is not None and owner is not None
+    from app.persistence.projects_repository import CREATE_REQUEST_KEY
+
+    create_state = str(((record.replay_metadata or {}).get(CREATE_REQUEST_KEY) or {}).get("state") or "COMPLETE")
+    if create_state != "COMPLETE":     # an interrupted create is never shown as a project (it is hidden from the library too)
+        return _json({"ok": False, "code": "BESS_PROJECT_NOT_READY",
+                      "message": "This project was not fully created. Create it again from the New Project wizard."}, 409)
     if (record.project_type or "").strip().lower() != "storage":
         return _json({"ok": False, "code": "BESS_STANDALONE_SCOPE_REQUIRED"}, 409)
     ws, failure = _workspace_or_404(record, owner)
@@ -150,7 +176,9 @@ async def react_bess(request: Request, project: str):
         "supported_scope": list(SUPPORTED_SCOPE),
         "unsupported": [{"code": c, "label": label} for c, label in UNSUPPORTED_SCOPE],
         "limits": LIMITS,
-        "evidence": _evidence(ws, raw),
+        "evidence": _evidence(ws, raw, composite_hash=tokens["content_hash"]),
+        "identity": {"project": record.project_code, "scenario_id": getattr(ws, "active_scenario_id", None) or None,
+                     "composite_hash": tokens["content_hash"], "contract_sha256": _contract_sha(raw)},
         "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
                  "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
                  "contracts_base_token": read_document_token(owner, record.project_id, bess_config.FIELD_ID)},
