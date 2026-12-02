@@ -523,6 +523,79 @@ def _create_reference_seeded_project(
     return record, "created"
 
 
+STORAGE_TEMPLATE_SOURCE = "generic_storage_reference"
+
+
+def _storage_reference_capacity() -> float:
+    """Discharge MW of the canonical Storage reference (the PER_MW scaling base)."""
+    from app.project_factories import create_generic_storage_reference
+
+    return float(create_generic_storage_reference().technical.capacity_mw)
+
+
+def create_storage_project_once(
+    *, user_id: str, requested_name: str, capacity_mw: float, country_market: str, create_request_id: str, purpose: str = "",
+):
+    """Idempotent create of a NEW user-owned standalone Storage project (same lifecycle as ``..._seeded_project_once``).
+
+    Released only while the literal ``bess_config.ACTIVATION_ENABLED`` switch is True; otherwise a typed refusal before any
+    write. The protected reference is only the factory source of the generic starting snapshot: it is never run, mutated or
+    returned. ``capacity_mw`` is the declared discharge power: the generic reference CAPEX/OPEX totals are scaled PER_MW exactly as for
+    the other verticals (visible, editable starting figures). No battery, dispatch or price value is chosen here: the native contract
+    does not exist until the owner explicitly Saves it, and Run stays refused until then. Returns ``(record, outcome)`` like the siblings.
+    """
+    import hashlib
+
+    from app.workbook import bess_config
+
+    if not bess_config.ACTIVATION_ENABLED:
+        raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+    if not requested_name.strip():
+        raise ValueError("Project name is required.")
+    if not (isinstance(capacity_mw, (int, float)) and math.isfinite(capacity_mw) and capacity_mw > 0):
+        raise ValueError("Capacity must be greater than zero MW.")
+    ensure_reference_models()
+    reference = get_reference_by_template_source(STORAGE_TEMPLATE_SOURCE)
+    if reference is None:
+        raise RuntimeError(f"Canonical reference {STORAGE_TEMPLATE_SOURCE!r} is unavailable.")
+    digest = hashlib.sha256(json.dumps(
+        [STORAGE_TEMPLATE_SOURCE, requested_name.strip(), float(capacity_mw), (country_market or "").strip().upper()],
+        separators=(",", ":")).encode("utf-8")).hexdigest()[:32]
+    record, outcome = _pls._create_working_copy(
+        user_id, reference.project_id, requested_name.strip(),
+        {"request_id": create_request_id, "params_digest": digest, "purpose": purpose})
+    if outcome != "created":
+        return record, outcome
+    ws = get_workspace_state(user_id, record.project_id)
+    if ws is None:
+        raise RuntimeError("Working-copy workspace was not initialized.")
+    snapshot = dict(ws.draft_snapshot)
+    reference_capacity = float(_storage_reference_capacity())
+    ratio = float(capacity_mw) / reference_capacity
+    snapshot["capacity_mw"] = f"{float(capacity_mw):.12g}"
+    for key in ("total_capex_keur", "opex_y1_keur"):
+        if snapshot.get(key) not in (None, ""):
+            snapshot[key] = _scaled(snapshot[key], ratio)
+    from app.workbook.country_options import GENERIC_TAX_TEMPLATE_LABEL, normalize_country_code
+    snapshot["country_market"] = normalize_country_code(str(country_market))
+    snapshot["tax_template"] = GENERIC_TAX_TEMPLATE_LABEL
+    update_project_record(user_id=user_id, project_code=record.project_code, baseline_snapshot=snapshot)
+    save_workspace_state(user_id=user_id, project_id=record.project_id, project_code=record.project_code,
+                         draft_snapshot=snapshot, saved_snapshot=snapshot, dirty=False,
+                         governance_state=record.governance_state,
+                         replay_metadata={"storage_creator_version": 1, "reference_project_id": reference.project_id})
+    with get_cursor() as cur:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("UPDATE projects SET replay_metadata_json=json_set(replay_metadata_json, '$.create_request.state', 'COMPLETE') "
+                    "WHERE project_id=? AND json_extract(replay_metadata_json, '$.create_request.state')='CREATING'",
+                    (record.project_id,))
+        if cur.rowcount != 1:
+            raise RuntimeError("The create request is no longer in progress.")
+        cur.execute("COMMIT")
+    from app.persistence.projects_repository import find_project_by_create_request
+    return find_project_by_create_request(user_id, create_request_id) or record, "created"
+
+
 def restore_reference_seed_technical_authority(inputs: Any, snapshot: dict[str, Any]) -> Any:
     """Restore typed P90/P99 values after the generic snapshot resolver.
 
