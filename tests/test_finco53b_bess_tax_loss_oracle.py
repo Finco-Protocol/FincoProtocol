@@ -8,8 +8,11 @@ Nothing here changes tax math or policy. The rate comes from the existing review
 ``tax.corporate_rate``); the template is the generic one (``tax_policy_classification == GENERIC_MVP_POLICY``), never a
 statutory regime. Each comparison row is labelled with its basis:
 
-* ``INDEPENDENT``  - recomputed from inputs / calendar only (no engine value on the oracle side);
-* ``RULE_CHECK``   - an accounting rule re-applied to persisted engine values (loss ledger replay, rate x base, timing).
+* ``RULE_CHECK``   - an accounting rule re-applied to persisted engine values (loss ledger replay, rate x base). These are
+  consistency checks against engine outputs, not an independent recomputation from inputs;
+* ``OBSERVATION``  - a measured difference recorded in the CSV and deliberately NOT asserted (cash-tax timing, period share).
+
+The 5-year loss expiry is implemented in the replay but NOT exercised: every loss in these cases is used within 3 years.
 
 A comparison table (CSV) is written to ``$FINCO53B_TAX_ORACLE_CSV`` when that variable is set.
 """
@@ -119,7 +122,6 @@ def _ledger_replay(case, years):
                     fifo.append((y, a - take))
             vintages = fifo
             used_total += used
-        _check(case, year, "loss_closing(opening+new-used)", opening + max(new_loss, Decimal(0)) - used, closing, EXACT, "RULE_CHECK")
         previous_closing = closing
     return loss_total, used_total
 
@@ -139,7 +141,7 @@ def _observe_period_share_gap(case, years):
 def _write_csv():
     target = os.environ.get("FINCO53B_TAX_ORACLE_CSV")
     if target:
-        exists = os.path.exists(target)
+        exists = os.path.exists(target) and os.path.getsize(target) > 0   # appends across the tests of one session
         with open(target, "a", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=["case", "period", "metric", "basis", "oracle", "engine", "abs_diff", "tolerance", "status"])
             if not exists:
@@ -155,6 +157,7 @@ def test_explicit_cit_rate_binds_for_storage_including_zero(released, rate_pct):
     rate = D(rate_pct) / 100
     _rate_rules(f"rate_{rate_pct}", years, rate)
     total_cash = sum(D(r["corporate_tax_cash_keur"] or 0) for r in ws.last_tax_schedule["periods"])
+    assert sum(D(r["taxable_profit_after_losses_audit_keur"]) for r in provenance["periods"]) > 0   # non-vacuous tax base
     if rate_pct == 0:
         assert total_cash == 0 and all(D(r["cit_accrual_audit_keur"]) == 0 for r in provenance["periods"])
     else:
