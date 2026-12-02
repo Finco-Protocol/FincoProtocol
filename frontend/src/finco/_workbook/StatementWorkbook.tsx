@@ -165,7 +165,15 @@ function StatementTable({
     });
     return visible;
   }, [expanded, sheet]);
-  const firstSelectableRow = useMemo(() => rows.findIndex((item) => item.kind !== "section"), [rows]);
+  const sectionBeforeRow = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>();
+    for (const sec of sheet.sections ?? []) {
+      if (sec.rowKeys?.length && sec.rowKeys[0] && !map.has(sec.rowKeys[0])) {
+        map.set(sec.rowKeys[0], { id: sec.id, label: sec.label });
+      }
+    }
+    return map;
+  }, [sheet.sections]);
   return <div
     className="fm-sw-region"
     role="region"
@@ -194,13 +202,7 @@ function StatementTable({
       </thead>
       <tbody>
           {rows.map((item, rowIndex) => {
-          if (item.kind === "section") {
-            return (
-              <tr key={item.id} className="fm-sw-section" data-section-row={item.id}>
-                <th scope="colgroup" colSpan={periods.length + 1} className="fm-sw-label">{item.label}</th>
-              </tr>
-            );
-          }
+          const sectionHeader = sectionBeforeRow.get(item.id);
           const isOpen = Boolean(item.children && expanded[`${sheet.id}:${item.id}`]);
           const values = view === "annual" ? item.annual : item.model;
           const numericValues = view === "annual" ? item.annualValues : item.modelValues;
@@ -222,6 +224,11 @@ function StatementTable({
             inputParams.set("returnScrollY", String(Math.round(window.scrollY)));
             const sourceHref = `${fincoBasePath()}ModelWorkspace?${inputParams.toString()}#workbook`;
           return <React.Fragment key={item.id}>
+            {sectionHeader && (
+              <tr className="fm-sw-section" data-section-row={sectionHeader.id}>
+                <th scope="colgroup" colSpan={periods.length + 1} className="fm-sw-label">{sectionHeader.label}</th>
+              </tr>
+            )}
             <tr data-unit-source={rowUnitSource(item, sheet)} data-row-unit={rowUnit} className={`${item.kind === "detail" ? "fm-sw-detail" : ""}${traceOpen ? " fm-sw-row-selected" : ""}`}>
               <th scope="row" className="fm-sw-label">
                 <span className="fm-sw-row-select">
@@ -243,7 +250,7 @@ function StatementTable({
                 <button
                   type="button"
                   className="fm-sw-cell-button"
-                  tabIndex={statementCellTabIndex(item.id, index, traceId, tracePeriod, rowIndex === firstSelectableRow && index === 0)}
+                  tabIndex={statementCellTabIndex(item.id, index, traceId, tracePeriod, rowIndex === 0 && index === 0)}
                   data-statement-row={item.id}
                   data-statement-col={index}
                   aria-label={`${item.label}, ${periods[index]}, ${displayStatementValue(value, format, unit, precision, numericValues?.[sourceIndex])} ${rowUnit}. ${dataOrigin === "synthetic-demo" ? "Open synthetic source trace." : dataOrigin === "canonical-run" ? "Show canonical source." : "Open display navigation reference."}`}
@@ -251,16 +258,7 @@ function StatementTable({
                   onKeyDown={event => {
                     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
                     event.preventDefault();
-                    let nextRow = rowIndex;
-                    if (event.key === "ArrowUp") {
-                      nextRow = rowIndex - 1;
-                      while (nextRow >= 0 && rows[nextRow].kind === "section") nextRow -= 1;
-                      if (nextRow < 0) nextRow = rowIndex;
-                    } else if (event.key === "ArrowDown") {
-                      nextRow = rowIndex + 1;
-                      while (nextRow < rows.length && rows[nextRow].kind === "section") nextRow += 1;
-                      if (nextRow >= rows.length) nextRow = rowIndex;
-                    }
+                    const nextRow = Math.max(0, Math.min(rows.length - 1, rowIndex + (event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0)));
                     const nextColumn = Math.max(0, Math.min(periods.length - 1, index + (event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0)));
                     const targetRowId = rows[nextRow].id;
                     setTraceId(targetRowId);

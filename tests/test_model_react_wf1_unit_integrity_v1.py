@@ -68,7 +68,9 @@ def _canonical_units(outputs):
     for facility in (outputs.get("debt") or {}).get("facilities") or []:
         for row in (facility.get("operating") or {}).get("rows") or []:
             units.setdefault(("debt", row["key"]), row["unit"])
-    for row in ((outputs.get("returns") or {}).get("distributions") or {}).get("rows") or []:
+    returns = outputs.get("returns") or {}
+    sponsor_table = returns.get("equity_shl") if (returns.get("equity_shl") or {}).get("available") else (returns.get("distributions") or {})
+    for row in sponsor_table.get("rows") or []:
         units[("sponsor", row["key"])] = row["unit"]
     return units
 

@@ -181,6 +181,14 @@ def test_finco55_statements_cashflow_senior_opening_and_equity_shl(live_server, 
         ):
             assert expected_line.lower() in cf_text_lower, f"Missing {expected_line!r} in Cash Flow table"
         assert page.locator("tr.fm-sw-section button").count() == 0
+        assert page.locator("button[data-statement-row^='sec_']").count() == 0
+        assert page.locator("tr.fm-sw-section th[scope='colgroup']").count() >= 5
+
+        # Switch to Annual view and verify accessible section headings remain grouped properly
+        page.select_option("#fm-sw-view", "annual")
+        assert page.locator("tr.fm-sw-section th[scope='colgroup']").count() >= 5
+        assert page.locator("button[data-statement-row^='sec_']").count() == 0
+        page.select_option("#fm-sw-view", "model")
 
         # Balance Sheet displays Total Assets and Total Liabilities + Equity rows (honest — for unpersisted Track B periods)
         page.get_by_role("tab", name="Balance Sheet", exact=True).click()
@@ -191,8 +199,10 @@ def test_finco55_statements_cashflow_senior_opening_and_equity_shl(live_server, 
         page.get_by_role("tab", name="Debt", exact=True).click()
         assert "Opening balance" in page.locator("#fm-sw-sheet").inner_text()
 
-        # Equity & SHL sheet shows distribution waterfall + SHL roll-forward rows
+        # Equity & SHL sheet shows distribution waterfall + SHL roll-forward rows & accessible section headings
         page.get_by_role("tab", name="Equity & SHL", exact=True).click()
+        assert page.locator("tr.fm-sw-section th[scope='colgroup']").count() == 3
+        assert page.locator("button[data-statement-row^='sec_']").count() == 0
         eq_text_lower = page.locator("#fm-sw-sheet").inner_text().lower()
         for expected_line in ("SHL Opening Balance", "SHL PIK Capitalization (Non-Cash +)", "SHL Closing Balance", "Legal equity dividends"):
             assert expected_line.lower() in eq_text_lower, f"Missing {expected_line!r} in Equity & SHL sheet"
@@ -224,6 +234,17 @@ def test_finco55_responsive_viewports_zero_clipping_and_rail_collapse(live_serve
         else:
             assert not page.locator(".ux-fin-rail-desktop").is_visible()
             assert page.locator(".ux-fin-rail-mobile > summary").is_visible()
+
+        # Verify real navigation to Statements and accessible section headings across breakpoints
+        menu_btn = page.locator("button.wsv2-menu")
+        if menu_btn.is_visible():
+            menu_btn.click()
+        page.locator("a[data-workspace-destination='statements']").click()
+        page.wait_for_selector("[role='tablist'][aria-label='Financial statement sheets']", timeout=30000)
+        no_page_overflow(page)
+        page.get_by_role("tab", name="Cash Flow (PF waterfall)", exact=True).click()
+        assert page.locator("tr.fm-sw-section th[scope='colgroup']").count() >= 5
+        assert page.locator("button[data-statement-row^='sec_']").count() == 0
         assert not errors, errors
     finally:
         context.close()

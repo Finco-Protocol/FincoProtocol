@@ -11,11 +11,10 @@ def statement_table(rows, labels, table_id, title, note="", classification="", p
                [{"index": n, "date": label, "label": period_label(label), "year0": False}
                 for n, label in enumerate(labels)])
     return {"id": table_id, "title": title, "note": note, "classification": classification,
-            "unavailable": [row["label"] for row in rows or () if not row.get("section") and all(v is None for v in row["values"])],
+            "unavailable": [row["label"] for row in rows or () if all(v is None for v in row["values"])],
             "available": rows is not None and bool(columns), "columns": columns,
             "rows": [{"key": row["key"], "label": row["label"], "total": row.get("is_total", False),
-                      "section": bool(row.get("section", False)),
-                      "unit": "keur", "cells": [] if row.get("section") else [_cell(value) for value in row["values"]],
+                      "unit": "keur", "cells": [_cell(value) for value in row["values"]],
                       "css_class": row.get("css_class", ""), "status_title": row.get("status_title", "")}
                      for row in rows or ()]}
 

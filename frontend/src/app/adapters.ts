@@ -23,7 +23,7 @@ function toStatementRow(row: StatementRowPayload): Row {
   const { model_v, annual_v, unit, ...rest } = row;
   return {
     ...rest,
-    kind: row.kind === "metric" || row.kind === "section" ? row.kind : "detail",
+    kind: row.kind === "metric" ? "metric" : "detail",
     unit: unit ?? undefined,
     modelValues: model_v,
     annualValues: annual_v && annual_v.length ? annual_v : undefined,
@@ -43,6 +43,7 @@ export function toStatementSnapshot(payload: StatementsPayload): StatementWorkbo
       note: sheet.note ? plain(sheet.note) : sheet.note,
       unavailable: sheet.unavailable ? sheet.unavailable.map((u) => plain(u)) : sheet.unavailable,
       rows: sheet.rows.map(toStatementRow),
+      sections: sheet.sections,
     }));
   return {
     annualPeriods: payload.snapshot.annualPeriods,

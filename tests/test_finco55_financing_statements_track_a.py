@@ -371,3 +371,179 @@ def test_finco55_engine_outputs_unchanged_and_activation_flags_intact():
         assert ds.get("summary", {}).get("actual_min_dscr") == pytest.approx(exp_min)
         assert ds.get("summary", {}).get("actual_avg_dscr") == pytest.approx(exp_avg)
         assert ss.get("summary", {}).get("total_shl_cash_contributed_keur") == pytest.approx(exp_shl)
+
+
+# ── 5. FINCO55A — Presentation-only section contracts & strict bijection ────
+
+@pytest.mark.parametrize("template_src,project_type", [
+    ("generic_solar_reference", "Solar"),
+    ("generic_wind_reference", "Wind"),
+    ("generic_data_center_reference", "Data Center"),
+    ("generic_ev_charging_reference", "EV Charging"),
+])
+def test_finco55a_statement_sections_partition_and_bijection_all_verticals(tmp_path, monkeypatch, template_src, project_type):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.auth import COOKIE_NAME, create_session_token
+    from app.persistence import db
+    from app.persistence.run_history_repository import get_run_history
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.runtime.model_execution import reset_model_executor_for_tests
+    from app.services import production_financial_authority as P
+    from app.services.reference_seed_service import create_reference_seeded_project
+    from app.v2.historical_statements import build_historical_statements
+    from app.v2.react_workspace_router import router as react_router
+    from app.v2.router import router as v2_router
+    from app.workbook.input_set import ProjectInputSet
+    from tests.run_clone_csrf import post_valid_csrf
+
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / f"finco55a_{project_type}.db"))
+    monkeypatch.setenv("FINCO_MODEL_REACT_V1", "1")
+    db.init_db()
+
+    app = FastAPI()
+    app.include_router(v2_router, prefix="/v2")
+    app.include_router(react_router, prefix="/v2")
+    rec = create_reference_seeded_project(
+        user_id="finco55a-u",
+        requested_name=f"FINCO55A {project_type}",
+        template_source=template_src,
+        capacity_mw=16,
+    )
+    with TestClient(app) as client:
+        client.cookies.set(COOKIE_NAME, create_session_token(user_id="finco55a-u", username="admin"))
+        wb = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+        run_resp = post_valid_csrf(
+            client, "/v2/workbook/run",
+            headers={"HX-Request": "true"},
+            data={"project": rec.project_code, "content_hash": wb["composite_hash"], "workbook_version": wb["version"]},
+        )
+        assert run_resp.status_code == 200 and run_resp.headers.get("X-Finco-Run-Outcome") != "FAILED"
+
+        # Read paths must never invoke the financial engine.
+        monkeypatch.setattr(P, "run_clean_production", lambda *a, **k: pytest.fail("engine executed on read"))
+
+        payload = client.get("/v2/model-react/statements", params={"project": rec.project_code}).json()
+        assert payload["state"] == "CURRENT"
+        snap = payload["snapshot"]
+        sheets = {s["id"]: s for s in snap["sheets"]}
+        assert set(sheets) == {"pl", "balance", "cashflow", "cfads", "debt", "sponsor"}
+
+        n_model = len(snap["modelPeriods"])
+        n_annual = len(snap["annualPeriods"])
+        assert n_model > 0 and n_annual > 0
+
+        for sid, sh in sheets.items():
+            row_ids = [r["id"] for r in sh["rows"]]
+            assert len(row_ids) == len(set(row_ids)), f"duplicate row IDs in {sid}"
+            assert not any(rid.startswith("sec_") for rid in row_ids), f"section key leaked into rows of {sid}"
+            assert set(sh["units"]) <= {"keur", "x"}
+            for r in sh["rows"]:
+                assert r["kind"] in ("metric", "detail")
+                assert r["unit"] in ("keur", "x")
+                expected_model = len(sh["modelPeriods"]) if sh.get("modelPeriods") else n_model
+                assert len(r["model"]) == len(r["model_v"]) == expected_model
+                if sid in ("pl", "balance", "cashflow", "sponsor"):
+                    expected_annual = len(sh["annualPeriods"]) if sh.get("annualPeriods") else n_annual
+                    assert len(r["annual"]) == len(r["annual_v"]) == expected_annual
+
+            if sid in ("cashflow", "sponsor"):
+                secs = sh.get("sections") or []
+                assert len(secs) >= 3
+                partition = [k for sec in secs for k in sec["rowKeys"]]
+                assert partition == row_ids
+                for sec in secs:
+                    assert set(sec) == {"id", "label", "rowKeys"}
+
+        # Direct workspace projection + drilldown bijection (current + historical)
+        ws = get_workspace_state("finco55a-u", rec.project_id)
+        entries = get_run_history("finco55a-u", rec.project_id)
+        assert entries
+        hist = build_historical_statements(entries[0], current_composite_hash=ws.last_runtime_composite_hash, scenario_label="Base")
+        for st in hist["drilldown"]["statements"]:
+            if st["id"] == "cash_flow":
+                for basis in ("model", "annual"):
+                    nodes = st["views"][basis]["nodes"]
+                    line_nodes = [n for n in nodes if n["kind"] == "line"]
+                    assert not any(n["key"].startswith("sec_") for n in line_nodes)
+                    for g in [n for n in nodes if n["kind"] == "group"]:
+                        assert g["cells"] is None and g["value_source"] == "GROUP_HEADER_NO_VALUE"
+
+        # Legacy HTML outputs endpoint renders semantic <th scope="colgroup"> section rows without polluting rows
+        html = client.get("/v2/workbook/outputs", params={"project": rec.project_code}).text
+        assert '<tr class="out-section-row"><th scope="colgroup"' in html
+    reset_model_executor_for_tests()
+
+
+def test_finco55a_annual_aggregation_missing_and_duplicate_period_semantics():
+    from app.v2.output_workspace_projection import _agg_annual_values, _build_equity_shl_table, enrich_pf_cash_flow_table
+
+    # 1. Incomplete year: flow sums return None if any applicable period is None; stock last/first never skips None
+    col_dates = ["2031-06-30", "2031-12-31", "2032-06-30", "2032-12-31"]
+    years = ["2031", "2032"]
+    assert _agg_annual_values([100.0, None, 40.0, 60.0], col_dates, years, mode="sum") == [None, 100.0]
+    assert _agg_annual_values([500.0, None, 400.0, 300.0], col_dates, years, mode="last") == [None, 300.0]
+    assert _agg_annual_values([None, 500.0, 400.0, 300.0], col_dates, years, mode="first") == [None, 400.0]
+    # Applicable mask skips construction period in 2031 so only 2031-12-31 counts
+    assert _agg_annual_values([None, 75.0, 40.0, 60.0], col_dates, years, mode="sum", applicable=[False, True, True, True]) == [75.0, 100.0]
+
+    # 2. Legacy / partial persisted run keeps missing values None & omits construction section safely
+    partial_base = {
+        "id": "cash_flow",
+        "title": "Cash Flow",
+        "available": True,
+        "columns": [
+            {"index": 1, "date": "2031-06-30", "label": "Jun 2031", "year0": False},
+            {"index": 2, "date": "2031-12-31", "label": "Dec 2031", "year0": False},
+        ],
+        "rows": [
+            {"key": "revenue_cash_keur", "label": "Revenue Cash", "total": False, "unit": "keur",
+             "cells": [{"v": 100.0, "text": "100.00", "unit": "keur", "neg": False},
+                       {"v": 120.0, "text": "120.00", "unit": "keur", "neg": False}]},
+        ],
+        "annual": {
+            "id": "cash_flow-annual",
+            "title": "Cash Flow",
+            "available": True,
+            "columns": [{"index": 0, "date": "2031", "label": "2031", "year0": False}],
+            "rows": [],
+        },
+    }
+    # Duplicate (period, date) in debt_schedule fails closed to None rather than guessing
+    partial_rr = SimpleNamespace(
+        financial_statements={"pf_cash_waterfall": {"periods": [
+            {"period_index": 1, "date": "2031-06-30"},
+            {"period_index": 2, "date": "2031-12-31"},
+        ]}},
+        debt_schedule={"periods": [
+            {"period": 1, "date": "2031-06-30", "is_operation": True, "senior_interest_keur": 10.0, "senior_principal_keur": 20.0},
+            {"period": 1, "date": "2031-06-30", "is_operation": True, "senior_interest_keur": 99.0, "senior_principal_keur": 88.0},
+            {"period": 2, "date": "2031-12-31", "is_operation": True, "senior_interest_keur": 15.0, "senior_principal_keur": 25.0},
+        ]},
+        sponsor_schedule={},
+    )
+    cf = enrich_pf_cash_flow_table(partial_base, runtime_result=partial_rr)
+    assert not any(r["key"].startswith("sec_") for r in cf["rows"])
+    sr_int = next(r for r in cf["rows"] if r["key"] == "senior_interest_keur")
+    assert [c["v"] for c in sr_int["cells"]] == [None, 15.0]  # duplicate failed closed to None
+    ann_sr_int = next(r for r in cf["annual"]["rows"] if r["key"] == "senior_interest_keur")
+    assert [c["v"] for c in ann_sr_int["cells"]] == [None]  # partial sum forbidden when duplicate rendered H1 None
+    assert "Closing Unrestricted Cash" in cf["unavailable"]
+    assert not any("Memo" in u and "Section" in u for u in cf["unavailable"])
+
+    # 3. Duplicate (date, axis) in _build_equity_shl_table fails closed to None in model and annual views
+    eq_shl = _build_equity_shl_table(
+        distribution_rows=[{"period": 1, "date": "2031-06-30", "is_operation": True, "distribution_keur": 10.0}],
+        sponsor_rows=[],
+        loan_rows=[
+            {"date": "2031-06-30", "axis_kind": "OPERATING", "shl_opening_keur": 100.0, "shl_closing_keur": 90.0},
+            {"date": "2031-06-30", "axis_kind": "OPERATING", "shl_opening_keur": 200.0, "shl_closing_keur": 190.0},
+            {"date": "2031-12-31", "axis_kind": "OPERATING", "shl_opening_keur": 90.0, "shl_closing_keur": 80.0},
+        ],
+    )
+    assert not any(r["key"].startswith("sec_") for r in eq_shl["rows"])
+    assert [k for s in eq_shl["sections"] for k in s["row_keys"]] == [r["key"] for r in eq_shl["rows"]]
+    op_row = next(r for r in eq_shl["rows"] if r["key"] == "shl_opening_keur")
+    assert [c["v"] for c in op_row["cells"]] == [None, 90.0]
+    ann_op_row = next(r for r in eq_shl["annual"]["rows"] if r["key"] == "shl_opening_keur")
+    assert [c["v"] for c in ann_op_row["cells"]] == [None]  # missing opening 2031-06-30 cannot fall back to 2031-12-31

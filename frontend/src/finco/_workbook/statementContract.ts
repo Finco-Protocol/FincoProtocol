@@ -4,6 +4,12 @@ export type StatementSheetId = "pl" | "balance" | "cashflow" | "cfads" | "debt" 
 export type StatementViewId = "annual" | "model";
 export type StatementFacilityId = "senior" | "mezzanine";
 
+export type StatementSection = {
+  id: string;
+  label: string;
+  rowKeys: string[];
+};
+
 export type StatementRow = {
   id: string;
   label: string;
@@ -27,6 +33,8 @@ export type StatementSheet = {
   title: string;
   unit: string;
   rows: StatementRow[];
+  /** Optional presentation-only section groups referencing financial row IDs (zero values/units). */
+  sections?: StatementSection[];
   /** Canonical caveat text persisted with the statement, when supplied. */
   note?: string;
   /** Canonical lines this Run did not persist, when supplied. */

@@ -348,37 +348,34 @@ def _sheet_from_tables(table: Any, annual_table: Any, sheet_id: str, label: str)
         for row in annual_table.get("rows") or ():
             annual_by_key[str(row.get("key"))] = _row_texts(row)
             annual_values_by_key[str(row.get("key"))] = _row_values(row)
-    rows = []
-    for row in table.get("rows") or ():
-        key = str(row.get("key"))
-        if row.get("section"):
-            rows.append({
-                "id": key,
-                "label": str(row.get("label") or ""),
-                "model": [],
-                "annual": [],
-                "kind": "section",
-                "unit": row.get("unit") or "keur",
-                "model_v": [],
-                "annual_v": [],
-            })
-            continue
-        rows.append({
-            "id": key,
+    rows = [
+        {
+            "id": str(row.get("key")),
             "label": str(row.get("label") or ""),
             "model": _row_texts(row),
-            "annual": annual_by_key.get(key, ["—"] * len(annual_periods)),
+            "annual": annual_by_key.get(str(row.get("key")), ["—"] * len(annual_periods)),
             "kind": "metric" if row.get("total") else "detail",
             # Canonical row metadata: the projection's own unit and numeric cell values
             # (aligned with the display text), so the client never infers a unit from a label.
             "unit": row.get("unit"),
             "model_v": _row_values(row),
-            "annual_v": annual_values_by_key.get(key, [None] * len(annual_periods)),
-        })
+            "annual_v": annual_values_by_key.get(str(row.get("key")), [None] * len(annual_periods)),
+        }
+        for row in table.get("rows") or ()
+    ]
+    sections = [
+        {
+            "id": str(sec.get("id") or ""),
+            "label": str(sec.get("label") or ""),
+            "rowKeys": [str(k) for k in (sec.get("row_keys") or ()) if k],
+        }
+        for sec in table.get("sections") or ()
+        if isinstance(sec, Mapping) and (sec.get("row_keys") or ())
+    ]
     return {"id": sheet_id, "label": label, "title": table.get("title") or label,
             "unit": (table.get("rows") or [{}])[0].get("unit", "keur") if table.get("rows") else "keur",
-            "units": sorted({str(r.get("unit")) for r in table.get("rows") or () if r.get("unit") and not r.get("section")}),
-            "rows": rows, "available": bool(table.get("rows")),
+            "units": sorted({str(r.get("unit")) for r in table.get("rows") or () if r.get("unit")}),
+            "rows": rows, "sections": sections, "available": bool(table.get("rows")),
             "note": table.get("note") or "", "unavailable": table.get("unavailable") or [],
             "modelPeriods": model_periods, "annualPeriods": annual_periods,
             "periodBands": _period_band(model_periods),

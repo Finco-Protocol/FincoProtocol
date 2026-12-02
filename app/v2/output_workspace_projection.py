@@ -206,14 +206,18 @@ def _agg_annual_values(
     annual_years: Sequence[str],
     *,
     mode: str = "sum",
+    applicable: Optional[Sequence[bool]] = None,
 ) -> list[Optional[float]]:
-    """Aggregate numeric period values by calendar year without fabricating zeros for missing periods."""
+    """Aggregate period values by calendar year without fabricating zeros or partial sums for missing periods."""
     out: list[Optional[float]] = []
     for yr in annual_years:
         matched = [
             values[i]
             for i, d in enumerate(col_dates)
-            if i < len(values) and len(d) >= 4 and d[:4] == yr and values[i] is not None
+            if i < len(values)
+            and len(d) >= 4
+            and d[:4] == yr
+            and (applicable is None or (i < len(applicable) and applicable[i]))
         ]
         if not matched:
             out.append(None)
@@ -222,16 +226,31 @@ def _agg_annual_values(
         elif mode == "last":
             out.append(matched[-1])
         else:
-            out.append(math.fsum(matched))
+            out.append(None if any(v is None for v in matched) else math.fsum(matched))
     return out
 
 
-def _section_row(key: str, label: str) -> dict[str, Any]:
-    return {"key": key, "label": label, "total": False, "section": True, "unit": "keur", "cells": [], "css_class": "", "status_title": ""}
+def _unique_period_map(rows: Sequence[Any], index_key: str) -> tuple[dict[tuple[int, str], Mapping[str, Any]], set[tuple[int, str]]]:
+    """Index period dicts uniquely by ``(index, date)``; duplicate keys fail closed."""
+    mapping: dict[tuple[int, str], Mapping[str, Any]] = {}
+    dups: set[tuple[int, str]] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        pidx = row.get(index_key)
+        if not isinstance(pidx, (int, float)) or isinstance(pidx, bool):
+            continue
+        key = (int(pidx), str(row.get("date") or ""))
+        if key in mapping:
+            dups.add(key)
+            mapping[key] = {}
+        else:
+            mapping[key] = row
+    return mapping, dups
 
 
 def _build_period_row(key: str, label: str, values: Sequence[Optional[float]], *, total: bool = False, unit: str = "keur") -> dict[str, Any]:
-    return {"key": key, "label": label, "total": total, "section": False, "unit": unit, "cells": [_cell(v, unit) for v in values], "css_class": "", "status_title": ""}
+    return {"key": key, "label": label, "total": total, "unit": unit, "cells": [_cell(v, unit) for v in values], "css_class": "", "status_title": ""}
 
 
 def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any) -> dict[str, Any]:
@@ -250,31 +269,24 @@ def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any
     sponsor = thaw_runtime_payload(getattr(runtime_result, "sponsor_schedule", None) or {}) or {}
     sp_periods = sponsor.get("periods") or ()
 
-    debt_map = {
-        (int(p["period"]), str(p.get("date") or "")): p
-        for p in debt_periods
-        if isinstance(p, Mapping) and isinstance(p.get("period"), (int, float)) and not isinstance(p.get("period"), bool)
-    }
-    bs_map = {
-        (int(p["period_index"]), str(p.get("date") or "")): p
-        for p in bs_periods
-        if isinstance(p, Mapping) and isinstance(p.get("period_index"), (int, float)) and not isinstance(p.get("period_index"), bool)
-    }
-    sp_op_map: dict[tuple[int, str], Mapping[str, Any]] = {}
+    debt_map, debt_dups = _unique_period_map(debt_periods, "period")
+    bs_map, bs_dups = _unique_period_map(bs_periods, "period_index")
+    sp_op_rows = [s for s in sp_periods if isinstance(s, Mapping) and str(s.get("axis_kind") or "OPERATING").upper() == "OPERATING" and str(s.get("date") or "")]
+    sp_op_map, sp_op_dups = _unique_period_map(sp_op_rows, "period")
+
     sp_con_by_date: dict[str, Mapping[str, Any]] = {}
+    sp_con_dups: set[str] = set()
     for s in sp_periods:
         if not isinstance(s, Mapping):
             continue
         dt = str(s.get("date") or "")
         axis = str(s.get("axis_kind") or "OPERATING").upper()
-        pidx = s.get("period")
-        if axis == "OPERATING" and isinstance(pidx, (int, float)) and not isinstance(pidx, bool) and dt:
-            sp_op_map[(int(pidx), dt)] = s
-        elif axis == "CONSTRUCTION" and dt:
-            if dt not in sp_con_by_date:
-                sp_con_by_date[dt] = s
-            else:
+        if axis == "CONSTRUCTION" and dt:
+            if dt in sp_con_by_date:
+                sp_con_dups.add(dt)
                 sp_con_by_date[dt] = {}  # ambiguous duplicate construction date -> refuse guess
+            else:
+                sp_con_by_date[dt] = s
 
     existing = {str(r["key"]): r for r in (base_table.get("rows") or ()) if isinstance(r, Mapping) and r.get("key")}
     col_dates = [str(c.get("date") or "") for c in cols]
@@ -290,92 +302,139 @@ def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any
     pik_memo: list[Optional[float]] = []
     sponsor_net_memo: list[Optional[float]] = []
 
+    con_app: list[bool] = []
+    debt_op_app: list[bool] = []
+    shl_op_app: list[bool] = []
+    bs_app: list[bool] = []
+    sp_app: list[bool] = []
+
     for c, p in zip(cols, pf_periods):
         pidx = int(c["index"])
         pdt = str(c.get("date") or p.get("date") or "")
-        d = debt_map.get((pidx, pdt), {})
-        b = bs_map.get((pidx, pdt), {})
-        sp_op = sp_op_map.get((pidx, pdt), {})
+        key = (pidx, pdt)
+        d = debt_map.get(key, {})
+        b = bs_map.get(key, {})
+        sp_op = sp_op_map.get(key, {})
         sp_con = sp_con_by_date.get(pdt, {}) if pdt else {}
-        sc_draw = _num(p.get("share_capital_draw_keur"))
-        if sc_draw is None and sp_con:
-            sc_draw = _num(sp_con.get("share_capital_contribution_keur"))
-        shl_draw = _num(p.get("shl_cash_draw_keur"))
-        if shl_draw is None and sp_con:
-            shl_draw = _num(sp_con.get("shl_cash_contribution_keur"))
+        sc_raw = _num(p.get("share_capital_draw_keur"))
+        shl_raw = _num(p.get("shl_cash_draw_keur"))
+        sc_draw = sc_raw if sc_raw is not None else (_num(sp_con.get("share_capital_contribution_keur")) if sp_con else None)
+        shl_draw = shl_raw if shl_raw is not None else (_num(sp_con.get("shl_cash_contribution_keur")) if sp_con else None)
         sc_draws.append(sc_draw)
         shl_draws.append(shl_draw)
+        con_app.append(bool(sp_con) or (pdt in sp_con_dups) or sc_raw is not None or shl_raw is not None)
 
         sr_int.append(_num(d.get("senior_interest_keur")))
         sr_prin.append(_num(d.get("senior_principal_keur")))
+        debt_op_app.append((bool(d) and d.get("is_operation") is not False) or (key in debt_dups))
 
-        si = _num(p.get("shl_cash_interest_keur"))
-        if si is None and sp_op:
-            si = _num(sp_op.get("shl_cash_interest_receipt_keur"))
-        spr = _num(p.get("shl_principal_keur"))
-        if spr is None and sp_op:
-            spr = _num(sp_op.get("shl_principal_receipt_keur"))
+        si_raw = _num(p.get("shl_cash_interest_keur"))
+        spr_raw = _num(p.get("shl_principal_keur"))
+        si = si_raw if si_raw is not None else (_num(sp_op.get("shl_cash_interest_receipt_keur")) if sp_op else None)
+        spr = spr_raw if spr_raw is not None else (_num(sp_op.get("shl_principal_receipt_keur")) if sp_op else None)
         shl_int.append(si)
         shl_prin.append(spr)
         shl_tot.append((si + spr) if (si is not None and spr is not None) else None)
 
         close_cash.append(_num(b.get("cash_keur")))
-        pik_val = _num(p.get("shl_pik_keur"))
-        if pik_val is None and sp_op:
-            pik_val = _num(sp_op.get("shl_pik_keur"))
+        bs_app.append(bool(b) or (key in bs_dups))
+
+        pik_raw = _num(p.get("shl_pik_keur"))
+        pik_val = pik_raw if pik_raw is not None else (_num(sp_op.get("shl_pik_keur")) if sp_op else None)
         pik_memo.append(pik_val)
+        shl_op_app.append(bool(sp_op) or (key in sp_op_dups) or si_raw is not None or spr_raw is not None or pik_raw is not None)
 
         snc = _num((sp_op or sp_con).get("total_sponsor_net_cashflow_keur")) if (sp_op or sp_con) else None
         sponsor_net_memo.append(snc)
+        sp_app.append(bool(sp_op or sp_con) or (key in sp_op_dups) or (pdt in sp_con_dups))
 
-    def orig_row(key: str, *, label_override: Optional[str] = None, total: Optional[bool] = None) -> tuple[dict[str, Any], str]:
+    def orig_row(key: str, *, label_override: Optional[str] = None, total: Optional[bool] = None) -> tuple[dict[str, Any], str, Optional[list[bool]]]:
         src = existing.get(key)
         if src is None:
-            return _build_period_row(key, label_override or key, [None] * len(cols), total=bool(total)), "sum"
+            return _build_period_row(key, label_override or key, [None] * len(cols), total=bool(total)), "sum", None
         row = dict(src)
+        row.pop("section", None)
         if label_override is not None:
             row["label"] = label_override
         if total is not None:
             row["total"] = total
-        row["section"] = False
-        return row, "sum"
+        return row, "sum", None
 
     has_con_draws = any(v is not None for v in sc_draws) or any(v is not None for v in shl_draws)
-    assembled: list[tuple[dict[str, Any], str]] = []
+    con_mask = con_app if any(con_app) else None
+    debt_mask = debt_op_app if any(debt_op_app) else None
+    shl_mask = shl_op_app if any(shl_op_app) else None
+    bs_mask = bs_app if any(bs_app) else None
+    sp_mask = sp_app if any(sp_app) else None
+
+    section_specs: list[tuple[str, str, list[tuple[dict[str, Any], str, Optional[list[bool]]]]]] = []
     if has_con_draws:
-        assembled.append((_section_row("sec_construction", "Construction Financing Contributions (Date-Aligned)"), "section"))
-        assembled.append((_build_period_row("share_capital_draw_keur", "Share Capital Draw", sc_draws), "sum"))
-        assembled.append((_build_period_row("shl_cash_draw_keur", "SHL Cash Draw", shl_draws), "sum"))
+        section_specs.append((
+            "sec_construction",
+            "Construction Financing Contributions (Date-Aligned)",
+            [
+                (_build_period_row("share_capital_draw_keur", "Share Capital Draw", sc_draws), "sum", con_mask),
+                (_build_period_row("shl_cash_draw_keur", "SHL Cash Draw", shl_draws), "sum", con_mask),
+            ],
+        ))
 
-    assembled.append((_section_row("sec_operating", "Operating Cash Flow & CFADS"), "section"))
-    for k in ("revenue_cash_keur", "opex_cash_keur", "ebitda_cash_keur", "cash_tax_keur", "fcf_banks_keur"):
-        assembled.append(orig_row(k))
+    section_specs.extend([
+        (
+            "sec_operating",
+            "Operating Cash Flow & CFADS",
+            [orig_row(k) for k in ("revenue_cash_keur", "opex_cash_keur", "ebitda_cash_keur", "cash_tax_keur", "fcf_banks_keur")],
+        ),
+        (
+            "sec_senior",
+            "Senior Debt Service & Reserves",
+            [
+                (_build_period_row("senior_interest_keur", "Senior Interest", sr_int), "sum", debt_mask),
+                (_build_period_row("senior_principal_keur", "Senior Principal", sr_prin), "sum", debt_mask),
+                *(orig_row(k) for k in ("senior_total_ds_keur", "dsra_funding_keur", "dsra_release_keur", "fcf_junior_keur", "fcf_for_distribution_keur")),
+            ],
+        ),
+        (
+            "sec_shl_equity",
+            "SHL Cash Service & Legal Equity Dividends",
+            [
+                (_build_period_row("shl_cash_interest_keur", "SHL Cash Interest", shl_int), "sum", shl_mask),
+                (_build_period_row("shl_principal_keur", "SHL Cash Principal", shl_prin), "sum", shl_mask),
+                (_build_period_row("shl_total_cash_service_keur", "Total SHL Cash Service", shl_tot, total=True), "sum", shl_mask),
+                orig_row("net_dividends_keur"),
+            ],
+        ),
+        (
+            "sec_closing_cash",
+            "Closing Project Cash (Balance Sheet)",
+            [(_build_period_row("closing_cash_keur", "Closing Unrestricted Cash", close_cash, total=True), "last", bs_mask)],
+        ),
+        (
+            "sec_noncash_memo",
+            "Non-Cash Memo (Excluded from Distributable Cash)",
+            [(_build_period_row("shl_pik_memo_keur", "SHL PIK Capitalization (Non-Cash Memo)", pik_memo), "sum", shl_mask)],
+        ),
+        (
+            "sec_sponsor_memo",
+            "Sponsor Perspective Memo (Investor Cash Flow — Not Project Cash)",
+            [(_build_period_row("sponsor_net_cashflow_memo_keur", "Sponsor Net Cash Flow (Investor Memo)", sponsor_net_memo, total=True), "sum", sp_mask)],
+        ),
+    ])
 
-    assembled.append((_section_row("sec_senior", "Senior Debt Service & Reserves"), "section"))
-    assembled.append((_build_period_row("senior_interest_keur", "Senior Interest", sr_int), "sum"))
-    assembled.append((_build_period_row("senior_principal_keur", "Senior Principal", sr_prin), "sum"))
-    for k in ("senior_total_ds_keur", "dsra_funding_keur", "dsra_release_keur", "fcf_junior_keur", "fcf_for_distribution_keur"):
-        assembled.append(orig_row(k))
+    assembled: list[tuple[dict[str, Any], str, Optional[list[bool]]]] = []
+    sections: list[dict[str, Any]] = []
+    for sec_id, sec_label, sec_items in section_specs:
+        row_keys: list[str] = []
+        for row, mode, mask in sec_items:
+            assembled.append((row, mode, mask))
+            row_keys.append(str(row["key"]))
+        if row_keys:
+            sections.append({"id": sec_id, "label": sec_label, "row_keys": row_keys})
 
-    assembled.append((_section_row("sec_shl_equity", "SHL Cash Service & Legal Equity Dividends"), "section"))
-    assembled.append((_build_period_row("shl_cash_interest_keur", "SHL Cash Interest", shl_int), "sum"))
-    assembled.append((_build_period_row("shl_principal_keur", "SHL Cash Principal", shl_prin), "sum"))
-    assembled.append((_build_period_row("shl_total_cash_service_keur", "Total SHL Cash Service", shl_tot, total=True), "sum"))
-    assembled.append(orig_row("net_dividends_keur"))
-
-    assembled.append((_section_row("sec_closing_cash", "Closing Project Cash (Balance Sheet)"), "section"))
-    assembled.append((_build_period_row("closing_cash_keur", "Closing Unrestricted Cash", close_cash, total=True), "last"))
-
-    assembled.append((_section_row("sec_noncash_memo", "Non-Cash Memo (Excluded from Distributable Cash)"), "section"))
-    assembled.append((_build_period_row("shl_pik_memo_keur", "SHL PIK Capitalization (Non-Cash Memo)", pik_memo), "sum"))
-
-    assembled.append((_section_row("sec_sponsor_memo", "Sponsor Perspective Memo (Investor Cash Flow — Not Project Cash)"), "section"))
-    assembled.append((_build_period_row("sponsor_net_cashflow_memo_keur", "Sponsor Net Cash Flow (Investor Memo)", sponsor_net_memo, total=True), "sum"))
-
-    model_rows = [r for r, _ in assembled]
+    model_rows = [r for r, _, _ in assembled]
     out = dict(base_table)
     out["rows"] = model_rows
-    out["unavailable"] = [r["label"] for r in model_rows if not r.get("section") and all(c["v"] is None for c in r["cells"])]
+    out["sections"] = [dict(s, row_keys=list(s["row_keys"])) for s in sections]
+    out["unavailable"] = [r["label"] for r in model_rows if all(c["v"] is None for c in r["cells"])]
 
     annual = base_table.get("annual")
     if isinstance(annual, Mapping) and annual.get("available"):
@@ -383,21 +442,20 @@ def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any
         annual_years = [str(c.get("date") or c.get("label") or "")[:4] for c in annual_cols]
         base_annual = {str(r["key"]): r for r in (annual.get("rows") or ()) if isinstance(r, Mapping) and r.get("key")}
         ann_rows: list[dict[str, Any]] = []
-        for row, mode in assembled:
-            if mode == "section":
-                ann_rows.append(dict(row))
-            elif row["key"] in base_annual:
+        for row, mode, mask in assembled:
+            if row["key"] in base_annual:
                 ar = dict(base_annual[row["key"]])
                 ar["label"] = row["label"]
-                ar["section"] = False
+                ar.pop("section", None)
                 ann_rows.append(ar)
             else:
                 vals = [c["v"] for c in row["cells"]]
-                agg = _agg_annual_values(vals, col_dates, annual_years, mode=mode)
+                agg = _agg_annual_values(vals, col_dates, annual_years, mode=mode, applicable=mask)
                 ann_rows.append(_build_period_row(row["key"], row["label"], agg, total=bool(row.get("total")), unit=row.get("unit", "keur")))
         ann_out = dict(annual)
         ann_out["rows"] = ann_rows
-        ann_out["unavailable"] = [r["label"] for r in ann_rows if not r.get("section") and all(c["v"] is None for c in r["cells"])]
+        ann_out["sections"] = [dict(s, row_keys=list(s["row_keys"])) for s in sections]
+        ann_out["unavailable"] = [r["label"] for r in ann_rows if all(c["v"] is None for c in r["cells"])]
         out["annual"] = ann_out
     return out
 
@@ -562,21 +620,25 @@ def _build_equity_shl_table(
         key = (d, rank)
         if key not in timeline:
             idx = int(idx_hint) if isinstance(idx_hint, (int, float)) and not isinstance(idx_hint, bool) else 0
-            timeline[key] = {"date": d, "axis": axis, "index": idx, "dist": {}, "spon": {}, "loan": {}}
+            timeline[key] = {"date": d, "axis": axis, "index": idx, "dist": {}, "spon": {}, "loan": {}, "_seen": set(), "_dup": set()}
         return timeline[key]
 
+    def assign_bucket(bucket: str, row: Mapping[str, Any], s: Optional[dict[str, Any]]) -> None:
+        if s is None:
+            return
+        if bucket in s["_seen"]:
+            s["_dup"].add(bucket)
+            s[bucket] = {}
+        else:
+            s["_seen"].add(bucket)
+            s[bucket] = row
+
     for r in distribution_rows:
-        s = slot(r.get("date"), "OPERATING" if r.get("is_operation") else "CONSTRUCTION", r.get("period"))
-        if s is not None:
-            s["dist"] = r
+        assign_bucket("dist", r, slot(r.get("date"), "OPERATING" if r.get("is_operation") else "CONSTRUCTION", r.get("period")))
     for r in sponsor_rows:
-        s = slot(r.get("date"), r.get("axis_kind"), r.get("period"))
-        if s is not None:
-            s["spon"] = r
+        assign_bucket("spon", r, slot(r.get("date"), r.get("axis_kind"), r.get("period")))
     for r in loan_rows:
-        s = slot(r.get("date"), r.get("axis_kind"), None)
-        if s is not None:
-            s["loan"] = r
+        assign_bucket("loan", r, slot(r.get("date"), r.get("axis_kind"), None))
 
     ordered_keys = sorted(timeline.keys())
     if not ordered_keys:
@@ -595,51 +657,68 @@ def _build_equity_shl_table(
     col_dates = [s["date"] for s in ordered]
 
     has_sweep = any(_num(s["dist"].get("cash_sweep_keur")) is not None for s in ordered)
-    row_specs: list[tuple[Optional[str], str, str, str, bool, str]] = [
-        (None, "sec_dist_dsra", "Distribution Waterfall & DSRA", "", False, "section"),
+    dist_rows_spec: list[tuple[str, str, str, str, bool, str]] = [
         ("dist", "cf_after_reserves_keur", "Cash flow after reserves", "cf_after_reserves_keur", False, "sum"),
         ("dist", "distribution_keur", "Distribution", "distribution_keur", True, "sum"),
         ("dist", "dsra_balance_keur", "DSRA balance", "dsra_balance_keur", False, "last"),
     ]
     if has_sweep:
-        row_specs.append(("dist", "cash_sweep_keur", "Cash sweep", "cash_sweep_keur", False, "sum"))
-    row_specs.extend([
-        (None, "sec_shl_roll", "Shareholder Loan (SHL) Schedule", "", False, "section"),
-        ("loan", "shl_opening_keur", "SHL Opening Balance", "shl_opening_keur", False, "first"),
-        ("loan", "shl_draw_keur", "SHL Cash Draw", "shl_draw_keur", False, "sum"),
-        ("loan", "shl_pik_keur", "SHL PIK Capitalization (Non-Cash +)", "shl_pik_keur", False, "sum"),
-        ("loan", "shl_principal_keur", "SHL Principal Repaid (-)", "shl_principal_keur", False, "sum"),
-        ("loan", "shl_closing_keur", "SHL Closing Balance", "shl_closing_keur", True, "last"),
-        ("spon", "shl_cash_interest_receipt_keur", "SHL Cash Interest Paid (Separate from Principal)", "shl_cash_interest_receipt_keur", False, "sum"),
-        (None, "sec_sponsor_cf", "Legal Equity & Sponsor Cash Flows", "", False, "section"),
-        ("spon", "share_capital_contribution_keur", "Share capital contribution", "share_capital_contribution_keur", False, "sum"),
-        ("spon", "share_premium_contribution_keur", "Share premium contribution", "share_premium_contribution_keur", False, "sum"),
-        ("spon", "additional_equity_contribution_keur", "Additional equity contribution", "additional_equity_contribution_keur", False, "sum"),
-        ("spon", "shl_cash_contribution_keur", "SHL cash contribution", "shl_cash_contribution_keur", False, "sum"),
-        ("spon", "legal_equity_distribution_keur", "Legal equity dividends", "legal_equity_distribution_keur", True, "sum"),
-        ("spon", "pure_equity_net_cashflow_keur", "Pure Equity Net Cash Flow", "pure_equity_net_cashflow_keur", True, "sum"),
-        ("spon", "total_sponsor_net_cashflow_keur", "Total Sponsor Net Cash Flow", "total_sponsor_net_cashflow_keur", True, "sum"),
-    ])
+        dist_rows_spec.append(("dist", "cash_sweep_keur", "Cash sweep", "cash_sweep_keur", False, "sum"))
 
-    rows_out: list[dict[str, Any]] = []
+    section_specs: list[tuple[str, str, list[tuple[str, str, str, str, bool, str]]]] = [
+        ("sec_dist_dsra", "Distribution Waterfall & DSRA", dist_rows_spec),
+        (
+            "sec_shl_roll",
+            "Shareholder Loan (SHL) Schedule",
+            [
+                ("loan", "shl_opening_keur", "SHL Opening Balance", "shl_opening_keur", False, "first"),
+                ("loan", "shl_draw_keur", "SHL Cash Draw", "shl_draw_keur", False, "sum"),
+                ("loan", "shl_pik_keur", "SHL PIK Capitalization (Non-Cash +)", "shl_pik_keur", False, "sum"),
+                ("loan", "shl_principal_keur", "SHL Principal Repaid (-)", "shl_principal_keur", False, "sum"),
+                ("loan", "shl_closing_keur", "SHL Closing Balance", "shl_closing_keur", True, "last"),
+                ("spon", "shl_cash_interest_receipt_keur", "SHL Cash Interest Paid (Separate from Principal)", "shl_cash_interest_receipt_keur", False, "sum"),
+            ],
+        ),
+        (
+            "sec_sponsor_cf",
+            "Legal Equity & Sponsor Cash Flows",
+            [
+                ("spon", "share_capital_contribution_keur", "Share capital contribution", "share_capital_contribution_keur", False, "sum"),
+                ("spon", "share_premium_contribution_keur", "Share premium contribution", "share_premium_contribution_keur", False, "sum"),
+                ("spon", "additional_equity_contribution_keur", "Additional equity contribution", "additional_equity_contribution_keur", False, "sum"),
+                ("spon", "shl_cash_contribution_keur", "SHL cash contribution", "shl_cash_contribution_keur", False, "sum"),
+                ("spon", "legal_equity_distribution_keur", "Legal equity dividends", "legal_equity_distribution_keur", True, "sum"),
+                ("spon", "pure_equity_net_cashflow_keur", "Pure Equity Net Cash Flow", "pure_equity_net_cashflow_keur", True, "sum"),
+                ("spon", "total_sponsor_net_cashflow_keur", "Total Sponsor Net Cash Flow", "total_sponsor_net_cashflow_keur", True, "sum"),
+            ],
+        ),
+    ]
+
     annual_years: list[str] = []
     for d in col_dates:
         yr = d[:4] if len(d) >= 4 and d[:4].isdigit() else ""
         if yr and yr not in annual_years:
             annual_years.append(yr)
     ann_cols = [{"index": i, "date": yr, "label": yr, "year0": False} for i, yr in enumerate(annual_years)]
-    ann_rows: list[dict[str, Any]] = []
 
-    for bucket, key, label, field, total, mode in row_specs:
-        if mode == "section":
-            sec = _section_row(key, label)
-            rows_out.append(sec)
-            ann_rows.append(dict(sec))
-            continue
-        vals = [_num(s[bucket].get(field)) if bucket else None for s in ordered]
-        rows_out.append(_build_period_row(key, label, vals, total=total))
-        ann_vals = _agg_annual_values(vals, col_dates, annual_years, mode=mode)
-        ann_rows.append(_build_period_row(key, label, ann_vals, total=total))
+    bucket_masks = {
+        b: [bool(s[b]) or (b in s["_dup"]) for s in ordered]
+        for b in ("dist", "spon", "loan")
+    }
+    rows_out: list[dict[str, Any]] = []
+    ann_rows: list[dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
+
+    for sec_id, sec_label, specs in section_specs:
+        row_keys: list[str] = []
+        for bucket, key, label, field, total, mode in specs:
+            vals = [_num(s[bucket].get(field)) for s in ordered]
+            rows_out.append(_build_period_row(key, label, vals, total=total))
+            ann_vals = _agg_annual_values(vals, col_dates, annual_years, mode=mode, applicable=bucket_masks[bucket])
+            ann_rows.append(_build_period_row(key, label, ann_vals, total=total))
+            row_keys.append(key)
+        if row_keys:
+            sections.append({"id": sec_id, "label": sec_label, "row_keys": row_keys})
 
     return {
         "id": "equity_shl",
@@ -647,6 +726,7 @@ def _build_equity_shl_table(
         "available": True,
         "columns": cols,
         "rows": rows_out,
+        "sections": [dict(s, row_keys=list(s["row_keys"])) for s in sections],
         "note": "Period-aligned Distribution waterfall, SHL principal roll-forward (Opening + Draws + Non-Cash PIK - Principal Repaid = Closing; cash interest shown separately), and Equity / Sponsor cash flows.",
         "annual": {
             "id": "equity_shl-annual",
@@ -654,6 +734,7 @@ def _build_equity_shl_table(
             "available": bool(ann_cols),
             "columns": ann_cols,
             "rows": ann_rows,
+            "sections": [dict(s, row_keys=list(s["row_keys"])) for s in sections],
             "note": "Canonical annual view · flows summed; opening SHL first period in year; closing SHL/DSRA year-end.",
         },
     }
