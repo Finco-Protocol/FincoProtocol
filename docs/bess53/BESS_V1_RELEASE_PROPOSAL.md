@@ -93,3 +93,16 @@ activation PR; the Storage reference must stay read-only and non-clonable.
 
 Because the switch is a literal, rollback is the one-line revert of D1 plus the registry row; projects created while released stay
 user-owned drafts, remain readable and are refused at Save/Run once closed (writer and creator re-check the switch).
+
+## 9. Independent review (fresh context, against the exact diff)
+
+First review (head `fc51fd5`): CHANGES_REQUESTED. Fixed in this PR: (1) closed-state storage page lost its revenue editor and fired a
+404 — the panel now mounts only when the registry row is runnable and the projection is available; (2) unsaved Storage edits were
+overwritten on refresh and bypassed the leave guard — now registered as `bess-contract` dirty state and never overwritten; (3) hourly
+plans lost row keys — all row keys preserved, hourly plans sent untouched; (4) illustrative starting values required an explicit
+acknowledgement before Save; (5) higher display precision for SOH/residual; (7)/(8) displayed refusal codes aligned, closed
+detection uses typed codes; test integrity: typed refusal codes asserted, non-zero variable O&M in the oracle, mislabelled
+foreign-user test renamed (real cross-user check is in the Chromium suite). Not changed: creator uses sequential commits with COMPLETE
+last (acceptable per reviewer; partial-failure test and `stamp_new_project_date_authority` parity remain open items); duplicate
+starting-document logic vs the legacy HTMX handler (drift risk, noted); the 4 legacy `rc2` bit-exact tests need a git commit absent
+from shallow clones. A follow-up review of the fix commit has not been run.
