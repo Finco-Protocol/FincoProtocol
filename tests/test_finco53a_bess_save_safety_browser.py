@@ -112,6 +112,27 @@ def test_unreadable_server_after_lost_response_stays_locked_says_unverified_and_
         context.close(); browser.close()
 
 
+def test_a_transient_read_error_keeps_the_legacy_revenue_editor_hidden_and_try_again_recovers(live):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context, page, _ = session(browser, live)
+        create_through_wizard(page, live, name="Read error")
+        code = project_code_from(page)
+        shorten_horizon(code)
+        page.route("**/v2/model-react/bess?*", lambda route: route.fulfill(status=503, content_type="application/json", body='{"ok": false}'))
+        page.goto("about:blank")
+        page.goto(f"{live}/v2/model-react/{code}#inputs/technical")
+        retry = page.locator("[data-bess-retry-read]")
+        expect(retry).to_be_visible(timeout=30000)
+        expect(page.locator("[data-bess-panel='true']")).to_have_count(0)
+        expect(page.locator("#wf-inputs-revenue")).to_have_count(0)            # the PPA/tariff editor must not appear for a Storage project
+        page.unroute("**/v2/model-react/bess?*")
+        retry.click()
+        expect(page.locator("[data-bess-panel='true']")).to_be_visible(timeout=30000)
+        expect(page.locator("#wf-inputs-revenue")).to_have_count(0)
+        context.close(); browser.close()
+
+
 def test_a_write_that_lands_after_the_first_readback_is_found_by_recheck_and_never_overwritten(live):
     """The request is still in flight when the first readback runs; the late commit must be found, not lost or overwritten."""
     with sync_playwright() as pw:
