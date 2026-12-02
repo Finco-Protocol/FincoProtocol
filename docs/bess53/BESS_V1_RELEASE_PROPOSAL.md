@@ -15,7 +15,7 @@ approved, activation false"). Synthetic/generic data only. A tested activation p
 | React Storage panel (battery, dispatch plan, variable O&M, Last Run evidence, canonical freshness) pinned to its originating project/scenario/contract/token identity | `frontend/src/app/bess/` | panel hides itself on 404/409 |
 | Canonical Last Run XLSX export for Storage (`BESS_Assumptions`, `BESS_Operating_Audit`, Storage Inputs/Revenue, Storage debt wording) | `app/export/bess_reporting.py`, `institutional_workbook.py`, `institutional_reporting_v3.py`, `v2_export_service.py` | export row stays `export_available=false` until D1 |
 | Clone refusal of the Storage reference | `app/library/router.py` | refuses regardless of the switch |
-| Interrupted creates hidden from library/recent lists | `projects_repository.py` (`_CREATE_VISIBLE_SQL`) | defect found by tests, fixed; **note: this predicate applies to the library/recent lists of every vertical, not only Storage** (it hides only rows whose create state is CREATING/ABANDONED, which only the Storage creator writes) |
+| Interrupted Storage creates hidden from library/recent lists | `projects_repository.py` (`_CREATE_VISIBLE_SQL`) | defect found by tests, fixed. **CODEOWNERS path; shared list/recent queries.** The predicate is scoped to `project_type = Storage`: other verticals' keyed creators also write `CREATING`, and their list/recent behaviour is unchanged (pinned by `test_interrupted_create_visibility_predicate_is_scoped_to_storage…`) |
 
 Save still goes through the existing transactional writer; Run is the existing worker; Run evidence is read back from the committed
 `last_runtime_summary`. No financial engine, domain, core or governance file changed.
@@ -30,14 +30,14 @@ Save still goes through the existing transactional writer; Run is the existing w
   "unknown": single-flight, persistent unresolved lock, authoritative readback, preserved attempted values. A readback that shows the
   contract is **unchanged never releases the lock and never says "nothing was changed"**: the message is "No change has been observed on the
   server yet, but the earlier Save may still complete", with explicit *Check again* and *Unlock to retry* actions (a retry is protected by the
-  server-side composite CAS, so a late first request wins and the retry is refused as a competing commit). A readback that matches the
-  attempted contract is adopted as "committed". After a successful Save the refreshed inputs are re-read once; if that fails the panel stays
+  server-side composite CAS, so a late first request wins and the retry is refused as a competing commit). A readback that **cannot be read at all** (outage) is reported as unverified, never as "different state", and offers the same recheck/unlock. A readback that matches the
+  attempted contract is adopted as "committed". After a successful Save the refreshed inputs are re-read (one retry); if both fail the panel stays
   locked ("committed, but the refreshed inputs could not be read"). Locked/dirty/pending Storage state blocks Run and Save All
-  (`ChangesDrawer`, `wsv2Extensions`). Chromium (8 tests, all green on the bundle with SHA-256 in the evidence pack): lost response after
-  commit (verified), lost response before commit (stays locked, recheck, unlock, CAS-protected retry succeeds), a write that lands after the
+  (`ChangesDrawer`, `wsv2Extensions`). Chromium (9 tests, all green on the bundle with SHA-256 in the evidence pack): lost response after
+  commit (verified), lost response and unreadable server (stays locked, "could not be read to verify", recheck; red on the previous bundle), lost response before commit (stays locked, recheck, unlock, CAS-protected retry succeeds), a write that lands after the
   first readback (found by *Check again*, never overwritten), malformed success/redirect, double click, competing tab, another-editor pin,
   project switch. Run and the top-bar Save All are asserted disabled while locked; blocking of in-app navigation and scenario switching relies on
-  the shared FINCO51 `useUnresolvedLock` guard and is **not** separately exercised in Chromium here.
+  the shared FINCO51 `useUnresolvedLock` guard and is **not** separately exercised in Chromium here. After a scenario-switch remount the lock is restored from the shared context but the panel no longer holds the attempt, so only *Discard and load* is offered (fail-safe, no recheck). A transient read error keeps the legacy revenue editor hidden for a Storage project and offers *Try again*.
 * **Consistent projection snapshot.** `GET /v2/model-react/bess` re-reads the identity and base tokens around the contract read and accepts
   the snapshot only if they are unchanged (4 attempts, otherwise `409 BESS_STATE_MOVING`), so an old contract is never paired with a newer
   CAS token. Proven with a competing `save_contracts` commit between the reads (red before, green after).
@@ -105,7 +105,7 @@ variable O&M from the contract, indexed fixed OPEX, ACT/360 interest, sculpted d
 independent Act/365 XIRR (336 comparisons, all PASS; CSV in the evidence pack). Acknowledged limits of independence: (i) tax depreciation and the
 loss roll are not persisted for this Run, so the tax check is an annual rate check against the persisted taxable profit within a stated
 tolerance; (ii) book depreciation and cash tax feed CFADS/debt service/DSCR, so those checks inherit the engine's tax result within the
-stated tolerances (operating audit 1e-9 kEUR; debt sizing 1e-4 kEUR, i.e. 0.1 EUR solver residual; annual cash tax 0.3 kEUR; taxable-vs-profit-before-tax 5% + 0.5 kEUR; see the `tolerance` column of the oracle CSV);
+stated tolerances (operating audit 1e-9 kEUR; debt sizing 1e-4 kEUR, i.e. 0.1 EUR solver residual; annual cash tax 0.3 kEUR; taxable-vs-profit-before-tax 5% + 0.5 kEUR; statement lines 0.006 kEUR (one 2 dp rounding) and 0.011 kEUR (sum/difference of two rounded values, 0.017 for EBIT); sponsor XIRR 1e-6 and MOIC 1e-9; senior-debt integrity identities 1e-9; see the `tolerance` column of the oracle CSV);
 (iii) the OPEX day-proration (inclusive days / days in year, 2% indexation) was inferred from the engine's behaviour and then fixed in the
 oracle, not derived from an external authority; (iv) only a profitable case is exercised, so the loss carry-forward is not tested. The
 export's own observational reconciliation uses `0.02 + 0.005 × periods` kEUR (2-dp rounding per period) and is labelled as such in the sheet.

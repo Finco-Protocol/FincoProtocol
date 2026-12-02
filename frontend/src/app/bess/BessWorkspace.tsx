@@ -108,7 +108,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [unchanged, setUnchanged] = useState(false);
+  const [unchanged, setUnchanged] = useState(false);   // true while an unresolved Save can be rechecked/unlocked (readback unchanged OR unreadable)
   const pendingAttempt = useRef<{ base: BessProjection; submitted: BessContract; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Notice | null>(null);
@@ -147,7 +147,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     }
     if (result.kind === "closed") { setState("closed"); onAvailable?.(false); return "ok"; }
     // A failed refresh must not replace an editor that is already showing (e.g. right after a committed Save).
-    if (!dataRef.current) { setState("error"); setMessage("message" in result ? result.message : "The Storage inputs could not be read."); onAvailable?.(false); }
+    if (!dataRef.current) { setState("error"); setMessage("message" in result ? result.message : "The Storage inputs could not be read."); onAvailable?.(true); }   // a transient error never reveals the legacy revenue editor for a Storage project
     return "error";
   }, [read, adopt, onAvailable]);
 
@@ -239,8 +239,14 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         return;
       }
     }
+    if (!back || back.kind !== "ok") {
+      // Nothing could be read (outage, or this read was superseded): the outcome is still unknown, so recheck and unlock stay available.
+      setUnchanged(true);
+      setStatus({ tone: "conflict", text: `${failure} The server could not be read to verify the outcome, so the earlier Save may or may not have been committed. Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept.` });
+      return;
+    }
     setUnchanged(false);
-    if (back && back.kind === "ok") setLatest(back.data);
+    setLatest(back.data);
     setStatus({ tone: "conflict", text: `${failure} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
   }
 
@@ -267,7 +273,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const periods = useMemo(() => data?.evidence.periods ?? [], [data]);
   if (state === "closed") return null;
   if (state === "loading") return <p className="rx-boot-loading" role="status">Loading the Storage inputs…</p>;
-  if (state === "error" || !data || !draft) return <p className="rx-banner" role="alert">{message}</p>;
+  if (state === "error" || !data || !draft) return <div className="rx-banner" role="alert"><p>{message}</p><button type="button" className="fm-btn" data-bess-retry-read="true" onClick={() => { setState("loading"); void load(true); }}>Try again</button></div>;
 
   return (
     <section className="rx-card bess-panel" id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true" aria-label="Storage battery and dispatch inputs">

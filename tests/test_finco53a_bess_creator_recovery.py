@@ -175,3 +175,20 @@ def test_protected_reference_is_never_run_cloned_or_mutated_even_when_user_stora
     token = issue_token(SimpleNamespace(cookies=dict(env.client.cookies), state=SimpleNamespace()), "", purpose="library-clone-v1")
     clone = env.client.post(f"/library/clone/{reference.project_id}", data={"requested_name": "Clone attempt", "csrf_token": token})
     assert clone.status_code == 400 and len(_records()) == n
+
+
+def test_interrupted_create_visibility_predicate_is_scoped_to_storage_and_leaves_other_verticals_listed():
+    """Pins the shared list/recent predicate: only Storage rows in CREATING/ABANDONED are hidden; other verticals are unchanged."""
+    import sqlite3
+    from app.persistence.projects_repository import _CREATE_VISIBLE_SQL
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE projects (project_id TEXT, project_type TEXT, replay_metadata_json TEXT)")
+    def meta(state):
+        return json.dumps({"create_request": {"state": state}}) if state else "{}"
+    rows = [("s_creating", "Storage", meta("CREATING")), ("s_abandoned", "Storage", meta("ABANDONED")),
+            ("s_complete", "Storage", meta("COMPLETE")), ("s_legacy", "Storage", "{}"), ("s_bad_json", "Storage", "not json"),
+            ("w_creating", "Wind", meta("CREATING")), ("w_abandoned", "Wind", meta("ABANDONED")), ("p_creating", "Solar", meta("CREATING")),
+            ("n_creating", None, meta("CREATING"))]
+    conn.executemany("INSERT INTO projects VALUES (?,?,?)", rows)
+    visible = {r[0] for r in conn.execute(f"SELECT project_id FROM projects WHERE {_CREATE_VISIBLE_SQL}")}
+    assert visible == {"s_complete", "s_legacy", "s_bad_json", "w_creating", "w_abandoned", "p_creating", "n_creating"}

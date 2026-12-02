@@ -88,6 +88,30 @@ def test_lost_response_before_commit_stays_locked_cannot_claim_not_committed_and
         context.close(); browser.close()
 
 
+def test_unreadable_server_after_lost_response_stays_locked_says_unverified_and_offers_recheck(live):
+    """Realistic outage: the Save response is lost AND the verification read fails too. Never a false 'different state' claim."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context, page, _, code = ready_panel(browser, live, "Outage")
+        page.route(SAVE_URL, lambda route: route.abort())
+        page.route("**/v2/model-react/bess?*", lambda route: route.abort())
+        page.locator(CELL).fill("115")
+        page.locator("[data-bess-save]").click()
+        status = page.locator("[data-bess-status]")
+        expect(status).to_contain_text("could not be read to verify")
+        text = status.inner_text()
+        assert "different state" not in text and "Nothing was changed" not in text
+        expect(page.locator("[data-bess-recheck]")).to_be_visible()
+        expect(page.locator("[data-bess-save]")).to_be_disabled()
+        expect(page.locator(CELL)).to_have_value("115")
+        assert saved_sell_price(code) is None
+        page.unroute("**/v2/model-react/bess?*")                              # the network is back: recheck reads the real state
+        page.locator("[data-bess-recheck]").click()
+        expect(status).to_contain_text("No change has been observed")
+        expect(page.locator("[data-bess-save]")).to_be_disabled()
+        context.close(); browser.close()
+
+
 def test_a_write_that_lands_after_the_first_readback_is_found_by_recheck_and_never_overwritten(live):
     """The request is still in flight when the first readback runs; the late commit must be found, not lost or overwritten."""
     with sync_playwright() as pw:

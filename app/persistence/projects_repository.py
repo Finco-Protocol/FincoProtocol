@@ -138,9 +138,10 @@ def list_project_records(
 CREATE_REQUEST_KEY = "create_request"
 CREATE_CREATING, CREATE_COMPLETE, CREATE_ABANDONED = "CREATING", "COMPLETE", "ABANDONED"
 _CREATE_STATE_SQL = "json_extract(replay_metadata_json, '$.create_request.state')"
-# An interrupted create (state CREATING, or ABANDONED) is never listed as a project: only COMPLETE / legacy unkeyed rows are visible.
-_CREATE_VISIBLE_SQL = ("(CASE WHEN json_valid(replay_metadata_json) THEN COALESCE(json_extract(replay_metadata_json, "
-                       "'$.create_request.state'), 'COMPLETE') ELSE 'COMPLETE' END)='COMPLETE'")
+# An interrupted STORAGE create (state CREATING, or ABANDONED) is never listed as a project. The predicate is deliberately scoped to
+# Storage rows: other verticals' keyed creators also write CREATING, and their list/recent behaviour must not change in this PR.
+_CREATE_VISIBLE_SQL = ("(LOWER(COALESCE(project_type,''))!='storage' OR (CASE WHEN json_valid(replay_metadata_json) THEN "
+                       "COALESCE(json_extract(replay_metadata_json, '$.create_request.state'), 'COMPLETE') ELSE 'COMPLETE' END)='COMPLETE')")
 _CREATE_ID_SQL = ("(CASE WHEN json_valid(replay_metadata_json) THEN "
                   "json_extract(replay_metadata_json, '$.create_request.request_id') END)")
 
