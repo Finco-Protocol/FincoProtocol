@@ -58,7 +58,8 @@ def test_saved_contract_and_run_evidence_round_trip_through_the_projection(env, 
     assert all(row["gross_sale_revenue_keur"] is not None for row in periods)
 
 
-def test_other_user_cannot_read_a_foreign_project(env, storage):
+def test_anonymous_request_cannot_read_a_project(env, storage):
+    # Cross-user isolation with a real second session is covered in the Chromium suite (stranger -> 404, anonymous -> 401).
     response = env.client.get("/v2/model-react/bess", params={"project": storage.project_code},
                               cookies={"finco_session": "invalid"})
-    assert response.status_code in (401, 404)
+    assert response.status_code == 401

@@ -60,6 +60,18 @@ def _save(env, record, contract, projection=None):
         "contracts_base_token": s["contracts_base_token"]})
 
 
+def _refusal_code(env, record, contract, projection):
+    """Save via the React (JSON) client path and return (status, typed error code); nothing is saved on a refusal."""
+    s = projection["save"]
+    response = env.client.post("/v2/workbook/bess/save", follow_redirects=False, headers={"Accept": "application/json"}, data={
+        "project": record.project_code, "content_hash": s["content_hash"], "csrf_token": s["csrf_token"],
+        "workbook_version": s["workbook_version"], "configuration": json.dumps(contract),
+        "contracts_base_token": s["contracts_base_token"]})
+    body = response.json()
+    assert "error" in body, body
+    return response.status_code, str(body.get("error", "")).split(":", 1)[0].strip()
+
+
 def test_closed_switch_hides_storage_and_refuses_create(env):
     options = env.client.get(f"{BASE}/options").json()
     storage = next(t for t in options["technologies"] if t["key"] == "storage")
@@ -161,14 +173,18 @@ def test_stale_cas_unsupported_and_invalid_saves_leave_state_untouched(released)
     fresh = _projection(env, record)
     before = deepcopy(get_workspace_state(USER, record.project_id).draft_snapshot)
     cases = {}
-    aug = deepcopy(fresh["contract"]); aug["configuration"]["events"] = [{"kind": "AUGMENT"}]
+    aug = deepcopy(fresh["contract"]); aug["configuration"]["events"] = [{
+        "at": "2029-01-01T00:00:00Z", "kind": "AUGMENT", "cost_keur": 100, "installed_energy_mwh": 21, "usable_energy_mwh": 19,
+        "useful_life_years": 2, "source_ref": "synthetic-fixture", "tax_book_policy": "UNRESOLVED"}]
     inv = deepcopy(fresh["contract"]); inv["configuration"]["battery"]["initial_energy_mwh"] = 1
     neg = deepcopy(fresh["contract"]); neg["configuration"]["dispatch"][2]["buy_price_eur_mwh"] = -5
     short = deepcopy(fresh["contract"]); short["configuration"]["end"] = "2028-06-01T00:00:00Z"
+    expected = {"augmentation": "BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED", "inventory": "BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED",
+                "negative_price": "BESS_NUMBER", "incomplete_horizon": "BESS_FINANCE_AXIS"}
     for name, contract in {"augmentation": aug, "inventory": inv, "negative_price": neg, "incomplete_horizon": short}.items():
-        response = _save(env, record, contract, fresh)
-        cases[name] = response.status_code
-        assert response.status_code in (409, 422), (name, response.status_code, response.text[:200])
+        status, code = _refusal_code(env, record, contract, fresh)
+        cases[name] = (status, code)
+        assert status in (409, 422) and code == expected[name], (name, status, code)
     assert get_workspace_state(USER, record.project_id).draft_snapshot == before
 
 
@@ -196,12 +212,15 @@ def test_25_year_horizon_period_arithmetic_matches_independent_decimal_oracle(re
                          draft_snapshot=snapshot, saved_snapshot=snapshot, last_runtime_snapshot={},
                          last_runtime_summary={}, governance_state={})
     p = _projection(env, record)
+    p["contract"]["variable_om_eur_per_dc_mwh"] = 0.25         # non-zero so the variable O&M leg is genuinely checked
     assert _save(env, record, p["contract"], p).status_code == 303
     ran, _ = run(env, record)
     audit = ran.last_runtime_summary["bess_operating_audit"]
+    assert sum(Decimal(str(a["variable_om_keur"])) for a in audit) > 0
     contract = _projection(env, record)["contract"]
     rows, vom = contract["configuration"]["dispatch"], Decimal(str(contract["variable_om_eur_per_dc_mwh"]))
-    assert len(audit) == 50 and sum(a["hours"] for a in audit) == 24 * 9131     # 2028-01-01 .. 2052-12-31, leap days included
+    # contiguous end-exclusive periods: first start 2028-01-01, last end_date 2052-12-31 -> 9131 point-to-point days
+    assert len(audit) == 50 and sum(a["hours"] for a in audit) == 24 * 9131
     with localcontext() as ctx:
         ctx.prec = 40
         d = lambda v: Decimal(str(v))
@@ -273,7 +292,8 @@ def test_run_refusal_matrix_preserves_last_run_and_history(released):
     hybrid_like = deepcopy(fresh["contract"]); hybrid_like["configuration"]["technology"] = "HYBRID_PV_BESS"
     inventory = deepcopy(fresh["contract"]); inventory["configuration"]["battery"]["terminal_energy_mwh"] = 1
     for contract in (hybrid_like, inventory):
-        assert _save(env, record, contract, fresh).status_code in (409, 422)
+        status, code = _refusal_code(env, record, contract, fresh)
+        assert status in (409, 422) and code.startswith("BESS_"), (status, code)
     assert get_workspace_state(USER, record.project_id).draft_snapshot == before
 
     # Legacy/mixed revenue authority: certificates/multistream are refused; a stray snapshot PPA is neutralised to ZERO before the

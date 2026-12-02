@@ -163,6 +163,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   // The last cost workbench stays mounted (hidden) while another Inputs view is shown, so its staged edits keep being reported as unsaved work.
   const [lastBench, setLastBench] = useState<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
@@ -653,8 +654,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     </div>
                     {railOpen && <InputsRail project={project} reloadKey={dataVersion} focus={focusInfo} />}
                     </div>
-                    {isStorageProject && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} />}
-                    {!isStorageProject && <div id="wf-inputs-revenue" tabIndex={-1}>
+                    {isStorageProject && workspace.vertical?.runnable === true && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
+                    {!(isStorageProject && bessActive) && <div id="wf-inputs-revenue" tabIndex={-1}>
                       <div data-revenue-assumptions="true">
                         <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} />
                       </div>

@@ -7,7 +7,8 @@ Read-only presentation adapter over the EXISTING canonical authorities:
   scenario / composite-CAS / base-token checks inside ``BEGIN EXCLUSIVE``);
 * every number shown after a Run is read back from the committed ``last_runtime_summary`` (the Run's own immutable
   evidence), never recomputed here;
-* nothing in this module saves, runs or calculates anything; it never defaults a financial value.
+* nothing in this module saves, runs or calculates anything. An unsaved project shows a labelled generic starting document
+  (never persisted by a read; the user must acknowledge and Save it).
 
 The projection is available only while ``bess_config.ACTIVATION_ENABLED`` is the literal released switch. While it is closed the
 route answers a typed refusal, so the React panel can only ever show a lifecycle that actually works.
@@ -39,8 +40,8 @@ UNSUPPORTED_SCOPE = (
     ("BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED", "Non-zero initial or terminal stored energy"),
     ("BESS_DUPLICATE_REVENUE_AUTHORITY", "PPA, certificates or multistream revenue beside the battery"),
     ("BESS_HYBRID_NOT_SUPPORTED", "Hybrid generation + storage"),
-    ("BESS_NEGATIVE_PRICE", "Negative prices"),
-    ("NO_DEBT_CAPACITY", "Zero financial debt capacity (no released all-equity path)"),
+    ("BESS_NUMBER", "Negative prices (and any non-finite or negative number)"),
+    ("NO_DEBT_CAPACITY", "Zero financial debt capacity (refused at Run; no released all-equity path)"),
 )
 LIMITS = {"max_horizon_hours": 300_000, "max_contract_bytes": 2_001_000, "calendar": "SEMIANNUAL"}
 _PERIOD_AUDIT_KEYS = (
@@ -139,7 +140,7 @@ async def react_bess(request: Request, project: str):
             contract = _starting_contract(ws.draft_snapshot or {})
     except Exception:  # noqa: BLE001 - fail closed: never present an unvalidated document as the saved one
         return _json({"ok": False, "code": "BESS_CONTRACT_UNAVAILABLE",
-                      "message": "The saved Storage contract could not be read. Reload to refresh."}, 503)
+                      "message": "The Storage contract could not be read. Reload to refresh."}, 503)
     readonly = _is_protected(record) or owner != user.user_id
     return _json({
         "ok": True,

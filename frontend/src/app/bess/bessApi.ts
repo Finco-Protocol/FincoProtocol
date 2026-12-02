@@ -30,8 +30,9 @@ export async function fetchBess(project: string): Promise<BessRead> {
   try {
     const response = await fetch(`/v2/model-react/bess?project=${encodeURIComponent(project)}`,
       { credentials: "same-origin", headers: { Accept: "application/json" } });
-    if (response.status === 404 || response.status === 409) return { kind: "closed" };
-    const payload = (await response.json()) as BessProjection | { ok: false; message?: string };
+    const payload = (await response.json()) as BessProjection | { ok: false; code?: string; message?: string };
+    const code = (payload as { code?: string }).code ?? "";
+    if (code === "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" || code === "BESS_STANDALONE_SCOPE_REQUIRED") return { kind: "closed" };
     if (response.ok && payload.ok === true) return { kind: "ok", data: payload };
     return { kind: "error", message: (payload as { message?: string }).message ?? `The Storage inputs could not be read (HTTP ${response.status}).` };
   } catch {

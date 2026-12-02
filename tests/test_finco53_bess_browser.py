@@ -149,6 +149,10 @@ def test_full_browser_lifecycle(live):
         assert freshness(page) in ("NOT_RUN", "NO_RUN")
         shot(page, "01-bess-inputs-starting-values")
         expect(page.locator("[data-bess-field='discharge_power_mw']")).to_have_value("10")
+        # Illustrative starting values cannot be saved without an explicit acknowledgement.
+        expect(page.locator("[data-bess-save]")).to_be_disabled()
+        page.locator("[data-bess-ack]").check()
+        expect(page.locator("[data-bess-save]")).to_be_enabled()
         # Invalid input: client message, nothing saved.
         page.locator("[data-bess-cell='20:sell_price_eur_mwh']").fill("abc")
         page.locator("[data-bess-save]").click()
