@@ -80,10 +80,12 @@ cover the horizon. Lifecycle: wizard create → Run refused until a contract is 
 | 34 y (maximum, 298 032 h) | 298 032 | 21.5 s | 1 405 MB | 187 KB | 47 KB |
 | 35 y (> 300 000 h) | — | refused at Save (409, nothing written) | 83 MB | — | — |
 
-Existing executor defaults (`app/runtime/model_execution.py`): concurrency 2, 180 s timeout, back-pressure returns 429 (observed when three
-Runs were submitted at once). Worst case measured here is ≈ 12 % of the timeout. Concurrency under the real PROCESS executor could not be
-measured while the switch is closed (worker processes do not see test overrides) and is measured on the scratch activation tree (evidence
-pack). Production capacity is not asserted.
+Real PROCESS executor (production mode: concurrency 2, 180 s timeout), measured on the scratch activation tree where the switch is genuinely `True`
+(worker processes do not see test overrides): two simultaneous 25-year Runs finish in ≈ 15 s each with a 2.2 GB process-tree peak; two
+simultaneous 34-year (maximum) Runs in ≈ 21 s each with 2.9 GB; a **third** simultaneous Run is refused by the existing admission control
+(HTTP 429, no queueing, nothing written). Worst measured Run is ≈ 12 % of the timeout. Production container size is not known to this PR: the
+owner must provision ≥ ~3 GB per web instance for the default concurrency (or lower `FINCO_MODEL_EXECUTION_CONCURRENCY`, or cap the horizon).
+Capacity is not asserted beyond these measurements.
 
 ## 7. Independent arithmetic oracle
 
@@ -112,5 +114,5 @@ readable and are refused at Save/Run once closed (writer and creator re-check th
 2. No all-equity path (D3).
 3. Tax depreciation/loss roll audit fields are not persisted (D2); Debt metrics/legacy sheets are populated from the Run's persisted summary.
 4. Legacy HTMX `/v2/workbook/bess/*` routes remain; the React panel does not use the HTMX form.
-5. Real-PROCESS-executor concurrency profile and unmonkeypatched Chromium acceptance exist only on the scratch activation tree.
+5. The real-PROCESS-executor concurrency profile and the unmonkeypatched Chromium acceptance (3 viewports, axe) were run on the scratch activation tree only; one pre-existing, vertical-independent axe finding (`.fm-sw-row-select`, contrast 4.25:1, shared statements workbench) is recorded and excluded there.
 6. The 4 legacy `rc2` bit-exact tests need a git commit absent from shallow clones.
