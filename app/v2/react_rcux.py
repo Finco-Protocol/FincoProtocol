@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from app.v2.react_bess import router as _bess_router
 from app.v2.react_capex import router as _capex_router
 from app.v2.react_compare import router as _compare_router
 from app.v2.react_compare_projects import router as _compare_projects_router
@@ -26,6 +27,7 @@ from app.v2.react_trust import router as _trust_router
 from app.v2.react_whatif import router as _whatif_router
 
 router = APIRouter()
+router.include_router(_bess_router)
 router.include_router(_compare_router)
 router.include_router(_compare_projects_router)
 router.include_router(_construction_timing_router)

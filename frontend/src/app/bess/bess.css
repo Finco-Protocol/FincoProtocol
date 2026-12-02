@@ -1,0 +1,24 @@
+.bess-panel { min-width:0; overflow-wrap:anywhere; }
+.bess-head h3 { margin:0 0 6px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.bess-badge { font-size:.75rem; font-weight:600; padding:2px 8px; border-radius:10px; background:var(--surface-blue,#edf3f8); border:1px solid var(--line,#dce3e9); }
+.bess-stale { background:#fff4d6; border-color:#c58b00; }
+.bess-note { margin:6px 0; color:var(--muted,#4a5a6a); font-size:.875rem; }
+.bess-warn { margin:6px 0; padding:8px 10px; border-left:3px solid #c58b00; background:#fff9e8; font-size:.875rem; }
+.bess-ok { color:#0b6b3a; font-weight:600; } .bess-err { color:#a31616; font-weight:600; }
+.bess-fieldset { min-width:0; margin:12px 0; padding:10px 12px; border:1px solid var(--line,#dce3e9); border-radius:6px; }
+.bess-fieldset legend { padding:0 6px; font-weight:600; }
+.bess-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr)); gap:10px 14px; }
+.bess-field { display:flex; flex-direction:column; gap:3px; font-size:.8125rem; min-width:0; }
+.bess-field small { color:var(--muted,#4a5a6a); }
+.bess-field input, .bess-table input { width:100%; box-sizing:border-box; min-width:0; padding:4px 6px; border:1px solid var(--line,#8796a8); border-radius:3px; font:inherit; background:var(--surface,#fff); color:inherit; text-align:right; }
+.bess-field input[data-bess-field="source_ref"] { text-align:left; }
+.bess-table-scroll { overflow-x:auto; max-width:100%; }
+.bess-table { border-collapse:collapse; width:100%; font-size:.8125rem; }
+.bess-table th, .bess-table td { padding:2px 4px; border-bottom:1px solid var(--line,#dce3e9); white-space:nowrap; text-align:right; }
+.bess-table th[scope="row"], .bess-table thead th:first-child { text-align:left; position:sticky; left:0; background:var(--surface,#fff); }
+.bess-table td input { min-width:84px; }
+.bess-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:8px 0 14px; }
+.bess-actions button { min-height:44px; }
+.bess-panel :is(button,input,textarea,summary):focus-visible { outline:2px solid var(--fo-brand-500,#3b6ff6); outline-offset:2px; }
+.bess-paste textarea { width:100%; box-sizing:border-box; font:inherit; }
+@media(max-width:480px){ .bess-grid { grid-template-columns:1fr; } }

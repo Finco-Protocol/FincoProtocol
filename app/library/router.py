@@ -228,6 +228,16 @@ async def project_library_clone(
         create_seeded_working_copy as create_working_copy,
     )
 
+    # FINCO53A: the Storage reference is never clonable through this user route, whatever the Storage release switch says: user-owned
+    # Storage projects come ONLY from the canonical New Project creator (request-keyed, scaled, no unscaled/unkeyed copy).
+    _reference = get_canonical_reference_by_id(source_project_id)
+    if (getattr(_reference, "template_source", None) == "generic_storage_reference"
+            or (getattr(_reference, "project_type", "") or "").strip().lower() == "storage"):
+        msg = "Storage cloning is not yet available: Storage projects are created with the New Project wizard. The reference model is still accessible for viewing."
+        if request.headers.get("HX-Request") == "true":
+            return HTMLResponse(f'<p role="alert">{msg}</p>', status_code=400)
+        return JSONResponse({"error": msg}, status_code=400)
+
     try:
         new_project = create_working_copy(
             user_id=user.user_id,

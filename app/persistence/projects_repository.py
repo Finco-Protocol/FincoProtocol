@@ -138,6 +138,10 @@ def list_project_records(
 CREATE_REQUEST_KEY = "create_request"
 CREATE_CREATING, CREATE_COMPLETE, CREATE_ABANDONED = "CREATING", "COMPLETE", "ABANDONED"
 _CREATE_STATE_SQL = "json_extract(replay_metadata_json, '$.create_request.state')"
+# An interrupted STORAGE create (state CREATING, or ABANDONED) is never listed as a project. The predicate is deliberately scoped to
+# Storage rows: other verticals' keyed creators also write CREATING, and their list/recent behaviour must not change in this PR.
+_CREATE_VISIBLE_SQL = ("(LOWER(COALESCE(project_type,''))!='storage' OR (CASE WHEN json_valid(replay_metadata_json) THEN "
+                       "COALESCE(json_extract(replay_metadata_json, '$.create_request.state'), 'COMPLETE') ELSE 'COMPLETE' END)='COMPLETE')")
 _CREATE_ID_SQL = ("(CASE WHEN json_valid(replay_metadata_json) THEN "
                   "json_extract(replay_metadata_json, '$.create_request.request_id') END)")
 
@@ -410,7 +414,7 @@ def list_workspace_projects_paged(
     count and rows share the same predicate so paging cannot hide templates.
     """
     from app.persistence.records import ProjectRecord
-    where = "user_id=? AND archived=0 AND is_protected=0 AND is_readonly=0 AND project_role!='reference'"
+    where = f"user_id=? AND archived=0 AND is_protected=0 AND is_readonly=0 AND project_role!='reference' AND {_CREATE_VISIBLE_SQL}"
     params: list[Any] = [user_id]
     if role_filter == "reference":
         where += " AND 1=0"
@@ -446,7 +450,7 @@ def list_recent_projects(
         params.append(exclude_project_id)
     with get_cursor() as cur:
         cur.execute(
-            f"SELECT * FROM projects WHERE user_id=? AND archived=0{extra}"
+            f"SELECT * FROM projects WHERE user_id=? AND archived=0 AND {_CREATE_VISIBLE_SQL}{extra}"
             f" ORDER BY updated_at DESC LIMIT {int(limit)}",
             tuple(params),
         )

@@ -59,7 +59,10 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
   const grouped = EDIT_SECTIONS.map((section) => ({ section, edits: changes.edits.filter((e) => e.section === section) })).filter((g) => g.edits.length > 0);
   const shlPolicyBlocking = (dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
     || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy");
-  const shlPolicyReason = "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All.";
+  const bessBlocking = (dirtyTotal.breakdown["bess-contract"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("bess-contract");
+  const shlPolicyReason = bessBlocking && !shlPolicyBlocking
+    ? "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel before Save All."
+    : "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All.";
 
   // Escape closes the panel and returns focus to its toggle.
   useEffect(() => {
@@ -71,9 +74,9 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
     return () => window.removeEventListener("keydown", onKey);
   }, [open, confirm]);
 
-  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || shlPolicyBlocking || saving || waiting || !onSaveAll;
+  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || shlPolicyBlocking || bessBlocking || saving || waiting || !onSaveAll;
   const saveReason = waiting ? "Updating to the latest saved version… Save changes is available again in a moment; your edits are kept."
-    : shlPolicyBlocking ? shlPolicyReason
+    : shlPolicyBlocking || bessBlocking ? shlPolicyReason
     : availability.state === "blocked" ? availability.reason : changes.blocking;
   // Mirror the one Save All action into the top bar (same handler, same availability); removed again when this panel unmounts.
   useEffect(() => {
@@ -121,7 +124,7 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
             {saving ? "Saving…" : `Save all ${changes.total || ""} changes`}
           </button>
           <p id={`${panelId}-why`} className="rx-note" data-save-all-reason="true" role={availability.state === "blocked" ? "note" : undefined}>
-            {saveDisabled && (changes.total > 0 || shlPolicyBlocking) ? saveReason : "All sections are saved together or not at all. Saving never runs the model; the last Run becomes outdated."}
+            {saveDisabled && (changes.total > 0 || shlPolicyBlocking || bessBlocking) ? saveReason : "All sections are saved together or not at all. Saving never runs the model; the last Run becomes outdated."}
           </p>
         </footer>
       </section>

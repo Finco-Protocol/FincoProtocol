@@ -122,6 +122,9 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
         from app.workbook.revenue_contracts_service import save_contracts
         save_contracts(owner=owner, project_id=record.project_id, expected_hash=form['content_hash'],
                        raw=form['configuration'], field_id=bess_config.FIELD_ID, base_token=form.get('contracts_base_token'))
+        if 'application/json' in request.headers.get('accept', ''):
+            # React editor: a definitive typed success, not a followed redirect to the legacy page (nothing else changes).
+            return JSONResponse({'ok': True, 'saved': True}, headers={'Cache-Control': 'no-store'})
         from urllib.parse import quote
         return RedirectResponse('/v2/workbook?project=' + quote(record.project_code), status_code=303)
     except PermissionError as exc:
