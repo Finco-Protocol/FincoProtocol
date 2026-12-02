@@ -157,3 +157,40 @@ def test_export_boundaries_no_run_foreign_user_and_anonymous(released):
     assert unauth.status_code in (302, 401, 403)
     hist = anon.get("/v2/workbook/run-history/export", params={"project": record.project_code, "history_id": "x"}, follow_redirects=False)
     assert hist.status_code in (302, 401, 403)
+
+
+def test_scenario_run_export_uses_the_scenario_contract_and_labels_the_scenario(released):
+    """A scenario-bound contract is what the Run recorded: export it, never the Base draft, and name the scenario."""
+    from tests.model_mutation_csrf import post_valid_mutation
+    from app.persistence.scenarios_repository import list_scenarios, get_scenario
+    from app.persistence.workspace_repository import get_workspace_state
+    env = released
+    record = _project(env, name="Scenario battery")
+    base_p = _projection(env, record)
+    assert _save(env, record, base_p["contract"], base_p).status_code == 303
+    base_ran, _ = run(env, record)
+    base_sales = sum(float(a["gross_sale_revenue_keur"]) for a in base_ran.last_runtime_summary["bess_operating_audit"])
+    project = {"project": record.project_code}
+    assert post_valid_mutation(env.client, "/v2/workbook/scenarios/create", data={**project, "scenario_name": "Alt"}).status_code == 200
+    scenario = next(s for s in list_scenarios(USER, record.project_id) if not s.is_base_case)
+    assert post_valid_mutation(env.client, "/v2/workbook/scenarios/select", data={**project, "scenario_id": scenario.scenario_id}).status_code == 200
+    p = _projection(env, record)
+    assert p["identity"]["scenario_id"] == scenario.scenario_id
+    contract = deepcopy(p["contract"])
+    for row in contract["configuration"]["dispatch"]:
+        row["sell_price_eur_mwh"] = float(row["sell_price_eur_mwh"]) + 10          # a different, higher-priced scenario contract
+    assert _save(env, record, contract, p).status_code == 303
+    ws = get_workspace_state(USER, record.project_id)
+    base_contract = json.loads(ws.draft_snapshot["bess_native_config_json"])
+    assert base_contract["configuration"]["dispatch"][20]["sell_price_eur_mwh"] == base_p["contract"]["configuration"]["dispatch"][20]["sell_price_eur_mwh"], "Base draft must be untouched"
+    scen_ran, _ = run(env, record)
+    scen_sales = sum(float(a["gross_sale_revenue_keur"]) for a in scen_ran.last_runtime_summary["bess_operating_audit"])
+    assert scen_sales > base_sales
+    book = _book(_export(env, record))
+    assumptions = book["BESS_Assumptions"]
+    exported_plan = [r for r in _cells(assumptions) if r and r[0] == 20][0]
+    assert exported_plan[5] == contract["configuration"]["dispatch"][20]["sell_price_eur_mwh"]
+    audit_total = sum(float(r["Gross sales kEUR"]) for r in _audit_table(book["BESS_Operating_Audit"])[1])
+    assert audit_total == pytest.approx(scen_sales, abs=1e-6) and audit_total != pytest.approx(base_sales, abs=1e-6)
+    blob = json.dumps([_cells(book[name]) for name in ("Export_Metadata", "Run Identity") if name in book.sheetnames], default=str)
+    assert "Alt" in blob, "the scenario must be named in the export"
