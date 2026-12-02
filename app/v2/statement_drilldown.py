@@ -143,7 +143,7 @@ def _flatten(spec: Sequence[tuple], rows_by_key: Mapping[str, Mapping[str, Any]]
     for root in spec:
         out.extend(build(root, 0, None))
     for key, row in rows_by_key.items():                     # persisted lines the tree does not name stay visible
-        if key not in seen:
+        if key not in seen and not row.get("section"):
             out.append({"key": key, "label": row["label"], "depth": 0, "parent": None, "kind": "line", "children": [],
                         "total": bool(row.get("total")), "unit": row.get("unit", "keur"), "cells": row["cells"],
                         "destination": _destination(key, context), "value_source": "PERSISTED_LINE",

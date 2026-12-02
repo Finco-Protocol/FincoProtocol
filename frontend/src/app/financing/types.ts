@@ -44,7 +44,21 @@ export interface SourcesUsesView {
 }
 
 export interface DsraCashRow { period: number | string | null; date: string | null; cfads: EvidenceMetric; service: EvidenceMetric; funding: EvidenceMetric; release: EvidenceMetric }
-export interface ReserveView { support: string; target: string; months: number | null; requirement: EvidenceMetric; facility: EvidenceMetric }
+export interface ReserveView {
+  source_scope?: string;
+  freshness?: string;
+  activation?: string;
+  draft_support?: string;
+  support: string;
+  target: string;
+  months: number | null;
+  requirement: EvidenceMetric;
+  facility: EvidenceMetric;
+  effective_detail?: string;
+  last_run_initial_funded?: EvidenceMetric;
+  last_run_peak_balance?: EvidenceMetric;
+  last_run_target_status?: string;
+}
 export interface SponsorView {
   mode: string; equity: EvidenceMetric[]; other: EvidenceMetric[]; shl: EvidenceMetric[]; repayment: string; day_count: string;
   eligibility: number | null; maturity: number | null; returns: EvidenceMetric[];

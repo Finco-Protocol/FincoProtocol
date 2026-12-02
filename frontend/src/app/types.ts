@@ -157,6 +157,9 @@ export interface StatementSheetPayload {
   available: boolean;
   note: string;
   unavailable: string[];
+  modelPeriods?: string[];
+  annualPeriods?: string[];
+  periodBands?: Array<{ label: string; span: number }>;
 }
 
 export interface StatementRunStatusPayload {

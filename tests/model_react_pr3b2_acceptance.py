@@ -107,7 +107,7 @@ def test_pr3b2_unknown_outcome_replays_identical_request(live_server,fin_session
 def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-bank')
     root=open_inputs(page,live_server,rec.project_code)
-    root.get_by_text('Advanced · Bankability, repayment profile, fees & reserves',exact=True).click()
+    root.get_by_text('Bankability sizing, period rates/targets, fees & reserves',exact=True).click()
     bank=root.locator('[data-bankability-editor]');bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
     root.get_by_label('All-in Interest Rate',exact=True).fill('4.21')
     root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
@@ -116,12 +116,12 @@ def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     current=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
     assert float(bank.locator('[data-grid-cell="rate-0"]').input_value())==float(current['bankability']['periods'][0]['rate_pct'])
-    page.locator('[data-financing-read-link][data-financing-tab-button="terms"]').click()
+    page.locator('[data-financing-tab-button="equity-shl"]').click()
     page.get_by_role('button',name='Stay and keep editing').click()
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     bank.get_by_role('button',name='Save bankability',exact=True).click()
     bank.get_by_text('saved and read back',exact=False).wait_for(timeout=60000)
-    for view,marker in [('terms','[data-sheet-editor="debt"]'),('overview','[data-financing-overview]'),('debt-metrics','[data-debt-metrics],[data-dm-empty]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('sources-uses','[data-sources-uses]'),('investors','[data-investors-panel]')]:
+    for view,marker in [('terms','[data-sheet-editor="debt"]'),('overview','[data-financing-overview]'),('debt-metrics','[data-debt-metrics],[data-dm-empty]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('sources-uses','[data-sources-uses]'),('equity-shl','[data-investors-panel]'),('investors','[data-investors-panel]')]:
         page.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing={view}#financing');page.wait_for_selector(marker,timeout=60000)
 
 def test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation(live_server,fin_session):
@@ -153,7 +153,7 @@ def test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation(live_serv
 def test_pr3b2_changed_bankability_keeps_local_draft_until_review(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-bank-race')
     root=open_inputs(page,live_server,rec.project_code)
-    root.get_by_text('Advanced · Bankability, repayment profile, fees & reserves',exact=True).click()
+    root.get_by_text('Bankability sizing, period rates/targets, fees & reserves',exact=True).click()
     bank=root.locator('[data-bankability-editor]');bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
     other=context.new_page();other.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing=bankability#financing')
     other.locator('[data-bank="day_count"]').select_option('act_360')
@@ -175,13 +175,12 @@ def test_pr3b2_investor_discard_keeps_separate_scalar_draft(live_server,fin_sess
     context,page,rec,errors=fin_session('pr3b2-investor-guard')
     root=open_inputs(page,live_server,rec.project_code);before=draft(rec)
     root.get_by_label('All-in Interest Rate',exact=True).fill('4.64')
-    page.locator('#pr3b1-funding > summary').click()
-    page.locator('[data-financing-read-link][data-financing-tab-button="investors"]').click()
+    page.locator('[data-financing-tab-button="equity-shl"]').click()
     page.locator('[data-inv="agreement_id"]').fill('PR3B2-UNSAVED')
-    page.get_by_role('button',name='Back to Financing workspace',exact=True).click()
+    page.locator('[data-financing-tab-button="debt-bankability"]').click()
     page.get_by_role('button',name='Stay and keep editing',exact=True).click()
     assert page.locator('[data-inv="agreement_id"]').input_value()=='PR3B2-UNSAVED'
-    page.get_by_role('button',name='Back to Financing workspace',exact=True).click()
+    page.locator('[data-financing-tab-button="debt-bankability"]').click()
     page.get_by_role('button',name='Discard document and continue',exact=True).click()
     page.wait_for_selector('[data-financing-editing]',timeout=60000)
     assert root.get_by_label('All-in Interest Rate',exact=True).input_value()=='4.64'

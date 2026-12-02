@@ -100,7 +100,7 @@
 }
 /* Override the historical compact stylesheet only inside the new workspace. */
 .rx-page.wsv2-page[data-ux-pr1] { padding:6px 12px 24px; max-width:1424px; }
-.finco-root:has([data-ux-pr1]) > .fm-topbar { height:32px; min-height:32px; box-sizing:border-box; }
+.finco-root:has([data-ux-pr1]) > .fm-topbar { height:auto; min-height:32px; box-sizing:border-box; flex-wrap:wrap; gap:4px 8px; }
 .finco-root:has([data-ux-pr1]) .fm-mark { width:24px; height:24px; }
 [data-ux-pr1] [data-dense-workbench][data-density] .ws2-grid .ws2-cell { font:13px/20px inherit; font-family:inherit; font-size:13px; background:var(--surface); color:var(--ink); }
 [data-ux-pr1] [data-dense-workbench][data-density] .ws2-grid .ws2-cell:focus { background:var(--surface); }

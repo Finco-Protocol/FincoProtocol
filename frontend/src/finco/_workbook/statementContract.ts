@@ -19,6 +19,8 @@ export type StatementRow = {
   indent?: boolean;
 };
 
+export type StatementPeriodBand = { label: string; span: number };
+
 export type StatementSheet = {
   id: StatementSheetId;
   label: string;
@@ -29,9 +31,10 @@ export type StatementSheet = {
   note?: string;
   /** Canonical lines this Run did not persist, when supplied. */
   unavailable?: string[];
+  modelPeriods?: string[];
+  annualPeriods?: string[];
+  periodBands?: StatementPeriodBand[];
 };
-
-export type StatementPeriodBand = { label: string; span: number };
 
 /** Immutable-by-convention read-only snapshot input for the statement presentation. */
 export type StatementWorkbookSnapshot = {

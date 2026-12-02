@@ -99,14 +99,15 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     setPhase(p => ({ ...p, [blockOf(f)]: 'dirty' }));setNotice('');
   };
   return <section className="pr3b2" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
-    <header><h3>Financing inputs <small>Working Copy</small></h3><button type="button" disabled={busy !== null || locked} onClick={() => void load()}>Reload saved values</button></header>
-    <p className="pr3b2-note">Save each block together. Saving changes inputs only; Last Run stays historical until Run.</p>
+    <header><h3>Debt &amp; Bankability assumptions <small className="rcm-badge rcm-badge-input">WORKING COPY</small></h3><button type="button" disabled={busy !== null || locked} onClick={() => void load()}>Reload saved values</button></header>
+    <p className="pr3b2-note">Save each block explicitly. Saving updates the Working Copy only and does not recalculate or overwrite Last Run.</p>
     {notice && <p role={Object.values(phase).some(x => x === 'error' || x === 'stale') || locked ? 'alert' : 'status'}>{notice}</p>}
     {locked && !unknown && <p role="alert">A previous Save has an unresolved outcome. Reload the workspace to reconcile saved values before editing.</p>}
     {unknown && <button type="button" disabled={busy !== null} onClick={() => void flight(async () => { setBusy(unknown.block);try { await commit(unknown.block, unknown.url, unknown.request); } finally { setBusy(null); } })}>Check and retry identical Save</button>}
     {BLOCKS.map(block => {
       const fs = fields.fields.filter(f => blockOf(f) === block.id && !structured(f.field_id));
       const pending = edits.filter(e => fs.some(f => f.field_id === e.key));
+      if (!fs.length && !pending.length && phase[block.id] !== 'error' && phase[block.id] !== 'stale') return null;
       const state = phase[block.id] === 'saving' || phase[block.id] === 'stale' || phase[block.id] === 'error' ? phase[block.id] : pending.length ? 'dirty' : phase[block.id] ?? 'clean';
       return <fieldset key={block.id} data-financing-block={block.id} data-state={state} disabled={disabled}>
         <legend>{block.label} <small role="status">{state}</small></legend>
@@ -122,17 +123,23 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
             {e?.error && <small role="alert">{e.error}</small>}
           </> : <output>{f.display_value ?? persisted}<small>Read-only · {w.save_all?.reason || f.binding_label}. Existing editor retains its authority.</small></output>}</label>;
         })}</div>
-        {!fs.length && <p>No scalar fields supplied. Use the existing facility / investor editor below.</p>}
         {fs.some(f => canEdit(f, w, fields)) && <div className="pr3b2-actions"><button type="button" disabled={!pending.length || pending.some(e => e.conflict) || disabled} onClick={() => save(block.id)}>Save {block.label}</button>
           <button type="button" disabled={!pending.length || disabled} onClick={() => { pending.forEach(e => store?.revert(e.id));setPhase(p => ({ ...p, [block.id]: 'clean' })); }}>Reset {block.label}</button>
           {pending.some(e => e.conflict) && !pending.some(e => e.conflict?.code === 'SCOPE_CHANGED') && <button type="button" disabled={disabled} onClick={() => { pending.forEach(e => { const f = fs.find(f => f.field_id === e.key)!;store?.revert(e.id);store?.stage({ section: 'financing', key: e.key, label: e.label, unit: e.unit, baseline: String(f.value ?? ''), value: e.value }); });setPhase(p => ({ ...p, [block.id]: 'dirty' })); }}>Keep my draft against these saved values</button>}</div>}
       </fieldset>;
     })}
-    <details className="pr3b2-bank"><summary>Advanced · Bankability, repayment profile, fees &amp; reserves</summary>
-      <p>One configuration document, one Save. These settings cannot be saved independently without changing their existing contract.</p>
-      <BankabilityEditor project={project} view={read.studio.bankability} editable={bankEditable && !disabled} identityHash={read.studio.identity.content_hash}
-        onSaved={() => { void load();onSaved(); }} onChanged={() => { setNotice('Saved inputs changed. Reload saved values; your bankability draft stays visible.'); }} />
-    </details>
-    <details><summary>Notes &amp; editing availability</summary><p>Facility collections and investor agreements use their full existing editors below. Repayment follows the selected supported sizing method; additional facility repayment controls are unavailable.</p></details>
+    {read.studio.multisenior?.active && (
+      <div className="rcm-callout" data-multisenior-active-notice="true" style={{ marginBottom: "0.5rem" }}>
+        <strong>Two-Senior facility configuration is ACTIVE</strong>
+        <p>Facility terms, rates, fees, repayment, and maturity own pricing and sizing. View facility tranches in <strong>Term Sheet &amp; Run Compare</strong>.</p>
+      </div>
+    )}
+    {!read.studio.multisenior?.active && (
+      <details className="pr3b2-bank"><summary>Bankability sizing, period rates/targets, fees &amp; reserves</summary>
+        <p>One configuration document, one Save. These settings cannot be saved independently without changing their existing contract.</p>
+        <BankabilityEditor project={project} view={read.studio.bankability} editable={bankEditable && !disabled} identityHash={read.studio.identity.content_hash}
+          onSaved={() => { void load();onSaved(); }} onChanged={() => { setNotice('Saved inputs changed. Reload saved values; your bankability draft stays visible.'); }} />
+      </details>
+    )}
   </section>;
 }

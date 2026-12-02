@@ -102,18 +102,18 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "8760 × capacity_mw" not in proj_text
         assert "8,760" in proj_text or "8760" in proj_text
 
-        # Valuation and SHL timing policy lives in Financing -> Investors & sponsor with typed editor + historical isolation.
+        # Valuation and SHL timing policy lives in Financing -> Equity & SHL with typed editor + historical isolation (promoted out of details).
         assert "Valuation and SHL timing policy" not in proj_text
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        inv_btn = page.locator("[data-financing-nav='investors'], [data-financing-tab-button='investors']").first
+        inv_btn = page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first
         inv_btn.click()
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert "Not configured" in page.locator("[data-shl-policy-panel='unconfigured']").inner_text()
         assert page.locator("[data-shl-policy-panel='unconfigured'] input").count() == 0
 
-        # Configure via typed controls -> persist -> reload -> clear -> still 0 Runs.
-        page.locator("[data-shl-policy-editor='true'] > summary").click()
+        # Configure via directly visible typed controls (promoted in FINCO55) -> persist -> reload -> clear -> still 0 Runs.
+        page.locator("[data-shl-policy-editor='true']").wait_for(timeout=15000)
         page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
         page.locator("[data-shl-authority='true']").fill("FINANCIAL_OWNER:FINCO51A acceptance")
         page.locator("[data-shl-project-rate='true']").fill("7.5")
@@ -124,7 +124,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "7.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
 
@@ -133,7 +133,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
         page.wait_for_selector("[data-investor-history='true']", timeout=30000)
         page.locator("[data-investor-history='true'] > summary").click()
         page.locator("[data-inv-history-id]").first.click()
@@ -142,9 +142,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert page.locator("[data-shl-policy-editor]").count() == 0
         page.locator("[data-inv-history-current-banner='true']").click()
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
-        editor_details = page.locator("[data-shl-policy-editor='true']")
-        if editor_details.get_attribute("open") is None:
-            editor_details.locator("> summary").click()
+        page.locator("[data-shl-policy-editor='true']").wait_for(timeout=15000)
         page.locator("[data-shl-policy-clear='true']").click()
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert not errors, errors

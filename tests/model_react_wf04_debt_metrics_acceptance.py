@@ -291,7 +291,8 @@ def test_editing_terms_in_debt_terms_saves_without_running_and_never_rewrites_th
         page.get_by_role("button", name="Save Minimum DSCR").click()
         page.wait_for_selector("[data-wf-status='ok']", timeout=20000)
         assert len(history_rows(record)) == before                                               # Save is not Run
-        page.locator("[data-financing-tab-button='debt-metrics']").click()
+        page.locator("[data-financing-tab-button='term-sheet']").click()
+        page.locator("[data-fin-debt-metrics-link='true']").click()
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1
         assert page.locator("[data-dm-term='eod']").inner_text() in ("1.0x", "1.00x")             # the saved Run keeps the value it was committed with
@@ -377,8 +378,8 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         assert len(history_rows(record)) == runs_before                                          # Save All never runs the model
         page.wait_for_function("() => document.querySelector('[data-changes-count]').getAttribute('data-changes-count') === '0'", timeout=15000)
         assert page.get_by_role("region", name="Pending changes").locator("[data-change-id]").count() == 0
-        page.evaluate("() => { window.location.hash = '#financing'; }")
-        page.locator("[data-financing-tab-button='debt-metrics']").click()
+        page.locator("[data-financing-tab-button='term-sheet']").click()
+        page.locator("[data-fin-debt-metrics-link='true']").click()
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1                                # the committed Run is now outdated, not rewritten
         # the only console error allowed is the browser's own line for the deliberately refused (HTTP 422) Save All of the malformed term

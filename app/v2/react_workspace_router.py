@@ -351,6 +351,18 @@ def _sheet_from_tables(table: Any, annual_table: Any, sheet_id: str, label: str)
     rows = []
     for row in table.get("rows") or ():
         key = str(row.get("key"))
+        if row.get("section"):
+            rows.append({
+                "id": key,
+                "label": str(row.get("label") or ""),
+                "model": [],
+                "annual": [],
+                "kind": "section",
+                "unit": row.get("unit") or "keur",
+                "model_v": [],
+                "annual_v": [],
+            })
+            continue
         rows.append({
             "id": key,
             "label": str(row.get("label") or ""),
@@ -365,9 +377,11 @@ def _sheet_from_tables(table: Any, annual_table: Any, sheet_id: str, label: str)
         })
     return {"id": sheet_id, "label": label, "title": table.get("title") or label,
             "unit": (table.get("rows") or [{}])[0].get("unit", "keur") if table.get("rows") else "keur",
-            "units": sorted({str(r.get("unit")) for r in table.get("rows") or () if r.get("unit")}),
+            "units": sorted({str(r.get("unit")) for r in table.get("rows") or () if r.get("unit") and not r.get("section")}),
             "rows": rows, "available": bool(table.get("rows")),
             "note": table.get("note") or "", "unavailable": table.get("unavailable") or [],
+            "modelPeriods": model_periods, "annualPeriods": annual_periods,
+            "periodBands": _period_band(model_periods),
             "_model_periods": model_periods, "_annual_periods": annual_periods}
 
 
@@ -474,17 +488,24 @@ async def react_workspace_statements(request: Request, project: str):
         debt_sheet, debt_facilities = _debt_sheet(outputs)
         returns = outputs.get("returns") or {}
         distributions = returns.get("distributions") or {}
-        sponsor = _simple_table_sheet(
-            distributions if distributions.get("available") else None, "sponsor", "Sponsor Returns")
+        equity_shl = returns.get("equity_shl") or distributions
+        sponsor = _sheet_from_tables(
+            equity_shl if equity_shl.get("available") else None,
+            equity_shl.get("annual") if equity_shl.get("available") else None,
+            "sponsor", "Equity & SHL",
+        )
 
         def periods_of(sheet: dict[str, Any]) -> tuple[list[str], list[str]]:
             return sheet.pop("_model_periods", []), sheet.pop("_annual_periods", [])
 
         model_periods, annual_periods = periods_of(pl)
-        for sheet in (balance, cashflow, cfads, debt_sheet, sponsor):
+        for sheet in (balance, cashflow, cfads, debt_sheet):
             mp, ap = periods_of(sheet)
             model_periods = model_periods or mp
             annual_periods = annual_periods or ap
+        sp_mp, sp_ap = periods_of(sponsor)
+        model_periods = model_periods or sp_mp
+        annual_periods = annual_periods or sp_ap
         debt_periods = debt_facilities.get("model_periods") or []
         if not model_periods:
             model_periods = debt_periods

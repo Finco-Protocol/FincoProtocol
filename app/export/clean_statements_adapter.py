@@ -17,13 +17,91 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+import math
 from typing import Any
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
+def _bs_complete_totals(period: Any) -> tuple[float | None, float | None]:
+    """Compute (total_assets_keur, total_liabilities_equity_keur) only from a complete component set.
+
+    Prefers persisted totals when present; otherwise aggregates explicit non-overlapping
+    components (Assets: NFA + unrestricted cash + DSRA + distribution account + negative CIT
+    receivable; L+E: Senior + SHL + Share Capital + Share Premium + Additional Equity +
+    Legal Reserve + Retained Earnings + optional Junior + positive CIT payable) only when
+    every material field and ``balance_check_keur`` are finite. Never hides residuals.
+    """
+    persisted_assets = _finite(getattr(period, "total_assets_keur", None))
+    persisted_le = _finite(getattr(period, "total_liabilities_equity_keur", None))
+    if persisted_assets is not None and persisted_le is not None:
+        return persisted_assets, persisted_le
+
+    req_names = (
+        "gross_fixed_assets_keur",
+        "accumulated_book_depreciation_keur",
+        "unrestricted_cash_keur",
+        "dsra_balance_keur",
+        "distribution_account_balance_keur",
+        "senior_debt_balance_keur",
+        "shl_balance_keur",
+        "share_capital_keur",
+        "share_premium_keur",
+        "additional_equity_keur",
+        "legal_reserve_keur",
+        "retained_earnings_keur",
+        "net_cit_payable_keur",
+        "balance_check_keur",
+    )
+    vals: dict[str, float] = {}
+    for name in req_names:
+        v = _finite(getattr(period, name, None))
+        if v is None:
+            return None, None
+        vals[name] = v
+
+    has_junior = hasattr(period, "junior_debt_balance_keur")
+    junior = 0.0
+    if has_junior:
+        jv = _finite(getattr(period, "junior_debt_balance_keur", None))
+        if jv is None:
+            return None, None
+        junior = jv
+
+    nfa = vals["gross_fixed_assets_keur"] - vals["accumulated_book_depreciation_keur"]
+    net_cit = vals["net_cit_payable_keur"]
+    cit_asset = -net_cit if net_cit < 0.0 else 0.0
+    cit_liab = net_cit if net_cit > 0.0 else 0.0
+    total_assets = (
+        nfa
+        + vals["unrestricted_cash_keur"]
+        + vals["dsra_balance_keur"]
+        + vals["distribution_account_balance_keur"]
+        + cit_asset
+    )
+    total_le = (
+        vals["senior_debt_balance_keur"]
+        + vals["shl_balance_keur"]
+        + vals["share_capital_keur"]
+        + vals["share_premium_keur"]
+        + vals["additional_equity_keur"]
+        + vals["legal_reserve_keur"]
+        + vals["retained_earnings_keur"]
+        + junior
+        + cit_liab
+    )
+    return total_assets, total_le
 
 
 class _AttrView:
     """Duck-typed view exposing writer-expected attribute names verbatim."""
 
-    def __init__(self, source: Any, mapping: dict[str, str | None]):
+    def __init__(self, source: Any, mapping: dict[str, Any]):
         object.__setattr__(self, "_source", source)
         object.__setattr__(self, "_mapping", mapping)
 
@@ -34,6 +112,8 @@ class _AttrView:
             target = mapping[name]
             if target is None:
                 return None  # typed NOT_AVAILABLE — clean runtime has no such field
+            if callable(target):
+                return target(source)
             return getattr(source, target)
         return getattr(source, name)  # pass-through (period_index, date, ...)
 
@@ -134,9 +214,9 @@ def serialize_clean_statements(
         "senior_balance_keur": "senior_debt_balance_keur",
         "shl_balance_keur": "shl_balance_keur",
         "retained_earnings_keur": "retained_earnings_keur",
-        # the clean runtime does not publish pre-aggregated totals:
-        "total_assets_keur": None,
-        "total_liabilities_equity_keur": None,
+        # Complete-component read aggregation (or persisted totals); incomplete period stays None:
+        "total_assets_keur": lambda s: _bs_complete_totals(s)[0],
+        "total_liabilities_equity_keur": lambda s: _bs_complete_totals(s)[1],
         "balance_check_keur": "balance_check_keur",
         "dsra_balance_keur": "dsra_balance_keur",
         "distribution_account_keur": "distribution_account_balance_keur",

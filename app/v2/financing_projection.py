@@ -175,13 +175,181 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
     return out
 
 
-def build_reserve_view(fin: Any) -> dict:
+def build_reserve_view(
+    fin: Any,
+    *,
+    capex: Any = None,
+    rr: Any = None,
+    historical: bool = False,
+    freshness: str | None = None,
+) -> dict:
+    """Project reserve policy cleanly from reserve_authority + committed Run evidence.
+
+    Never mutates inputs and never conflates working policy inputs, initial cash DSRA funded,
+    and the per-period target reserve requirement. Historical runs never read working inputs.
+    """
+    runtime = thaw_runtime_payload(getattr(rr, "runtime_summary", None) or {})
+    debt = thaw_runtime_payload(getattr(rr, "debt_schedule", None) or {})
+    su = (runtime.get("financing_evidence") or {}).get("sources_uses") if isinstance(runtime, Mapping) else None
+    initial_funded_raw = su.get("initial_dsra_funding_keur") if isinstance(su, Mapping) else None
+    debt_periods = debt.get("periods") if isinstance(debt, Mapping) else None
+    dsra_balances = [
+        number(p.get("dsra_balance_keur"))
+        for p in (debt_periods or ())
+        if isinstance(p, Mapping) and number(p.get("dsra_balance_keur")) is not None
+    ]
+    peak_balance_raw = max(dsra_balances) if dsra_balances else None
+
+    run_label = "Historical Run" if historical else "Last Run"
+    last_run_initial = metric(
+        f"Initial cash DSRA funded ({run_label})",
+        initial_funded_raw,
+        "kEUR",
+        f"{'RunHistoryEntry' if historical else 'RuntimeResult'}.runtime_summary.financing_evidence.sources_uses.initial_dsra_funding_keur",
+        "Initial cash DSRA funded at Financial Close/COD was not persisted in this Run's financing evidence.",
+    )
+    last_run_peak = metric(
+        f"Peak DSRA balance ({run_label})",
+        peak_balance_raw,
+        "kEUR",
+        f"{'RunHistoryEntry' if historical else 'RuntimeResult'}.debt_schedule.periods.dsra_balance_keur",
+        "Per-period DSRA balance series was not persisted in this Run.",
+    )
+    last_run_target_status = "UNAVAILABLE — per-period target reserve requirement is not persisted with this Run."
+
+    if historical:
+        source_scope = "HISTORICAL_RUN"
+        missing_hist = "Not persisted in Run History; current Working Copy inputs are omitted."
+        return {
+            "source_scope": source_scope,
+            "freshness": freshness or "HISTORICAL",
+            "activation": "HISTORICAL_RUN",
+            "draft_support": UNAVAILABLE,
+            "support": "Not persisted in Run History",
+            "target": "Not persisted in Run History",
+            "months": None,
+            "requirement": metric("Configured reserve requirement", None, "kEUR", "RunHistoryEntry.financing_inputs.debt_service_reserve_requirement_keur", missing_hist),
+            "facility": metric("Reserve facility commitment", None, "kEUR", "RunHistoryEntry.financing_inputs.dsrf_commitment_keur", missing_hist),
+            "effective_detail": missing_hist,
+            "last_run_initial_funded": last_run_initial,
+            "last_run_peak_balance": last_run_peak,
+            "last_run_target_status": last_run_target_status,
+        }
+
+    if fin is None:
+        return {
+            "source_scope": "WORKING_UNAVAILABLE",
+            "freshness": freshness or "NOT_RUN",
+            "activation": "UNAVAILABLE",
+            "draft_support": UNAVAILABLE,
+            "support": UNAVAILABLE,
+            "target": UNAVAILABLE,
+            "months": None,
+            "requirement": metric("Configured reserve requirement", None, "kEUR", "Working ProjectInputs.financing.debt_service_reserve_requirement_keur"),
+            "facility": metric("Reserve facility commitment", None, "kEUR", "Working ProjectInputs.financing.dsrf_commitment_keur"),
+            "effective_detail": "Working financing inputs are unavailable.",
+            "last_run_initial_funded": last_run_initial,
+            "last_run_peak_balance": last_run_peak,
+            "last_run_target_status": last_run_target_status,
+        }
+
+    from app.workbook.bankability_config import classify_working_reserve
+
+    raw_mode = getattr(fin, "dsra_support_mode", None)
+    draft_support = label(raw_mode)
+    facility_metric = metric(
+        "Reserve facility commitment",
+        getattr(fin, "dsrf_commitment_keur", None),
+        "kEUR",
+        "Working ProjectInputs.financing.dsrf_commitment_keur",
+    )
+
+    selection = classify_working_reserve(fin, capex)
+    if not selection.get("ok"):
+        error_code = str(selection.get("error_code") or "UNRESOLVED")
+        error_detail = str(selection.get("detail") or "Working DSRA policy is unresolved.")
+        return {
+            "source_scope": "WORKING_UNRESOLVED",
+            "freshness": freshness or "NOT_RUN",
+            "activation": "UNRESOLVED",
+            "error_code": error_code,
+            "draft_support": draft_support,
+            "support": f"Unresolved reserve policy ({error_code})",
+            "target": UNAVAILABLE,
+            "months": getattr(fin, "dsra_months", None),
+            "requirement": metric(
+                "Configured reserve requirement",
+                getattr(fin, "debt_service_reserve_requirement_keur", None),
+                "kEUR",
+                "Working ProjectInputs.financing.debt_service_reserve_requirement_keur",
+                error_detail,
+            ),
+            "facility": facility_metric,
+            "effective_detail": error_detail,
+            "last_run_initial_funded": last_run_initial,
+            "last_run_peak_balance": last_run_peak,
+            "last_run_target_status": last_run_target_status,
+        }
+
+    activation = str(selection.get("activation") or "")
+    instrument = selection.get("instrument")
+    coverage_months = selection.get("coverage_months")
+    if activation == "ACTIVE_VIA_GENERIC_POLICY_H1":
+        support_text = "Cash-funded debt service reserve (automatic H-1 policy)"
+        target_text = "Peak forward debt service coverage (H-1 automatic)"
+        months = coverage_months
+        req_metric = FinanceMetric(
+            "Configured reserve requirement",
+            None,
+            "Derived by H-1 policy (not a fixed input)",
+            "Working ProjectInputs.financing.dsra_months",
+            "Automatic H-1 cash DSRA sizes initial funding during the Run; no static fixed kEUR input is configured.",
+        )
+    elif instrument == "DSRF":
+        support_text = label(raw_mode)
+        target_text = label(getattr(fin, "dsra_target_policy", None) or "FIXED_AMOUNT")
+        months = getattr(fin, "dsra_months", None)
+        req_metric = metric(
+            "Configured reserve requirement",
+            getattr(fin, "debt_service_reserve_requirement_keur", None),
+            "kEUR",
+            "Working ProjectInputs.financing.debt_service_reserve_requirement_keur",
+        )
+    elif activation in ("ACTIVE_STATIC", "ACTIVE_EXPLICIT_POLICY"):
+        support_text = label(instrument)
+        target_text = label(getattr(fin, "dsra_target_policy", None) or "FIXED_AMOUNT")
+        months = coverage_months if coverage_months is not None else getattr(fin, "dsra_months", None)
+        req_metric = metric(
+            "Configured reserve requirement",
+            selection.get("initial_funding_keur"),
+            "kEUR",
+            "Working ProjectInputs.financing.debt_service_reserve_requirement_keur",
+        )
+    else:
+        support_text = draft_support
+        target_text = label(getattr(fin, "dsra_target_policy", None) or "FIXED_AMOUNT")
+        months = getattr(fin, "dsra_months", None)
+        req_metric = metric(
+            "Configured reserve requirement",
+            getattr(fin, "debt_service_reserve_requirement_keur", None),
+            "kEUR",
+            "Working ProjectInputs.financing.debt_service_reserve_requirement_keur",
+        )
+
     return {
-        "support": label(getattr(fin, "dsra_support_mode", None)),
-        "target": label(getattr(fin, "dsra_target_policy", None) or "FIXED_AMOUNT") if fin else UNAVAILABLE,
-        "months": getattr(fin, "dsra_months", None),
-        "requirement": metric("Configured reserve requirement", getattr(fin, "debt_service_reserve_requirement_keur", None), "kEUR", "Working ProjectInputs.financing.debt_service_reserve_requirement_keur"),
-        "facility": metric("Reserve facility commitment", getattr(fin, "dsrf_commitment_keur", None), "kEUR", "Working ProjectInputs.financing.dsrf_commitment_keur"),
+        "source_scope": "CURRENT_WORKING_AND_LAST_RUN",
+        "freshness": freshness or ("NOT_RUN" if rr is None else "CURRENT"),
+        "activation": activation,
+        "draft_support": draft_support,
+        "support": support_text,
+        "target": target_text,
+        "months": months,
+        "requirement": req_metric,
+        "facility": facility_metric,
+        "effective_detail": selection.get("detail") or "",
+        "last_run_initial_funded": last_run_initial,
+        "last_run_peak_balance": last_run_peak,
+        "last_run_target_status": last_run_target_status,
     }
 
 

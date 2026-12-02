@@ -6,6 +6,7 @@ every control reachable at touch size; nothing is written. Screenshots go to $UX
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -19,7 +20,7 @@ from tests.model_react_rcm_financing_acceptance import fin_session, no_page_over
 def ux_build(tmp_path_factory):
     root = Path(__file__).resolve().parents[1]
     build = tmp_path_factory.mktemp("ux-final01-build")
-    subprocess.run(["npm", "run", "build", "--", "--outDir", str(build)], cwd=root / "frontend", check=True, capture_output=True)
+    subprocess.run([shutil.which("npm") or "npm", "run", "build", "--", "--outDir", str(build)], cwd=root / "frontend", check=True, capture_output=True)
     return build
 
 
@@ -42,11 +43,15 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
     writes = []
     page.on("request", lambda r: writes.append(r.url) if r.method not in ("GET", "HEAD") else None)
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
-    page.wait_for_selector('[data-run-state="NOT_RUN"]', timeout=30000)
+    page.wait_for_selector('[data-fin-rail-freshness="NOT_RUN"]', timeout=30000)
     page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
-
+    # Check plain NOT_RUN banner on Term Sheet & Run Compare too
+    page.locator('[data-financing-tab-button="term-sheet"]').click()
+    page.wait_for_selector('[data-run-state="NOT_RUN"]', timeout=30000)
     banner = page.locator(".pr3b1-state").first.inner_text()
     assert "No committed Run for this project yet." in banner and "NOT_RUN — " not in banner
+    page.locator('[data-financing-tab-button="debt-bankability"]').click()
+    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
     # every Financing input shows its unit on the same line as its label (the caption is one flex row of at most a wrapped pair, never a stacked row)
     caps = page.locator("[data-financing-editing='true'] .pr3b2-cap")
     assert caps.count() >= 3
@@ -82,7 +87,7 @@ def test_financing_inspector_is_read_only_laid_out_by_width_and_follows_focus(li
     writes = []
     page.on("request", lambda r: writes.append(r.url) if r.method not in ("GET", "HEAD") else None)
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
-    page.wait_for_selector('[data-financing-inspector="true"] .ux-fin-evidence [data-financing-read-layer]', timeout=30000)
+    page.wait_for_selector('[data-financing-inspector="true"] .ux-fin-evidence [data-financing-summary-rail="true"]', timeout=30000)
     editors, aside = page.locator(".ux-fin-editors").bounding_box(), page.locator(".ux-fin-evidence").bounding_box()
     if width >= 1360:                      # two panes side by side
         assert aside["x"] >= editors["x"] + editors["width"] - 1 and abs(aside["y"] - editors["y"]) < 60, (editors, aside)

@@ -11,6 +11,9 @@
       </tr></thead>
       <tbody>
       {% for r in table.rows %}
+        {% if r.section %}
+        <tr class="out-section-row"><th scope="colgroup" colspan="{{ (table.columns | length) + 1 }}">{{ r.label }}</th></tr>
+        {% else %}
         <tr class="{{ 'out-total' if r.total else '' }} {{ r.css_class or '' }}"{% if testprefix %} data-testid="{{ testprefix }}-row-{{ r.key }}"{% elif r.key == 'balance_check_keur' %} data-testid="out-balance-check"{% endif %}{% if r.status_title %} title="{{ r.status_title }}"{% endif %}>
           <th scope="row" class="{{ 'v2-statement-row-label' if testprefix else 'out-label' }}">{{ r.label }}{% if r.not_exposed %} <small>(not exposed)</small>{% endif %}</th>
           {% for cell in r.cells %}
@@ -19,6 +22,7 @@
             {% else %}<td class="out-num{% if cell.neg %} out-neg{% endif %}" data-col="{{ table.columns[loop.index0].index }}"{% if table.columns[loop.index0].year0 %} data-year0="1"{% endif %} data-unit="{{ cell.unit }}" data-raw="{{ cell.v }}">{{ cell.text }}</td>{% endif %}
           {% endfor %}
         </tr>
+        {% endif %}
       {% endfor %}
       </tbody>
     </table>

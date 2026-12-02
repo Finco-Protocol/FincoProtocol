@@ -49,6 +49,7 @@ function CashRows({ rows }: { rows: DsraCashRow[] }) {
  *  and the Working financing inputs (shown inside the financing Overview), exactly as the Legacy Debt and Investor sheets present them.  Nothing is recomputed here;
  *  a value the Run did not persist stays "Not available" with its reason (never zero). */
 export function ReserveReturnsView({ studio }: { studio: FinancingStudioPayload }) {
+  const { precision } = useReportPrecision();
   const reserve = studio.reserve_view;
   const sponsor = studio.sponsor_view;
   const evidence = studio.financing_evidence;
@@ -60,13 +61,25 @@ export function ReserveReturnsView({ studio }: { studio: FinancingStudioPayload 
 
       <h4 className="rcm-h4">Debt service reserve policy <span className="rcm-badge rcm-badge-input">WORKING INPUTS</span></h4>
       <dl className="rcm-facts" data-reserve-policy="true">
-        <div><dt>Support instrument</dt><dd>{reserve.support}</dd></div>
+        <div><dt>Effective support</dt><dd>{reserve.support}</dd></div>
         <div><dt>Target policy</dt><dd>{reserve.target}</dd></div>
         <div><dt>Coverage</dt><dd>{reserve.months === null || reserve.months === undefined ? "Not available" : `${reserve.months} months of debt service`}</dd></div>
-        <div><dt>{reserve.requirement.label}</dt><dd>{reserve.requirement.display}</dd></div>
+        <div><dt>{reserve.requirement.label}</dt><dd>{reserve.requirement.display}{reserve.requirement.value === null && reserve.requirement.reason && <span className="rcm-reason">{reserve.requirement.reason}</span>}</dd></div>
         <div><dt>{reserve.facility.label}</dt><dd>{reserve.facility.display}</dd></div>
+        {reserve.last_run_initial_funded && (
+          <div data-evidence-metric={reserve.last_run_initial_funded.label}>
+            <dt>{reserve.last_run_initial_funded.label}</dt>
+            <dd>{reportEvidence(reserve.last_run_initial_funded.value, reserve.last_run_initial_funded.display, reserve.last_run_initial_funded.label, precision)}{reserve.last_run_initial_funded.value === null && reserve.last_run_initial_funded.reason && <span className="rcm-reason">{reserve.last_run_initial_funded.reason}</span>}</dd>
+          </div>
+        )}
+        {reserve.last_run_peak_balance && (
+          <div data-evidence-metric={reserve.last_run_peak_balance.label}>
+            <dt>{reserve.last_run_peak_balance.label}</dt>
+            <dd>{reportEvidence(reserve.last_run_peak_balance.value, reserve.last_run_peak_balance.display, reserve.last_run_peak_balance.label, precision)}</dd>
+          </div>
+        )}
       </dl>
-      <p className="rx-note">The configured requirement is the policy input, not the dynamic reserve target the Run applies. Edit the supported reserve settings in <strong>Bankability</strong>. Reserve interest and the calculated target series are not part of the persisted results.</p>
+      <p className="rx-note">{reserve.effective_detail ? `${reserve.effective_detail} ` : ""}The configured requirement is the working policy input, separate from Initial cash DSRA funded in the committed Run. {reserve.last_run_target_status || "Per-period dynamic reserve target is not persisted with this Run."} Edit reserve settings in <strong>Debt &amp; Bankability</strong>.</p>
 
       <h4 className="rcm-h4">Sponsor funding <span className="rcm-badge rcm-badge-input">WORKING INPUTS</span></h4>
       <p className="rx-note" data-sponsor-mode="true">Funding structure: {sponsor.mode}. These assumptions are read-only here; the common-equity agreement is edited under <strong>Investors &amp; sponsor</strong>.</p>

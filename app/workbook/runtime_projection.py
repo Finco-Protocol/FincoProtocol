@@ -22,8 +22,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 from types import MappingProxyType
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 
 # ── State enum ──────────────────────────────────────────────────────────── #
@@ -129,6 +130,73 @@ def project_period_labels(periods: Optional[List[Dict]]) -> List[str]:
     ]
 
 
+def _finite_num(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
+def _resolve_bs_period_totals(period: Mapping[str, Any]) -> tuple[Optional[float], Optional[float]]:
+    """Resolve Balance Sheet totals for a persisted period dict only when authoritative.
+
+    Prefers non-None persisted totals; otherwise aggregates only when the full
+    non-overlapping asset/L+E component set (including distribution_account_keur,
+    legal_reserve_keur, net_cit_payable_keur, share_premium_keur, additional_equity_keur,
+    and balance_check_keur) is present and finite. Never performs partial sum(non-null).
+    """
+    persisted_assets = _finite_num(period.get("total_assets_keur"))
+    persisted_le = _finite_num(period.get("total_liabilities_equity_keur"))
+    if persisted_assets is not None and persisted_le is not None:
+        return persisted_assets, persisted_le
+
+    required = (
+        "net_fixed_assets_keur",
+        "cash_keur",
+        "dsra_balance_keur",
+        "distribution_account_keur",
+        "senior_balance_keur",
+        "shl_balance_keur",
+        "share_capital_keur",
+        "share_premium_keur",
+        "additional_equity_keur",
+        "legal_reserve_keur",
+        "retained_earnings_keur",
+        "net_cit_payable_keur",
+        "balance_check_keur",
+    )
+    vals: Dict[str, float] = {}
+    for k in required:
+        v = _finite_num(period.get(k))
+        if v is None:
+            return None, None
+        vals[k] = v
+
+    junior = 0.0
+    if "junior_balance_keur" in period:
+        jv = _finite_num(period.get("junior_balance_keur"))
+        if jv is None:
+            return None, None
+        junior = jv
+
+    net_cit = vals["net_cit_payable_keur"]
+    cit_asset = -net_cit if net_cit < 0.0 else 0.0
+    cit_liab = net_cit if net_cit > 0.0 else 0.0
+    total_assets = vals["net_fixed_assets_keur"] + vals["cash_keur"] + vals["dsra_balance_keur"] + vals["distribution_account_keur"] + cit_asset
+    total_le = (
+        vals["senior_balance_keur"]
+        + vals["shl_balance_keur"]
+        + vals["share_capital_keur"]
+        + vals["share_premium_keur"]
+        + vals["additional_equity_keur"]
+        + vals["legal_reserve_keur"]
+        + vals["retained_earnings_keur"]
+        + junior
+        + cit_liab
+    )
+    return total_assets, total_le
+
+
 def project_rows(
     row_defs: List[tuple],
     periods: Optional[List[Dict]],
@@ -138,20 +206,28 @@ def project_rows(
     Returns None when periods is None (no runtime / statement unavailable).
     Returns [] when periods is [] (run produced zero periods).
     Values are preserved verbatim: None stays None, 0 stays 0.
-    No arithmetic is performed.
+    Totals on balance-sheet periods resolve only when complete authoritative
+    components exist (never partial sum-of-non-null).
     """
     if periods is None:
         return None
-    return [
-        {
+    resolved_bs = [_resolve_bs_period_totals(p) for p in periods]
+    out = []
+    for key, label, is_total, is_stock in row_defs:
+        if key == "total_assets_keur":
+            values = [t[0] for t in resolved_bs]
+        elif key == "total_liabilities_equity_keur":
+            values = [t[1] for t in resolved_bs]
+        else:
+            values = [p.get(key) for p in periods]
+        out.append({
             "key": key,
             "label": label,
             "is_total": is_total,
             "is_stock": is_stock,
-            "values": [p.get(key) for p in periods],
-        }
-        for key, label, is_total, is_stock in row_defs
-    ]
+            "values": values,
+        })
+    return out
 
 
 def annotate_balance_check_row(rows: Optional[List[Dict]]) -> Optional[List[Dict]]:

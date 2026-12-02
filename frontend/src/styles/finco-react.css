@@ -305,12 +305,12 @@ summary:focus-visible {
 }
 
 .finco-root:has([data-ux-pr1]) > .fm-topbar .rx-shell-nav {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  overflow-x: visible;
   padding: 0 6px;
   font-size: 11px;
   line-height: 16px;
+  gap: 2px 8px;
 }
 
 .finco-root:has([data-ux-pr1]) > .fm-topbar .rx-shell-nav::-webkit-scrollbar {

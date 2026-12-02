@@ -126,7 +126,7 @@ def captured_value(body: str) -> str:
 def test_financing_workspace_has_the_six_sections_with_authority_and_closed_structures_stated(live_server, fin_session):
     context, page, record, errors = fin_session("rcm-fin-struct")
     open_tab(page, live_server, record.project_code, "overview")
-    assert [t.inner_text() for t in page.locator("[aria-label='Existing Financing functions'] [data-financing-tab-button]").all()] == ["Debt terms", "Overview", "Debt metrics", "Bankability", "Senior facilities", "Sources & uses", "Investors & sponsor"]   # WF-04 adds exactly one tab, "Debt metrics"
+    assert [t.inner_text() for t in page.locator("[role='tablist'][aria-label='Financing sections'] [data-financing-tab-button]").all()] == ["Debt & Bankability", "Equity & SHL", "Sources & Uses", "Term Sheet & Run Compare"]
     assert page.locator("[data-senior-pricing='FLAT']").count() == 1 and page.locator("[data-senior-dscr='FLAT_SCALAR']").count() == 1
     closed = page.locator("[data-financing-closed='true']").inner_text()
     for needle in ("Junior / subordinated", "Mezzanine / PIK", "Third or further senior", "Floating-rate"):
@@ -136,9 +136,9 @@ def test_financing_workspace_has_the_six_sections_with_authority_and_closed_stru
     for label, value in api["senior_detail_rows"]:
         assert label.lower() in terms.lower() and (value is None or value in terms)       # labels are upper-cased by CSS
     shot(page, "overview-1440")
-    page.locator("[data-financing-tab-button='terms']").click()
+    open_tab(page, live_server, record.project_code, "terms")
     page.wait_for_selector("text=Gearing")                                        # the existing scalar editor is intact
-    page.locator("[data-financing-tab-button='bankability']").click()
+    open_tab(page, live_server, record.project_code, "bankability")
     page.wait_for_selector("[data-bankability-editor='true']")
     assert "analysis" not in page.url and "financing=bankability" in page.url
     page.reload()
@@ -343,7 +343,7 @@ def test_senior_facilities_and_sources_uses_show_the_canonical_evidence(live_ser
     assert senior["display"] in page.locator("[data-su-table='Sources']").inner_text()          # at two decimals the table equals the server text
     assert page.locator("[data-su-balance='true']").inner_text().startswith("Balance:")
     shot(page, "sources-uses-1440")
-    page.locator("[data-financing-tab-button='facilities']").click()
+    open_tab(page, live_server, record.project_code, "facilities")
     page.wait_for_selector("[data-capital-stack='true']")
     stack = studio(context, live_server, record.project_code)["capital_stack"]
     assert page.locator("[data-facility]").count() == len(stack["rows"]) >= 1

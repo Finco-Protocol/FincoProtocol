@@ -37,9 +37,9 @@ export function toStatementSnapshot(payload: StatementsPayload): StatementWorkbo
     .map((sheet) => ({
       ...sheet,
       id: sheet.id as StatementSheetId,
-      // The persisted "sponsor" destination is the Run's distribution waterfall;
-      // label it for what it contains (sponsor cash flows are shown in Results).
-      label: sheet.id === "sponsor" ? "Distributions" : sheet.label,
+      // The persisted "sponsor" destination is upgraded to Equity & SHL
+      // (distributions, DSRA, SHL principal roll-forward, and investor cash flows).
+      label: sheet.id === "sponsor" ? "Equity & SHL" : sheet.label,
       note: sheet.note ? plain(sheet.note) : sheet.note,
       unavailable: sheet.unavailable ? sheet.unavailable.map((u) => plain(u)) : sheet.unavailable,
       rows: sheet.rows.map(toStatementRow),

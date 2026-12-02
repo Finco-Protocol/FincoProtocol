@@ -44,14 +44,21 @@ def _cell(value: Any, display: Optional[str] = None, reason: str = "") -> dict[s
     return {"v": value, "d": display if display is not None else str(value), "reason": ""}
 
 
-# Presentation-only comparison of the Senior sizing target.  A bank-case ratio that is the target up to binary floating-point noise
-# (1.1999999999999997 vs 1.2) is AT the target; any economically meaningful shortfall (1.1999, 1.19) stays BELOW.  Contractual
-# verdicts (Event of Default, covenant, coverage) are decided by ``dscr_contract_terms`` and never read this tolerance.
-RATIO_NOISE_TOL = 1e-12
+# Presentation-only comparison of the Senior sizing target.  A bank-case ratio that equals the target up to iterative solver
+# residual noise (e.g. outer fixed-point 1e-7 kEUR over ~1e3 kEUR service producing 1.199999999925647 vs 1.2) is AT the target;
+# any genuine shortfall (1.2 - 1e-9, 1.1999, 1.19) stays BELOW.  Contractual verdicts (Event of Default, covenant, coverage)
+# are decided by ``dscr_contract_terms`` on raw IEEE-754 doubles and never read this tolerance.
+RATIO_NOISE_TOL = 1e-10
 
 
 def _noise_equal(actual: Optional[float], required: Optional[float]) -> bool:
-    return actual is not None and required is not None and abs(actual - required) <= RATIO_NOISE_TOL
+    return (
+        actual is not None
+        and required is not None
+        and math.isfinite(actual)
+        and math.isfinite(required)
+        and abs(actual - required) <= RATIO_NOISE_TOL
+    )
 
 
 def _x(value: Optional[float], refs: Sequence[float] = (1.0,), reason: str = "") -> dict[str, Any]:

@@ -225,6 +225,23 @@ def _reserve_selection_view(pi):
         return {"effective": None, "reason_code": exc.code, "detail": exc.detail}
 
 
+def classify_working_reserve(fin, capex=None) -> dict:
+    """Classify working financing DSRA authority as a plain dict for read-only projections."""
+    from financial_engine.dsra.reserve_authority import ReserveAuthorityError, classify_financing
+    try:
+        sel = classify_financing(fin, capex)
+        return {
+            "ok": True,
+            "activation": sel.activation.value,
+            "instrument": sel.instrument,
+            "coverage_months": sel.coverage_months,
+            "initial_funding_keur": getattr(sel, "initial_funding_keur", None),
+            "detail": sel.detail,
+        }
+    except ReserveAuthorityError as exc:
+        return {"ok": False, "error_code": exc.code, "detail": exc.detail}
+
+
 def build_view(pi, raw, *, project_type=None):
     if pi is None:
         return {"available": False, "reason": "Typed financing authority unavailable."}

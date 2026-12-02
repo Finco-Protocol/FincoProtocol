@@ -165,6 +165,7 @@ function StatementTable({
     });
     return visible;
   }, [expanded, sheet]);
+  const firstSelectableRow = useMemo(() => rows.findIndex((item) => item.kind !== "section"), [rows]);
   return <div
     className="fm-sw-region"
     role="region"
@@ -193,6 +194,13 @@ function StatementTable({
       </thead>
       <tbody>
           {rows.map((item, rowIndex) => {
+          if (item.kind === "section") {
+            return (
+              <tr key={item.id} className="fm-sw-section" data-section-row={item.id}>
+                <th scope="colgroup" colSpan={periods.length + 1} className="fm-sw-label">{item.label}</th>
+              </tr>
+            );
+          }
           const isOpen = Boolean(item.children && expanded[`${sheet.id}:${item.id}`]);
           const values = view === "annual" ? item.annual : item.model;
           const numericValues = view === "annual" ? item.annualValues : item.modelValues;
@@ -214,7 +222,7 @@ function StatementTable({
             inputParams.set("returnScrollY", String(Math.round(window.scrollY)));
             const sourceHref = `${fincoBasePath()}ModelWorkspace?${inputParams.toString()}#workbook`;
           return <React.Fragment key={item.id}>
-            <tr data-unit-source={rowUnitSource(item, sheet)} data-row-unit={rowUnit} className={`${item.kind === "section" ? "fm-sw-section" : item.kind === "detail" ? "fm-sw-detail" : ""}${traceOpen ? " fm-sw-row-selected" : ""}`}>
+            <tr data-unit-source={rowUnitSource(item, sheet)} data-row-unit={rowUnit} className={`${item.kind === "detail" ? "fm-sw-detail" : ""}${traceOpen ? " fm-sw-row-selected" : ""}`}>
               <th scope="row" className="fm-sw-label">
                 <span className="fm-sw-row-select">
                   {item.children && <button
@@ -235,7 +243,7 @@ function StatementTable({
                 <button
                   type="button"
                   className="fm-sw-cell-button"
-                  tabIndex={statementCellTabIndex(item.id, index, traceId, tracePeriod, rowIndex === 0 && index === 0)}
+                  tabIndex={statementCellTabIndex(item.id, index, traceId, tracePeriod, rowIndex === firstSelectableRow && index === 0)}
                   data-statement-row={item.id}
                   data-statement-col={index}
                   aria-label={`${item.label}, ${periods[index]}, ${displayStatementValue(value, format, unit, precision, numericValues?.[sourceIndex])} ${rowUnit}. ${dataOrigin === "synthetic-demo" ? "Open synthetic source trace." : dataOrigin === "canonical-run" ? "Show canonical source." : "Open display navigation reference."}`}
@@ -243,7 +251,16 @@ function StatementTable({
                   onKeyDown={event => {
                     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
                     event.preventDefault();
-                    const nextRow = Math.max(0, Math.min(rows.length - 1, rowIndex + (event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0)));
+                    let nextRow = rowIndex;
+                    if (event.key === "ArrowUp") {
+                      nextRow = rowIndex - 1;
+                      while (nextRow >= 0 && rows[nextRow].kind === "section") nextRow -= 1;
+                      if (nextRow < 0) nextRow = rowIndex;
+                    } else if (event.key === "ArrowDown") {
+                      nextRow = rowIndex + 1;
+                      while (nextRow < rows.length && rows[nextRow].kind === "section") nextRow += 1;
+                      if (nextRow >= rows.length) nextRow = rowIndex;
+                    }
                     const nextColumn = Math.max(0, Math.min(periods.length - 1, index + (event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0)));
                     const targetRowId = rows[nextRow].id;
                     setTraceId(targetRowId);
@@ -296,15 +313,16 @@ export default function StatementWorkbook({ onSheetChange, onExplain, snapshot, 
     : readProjectContext();
   const identityMissing = canonicalOrigin && (!project.id || !project.name);
   const visibleSheets = snapshot?.sheets ?? [];
-  const visibleAnnualPeriods = snapshot?.annualPeriods ?? [];
-  const visibleModelPeriods = snapshot?.modelPeriods ?? [];
-  const visiblePeriodBands = snapshot?.periodBands ?? [];
   const runStatus = statementStatusText(status);
   const dataOrigin = status.dataOrigin ?? "synthetic-demo";
   const [sheetId, setSheetId] = useState<SheetId>(() => {
     const requested = initialSheet();
     return visibleSheets.some((item) => item.id === requested) ? requested : visibleSheets[0]?.id ?? "pl";
   });
+  const activeSheet = visibleSheets.find((item) => item.id === sheetId) || visibleSheets[0];
+  const visibleAnnualPeriods = activeSheet?.annualPeriods?.length ? activeSheet.annualPeriods : (snapshot?.annualPeriods ?? []);
+  const visibleModelPeriods = activeSheet?.modelPeriods?.length ? activeSheet.modelPeriods : (snapshot?.modelPeriods ?? []);
+  const visiblePeriodBands = activeSheet?.periodBands?.length ? activeSheet.periodBands : (snapshot?.periodBands ?? []);
   const [view, setView] = useState<ViewId>(initialView);
   const [facility, setFacility] = useState<FacilityId>(() => new URLSearchParams(window.location.search).get("returnFacility") === "mezzanine" ? "mezzanine" : "senior");
   const [showInitialPeriod, setShowInitialPeriod] = useState(() => {
@@ -324,7 +342,6 @@ export default function StatementWorkbook({ onSheetChange, onExplain, snapshot, 
   const [unit, setUnit] = useState<UnitDisplay>(() => dataOrigin === "canonical-run" ? defaultDisplayUnit(visibleSheets) : "mEUR");
   const { precision, setPrecision, shared } = useReportPrecision();
   const regionRef = useRef<HTMLDivElement>(null);
-  const activeSheet = visibleSheets.find((item) => item.id === sheetId) || visibleSheets[0];
   const facilityKeys = Object.keys(snapshot?.debtRowsByFacility ?? {});
   const canonicalFacilities = dataOrigin === "canonical-run" && facilityKeys.length > 1;
   const effectiveFacility = (canonicalFacilities && !facilityKeys.includes(facility) ? facilityKeys[0] : facility) as FacilityId;
