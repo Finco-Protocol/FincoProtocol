@@ -210,7 +210,7 @@ def cit_rate_source(draft_snapshot, scenario_overrides=None) -> str:
     return CIT_SOURCE_TEMPLATE
 
 
-def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
+def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLATE, cost_mode: str | None = None) -> dict:
     """The exact effective cost and tax inputs a Storage Run will use (read only; the SAME object handed to the engine).
 
     ``cit_source`` says whether the effective CIT rate was entered or is the template default; it is part of the digest, so
@@ -246,7 +246,17 @@ def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLAT
         "tax_params": {f.name: getattr(tax, f.name) for f in dataclasses.fields(tax)
                        if isinstance(getattr(tax, f.name), (bool, int, float, str, type(None)))},
         "tax_template": TAX_TEMPLATE_DISCLOSURE,
-    }
+    } | _cost_authority_values(cost_mode)
+
+
+def _cost_authority_values(cost_mode: str | None) -> dict:
+    """FINCO53D: ITEMIZED Storage costs add their authority and tax-life basis to the digest. Total-only (absent / TOTAL_ONLY)
+    adds nothing, so an existing total-only confirmation stays valid exactly as before."""
+    if cost_mode != "ITEMIZED":
+        return {}
+    from app.workbook.bess_costs import COST_AUTHORITY_ITEMIZED, TAX_LIFE_DISCLOSURE, TIMING_DISCLOSURE
+    return {"cost_authority": COST_AUTHORITY_ITEMIZED, "tax_depreciation_basis": TAX_LIFE_DISCLOSURE,
+            "cost_timing_basis": TIMING_DISCLOSURE}
 
 
 def run_confirmation_digest(values: dict) -> str:
@@ -305,7 +315,7 @@ def confirmation_json(scopes: dict) -> str:
 
 
 def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE_SCOPE,
-                             cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
+                             cit_source: str = CIT_SOURCE_TEMPLATE, cost_mode: str | None = None) -> dict:
     """Run gate (Storage candidate): the user must have confirmed exactly these effective hard CAPEX, fixed OPEX,
     variable O&M and CIT/tax inputs for THIS scope (base case or the active scenario).
 
@@ -313,7 +323,7 @@ def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE
     equals the digest of the inputs this Run would use, the Run is refused (typed, nothing written). Any later change to a
     cost line, amount, timing, asset class, life, OPEX item, variable O&M or the tax inputs changes the digest.
     """
-    values = run_confirmation_values(project_inputs, cit_source)
+    values = run_confirmation_values(project_inputs, cit_source, cost_mode)
     digest = run_confirmation_digest(values)
     try:
         scopes = confirmation_map(confirmation_raw)
@@ -325,7 +335,8 @@ def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_STALE", values, digest)
     return {"digest": digest, "scope": scope, **{k: values[k] for k in (
         "cit_rate_pct", "effective_cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur",
-        "fixed_opex_y1_total_keur", "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
+        "fixed_opex_y1_total_keur", "loss_carryforward_years", "loss_carryforward_cap", "tax_template")},
+        "cost_mode": "ITEMIZED" if cost_mode == "ITEMIZED" else "TOTAL_ONLY"}
 
 
 def parse_run_confirmation(raw: str) -> str:
@@ -372,9 +383,15 @@ def offer_payload(values: dict, digest: str, scope: str, content_hash: str, work
         "values": {k: values[k] for k in ("effective_cit_rate_pct", "cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh",
                                           "hard_capex_total_keur", "fixed_opex_y1_total_keur", "loss_carryforward_years",
                                           "loss_carryforward_cap", "tax_template")},
-        "capex_lines": [{"name": i["name"], "amount_keur": i["amount_keur"], "asset_class": i["asset_class"]}
+        "capex_lines": [{"name": i["name"], "amount_keur": i["amount_keur"], "asset_class": i["asset_class"],
+                         "book_life_years": i["useful_life_override"], "is_depreciable": i["is_depreciable"],
+                         "y0_share": i["y0_share"], "spending_profile": i["spending_profile"]}
                         for i in values["capex_items"]],
-        "fixed_opex_lines": [{"name": i.get("name"), "y1_amount_keur": i.get("y1_amount_keur")} for i in values["fixed_opex_items"]],
+        "fixed_opex_lines": [{"name": i.get("name"), "y1_amount_keur": i.get("y1_amount_keur"),
+                              "indexation_pct": round(float(i.get("annual_inflation") or 0.0) * 100.0, 9)}
+                             for i in values["fixed_opex_items"]],
+        "cost_mode": "ITEMIZED" if values.get("cost_authority") else "TOTAL_ONLY",
+        "tax_depreciation_basis": values.get("tax_depreciation_basis"),
     }
 
 

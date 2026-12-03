@@ -207,3 +207,104 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
         return JSONResponse({'error': str(exc)}, status_code=404)
     except (ValueError, UnicodeDecodeError) as exc:
         return JSONResponse({'error': str(exc)}, status_code=409)
+
+
+COST_ITEMS_PURPOSE = 'bess-cost-items-v1'
+_COST_FORM_REQUIRED = {'project', 'csrf_token', 'content_hash', 'workbook_version', 'document'}
+
+
+def _cost_lines_or_none(snapshot):
+    """Effective hard CAPEX / fixed OPEX lines a Working Copy resolves to (``None`` + reason when it cannot be built)."""
+    from app.input_adapter import build_projectinputs_from_snapshot
+    from app.workbook.bess_costs import effective_cost_lines
+    try:
+        return effective_cost_lines(build_projectinputs_from_snapshot(dict(snapshot))), None
+    except Exception as exc:  # noqa: BLE001 - shown as unavailable in the preview, never guessed
+        return None, str(exc)[:300]
+
+
+@router.post('/workbook/bess/costs')
+async def save_cost_items(request: Request, _: None = Depends(require_v2_active)):
+    """FINCO53D: Save (never Run) the Storage itemized cost document. The ONLY writer of ``project_setup.bess.cost_items``.
+
+    Owner / protected-reference / Storage scope, operation-bound CSRF, composite-hash CAS (all-or-none single-field write),
+    strict bounded schema, base-case only, single cost authority, and an explicit acknowledgment of the exact conversion
+    preview whenever the mode changes (TOTAL_ONLY <-> ITEMIZED): nothing is allocated, discarded or resurrected silently.
+    Re-sending the document that is already saved is an idempotent success (a lost response can be retried safely).
+    """
+    if not bess_config.ACTIVATION_ENABLED:
+        return JSONResponse({'error': 'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED'}, status_code=404)
+    if request.headers.get('content-type', '').split(';')[0] != 'application/x-www-form-urlencoded':
+        return JSONResponse({'error': 'BESS_FORM_ENCODING'}, status_code=415)
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > 65_536:
+            return JSONResponse({'error': 'BESS_REQUEST_TOO_LARGE'}, status_code=413)
+    from urllib.parse import parse_qs
+    from app.workbook import bess_costs
+    try:
+        form = parse_qs(bytes(data).decode('utf-8'), keep_blank_values=True, max_num_fields=7, strict_parsing=True)
+        if set(form) not in (_COST_FORM_REQUIRED, _COST_FORM_REQUIRED | {'acknowledge'}) or any(len(v) != 1 for v in form.values()):
+            raise ValueError('BESS_FORM_SCHEMA')
+        form = {k: v[0] for k, v in form.items()}
+        user, record, owner = scope(request, form['project'])
+        from app.workbook.financing_csrf import extract_bound_token
+        if not validate_csrf_token(extract_bound_token(request, record.project_code, form['csrf_token'], purpose=COST_ITEMS_PURPOSE)):
+            return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
+        if owner != user.user_id or is_protected_reference(record):
+            return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        if form['workbook_version'] != WORKBOOK.version:
+            raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
+        ws = get_workspace_state(owner, record.project_id)
+        if ws is None:
+            raise LookupError('BESS_WORKSPACE_NOT_FOUND')
+        active = getattr(ws, 'active_scenario_id', None) or None
+        if active:
+            rec = get_scenario(active, owner)
+            if rec is None or rec.project_id != record.project_id or rec.archived or not rec.is_base_case:
+                raise ValueError('BESS_COST_BASE_CASE_ONLY: Storage cost lines are a Working Copy (base case) input; '
+                                 'select the base case to edit them')
+        new_doc = bess_costs.parse(form['document'])
+        canonical = bess_costs.canonical_json(new_doc)
+        current = dict(ws.draft_snapshot or {})
+        stored_raw = current.get(bess_costs.SNAPSHOT_KEY)
+        try:
+            old_doc = bess_costs.effective_document(current)
+            old_mode = old_doc['mode'] if old_doc else bess_costs.MODE_TOTAL_ONLY
+        except bess_costs.BessCostError:
+            old_doc, old_mode = None, 'UNREADABLE'
+        if old_doc is not None and bess_costs.canonical_json(old_doc) == canonical:
+            return JSONResponse({'ok': True, 'saved': True, 'unchanged': True, 'mode': new_doc['mode'],
+                                 'document_sha256': bess_costs.document_sha256(canonical)}, headers={'Cache-Control': 'no-store'})
+        proposed = dict(current)
+        proposed[bess_costs.SNAPSHOT_KEY] = canonical
+        new_lines, new_error = _cost_lines_or_none(proposed)
+        if new_doc['mode'] == bess_costs.MODE_ITEMIZED:
+            if new_lines is None:
+                # The document itself is valid, but it cannot be applied to THIS project (e.g. construction-period axis).
+                raise ValueError(new_error if (new_error or '').startswith('BESS_') else f'BESS_COST_NOT_APPLICABLE: {new_error}')
+            bess_costs.assert_single_authority(proposed, record.project_id, None)
+        if old_mode != new_doc['mode']:
+            old_lines, _old_error = _cost_lines_or_none(current) if stored_raw is None or old_doc is not None else (None, None)
+            preview = bess_costs.transition_preview(old_mode, old_lines, new_doc, new_lines)
+            digest = bess_costs.preview_digest(preview)
+            if form.get('acknowledge') != digest:
+                return JSONResponse({'error': 'BESS_COST_CONVERSION_ACK_REQUIRED', 'preview': preview, 'acknowledge': digest,
+                                     'message': 'Review the conversion (old total, new total, difference, timing and '
+                                                'depreciation) and acknowledge it explicitly. Nothing was saved.'},
+                                    status_code=409, headers={'Cache-Control': 'no-store'})
+        with bess_costs.cost_write_gate():                # the ONLY writer of this field
+            WorkbookUpdateService.apply_draft_update(
+                ws=ws, field_id=bess_costs.FIELD_ID, raw_value=canonical, content_hash=form['content_hash'],
+                workbook_version=WORKBOOK.version, project_record=record)
+        return JSONResponse({'ok': True, 'saved': True, 'unchanged': False, 'mode': new_doc['mode'],
+                             'document_sha256': bess_costs.document_sha256(canonical)}, headers={'Cache-Control': 'no-store'})
+    except WorkbookUpdateError as exc:
+        return JSONResponse({'error': f'{type(exc).__name__}: {exc}'}, status_code=409)
+    except PermissionError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=401)
+    except LookupError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=404)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return JSONResponse({'error': str(exc)}, status_code=409)

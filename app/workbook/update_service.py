@@ -382,6 +382,18 @@ class WorkbookUpdateService:
                 typed = parse_run_confirmation(str(typed or "").strip())
             except ValueError as exc:
                 return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
+        if field_id == "project_setup.bess.cost_items":
+            from app.workbook.bess_config import ACTIVATION_ENABLED
+            from app.workbook.bess_costs import canonical_json as _cost_canonical, cost_write_open
+            try:
+                if not ACTIVATION_ENABLED:
+                    raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+                if not cost_write_open():
+                    raise ValueError("BESS_COST_ITEMS_GATED_WRITE_ONLY: Storage cost lines are saved from the Storage cost "
+                                     "editor (conversion preview and acknowledgment); not by generic edits, Save All or import.")
+                typed = _cost_canonical(str(typed or "").strip()) if str(typed or "").strip() else ""
+            except ValueError as exc:
+                return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
         if field_id == "revenue.multistream.contracts":
             from app.workbook.revenue_multistream import canonical_json
             try:

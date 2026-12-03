@@ -134,3 +134,57 @@ readable and are refused at Save/Run once closed (writer and creator re-check th
 4. Legacy HTMX `/v2/workbook/bess/*` routes remain; the React panel does not use the HTMX form.
 5. The real-PROCESS-executor concurrency profile and the unmonkeypatched Chromium acceptance (3 viewports, axe) were run on the scratch activation tree only; one pre-existing, vertical-independent axe finding (`.fm-sw-row-select`, contrast 4.25:1, shared statements workbench) is recorded and excluded there.
 6. The 4 legacy `rc2` bit-exact tests need a git commit absent from shallow clones.
+
+## 11. FINCO53D — itemized costs, capacity re-profile, readiness (closed flag; nothing approved here)
+
+Itemized Storage cost lines (D4-A candidate) are described in the decision packet §8. Known gap 1 above (category-level CAPEX/OPEX) is now
+**implemented as a closed-flag candidate**. Choosing D4-A or D4-B is still the owner's decision.
+
+### D7 re-profile (this container; NOT the production host)
+
+Method: a scratch activation tree (the activation patch applied outside Git), the real **PROCESS** executor (`FINCO_MODEL_EXECUTION_MODE=process`),
+and an itemized 5 000 kEUR Storage project (3 lines, 2 OPEX lines, Senior 60 %), confirmed and Run through the production route. RSS was
+sampled every 50 ms from `/proc` (worker = largest child; sum = all children). Host: 4 vCPU, 15 GB RAM, no cgroup memory limit. Every Run committed.
+
+| Horizon | Concurrency | Wall (s) | Peak worker RSS | Peak workers sum | Web process RSS |
+|---|---|---|---|---|---|
+| 2 y | 1 | 2.6 | 169 MB | 183 MB | 147 MB |
+| 2 y | 2 | 2.3 | 169 MB | 352 MB | 158 MB |
+| 10 y | 1 | 6.2 | 469 MB | 483 MB | 162 MB |
+| 10 y | 2 | 7.0 | 469 MB | 952 MB | 168 MB |
+| 25 y | 1 | 14.6 | 1 031 MB | 1 046 MB | 172 MB |
+| 25 y | 2 | 14.6 | 1 031 MB | 2 077 MB | 175 MB |
+| 34 y | 1 | 20.5 | 1 369 MB | 1 383 MB | 176 MB |
+| 34 y | 2 | 29.2 | 1 369 MB | 2 752 MB | 181 MB |
+
+The figures match FINCO53C (25 y ≈ 1.03 GB, 34 y ≈ 1.37 GB). Itemized costs add no measurable memory. At 34 y with concurrency 2, ≈ 2.75 GB of
+workers plus the web process needs > 3 GB per web instance.
+
+**`D7_HOST_EVIDENCE_MISSING`.** The agent has no production host access. Operator, read-only, on each production web host:
+
+    nproc; free -m
+    cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes
+    cat /sys/fs/cgroup/cpu.max 2>/dev/null
+    printenv FINCO_MODEL_EXECUTION_MODE FINCO_MODEL_EXECUTION_CONCURRENCY FINCO_MODEL_EXECUTION_TIMEOUT_SECONDS
+    ps -eo pid,ppid,rss,cmd --sort=-rss | head -20          # web workers and their current RSS
+    # number of web worker processes/instances (gunicorn/uvicorn command line or platform setting)
+
+Decision rule (proposal): allow concurrency 2 with the 34-year contract ceiling only if (memory limit − web RSS) ≥ 3 GB per instance.
+Otherwise use concurrency 1 (≥ 1.6 GB headroom), or cap the Storage horizon lower (25 y ≈ 1.05 GB per Run).
+
+### Gaps recorded by FINCO53D (owner decides whether each is a release limitation)
+
+1. **Save All horizon ≤ tenor.** Not enforced at Save All. Reproduced: 2-year horizon with a 5-year tenor → Run refused
+   `DEBT_TENOR_EXCEEDS_HORIZON` (typed, nothing written).
+2. **Small itemized totals vs fixed sponsor sources.** If the itemized uses fall below Senior + the template's fixed share capital
+   (500 kEUR), the generic G2A stack fails closed: `G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES`, shown as `ENGINE_FAIL_CLOSED`. Reproduced: 850 kEUR
+   with 60 % gearing. It is fail-closed (nothing written), but the message is not Storage-specific. Total-only can hit the same thing.
+3. **Generic Assumptions grid** shows the inactive total-only values while ITEMIZED is active (Storage panel and confirmation show the
+   active authority).
+4. **Tax life = book life.** There is no non-depreciable treatment (refused).
+5. **Shared guard placement.** The single-authority rule is enforced in the snapshot adapter (every engine caller) and in the shared CAPEX/OPEX
+   sub-line and contingency folds, as well as in the Run route and the Save endpoint (independent-review finding M1, fixed).
+6. Shallow clones lack the commits used by the `rc2` bit-exact and D029 trust-registry tests. `git fetch origin <sha>` restores them.
+   This is not a code defect.
+
+Activation and rollback recipe: evidence pack (`FINCO53D_ACTIVATION_AND_ROLLBACK_RECIPE.md`, `FINCO53D_ACTIVATION_RECIPE.patch`), not committed.

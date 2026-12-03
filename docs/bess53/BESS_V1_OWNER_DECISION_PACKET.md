@@ -92,3 +92,54 @@ exist on the FINCO53C draft PR. It does **not** mean the owner approved it.
 | D3 | Persisted Senior evidence of an all-equity Run is N/A instead of a computed 0: bankability capacities `None` + `NOT_APPLICABLE_NO_SENIOR_DEBT`, facility `NONE`; debt summary target DSCR / lock-up / DSCR / LLCR `None`. Debt metrics / credit decision are unavailable with the same reason; the XLSX `BESS_Assumptions` sheet has a "Financing structure" section; `Lender_Overview` shows n/a. History is immutable | Successor seal (below) |
 | D4 | No change to cost math. The #499 CAPEX sub-line authority already records a **user-entered** asset class and useful life per line, and the confirmation digest covers each folded line (amount, class, life override, timing). **Not implemented:** seeded Storage categories, because each category needs an approved asset class and book/tax life | **D4-A (ready to approve):** seed the six CAPEX names of §2 and the five fixed-OPEX names as **labels only**, each with an amount of 0 and asset class/life required from the user before Run (no default life, no weights); the dispatch-related costs listed in §2 stay excluded. Or **D4-B:** keep total-only as a recorded limitation |
 | Seal | `financial_engine/financing/project.py` changed (blob `4d77988d…` → `4055b9a5…`). The report-only seal tool reports that file as the only stage-3 drift. In a scratch copy, `--write` plus the native suites gave 298 passed. With native acceleration OFF, main and the candidate produce identical fingerprints for all 246 Solar/Wind/DC/EV cases (canonical/ODR, feasible and refused). An all-equity Run declines native admission (`SIZING_MODE`) and runs the canonical path | Owner/reviewer approval, then `python -m tools.seal_native_successor --write` in the CI Python (3.12.16), commit the two manifest files |
+
+## 8. FINCO53D update — D4-A candidate and release readiness (closed flag; completion ≠ approval)
+
+Baseline: #500 (FINCO53C) merged at `91dbe7db`. The stage-3 successor seal of `financial_engine/financing/project.py` (blob `4055b9a5…`) is
+on main. `python -m tools.seal_native_successor` (report-only) shows no stage-1/2/3 drift on this branch. This PR does not touch that file,
+the native kernels, CI config or manifests. Nothing here approves D1–D8, the taxonomy or the seal.
+
+| # | FINCO53D state | Status |
+|---|---|---|
+| D1 | Not changed. `ACTIVATION_ENABLED` stays literal `False`; the activation/rollback recipe lives in the evidence pack, outside Git | **PENDING** |
+| D2 / D2-M | Unchanged from §7. D2-M (refuse a Run while `cit_rate_source = TEMPLATE_DEFAULT_NOT_ENTERED`) is still an open owner choice | **PENDING** |
+| D3 | Unchanged. Itemized costs are tested under both Senior and all-equity financing | **PENDING** |
+| D4 | **D4-A implemented as a closed-flag candidate** (details below). D4-B (total-only) remains the default mode, so a project that never opts in is unchanged. Choosing D4-A vs D4-B is the owner's | **PENDING — owner chooses D4-A or D4-B** |
+| D5 | Unchanged; augmentation/replacement has no cost category | **PENDING** |
+| D6 | Cost editor verified in Chromium (1440/768/390, keyboard, axe panel test) on the closed-flag fixture | **PENDING** |
+| D7 | Re-profiled in this container with itemized costs (see release proposal §11). Production host evidence is still missing: **`D7_HOST_EVIDENCE_MISSING`** | **PENDING — operator input missing** |
+| D8 | Unchanged | **PENDING** |
+
+### D4-A — what the candidate does
+
+* One field, `project_setup.bess.cost_items` (`bess_cost_items_json`, base case only, `scenario_policy NOT_ALLOWED`). Its mode is
+  `TOTAL_ONLY` (default, absent) or `ITEMIZED`. There is a single authoritative amount path. While `ITEMIZED` is active, a Run with any coexisting
+  cost authority is refused (`BESS_COST_DUPLICATE_AUTHORITY`). Coexisting authorities are: per-line OPEX overrides, CAPEX monthly profiles, OPEX annual exceptions, scenario
+  `capex_*`/`opex_*`/`total_capex_keur`, CAPEX/OPEX sub-lines and contingency.
+* There are six CAPEX labels (battery cells/modules/racks; PCS/inverters/transformers; electrical BOP/grid connection; civil works;
+  EPC/installation; development/other eligible hard costs) and five fixed-OPEX labels (fixed O&M, insurance, lease/site, grid fixed charges,
+  other fixed). For every non-zero CAPEX line the user must choose the asset class (`bess_cells`, `bess_pe`, `civil_grid`, `soft_costs`),
+  the book life (1–50 y), the treatment and the payment profile per construction period (sum 100 %). For every OPEX line the user must enter the
+  Y1 amount and the indexation. **Nothing is defaulted.** An explicit 0 is a valid row and injects nothing.
+* Refused as typed errors: `NON_DEPRECIABLE` treatment, a profile whose length differs from the construction calendar, reserved names,
+  over-precision and out-of-range values. Variable O&M, charging, auxiliary load, import/export fees and augmentation are not
+  categories.
+* Switching modes requires the user to acknowledge the exact before/after preview (`acknowledge == preview_digest`) under CAS. Lines that
+  were deactivated are never brought back silently.
+* The Run confirmation digest covers every itemized value. Total-only digests are byte-identical to FINCO53C. Each Run records its own
+  `bess_cost_authority` (persisted with the Run, shown in "Last Run" and in the XLSX `BESS_Assumptions`). History is immutable.
+* Tax: tax depreciation reuses the existing generic engine, which applies **the same life as book**. There is no separate tax-life
+  input and no statutory claim. This limitation is disclosed in the panel and in the confirmation.
+
+### Recorded gaps (not fixed here; owner to decide whether each is a release limitation)
+
+1. **Save All horizon ≤ tenor.** The Save All writer still does not run the full `validate_proposed_financing_horizon_snapshot`. A
+   horizon shorter than the tenor is accepted at Save and refused at Run (`CleanProductionRunUnavailable`). This was reproduced
+   during the D7 profile (2-year horizon, 5-year tenor). The behaviour is shared by all verticals (see §7, D3-UI).
+2. **Generic Assumptions grid.** While `ITEMIZED` is active, the shared generic CAPEX/OPEX grid still shows the inactive total-only values.
+   The Storage cost editor and the Run confirmation show the active authority. Changing the shared grid is outside BESS scope.
+3. **Tax life.** There is no separate tax life and no non-depreciable treatment (land etc.). Such costs must stay outside the itemized lines
+   or the Run is refused.
+4. **D7 host evidence.** See release proposal §11 for the operator's read-only commands.
+5. **Small itemized totals.** Uses below Senior + fixed share capital fail closed in the generic G2A stack (`ENGINE_FAIL_CLOSED`), with no
+   Storage-specific message (release proposal §11, gap 2).
