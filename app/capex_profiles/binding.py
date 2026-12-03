@@ -32,6 +32,7 @@ from typing import Mapping, Sequence
 from dateutil.relativedelta import relativedelta
 
 from app.capex_profiles.contract import ProfileSpec, build_weights, reject_duplicates
+from finco_core.inputs._models import CapexStructure
 from finco_core.inputs.construction_financing import (
     ConstructionCapexTimingInput, ConstructionFinancingInput, ConstructionPeriodSpec, ConstructionStructuringFeeInput,
 )
@@ -86,23 +87,70 @@ def month_grid(construction: ConstructionFinancingInput, construction_months: in
         raise BindingUnsupported("CAPEX_BINDING_NO_PERIODS")
     if isinstance(construction_months, bool) or not isinstance(construction_months, int) or construction_months < 1:
         raise BindingUnsupported("CAPEX_BINDING_DURATION_INVALID", repr(construction_months))
+    for i, p in enumerate(periods):
+        if p.end_date < p.start_date:
+            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"period {i} ends before it starts ({p.start_date}..{p.end_date})")
+        if i > 0 and p.start_date != periods[i - 1].end_date + timedelta(days=1):
+            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"gap or overlap before period {i} ({periods[i - 1].end_date}..{p.start_date})")
+
     fc = periods[0].start_date
-    boundaries = [fc + relativedelta(months=k) for k in range(construction_months + 1)]
-    if periods[-1].end_date + timedelta(days=1) != boundaries[-1]:
-        raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED",
-                                 f"construction ends {periods[-1].end_date} but financial close + {construction_months} months is {boundaries[-1]}")
-    starts = tuple(boundaries[:-1])
-    ends = tuple(b - timedelta(days=1) for b in boundaries[1:])
+    canonical_cod = fc + relativedelta(months=construction_months)
+    boundary = date(canonical_cod.year, 6, 30) if canonical_cod.month <= 6 else date(canonical_cod.year, 12, 31)
+    rolled_cod = boundary if 0 <= (boundary - canonical_cod).days < 7 else canonical_cod
+
+    starts_list: list[date] = []
+    ends_list: list[date] = []
     month_to_period: list[int] = []
-    for start, end in zip(starts, ends):
-        owner = next((i for i, p in enumerate(periods) if p.start_date <= start and end <= p.end_date), None)
-        if owner is None:
-            raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"month {start}..{end} crosses a construction period boundary")
-        month_to_period.append(owner)
-    last = tuple(max(k for k, o in enumerate(month_to_period) if o == p) for p in range(len(periods)))
+    last_idx = len(periods) - 1
+    for p_idx, p in enumerate(periods):
+        p_excl = p.end_date + timedelta(days=1)
+        if p_idx < last_idx:
+            step = 1
+            while True:
+                b = p.start_date + relativedelta(months=step)
+                if b == p_excl:
+                    break
+                if b > p_excl:
+                    raise BindingUnsupported(
+                        "CAPEX_BINDING_AXIS_MISALIGNED",
+                        f"construction period {p.start_date}..{p.end_date} does not end on a month-grid boundary",
+                    )
+                step += 1
+            if len(starts_list) + step >= construction_months:
+                raise BindingUnsupported(
+                    "CAPEX_BINDING_AXIS_MISALIGNED",
+                    f"construction periods exceed {construction_months} months before final period",
+                )
+            bounds = [p.start_date + relativedelta(months=k) for k in range(step + 1)]
+        else:
+            rem = construction_months - len(starts_list)
+            if rem < 1:
+                raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", "a construction period contains no month")
+            bounds = [p.start_date + relativedelta(months=k) for k in range(rem + 1)]
+            if bounds[-1] != p_excl:
+                # Derive exact canonical final end from PeriodEngine's own rules:
+                # either unrolled canonical COD (with intermediate day-31 clamping)
+                # or PeriodEngine's semiannual boundary roll onto Jun 30 / Dec 31.
+                if not (bounds[-1] < p_excl and p_excl in (canonical_cod, rolled_cod)):
+                    raise BindingUnsupported(
+                        "CAPEX_BINDING_AXIS_MISALIGNED",
+                        f"construction ends {p.end_date} (next boundary {p_excl}) but month grid ends {bounds[-1]}",
+                    )
+                bounds[-1] = p_excl
+        for k in range(len(bounds) - 1):
+            starts_list.append(bounds[k])
+            ends_list.append(bounds[k + 1] - timedelta(days=1))
+            month_to_period.append(p_idx)
+
+    if len(starts_list) != construction_months:
+        raise BindingUnsupported(
+            "CAPEX_BINDING_AXIS_MISALIGNED",
+            f"month grid length {len(starts_list)} != construction_months {construction_months}",
+        )
     if len(set(month_to_period)) != len(periods):
         raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", "a construction period contains no month")
-    return MonthGrid(starts, ends, tuple(month_to_period), last)
+    last = tuple(max(k for k, o in enumerate(month_to_period) if o == p) for p in range(len(periods)))
+    return MonthGrid(tuple(starts_list), tuple(ends_list), tuple(month_to_period), last)
 
 
 def _refuse_unsupported(construction: ConstructionFinancingInput) -> None:
@@ -132,7 +180,7 @@ def expand_to_months(construction: ConstructionFinancingInput, grid: MonthGrid) 
 
 
 def bind(construction: ConstructionFinancingInput, *, construction_months: int, category_amounts_keur: Mapping[str, float],
-         leaves: Sequence[Leaf] = ()) -> BoundConstruction:
+         leaves: Sequence[Leaf] = (), explicit_only_items: Mapping[str, str] = ()) -> BoundConstruction:
     """Monthly construction input.  With no profiled leaf the result is the date-preserving monthly equivalent of the input
     (the 'monthly baseline' used to attribute financing effects to the profile rather than to the finer interest grid)."""
     _refuse_unsupported(construction)
@@ -144,7 +192,7 @@ def bind(construction: ConstructionFinancingInput, *, construction_months: int, 
     for leaf in leaves:
         by_code.setdefault(leaf.category_field, []).append(leaf)
     item_codes = {item.code for item in construction.capex_items}
-    items_out: list[ConstructionCapexTimingInput] = []
+    by_out_code: dict[str, ConstructionCapexTimingInput] = {}
     bound_weights: dict[str, tuple[float, ...]] = {}
     default_weights: dict[str, tuple[float, ...]] = {}
     for item in construction.capex_items:
@@ -172,10 +220,46 @@ def bind(construction: ConstructionFinancingInput, *, construction_months: int, 
             weights = [float(x / Fraction(total)) for x in acc]
             bound_weights[item.code] = tuple(weights)
             default_weights[item.code] = tuple(default)
-        items_out.append(dataclasses.replace(item, payment_weights=tuple(weights)))
+        by_out_code[item.code] = dataclasses.replace(item, payment_weights=tuple(weights))
+
+    for code in sorted(explicit_only_items):
+        if code in item_codes:
+            raise BindingUnsupported("CAPEX_BINDING_EXPLICIT_DUPLICATE", code)
+        total = float(category_amounts_keur.get(code, 0.0))
+        category_leaves = by_code.get(code, [])
+        if total <= 0:
+            raise BindingUnsupported("CAPEX_BINDING_ZERO_CATEGORY", code)
+        if abs(sum(leaf.amount_keur for leaf in category_leaves) - total) > max(AMOUNT_TOLERANCE_KEUR, 1e-9 * abs(total)):
+            raise BindingUnsupported("CAPEX_BINDING_AMOUNT_MISMATCH",
+                                     f"{code}: leaves sum to {sum(l.amount_keur for l in category_leaves)!r}, category is {total!r}")
+        if any(leaf.amount_keur > 0.0 and leaf.spec is None for leaf in category_leaves):
+            raise BindingUnsupported(
+                "CAPEX_PLACEHOLDER_EXPLICIT_TIMING_REQUIRED",
+                f"{code} has no default construction timing; every positive line must carry an explicit monthly profile",
+            )
+        acc = [Fraction(0)] * n
+        for leaf in category_leaves:
+            if leaf.spec is None:
+                continue
+            a = Fraction(leaf.amount_keur)
+            for k, w in enumerate(build_weights(leaf.spec, n)):
+                acc[k] += a * w
+        weights = [float(x / Fraction(total)) for x in acc]
+        bound_weights[code] = tuple(weights)
+        by_out_code[code] = ConstructionCapexTimingInput(
+            code=code, name=explicit_only_items[code], payment_weights=tuple(weights),
+        )
+        item_codes.add(code)
+
     stray = sorted({leaf.category_field for leaf in profiled} - item_codes)
     if stray:
         raise BindingUnsupported("CAPEX_BINDING_CATEGORY_NOT_IN_CONSTRUCTION", ", ".join(stray))
+    canonical_order = tuple(CapexStructure._CAPEX_ITEM_FIELDS)
+    order_index = {code: idx for idx, code in enumerate(canonical_order)}
+    items_out = [
+        by_out_code[c]
+        for c in sorted(by_out_code, key=lambda code: (order_index.get(code, 999), code))
+    ]
     fee = construction.structuring_fee
     fee_out: ConstructionStructuringFeeInput | None = fee
     if fee is not None:

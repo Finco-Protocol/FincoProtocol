@@ -159,12 +159,31 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       setStatus({ tone: "error", text: `${field.label}: ${problem} Nothing was saved.` });
       return;
     }
+    const startBaseline = staged && section
+      ? (staged.get(sectionOfField(field.field_id), field.field_id)?.baseline ?? String(field.value ?? ""))
+      : (baselines[field.field_id] ?? String(field.value ?? ""));
     setInFlight(field.field_id);
     setStatus(null);
+    let activeData = data;
+    if (read.refreshing) {
+      const settled = await read.whenSettled();
+      if (!settled) {
+        setInFlight(null);
+        setStatus({ tone: "error", text: "Could not refresh the latest saved state before saving. Reload and try again; nothing was saved." });
+        return;
+      }
+      const freshField = settled.fields.find((f) => f.field_id === field.field_id);
+      if (!freshField || String(freshField.value ?? "") !== startBaseline) {
+        setInFlight(null);
+        setStatus({ tone: "conflict", text: `${field.label} changed on the server while you were editing. Review the reloaded value and edit again.` });
+        return;
+      }
+      activeData = settled;
+    }
     const result = await saveWorkbookField({
-      updateUrl: data.save.url, project, fieldId: field.field_id, value, sheetId: sheet,
-      workbookVersion: data.save.workbook_version, contentHash: data.save.content_hash,
-      csrfToken: data.save.csrf_token, financingCsrfToken: data.save.financing_csrf_token,
+      updateUrl: activeData.save.url, project, fieldId: field.field_id, value, sheetId: sheet,
+      workbookVersion: activeData.save.workbook_version, contentHash: activeData.save.content_hash,
+      csrfToken: activeData.save.csrf_token, financingCsrfToken: activeData.save.financing_csrf_token,
       verifyCommitted: async () => {
         const fresh = await fetchSheetFields(project, sheet);
         if (fresh.ok !== true) return false;

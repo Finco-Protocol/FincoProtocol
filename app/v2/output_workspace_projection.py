@@ -324,12 +324,24 @@ def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any
         shl_draws.append(shl_draw)
         con_app.append(bool(sp_con) or (pdt in sp_con_dups) or sc_raw is not None or shl_raw is not None)
 
-        sr_int.append(_num(d.get("senior_interest_keur")))
-        sr_prin.append(_num(d.get("senior_principal_keur")))
-        debt_op_app.append((bool(d) and d.get("is_operation") is not False) or (key in debt_dups))
+        is_con = bool(p.get("is_construction"))
+        sr_int_raw = None if is_con else _num(p.get("senior_cash_interest_keur"))
+        sr_prin_raw = None if is_con else _num(p.get("senior_principal_keur"))
+        sr_int.append(sr_int_raw if sr_int_raw is not None else _num(d.get("senior_interest_keur")))
+        sr_prin.append(sr_prin_raw if sr_prin_raw is not None else _num(d.get("senior_principal_keur")))
+        has_sr_direct = (not is_con) and (p.get("senior_cash_interest_keur") is not None or p.get("senior_principal_keur") is not None)
+        debt_op_app.append(has_sr_direct or (bool(d) and d.get("is_operation") is not False) or (key in debt_dups))
 
-        si_raw = _num(p.get("shl_cash_interest_keur"))
-        spr_raw = _num(p.get("shl_principal_keur"))
+        si_raw = None if is_con else _num(p.get("shl_cash_interest_keur"))
+        spr_raw = (
+            None
+            if is_con
+            else (
+                _num(p.get("shl_principal_paid_keur"))
+                if p.get("shl_principal_paid_keur") is not None
+                else _num(p.get("shl_principal_keur"))
+            )
+        )
         si = si_raw if si_raw is not None else (_num(sp_op.get("shl_cash_interest_receipt_keur")) if sp_op else None)
         spr = spr_raw if spr_raw is not None else (_num(sp_op.get("shl_principal_receipt_keur")) if sp_op else None)
         shl_int.append(si)
@@ -339,7 +351,7 @@ def enrich_pf_cash_flow_table(base_table: dict[str, Any], *, runtime_result: Any
         close_cash.append(_num(b.get("cash_keur")))
         bs_app.append(bool(b) or (key in bs_dups))
 
-        pik_raw = _num(p.get("shl_pik_keur"))
+        pik_raw = None if is_con else _num(p.get("shl_pik_keur"))
         pik_val = pik_raw if pik_raw is not None else (_num(sp_op.get("shl_pik_keur")) if sp_op else None)
         pik_memo.append(pik_val)
         shl_op_app.append(bool(sp_op) or (key in sp_op_dups) or si_raw is not None or spr_raw is not None or pik_raw is not None)
@@ -473,6 +485,60 @@ def _canonical_senior_terminal(sponsor_schedule: Any) -> Optional[dict[str, Any]
             "balance": _cell(senior.get("balance_at_contractual_maturity_keur"))}
 
 
+def _aggregate_construction_table(debt_schedule: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Build aggregate Senior construction & COD FC bridge table from persisted debt_schedule."""
+    if not isinstance(debt_schedule, Mapping):
+        return {"available": False, "columns": [], "rows": []}
+    con_periods = [p for p in (debt_schedule.get("construction_periods") or ()) if isinstance(p, Mapping)]
+    if not con_periods:
+        return {"available": False, "columns": [], "rows": []}
+
+    cols = [{
+        "index": int(p.get("period_index", n + 1)),
+        "date": str(p.get("period_end") or ""),
+        "label": f"{period_label(p.get('period_start'))} – {period_label(p.get('period_end'))}",
+        "year0": False,
+    } for n, p in enumerate(con_periods)]
+    entries: list[Mapping[str, Any]] = list(con_periods)
+
+    cod = debt_schedule.get("cod_fc_funding")
+    if isinstance(cod, Mapping) and (
+        (_num(cod.get("senior_draw_keur")) or 0.0) != 0.0
+        or (_num(cod.get("uses_keur")) or 0.0) != 0.0
+    ):
+        cols.append({
+            "index": len(cols) + 1,
+            "date": "",
+            "label": "COD / FC",
+            "year0": False,
+        })
+        entries.append({
+            "senior_opening_keur": cod.get("last_construction_senior_closing_keur"),
+            "senior_draw_keur": cod.get("senior_draw_keur"),
+            "senior_idc_capitalized_keur": None,
+            "senior_commitment_fee_keur": None,
+            "structuring_fee_keur": None,
+            "senior_closing_keur": cod.get("first_operating_senior_opening_keur"),
+        })
+
+    spec = (
+        ("opening", "Opening balance", "senior_opening_keur", False),
+        ("draw", "Senior draw", "senior_draw_keur", False),
+        ("idc", "Capitalised interest (IDC)", "senior_idc_capitalized_keur", False),
+        ("commitment_fee", "Commitment fee", "senior_commitment_fee_keur", False),
+        ("structuring_fee", "Structuring fee", "structuring_fee_keur", False),
+        ("closing", "Closing balance", "senior_closing_keur", True),
+    )
+    rows = [{
+        "key": key,
+        "label": label,
+        "unit": "keur",
+        "total": total,
+        "cells": [_cell(entry.get(source), "keur") for entry in entries],
+    } for key, label, source, total in spec]
+    return {"available": True, "columns": cols, "rows": rows}
+
+
 def _debt_section(summary: Mapping[str, Any], debt_schedule: Optional[Mapping[str, Any]],
                   pf_periods: Optional[Sequence[Any]], pnl_periods: Optional[Sequence[Any]],
                   sponsor_schedule: Any = None,
@@ -556,13 +622,18 @@ def _debt_section(summary: Mapping[str, Any], debt_schedule: Optional[Mapping[st
     if at_maturity is None:
         at_maturity = _last_value([p.get("senior_balance_keur") for p in periods])
     repayment = _repayment(at_maturity, basis)
+    con_table = _aggregate_construction_table(debt_schedule)
+    con_avail = bool(con_table.get("available"))
     return {"mode": "AGGREGATE_SENIOR", "facilities": [{
         "id": "senior", "label": "Senior debt (aggregate)", "commitment": _cell(None), "maturity_index": canonical["maturity_index"] if canonical else None,
         "maturity_date": canonical["maturity_date"] if canonical else None, "repayment": repayment,
-        "construction": {"available": False, "columns": [], "rows": []}, "fees_supported": False,
+        "construction": con_table, "fees_supported": con_avail,
         "operating": {"columns": cols, "rows": rows, "available": True}}],
         "service_check": {"state": "NOT_APPLICABLE"}, "canonical_terminal": canonical,
-        "note": ("This Run carries a single aggregate Senior schedule; per-facility interest, principal, balances, fees "
+        "note": ("This Run carries an aggregate Senior schedule (construction draws, IDC, fees and operating service are persisted); "
+                 "per-facility F3 splits are not persisted."
+                 if con_avail else
+                 "This Run carries a single aggregate Senior schedule; per-facility interest, principal, balances, fees "
                  "and maturities are not persisted for it and are shown as not available.")}
 
 
@@ -854,6 +925,7 @@ def build_output_workspace(*, runtime_result: Any, workspace: Any, freshness: An
                            zip(["Balance sheet check", "Facility service vs PF waterfall"], checks)]},
         "statements": statements, "cfads": _cfads_table(pf_periods, debt_schedule.get("periods")),
         "debt": debt, "returns": _returns_section(runtime_result, workspace, state == "STALE"),
+        "construction_bridge": fs.get("construction_bridge") if isinstance(fs.get("construction_bridge"), Mapping) else None,
         "banner": (f"STALE — showing the PRIOR Last Run ({identity['ran_at']} · snapshot {identity['snapshot_id'][:22]} · "
                    f"{identity['scenario']}). The Working Copy changed after it; these values are not the current inputs."
                    if state == "STALE" else ""),

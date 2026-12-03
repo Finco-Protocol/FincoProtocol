@@ -32,6 +32,7 @@ Feature flag: the same ``FINCO_MODEL_REACT_V1`` gate as the UX-01 PoC surface.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, is_dataclass
 from typing import Any, Mapping, Optional
 
@@ -862,6 +863,75 @@ def _eligible_cost_groups(sheet: str) -> list[dict[str, str]]:
         labels = {}
     return [{"code": code, "label": labels.get(code, code)} for code in codes]
 
+
+_CONTINGENCY_SUPPORTED_VERTICALS: frozenset[str] = frozenset({"solar", "wind"})
+
+
+def _costlines_contingency_info(
+    record: Any,
+    owner: str,
+    sheet: str,
+    *,
+    ws: Any = None,
+    pis: Any = None,
+) -> dict[str, Any]:
+    """Pure, provenance-free view metadata for C.13 / B.13 contingency authority."""
+    from app.contingency_authority import (
+        CAPEX_BASIS_OTHER_ELIGIBLE,
+        OPEX_BASIS_SAME_PERIOD,
+        resolve_pct,
+    )
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.scenario_authority import resolve_active_scenario_overrides
+
+    ws = ws if ws is not None else get_workspace_state(owner, record.project_id)
+    scenario_overrides, scenario_err = resolve_active_scenario_overrides(record, ws, owner)
+    pct, source = resolve_pct(getattr(record, "replay_metadata", None), scenario_overrides, sheet)
+    reference_pct: float | None = None
+    if sheet == "opex":
+        try:
+            from app.ui.project_context import build_project_context_for_record
+            from app.workbook.service import WorkbookService
+
+            if pis is None and ws is not None:
+                pis = WorkbookService.build_draft_input_set_from_workspace(ws)
+            if pis is not None or (ws is not None and getattr(ws, "draft_snapshot", None) is not None):
+                snap = pis.to_snapshot() if pis is not None else dict(ws.draft_snapshot)
+                ctx = build_project_context_for_record(
+                    project_code=record.project_code,
+                    project_name=getattr(record, "project_name", None) or record.project_code,
+                    project_type=getattr(record, "project_type", "") or "",
+                    project_origin=getattr(record, "project_origin", "") or "",
+                    template_source=getattr(record, "template_source", None),
+                    baseline_snapshot=snap,
+                )
+                raw_ref_pct = getattr(ctx, "opex_contingency_pct", None)
+                if (
+                    raw_ref_pct is not None
+                    and not isinstance(raw_ref_pct, bool)
+                    and isinstance(raw_ref_pct, (int, float))
+                    and math.isfinite(float(raw_ref_pct))
+                ):
+                    reference_pct = float(raw_ref_pct)
+        except Exception:  # noqa: BLE001 - fail closed to None rather than guessing 0
+            reference_pct = None
+    protected = _is_protected(record)
+    scenario_blocked = bool(scenario_err)
+    editable = (not protected) and (source != "scenario_override") and (not scenario_blocked)
+    scenario_id = getattr(ws, "active_scenario_id", None) if ws is not None else None
+    return {
+        "kind": sheet,
+        "target": "C.13" if sheet == "capex" else "B.13",
+        "pct": pct,
+        "source": source,
+        "reference_pct": reference_pct,
+        "basis_mode": CAPEX_BASIS_OTHER_ELIGIBLE if sheet == "capex" else OPEX_BASIS_SAME_PERIOD,
+        "editable": editable,
+        "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
+        "scenario_id": str(scenario_id) if scenario_id else None,
+    }
+
+
 @router.get("/model-react/costlines")
 async def react_cost_lines(request: Request, sheet: str = "capex", project: str = ""):
     """CAPEX/OPEX line-item projection + the canonical batch Save contract.
@@ -895,26 +965,33 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
         # WF-06B: additive, provenance-free ledger classification and group subtotals (Solar/Wind only; absent otherwise).
         # Existing ``lines`` are unchanged; this block never alters an amount and fails closed to ``None``.
         projection = None
+        ws_shared = None
+        pis_shared = None
         technology = str(getattr(record, "project_type", "") or "").strip().lower()
-        if technology in ("solar", "wind"):
+        if technology in _CONTINGENCY_SUPPORTED_VERTICALS:
             try:
                 from app.cost_line_ledger import project_cost_lines
                 projection = project_cost_lines(technology, sheet, lines, codes={r.sub_line_id: r.business_code for r in rows})
             except Exception:  # noqa: BLE001 - classification is presentation metadata only
                 projection = None
+        if technology in _CONTINGENCY_SUPPORTED_VERTICALS:
+            try:
+                from app.persistence.workspace_repository import get_workspace_state as _gws
+                from app.workbook.service import WorkbookService as _WS
+                ws_shared = _gws(owner, record.project_id)
+                pis_shared = _WS.build_draft_input_set_from_workspace(ws_shared) if ws_shared is not None else None
+            except Exception:  # noqa: BLE001
+                ws_shared = None
+                pis_shared = None
         if projection is not None and sheet == "opex":
             # The six scalar group bases (same field ids and writer as the canonical cells), with whether each can change the Run. Independent of the
             # per-MW block: a capacity problem must never hide an editable base. Absent (never guessed) when it cannot be read; the page then says so.
             try:
                 from app.cost_line_ledger.opex_bases import opex_bases
-                from app.persistence.workspace_repository import get_workspace_state as _gws
                 from app.v2.opex_authority import opex_group_authority_notes
-                from app.workbook.service import WorkbookService as _WS
 
-                _ws = _gws(owner, record.project_id)
-                _pis = _WS.build_draft_input_set_from_workspace(_ws) if _ws is not None else None
-                if _pis is not None:
-                    projection["bases"] = opex_bases(_pis.get, opex_group_authority_notes(record.project_id, getattr(record, "template_source", "") or ""),
+                if pis_shared is not None:
+                    projection["bases"] = opex_bases(pis_shared.get, opex_group_authority_notes(record.project_id, getattr(record, "template_source", "") or ""),
                                                      protected=_is_protected(record))
             except Exception:  # noqa: BLE001 - fail closed: no base list rather than a guessed one
                 projection.pop("bases", None)
@@ -923,12 +1000,8 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
             try:
                 from app.cost_line_ledger.capacity import CAPACITY_FIELD_ID, attach_per_mw, capacity_basis
                 from app.cost_line_ledger import assert_no_source_provenance
-                from app.persistence.workspace_repository import get_workspace_state
-                from app.workbook.service import WorkbookService
 
-                ws = get_workspace_state(owner, record.project_id)
-                pis = WorkbookService.build_draft_input_set_from_workspace(ws) if ws is not None else None
-                raw_capacity = pis.get(CAPACITY_FIELD_ID) if pis is not None else None
+                raw_capacity = pis_shared.get(CAPACITY_FIELD_ID) if pis_shared is not None else None
                 attach_per_mw(projection, sheet, capacity_basis(technology, raw_capacity))
                 assert_no_source_provenance(projection)
             except Exception:  # noqa: BLE001 - fail closed: no per-MW figure rather than a guessed one
@@ -939,6 +1012,25 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
     except Exception:  # noqa: BLE001 - fail closed, never fabricate line items
         return _json({"ok": False, "code": "COST_LINES_UNAVAILABLE",
                       "message": "Cost lines could not be projected. Reload to refresh."}, 503)
+    contingency = (
+        _costlines_contingency_info(record, owner, sheet, ws=ws_shared, pis=pis_shared)
+        if technology in _CONTINGENCY_SUPPORTED_VERTICALS
+        else None
+    )
+    save_envelope: dict[str, Any] = {
+        "url": "/v2/workbook/grid/cost-lines/save",
+        "method": "form",
+        "csrf_token": mutation_token(request, project, "grid-cost-lines-save"),
+        "content_hash": tokens["content_hash"],
+        "workbook_version": tokens["workbook_version"],
+        "max_batch_lines": MAX_BATCH_LINES,
+    }
+    if contingency is not None:
+        save_envelope["contingency"] = {
+            "url": "/v2/model-react/costlines/contingency",
+            "method": "form",
+            "csrf_token": mutation_token(request, project or record.project_code, "capex-contingency"),
+        }
     return _json({
         "ok": True,
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -947,12 +1039,8 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
                     "protected_reference": _is_protected(record)},
         "lines": lines,
         "projection": projection,
-        "save": {"url": "/v2/workbook/grid/cost-lines/save",
-                 "method": "form",
-                 "csrf_token": mutation_token(request, project, "grid-cost-lines-save"),
-                 "content_hash": tokens["content_hash"],
-                 "workbook_version": tokens["workbook_version"],
-                 "max_batch_lines": MAX_BATCH_LINES},
+        "contingency": contingency,
+        "save": save_envelope,
         # WF-React-2: canonical line-management routes.  Only deactivation
         # (soft delete) exists - there is no hard delete.  These routes carry
         # composite CAS (content_hash + workbook_version, row_version) and an
@@ -965,6 +1053,109 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
             "reactivate": {"url": f"/v2/{sheet}/line/reactivate"},
             "eligible_groups": eligible_groups,
             "csrf_note": "Line requests require session/project/operation-bound CSRF, composite CAS and row versions.",
+        },
+    })
+
+
+@router.post("/model-react/costlines/contingency")
+async def react_costlines_contingency_set(request: Request):
+    """Set or clear the typed C.13 (capex) or B.13 (opex) contingency %."""
+    from app.contingency_authority import resolve_pct
+    from app.persistence.projects_repository import get_project_by_id
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.v2.capex_commands import (
+        CapexCommandError,
+        CapexInvalidAmountError,
+        CapexStaleIdentityError,
+        set_contingency_percentage,
+    )
+    from app.workbook.mutation_csrf import validate_mutation_token
+    from app.workbook.scenario_authority import resolve_active_scenario_overrides
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "Invalid JSON body."}, 400)
+        if not isinstance(body, Mapping):
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "JSON object expected."}, 400)
+    else:
+        body = await request.form()
+
+    project = str(body.get("project") or "").strip()
+    user, record, owner, failure = _resolve_project(request, project)
+    if failure is not None:
+        return failure
+    assert record is not None and owner is not None
+
+    if not validate_mutation_token(request, project, body.get("csrf_token"), "capex-contingency"):
+        return _json({"ok": False, "code": "CSRF_INVALID", "message": "Invalid mutation CSRF token."}, 403)
+
+    kind = str(body.get("kind") or "").strip().lower()
+    if kind not in ("capex", "opex"):
+        return _json({"ok": False, "code": "INVALID_CONTINGENCY_KIND", "message": f"Unknown contingency kind {kind!r}."}, 422)
+    technology = str(getattr(record, "project_type", "") or "").strip().lower()
+    if technology not in _CONTINGENCY_SUPPORTED_VERTICALS:
+        return _json({"ok": False, "code": "UNSUPPORTED_VERTICAL", "message": "Contingency percentage authority is supported for Solar and Wind projects only."}, 422)
+    if _is_protected(record):
+        return _json({"ok": False, "code": "PROTECTED_REFERENCE", "message": "Reference projects are read-only."}, 403)
+
+    ws = get_workspace_state(owner, record.project_id)
+    scenario_overrides, scenario_err = resolve_active_scenario_overrides(record, ws, owner)
+    if scenario_err:
+        return _json({"ok": False, "code": "SCENARIO_RESOLUTION_ERROR", "message": "Active scenario could not be resolved. Reload before changing contingency."}, 422)
+    _sc_pct, sc_source = resolve_pct(getattr(record, "replay_metadata", None), scenario_overrides, kind)
+    if sc_source == "scenario_override":
+        return _json({"ok": False, "code": "SCENARIO_OVERRIDE_ACTIVE", "message": "Contingency is controlled by the active scenario override; edit or clear the scenario override first."}, 409)
+
+    clear_val = body.get("clear")
+    if clear_val is True or (isinstance(clear_val, str) and clear_val.strip().lower() in ("1", "true", "yes")):
+        pct: float | None = None
+    elif clear_val is not None and not isinstance(clear_val, bool) and str(clear_val).strip().lower() not in ("", "0", "false", "no"):
+        return _json({"ok": False, "code": "INVALID_CLEAR_FLAG", "message": "Invalid clear flag."}, 422)
+    else:
+        raw_pct = body.get("contingency_pct")
+        if raw_pct is None or isinstance(raw_pct, bool) or (isinstance(raw_pct, str) and raw_pct.strip() == ""):
+            return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": "Enter a contingency percentage between 0 and 100, or use Clear."}, 422)
+        try:
+            pct = float(str(raw_pct).strip())
+        except (TypeError, ValueError):
+            return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": "Contingency percentage must be a valid finite number."}, 422)
+        if not math.isfinite(pct) or pct < 0.0 or pct > 100.0:
+            return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": "Contingency percentage must be finite and between 0 and 100."}, 422)
+
+    workbook_version = str(body.get("workbook_version") or "").strip()
+    content_hash = str(body.get("content_hash") or "").strip()
+    try:
+        set_contingency_percentage(
+            project_record=record,
+            user_id=owner,
+            kind=kind,
+            pct=pct,
+            workbook_version=workbook_version,
+            expected_content_hash=content_hash,
+        )
+    except CapexStaleIdentityError:
+        return _json({"ok": False, "code": "STALE_WORKBOOK", "message": "The workbook changed since this page loaded. Reload to refresh."}, 409)
+    except (CapexInvalidAmountError, ValueError) as exc:
+        return _json({"ok": False, "code": "INVALID_CONTINGENCY_PCT", "message": str(exc)}, 422)
+    except CapexCommandError as exc:
+        return _json({"ok": False, "code": "CONTINGENCY_SAVE_REFUSED", "message": str(exc)}, 422)
+
+    updated = get_project_by_id(record.project_id) or record
+    tokens, failure = _identity_tokens(updated, owner)
+    if failure is not None:
+        return failure
+    updated_ws = get_workspace_state(owner, updated.project_id)
+    return _json({
+        "ok": True,
+        "kind": kind,
+        "contingency": _costlines_contingency_info(updated, owner, kind, ws=updated_ws),
+        "save": {
+            "content_hash": tokens["content_hash"],
+            "workbook_version": tokens["workbook_version"],
+            "csrf_token": mutation_token(request, project or updated.project_code, "capex-contingency"),
         },
     })
 

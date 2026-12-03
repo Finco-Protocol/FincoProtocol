@@ -92,6 +92,15 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       setMessage({ tone: "error", text: "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel before Save All." });
       return;
     }
+    if (
+      dirtyTotal.pendingKeys.some((k) => k.startsWith("cost-contingency-"))
+      || live.pendingKeys.some((k) => k.startsWith("cost-contingency-"))
+      || Object.entries(dirtyTotal.breakdown).some(([k, v]) => k.startsWith("cost-contingency-") && (v ?? 0) > 0)
+      || Object.entries(live.breakdown).some(([k, v]) => k.startsWith("cost-contingency-") && (v ?? 0) > 0)
+    ) {
+      setMessage({ tone: "error", text: "Cost contingency percentage has unsaved or unresolved changes. Save, discard, or reconcile it before Save All." });
+      return;
+    }
     const built = buildSaveAllRequest(changes.state, changes.identity, availability.csrfToken, "pending");
     if (!built.ok) { setMessage({ tone: "error", text: built.reason }); return; }
     const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
