@@ -397,3 +397,31 @@ def test_contradictory_engine_structure_evidence_is_a_typed_refusal_and_closes_t
     monkeypatch.setattr(bess_config, "run_financing_structure", real)
     ws, _ = run(env, record)
     assert ws.last_runtime_summary["bess_financing_structure"]["mode"] == "ALL_EQUITY" and _history(record) == 1
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"capex": {"bank_fees_keur": 5.0}}, "BESS_ALL_EQUITY_LENDER_COSTS_NOT_SUPPORTED:bank_fees_keur"),
+    ({"capex": {"idc_keur": 1.0, "commitment_fees_keur": 0.5}}, "BESS_ALL_EQUITY_LENDER_COSTS_NOT_SUPPORTED:idc_keur,commitment_fees_keur"),
+    ({"capex": {"vat_costs_keur": 2.0}}, "BESS_ALL_EQUITY_LENDER_COSTS_NOT_SUPPORTED:vat_costs_keur"),
+    ({"financing": {"junior_or_other_project_funding_keur": 100.0}}, "BESS_ALL_EQUITY_OTHER_DEBT_FUNDING_NOT_SUPPORTED"),
+    ({"financing": {"sponsor_funding_mode": "SHARE_CAPITAL_THEN_SHL"}}, "BESS_ALL_EQUITY_SHL_OR_DSRA_NOT_SUPPORTED"),
+])
+def test_all_equity_refuses_lender_costs_and_debt_like_funding_instead_of_dropping_them(released, change, code):
+    from app.workbook import bess_config
+    """FINCO53C-C review hardening (Low): 'no fees / no other debt' held only by default values; now a guard."""
+    from dataclasses import replace
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.service import WorkbookService
+    from finco_core.inputs._models import SponsorFundingMode
+    env = released
+    record = _prepare(env, "Guard equity")
+    _all_equity(env, record)
+    ws = get_workspace_state(USER, record.project_id)
+    project = WorkbookService.build_draft_input_set_from_workspace(ws).to_projectinputs()
+    raw = (ws.draft_snapshot or {})[bess_config.SNAPSHOT_KEY]
+    assert bess_config.apply_config(project, raw, bess_config.ALL_EQUITY).financing.debt_sizing_mode.name == "NO_SENIOR_FACILITY"
+    for part, values in change.items():
+        values = {k: (SponsorFundingMode[v] if k == "sponsor_funding_mode" else v) for k, v in values.items()}
+        project = replace(project, **{part: replace(getattr(project, part), **values)})
+    with pytest.raises(ValueError, match=code):
+        bess_config.apply_config(project, raw, bess_config.ALL_EQUITY)

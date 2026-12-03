@@ -140,6 +140,18 @@ def apply_config(project, raw, mode=SENIOR_DEBT):
             raise ValueError("BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING")
         if project.financing.shl_amount_keur or project.financing.clean_shl_principal_keur or project.financing.dsra_months:
             raise ValueError("BESS_ALL_EQUITY_SHL_OR_DSRA_NOT_SUPPORTED")
+        # FINCO53C-C (review hardening): no lender costs or other debt-like funding may ride along silently. These are 0 /
+        # unset in the generic Storage project today; any non-zero value is refused, never dropped or reinterpreted.
+        from finco_core.inputs._models import SponsorFundingMode
+        if project.financing.sponsor_funding_mode == SponsorFundingMode.SHARE_CAPITAL_THEN_SHL:
+            raise ValueError("BESS_ALL_EQUITY_SHL_OR_DSRA_NOT_SUPPORTED")
+        if float(getattr(project.financing, "junior_or_other_project_funding_keur", 0.0) or 0.0) != 0.0:
+            raise ValueError("BESS_ALL_EQUITY_OTHER_DEBT_FUNDING_NOT_SUPPORTED")
+        lender_costs = [name for name in ("idc_keur", "commitment_fees_keur", "bank_fees_keur", "vat_costs_keur",
+                                          "vat_facility_idc_keur", "vat_facility_commitment_fee_keur")
+                        if float(getattr(project.capex, name, 0.0) or 0.0) != 0.0]
+        if lender_costs:
+            raise ValueError("BESS_ALL_EQUITY_LENDER_COSTS_NOT_SUPPORTED:" + ",".join(lender_costs))
         project = replace(project, financing=replace(project.financing, debt_sizing_mode=DebtSizingMode.NO_SENIOR_FACILITY))
     if project.financing.senior_debt_interest_config is None:
         from app.project_factories import _generic_clean_senior_interest_config
