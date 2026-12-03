@@ -387,7 +387,8 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
     rows: list[dict] = []
     for section in sorted(sheet.sections, key=lambda s: s.order):
         for fspec in sorted(section.fields, key=lambda f: f.order):
-            if fspec.field_id in ("project_setup.bess.configuration", "project_setup.bess.run_confirmation"):
+            if fspec.field_id in ("project_setup.bess.configuration", "project_setup.bess.run_confirmation",
+                                  "project_setup.bess.cost_items"):
                 continue  # Native structured editor / Run confirmation flow owns this payload and CSRF.
             if fspec.field_id == "project_setup.bess.financing_mode" and not is_bess:
                 continue  # FINCO53C: Storage-only typed structure.
@@ -2067,7 +2068,25 @@ def _build_input_grid_ctx(project_record, pis, ws, workspace_owner: str, *, proj
         project_editable=project_editable, content_hash=pis.content_hash,
         workbook_version=pis.workbook_version, scenario_id=ws.active_scenario_id or "",
         registry_sheets=tuple(registry_sheets),
-        opex_authority_notes=opex_ctx.get("opex_authority_notes"))}
+        opex_authority_notes=opex_ctx.get("opex_authority_notes"),
+        inactive_cost_reason=_storage_itemized_grid_reason(project_record, ws))}
+
+
+def _storage_itemized_grid_reason(project_record, ws) -> str:
+    """FINCO53E: while a Storage project's ITEMIZED cost lines are the active authority, the generic CAPEX/OPEX rows are inactive
+    total-only inputs. Presentation only: '' (unchanged grid) for every other project or mode; an unreadable document fails closed
+    to the inactive marking (never shows a total-only amount as if it were used)."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return ""
+    from app.workbook.bess_costs import BessCostError, MODE_ITEMIZED, mode_of
+    try:
+        itemized = mode_of(getattr(ws, "draft_snapshot", None) or {}) == MODE_ITEMIZED
+    except BessCostError:
+        itemized = True
+    if not itemized:
+        return ""
+    return ("Inactive: itemized Storage cost lines are the active CAPEX/fixed OPEX authority. Edit them in Hard CAPEX and "
+            "fixed OPEX (Storage panel); this total-only value is not used by the Run.")
 
 
 @router.get("/workbook", response_class=HTMLResponse)
@@ -2723,6 +2742,18 @@ def _engine_failure_message(exc: BaseException) -> str:
                 "Increase project horizon or shorten debt tenor and run again. No Run was saved; the previous Last Run is "
                 "unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"
             )
+    if "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in evidence:
+        # FINCO53E: the canonical funding stack found fixed sources (Senior commitment + share capital/premium + other
+        # committed equity) larger than total project Uses. Nothing is reduced, plugged or re-sized automatically.
+        import re as _re
+        m = _re.search(r"funding excess=([0-9]+(?:\.[0-9]+)?) kEUR", evidence)
+        excess = f" by {float(m.group(1)):,.2f} kEUR" if m else ""
+        return (
+            f"The fixed funding sources (Senior debt commitment plus share capital and other committed equity) exceed "
+            f"total project Uses{excess}. Nothing was reduced or re-sized automatically. The share capital is a fixed "
+            "template amount in this release; increase the CAPEX (Uses) or lower the Senior gearing, then run again. "
+            "No Run was saved; the previous Last Run is unchanged. (Reference: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES)"
+        )
     for token, message in _ENGINE_FAIL_CLOSED_MESSAGES:
         if token in evidence:
             return message

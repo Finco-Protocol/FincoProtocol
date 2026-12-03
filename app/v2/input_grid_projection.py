@@ -186,6 +186,7 @@ def build_input_grid_projection(
     scenario_id: str,
     registry_sheets: tuple[tuple[str, str, str, list[dict], dict[str, str]], ...] = (),
     opex_authority_notes: Mapping[str, str] | None = None,
+    inactive_cost_reason: str = "",
 ) -> InputGridProjection:
     # ── CAPEX ───────────────────────────────────────────────────────────────────────
     capex_vm = capex_ctx.get("capex_vm")
@@ -242,6 +243,16 @@ def build_input_grid_projection(
         ox_cats.append(GridCategory(
             code=sg.code, label=name, total_display=_thousands(total) if total is not None else "—",
             rows=(row,), editable_count=int(row.editable), modified_count=int(row.modified_since_run)))
+
+    if inactive_cost_reason:
+        # FINCO53E (Storage ITEMIZED): another authority owns CAPEX / fixed OPEX. Every generic cost row is read-only, shows no
+        # amount and states why; nothing here is summed, hidden-as-zero or offered as a second editor.
+        def _inactive(cats: list[GridCategory]) -> list[GridCategory]:
+            return [GridCategory(code=c.code, label=c.label, total_display="Inactive",
+                                 rows=tuple(GridRow(code=r.code, label=r.label, unit=r.unit, field_id="", value="",
+                                                    editable=False, reason=inactive_cost_reason) for r in c.rows),
+                                 editable_count=0, modified_count=0) for c in cats]
+        cx_cats, ox_cats = _inactive(cx_cats), _inactive(ox_cats)
 
     sections = [
         GridSection("capex", "CAPEX", tuple(cx_cats), "tab-capex"),

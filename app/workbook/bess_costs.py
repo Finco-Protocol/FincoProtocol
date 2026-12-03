@@ -415,6 +415,25 @@ def assert_single_authority(snapshot, project_id, scenario_overrides) -> None:
                    + ", ".join(found))
 
 
+def refuse_inactive_cost_write(snapshot: Mapping[str, Any] | None, snapshot_keys) -> None:
+    """FINCO53E: while ITEMIZED is active, the total-only CAPEX / OPEX inputs are inactive. Writing one through a generic writer
+    (single field, batch / grid, Save All) would create a second mutable amount authority, so it is refused with a typed error;
+    switch the Storage cost editor back to total-only first (explicit preview + acknowledgment). No-op otherwise."""
+    keys = [k for k in (snapshot_keys or ()) if k and k != SNAPSHOT_KEY and _is_cost_key(str(k))]
+    if not keys or not str((snapshot or {}).get(SNAPSHOT_KEY) or "").strip():
+        return
+    try:
+        itemized = mode_of(snapshot) == MODE_ITEMIZED
+    except BessCostError:
+        itemized = True  # an unreadable document never unlocks a second authority
+    if itemized:
+        from app.workbook.update_service import FieldValidationError, FieldErrorClass
+        raise FieldValidationError(
+            "BESS_COST_TOTAL_ONLY_INACTIVE: itemized Storage cost lines are the active CAPEX/fixed OPEX authority; "
+            f"{', '.join(sorted(set(map(str, keys))))} is an inactive total-only input. Edit the itemized lines, or switch the "
+            "Storage cost editor back to total-only first.", FieldErrorClass.INVALID)
+
+
 def project_has_itemized_costs(project_id: str | None) -> bool:
     """True when any workspace of this project stores an ITEMIZED cost document (draft or saved snapshot)."""
     if not project_id:
