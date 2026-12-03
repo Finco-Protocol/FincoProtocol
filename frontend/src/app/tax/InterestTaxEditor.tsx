@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RunIdentityLabel } from "../runIdentity";
 import {
   useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock,
 } from "../workflow/workflowShared";
@@ -59,8 +60,16 @@ type Payload = {
   lock_reason: string | null;
   effective: Config;
   save: { csrf_token: string; workbook_version: string; content_hash: string; base_token: string };
-  run: { snapshot_id: string; stale: boolean; evidence: Evidence | null } | null;
+  run: (EvidenceResponse & { stale: boolean }) | null;
 };
+
+type EvidenceResponse = { snapshot_id: string; scenario_name: string | null; evidence: Evidence | null };
+
+function EvidenceRunIdentity({ run }: { run: EvidenceResponse }) {
+  return <p className="rx-note"><RunIdentityLabel snapshotId={run.snapshot_id} />
+    {run.scenario_name && <> · {run.scenario_name}</>}
+  </p>;
+}
 
 function draftFrom(config: Config): Draft {
   return {
@@ -138,9 +147,11 @@ export function FinancingTaxEvidence({ evidence }: { evidence: Evidence | null }
     </details>
     <details>
       <summary>Legal reserve and distributions</summary>
-      {reserve.status === "DISTRIBUTION_POLICY_ENABLED"
+      {reserve.status === "CALCULATED"
         ? <p className="rx-note">The equity reserve is capped at {percentage(reserve.share_capital_cap_fraction)} of share capital.</p>
-        : <p className="rx-note">No legal reserve statement policy is active in this Run.</p>}
+        : <p className="rx-note">{reserve.status === "STATEMENT_RESERVE_UNAVAILABLE"
+          ? "The legal reserve balance is unavailable for this Run."
+          : "No legal reserve statement policy is active in this Run."}</p>}
       {Boolean(reserve.operating_periods?.length) && <EvidenceTable label="Legal reserve and distributions" rows={reserve.operating_periods ?? []} columns={[
         ["period_end", "Period end"], ["opening_reserve_keur", "Opening reserve"],
         ["appropriation_keur", "Appropriation"], ["closing_reserve_keur", "Closing reserve"],
@@ -152,18 +163,21 @@ export function FinancingTaxEvidence({ evidence }: { evidence: Evidence | null }
 }
 
 export function HistoricalFinancingTax({ project, run }: { project: string; run: string }) {
-  const [evidence, setEvidence] = useState<Evidence | null | undefined>(undefined);
+  const [savedRun, setSavedRun] = useState<EvidenceResponse | null | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController();
     fetch(`${endpoint}/runs?project=${encodeURIComponent(project)}&run=${encodeURIComponent(run)}`, { signal: controller.signal })
-      .then(async (response) => response.ok ? (await response.json()).evidence : null)
-      .then((value) => { if (!controller.signal.aborted) setEvidence(value); })
-      .catch(() => { if (!controller.signal.aborted) setEvidence(null); });
+      .then(async (response) => response.ok ? await response.json() as EvidenceResponse : null)
+      .then((value) => { if (!controller.signal.aborted) setSavedRun(value); })
+      .catch(() => { if (!controller.signal.aborted) setSavedRun(null); });
     return () => controller.abort();
   }, [project, run]);
   return <details className="rx-card" open>
     <summary>Interest tax, VAT and legal reserve</summary>
-    {evidence === undefined ? <p role="status">Reading committed Run evidence…</p> : <FinancingTaxEvidence evidence={evidence} />}
+    {savedRun === undefined ? <p role="status">Reading committed Run evidence…</p> : <>
+      {savedRun && <EvidenceRunIdentity run={savedRun} />}
+      <FinancingTaxEvidence evidence={savedRun?.evidence ?? null} />
+    </>}
   </details>;
 }
 
@@ -176,7 +190,8 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [locked, setLocked] = useUnresolvedLock(editorKey);
-  const touched = useRef(false);
+  const readTicket = useRef(0);
+  const mutationInFlight = useRef(false);
   const active = useRef(true);
   const { register } = useDirtyTotal();
   const registerDiscard = useRegisterDiscard();
@@ -194,7 +209,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   }, [project, scenarioId]);
 
   function accept(next: Payload) {
-    touched.current = false;
+    ++readTicket.current;
     register(editorKey, 0);
     setDraft(draftFrom(next.effective));
     setPayload(next);
@@ -206,38 +221,46 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
+    const ticket = ++readTicket.current;
     read(controller.signal).then((next) => {
-      if (controller.signal.aborted || touched.current) return;
-      setPayload(next);
-      setDraft(draftFrom(next.effective));
+      if (controller.signal.aborted || ticket !== readTicket.current || mutationInFlight.current) return;
+      if (dirty || locked) {
+        setPayload((previous) => previous ? { ...previous, run: next.run } : previous);
+      } else {
+        setPayload(next);
+        setDraft(draftFrom(next.effective));
+      }
     }).catch((error: Error) => {
-      if (!controller.signal.aborted) setNotice({ text: error.message, error: true });
+      if (!controller.signal.aborted && ticket === readTicket.current && !mutationInFlight.current) {
+        setNotice({ text: error.message, error: true });
+      }
     });
     return () => controller.abort();
-  }, [read, reloadKey]);
+  }, [read, reloadKey, dirty, locked]);
 
   useEffect(() => registerDiscard((keys) => {
     if (!payload || !keys.includes(editorKey)) return;
-    touched.current = false;
     setDraft(draftFrom(payload.effective));
   }), [registerDiscard, payload, editorKey]);
 
   async function reconcile() {
-    try {
-      const current = await read();
-      if (!active.current) return;
-      accept(current);
-      setLocked(false);
-      setNotice({ text: "Saved assumptions reloaded. Review them before continuing.", error: false });
-      onSaved();
-    } catch {
-      setNotice({ text: "Could not read the saved assumptions. Reload to reconcile before running.", error: true });
-    }
-  }
-
-  function edit(next: Draft) {
-    touched.current = true;
-    setDraft(next);
+    await singleFlight(async () => {
+      mutationInFlight.current = true;
+      setSaving(true);
+      try {
+        const current = await read();
+        if (!active.current) return;
+        accept(current);
+        setLocked(false);
+        setNotice({ text: "Saved assumptions reloaded. Review them before continuing.", error: false });
+        onSaved();
+      } catch {
+        setNotice({ text: "Could not read the saved assumptions. Reload to reconcile before running.", error: true });
+      } finally {
+        mutationInFlight.current = false;
+        setSaving(false);
+      }
+    });
   }
 
   async function submit(action: "save" | "clear" | "inherit") {
@@ -259,6 +282,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
       }
     }
     await singleFlight(async () => {
+      mutationInFlight.current = true;
       setSaving(true);
       setNotice(null);
       try {
@@ -287,16 +311,18 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
           if (active.current) setPayload(current);
         } catch { /* The lock stays in place until an authoritative read succeeds. */ }
       } finally {
+        mutationInFlight.current = false;
         setSaving(false);
       }
     });
   }
 
-  return <section className="rx-card" aria-label="Interest tax assumptions" data-interest-tax-editor="true">
+  return <section id="wf-inputs-interest-tax" tabIndex={-1} className="rx-card"
+    aria-label="Interest tax assumptions" data-interest-tax-editor="true">
     <h2>Interest deductibility</h2>
     <p className="rx-note">Thin capitalization is unavailable. These settings affect tax deductions. The SHL agreement controls contractual interest.</p>
     {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
-    {locked && <button type="button" className="rx-button" onClick={() => void reconcile()}>Read saved assumptions</button>}
+    {locked && <button type="button" className="rx-button" disabled={saving} onClick={() => void reconcile()}>Read saved assumptions</button>}
     {payload && draft && <>
       <p className="rx-note">{payload.scenario_name || "Base Case"} · {payload.scenario_override ? "Scenario override" :
         payload.scenario_edit && payload.configured ? "Inherited from Base Case" : payload.configured ? "Saved assumptions" : "Model settings"}</p>
@@ -306,17 +332,17 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
           <legend>Working assumptions</legend>
           <div className="rcm-grid3">
             <label className="rcm-field">SHL tax deduction
-              <select value={draft.mode} onChange={(event) => edit({ ...draft, mode: event.target.value as Mode })}>
+              <select value={draft.mode} onChange={(event) => setDraft({ ...draft, mode: event.target.value as Mode })}>
                 {Object.entries(modes).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
               </select>
             </label>
             {draft.mode === "custom_deductible_percentage" && <label className="rcm-field">Deductible share (%)
-              <input type="number" step="any" min="0" max="100" required value={draft.custom} onChange={(e) => edit({ ...draft, custom: e.target.value })} />
+              <input type="number" step="any" min="0" max="100" required value={draft.custom} onChange={(e) => setDraft({ ...draft, custom: e.target.value })} />
             </label>}
-            <label><input type="checkbox" checked={draft.enabled} onChange={(e) => edit({ ...draft, enabled: e.target.checked })} /> Annual interest limit (ATAD-style)</label>
+            <label><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Annual interest limit (ATAD-style)</label>
             {draft.enabled && <>
-              <label className="rcm-field">Annual EBITDA share (%)<input type="number" step="any" min="0" max="100" required value={draft.ebitda} onChange={(e) => edit({ ...draft, ebitda: e.target.value })} /></label>
-              <label className="rcm-field">Annual threshold (kEUR)<input type="number" step="any" min="0" max="1000000000" required value={draft.threshold} onChange={(e) => edit({ ...draft, threshold: e.target.value })} /></label>
+              <label className="rcm-field">Annual EBITDA share (%)<input type="number" step="any" min="0" max="100" required value={draft.ebitda} onChange={(e) => setDraft({ ...draft, ebitda: e.target.value })} /></label>
+              <label className="rcm-field">Annual threshold (kEUR)<input type="number" step="any" min="0" max="1000000000" required value={draft.threshold} onChange={(e) => setDraft({ ...draft, threshold: e.target.value })} /></label>
             </>}
           </div>
           {draft.enabled && <p className="rx-note">The annual capacity is the higher of the EBITDA-based amount and the annual threshold. Disallowed interest does not carry forward.</p>}
@@ -329,6 +355,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
       </form>
       {payload.run && <details>
         <summary>{payload.run.stale ? "Last Run · saved assumptions changed" : "Last Run · interest tax, VAT and reserve"}</summary>
+        <EvidenceRunIdentity run={payload.run} />
         <FinancingTaxEvidence evidence={payload.run.evidence} />
       </details>}
     </>}

@@ -20,7 +20,8 @@ def _annual_interest(year):
         ),
         "allowed_aggregate_interest_keur": year.deductible_interest_keur,
         "disallowed_aggregate_interest_keur": year.disallowed_interest_keur,
-        "limitation_result": year.atad_binding_rule,
+        "limitation_result": ("EBITDA_PERCENTAGE" if year.atad_binding_rule == "ebitda_30pct"
+                              else year.atad_binding_rule),
         "taxable_income_before_losses_keur": year.taxable_income_before_lcf_keur,
         "taxable_profit_after_losses_keur": year.taxable_income_after_lcf_keur,
         "loss_opening_keur": year.loss_opening_keur,
@@ -142,6 +143,7 @@ def _reserve(pi, g2c, statements):
     enabled = policy is not None and policy.enabled
     if statements is None:
         return {"status": "UNAVAILABLE"}
+    reserve_proven = enabled and statements.legal_reserve_status.value == "OK"
     re_by_idx = {row.period_index: row for row in statements.retained_earnings_periods}
     bs_by_idx = {row.period_index: row for row in statements.balance_sheet_periods}
     rows = []
@@ -156,17 +158,18 @@ def _reserve(pi, g2c, statements):
             "period_index": period.period_index,
             "period_end": re.period_end.isoformat() if re.period_end else None,
             "after_tax_profit_keur": re.net_income_keur,
-            "opening_reserve_keur": period.opening_legal_reserve_keur if enabled else None,
+            "opening_reserve_keur": period.opening_legal_reserve_keur if reserve_proven else None,
             "appropriation_keur": re.legal_reserve_allocation_keur,
             "closing_reserve_keur": bs.legal_reserve_keur,
             "opening_retained_earnings_keur": re.opening_retained_earnings_keur,
             "closing_retained_earnings_keur": re.closing_retained_earnings_keur,
-            "accounting_dividend_capacity_keur": period.accounting_dividend_capacity_keur,
+            "accounting_dividend_capacity_keur": period.accounting_dividend_capacity_keur if reserve_proven else None,
             "distributable_keur": period.distributable_keur,
             "gross_dividends_paid_keur": period.gross_dividend_paid_keur,
         })
     return {
-        "status": "DISTRIBUTION_POLICY_ENABLED" if enabled else "NO_STATEMENT_RESERVE_POLICY",
+        "status": ("CALCULATED" if reserve_proven else
+                   "STATEMENT_RESERVE_UNAVAILABLE" if enabled else "NO_STATEMENT_RESERVE_POLICY"),
         "statement_status": statements.legal_reserve_status.value,
         "policy_authority": policy.authority.value if enabled else None,
         "share_capital_cap_fraction": policy.legal_reserve_cap_fraction if enabled else None,

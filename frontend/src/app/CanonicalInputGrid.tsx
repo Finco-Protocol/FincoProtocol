@@ -29,6 +29,7 @@ interface CanonicalInputGridProps {
   onReconcile: () => Promise<InputsPayload | null>;
   /** Free-text filter from the Inputs search box (presentation only; staged edits always stay visible). */
   query?: string;
+  onOpenInterestTax?: () => void;
   /** Reports the focused field to the details panel (presentation only). */
   onFocusRow?: (info: { label: string; unit: string; saved: string; state: string; reason: string; min: number | null; max: number | null }) => void;
 }
@@ -99,7 +100,7 @@ function sectionCounts(section: GridSectionPayload, gridEditable: boolean) {
 function showsGroupRow(category: GridCategoryPayload): boolean {
   return category.rows.length > 1 || (category.rows[0] !== undefined && category.rows[0].label.trim() !== category.label.trim());
 }
-export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query = "", onFocusRow }: CanonicalInputGridProps) {
+export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query = "", onFocusRow, onOpenInterestTax }: CanonicalInputGridProps) {
   const [showLegacy, setShowLegacy] = useState(false);
   const rows = useMemo(() => flattenRows(payload), [payload]);
   // WS-2: when the shell mounts the pending-change store, staged cells live THERE (one authority, survives navigation,
@@ -343,6 +344,8 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
               {stagedIn(section) > 0 && <strong className="rx-staged-count" data-staged-in-section={stagedIn(section)}> · {stagedIn(section)} unsaved edit{stagedIn(section) === 1 ? "" : "s"}</strong>}
             </span>
           </summary>
+          {section.section_id === "tax-assumptions" && onOpenInterestTax &&
+            <button type="button" className="ci-link" onClick={onOpenInterestTax}>Interest deductibility and annual limit ↑</button>}
           <div className="rx-statement rx-input-scroll">
             <table ref={sectionIndex === 0 ? tableRef : undefined} className="rx-table rx-input-table" data-grid-table={section.section_id}>
               <colgroup><col className="rx-col-field" /><col className="rx-col-value" /><col className="rx-col-unit" /><col className="rx-col-status" /></colgroup>

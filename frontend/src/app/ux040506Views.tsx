@@ -16,7 +16,7 @@ import {
   saveCostLinesBatch,
 } from "./api";
 import type { CostLinesPayload, PersistedIntegrity } from "./types";
-import { RunIdentityLabel } from "./runIdentity";
+import { RunIdentityLabel, runIdentityText } from "./runIdentity";
 import { friendlyMessage, plain } from "./productLanguage";
 import { CostLineManager } from "./workflow/CostLineManager";
 import { buildCostLineEdits, classifyBatchAttempt, type CostLineEditWire } from "./costLinePayload";
@@ -249,6 +249,8 @@ export function RunsView({ project, showFinancingTax = false }: { project: strin
                 <td>{run.engine_version ?? "—"}</td>
                 <td className="fm-mono" style={{ overflowWrap: "anywhere" }}>{run.composite_hash ?? "—"}</td>
                 {showFinancingTax && <td>{run.history_id && <button type="button" className="rx-button"
+                  aria-label={`View evidence for ${runIdentityText(run.runtime_snapshot_id)}`}
+                  aria-pressed={selected?.project === project && selected.run === run.history_id}
                   onClick={() => setSelected({ project, run: run.history_id })}>View evidence</button>}</td>}
               </tr>
             ))}

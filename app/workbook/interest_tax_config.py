@@ -158,3 +158,27 @@ def override_matches_run(raw, interest_evidence):
                 and interest_evidence.get("atad_ebitda_fraction") == config.atad_ebitda_pct / 100
                 and interest_evidence.get("atad_annual_threshold_keur") == config.atad_annual_threshold_keur)
     return interest_evidence.get("interest_limit_basis") == "DISABLED"
+
+
+def describe_saved_config(raw):
+    """User-facing text for scenario comparisons of stored documents."""
+    if raw is None or raw == "":
+        return "Model settings"
+    try:
+        config = parse_config(raw)
+    except ValueError:
+        return "Unavailable"
+    labels = {
+        Mode.FULLY_DEDUCTIBLE: "Fully deductible",
+        Mode.FULLY_NON_DEDUCTIBLE: "Non-deductible",
+        Mode.SUBJECT_TO_LIMITATIONS: "Subject to annual limitation",
+    }
+    if config.shl_deductibility is Mode.CUSTOM_DEDUCTIBLE_PERCENTAGE:
+        deduction = f"{config.custom_deductible_pct:g}% deductible"
+    else:
+        deduction = labels[config.shl_deductibility]
+    annual_limit = (
+        f"higher of {config.atad_ebitda_pct:g}% of EBITDA or {config.atad_annual_threshold_keur:g} kEUR"
+        if config.atad_enabled else "annual limit disabled"
+    )
+    return f"{deduction} · {annual_limit}"

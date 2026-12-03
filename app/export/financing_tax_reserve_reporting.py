@@ -36,7 +36,7 @@ def write_financing_tax_reserve(wb, ev, ledger, rows, sheet):
     section("Tax treatment of financing interest", "interest", (
         ("SHL tax deduction", "shl_deductibility", "Applies to tax-eligible gross interest", None),
         ("Custom deductible share", "shl_deductible_fraction", "", PCT_FORMAT),
-        ("Interest limit basis", "interest_limit_basis", "Annual cap applies to aggregate eligible interest", None),
+        ("Interest limit basis", "interest_limit_basis", "The annual aggregate basis caps aggregate eligible interest", None),
         ("Annual EBITDA share", "atad_ebitda_fraction", "", PCT_FORMAT),
         ("Annual threshold", "atad_annual_threshold_keur", "", KEUR_FULL_FORMAT),
         ("Tax unpaid at model end", "terminal_unpaid_tax_keur", "", KEUR_FULL_FORMAT),

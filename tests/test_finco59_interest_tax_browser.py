@@ -32,6 +32,12 @@ def test_interest_tax_in_real_browser(live_server, fin_session, width, height):
         editor.get_by_label("Annual interest limit (ATAD-style)").check()
         editor.get_by_label("Annual EBITDA share (%)").fill("0")
         editor.get_by_label("Annual threshold (kEUR)").fill("10")
+        page.goto(url + "#inputs/technical")
+        expect(editor).to_be_hidden()
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        page.go_back()
+        expect(editor.get_by_label("Annual threshold (kEUR)")).to_have_value("10")
+        expect(editor.get_by_label("Deductible share (%)")).to_have_value("25")
         no_page_overflow(page)
         _capture(page, f"interest-tax-{width}")
         if width != 1440:

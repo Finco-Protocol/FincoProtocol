@@ -78,6 +78,10 @@ def test_process_run_tax_evidence_and_cash_reconcile(env, vertical):
     assert tax["atad_annual_threshold_keur"] == 10
     assert tax["shl_deductible_fraction"] == .25
     assert tax["tax_years"]
+    reserve = run["evidence"]["legal_reserve"]
+    if reserve["status"] == "NO_STATEMENT_RESERVE_POLICY":
+        assert reserve["operating_periods"]
+        assert all(row["accounting_dividend_capacity_keur"] is None for row in reserve["operating_periods"])
     binding_years = [y for y in tax["tax_years"] if y["eligible_aggregate_interest_keur"] > 10]
     assert binding_years
     for year in binding_years:
@@ -168,6 +172,15 @@ def test_interest_tax_scope_and_refusals(env):
     assert env.post(URL, json=_body(inherited, override)).status_code == 200
     overridden = _get(env, code)
     assert overridden["scenario_override"] and overridden["effective"] == override
+    params = {"project": code, "scenario_id": scenario.scenario_id}
+    editor = env.get("/v2/model-react/scenario-overrides", params=params)
+    assert editor.status_code == 200 and editor.json()["interest_tax_override"]
+    assert KEY not in editor.json()["unsupported_override_keys"]
+    comparison = env.get("/v2/model-react/scenario-compare", params=params)
+    assert comparison.status_code == 200, comparison.text
+    diff = next(d for d in comparison.json()["differences"] if d["label"] == "Interest deductibility")
+    assert diff["base_value"] == "25% deductible · higher of 0% of EBITDA or 10 kEUR"
+    assert diff["scenario_value"] == "Non-deductible · annual limit disabled"
     assert get_workspace_state(USER, project.project_id).draft_snapshot[KEY] == base_draft[KEY]
     reset_model_executor_for_tests(ModelExecutor(ModelExecutionConfig(mode="process")))
     status, data = _run_model(env, code)

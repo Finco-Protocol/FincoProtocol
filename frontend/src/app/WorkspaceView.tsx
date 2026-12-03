@@ -164,6 +164,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [dataVersion, setDataVersion] = useState(0);
   // The last cost workbench stays mounted (hidden) while another Inputs view is shown, so its staged edits keep being reported as unsaved work.
   const [lastBench, setLastBench] = useState<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
+  const [visitedInterestTax, setVisitedInterestTax] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
@@ -335,6 +336,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
 
   useEffect(() => {
     const route = workspaceRoute(destination);
+    if (route.input === "tax") setVisitedInterestTax(true);
     if (isCostWorkbench(route)) setLastBench((prev) => (prev && prev.sheet === route.input && prev.view === route.view ? prev : { sheet: route.input, view: route.view }));
   }, [destination]);
 
@@ -651,10 +653,18 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div id="wf-inputs-grid" tabIndex={-1}>
                       {route.input === "tax" && !gridPayload.grid.sections.some((item) => item.section_id === "tax-assumptions") &&
                         <p role="status" data-tax-navigation-fallback="true">Tax assumptions are not available in this project's input grid. Showing available assumptions.</p>}
-                      {route.input === "tax" && ["solar", "wind"].includes(workspace.project.project_type.toLowerCase()) &&
-                        <InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id}
-                          reloadKey={dataVersion} onSaved={afterMutation} />}
-                      <CanonicalInputGrid payload={gridPayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} query={inputQuery} onFocusRow={setFocusInfo} />
+                      {ledgerTechnology && (route.input === "tax" || visitedInterestTax) && (
+                        <div hidden={route.input !== "tax"}>
+                          <InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id}
+                            reloadKey={dataVersion} onSaved={afterMutation} />
+                        </div>
+                      )}
+                      <CanonicalInputGrid payload={gridPayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} query={inputQuery} onFocusRow={setFocusInfo}
+                        onOpenInterestTax={ledgerTechnology && route.input === "tax" ? () => {
+                          const editor = document.getElementById("wf-inputs-interest-tax");
+                          editor?.scrollIntoView({ block: "start" });
+                          editor?.focus({ preventScroll: true });
+                        } : undefined} />
                     </div>
                     </div>
                     {railOpen && <InputsRail project={project} reloadKey={dataVersion} focus={focusInfo} />}

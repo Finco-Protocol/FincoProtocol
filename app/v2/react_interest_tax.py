@@ -102,6 +102,7 @@ def _read_projection(workspace, effective, overrides, *, record, content_hash, r
     token = document_token(record.project_id, scenario_id, draft, overrides)
     run_id = workspace.last_runtime_snapshot_id
     run_hash = workspace.last_runtime_composite_hash
+    run_identity = workspace.last_runtime_identity or {}
     freshness = resolve_runtime_freshness(workspace, current_composite_hash=content_hash)
     run = read_evidence(
         workspace.last_runtime_summary or {}, snapshot_id=run_id, composite_hash=run_hash,
@@ -127,7 +128,12 @@ def _read_projection(workspace, effective, overrides, *, record, content_hash, r
             "atad_ebitda_pct": tax.atad_ebitda_limit * 100 if tax.atad_enabled else None,
             "atad_annual_threshold_keur": tax.atad_min_interest_keur if tax.atad_enabled else None,
         },
-        "run": {"snapshot_id": run_id, "stale": freshness.is_stale, "evidence": run} if run_id else None,
+        "run": {
+            "snapshot_id": run_id,
+            "scenario_name": run_identity.get("scenario_name") or None,
+            "stale": freshness.is_stale,
+            "evidence": run,
+        } if run_id else None,
         "save": {
             "workbook_version": WORKBOOK.version,
             "content_hash": content_hash,
@@ -176,7 +182,12 @@ def get_interest_tax_run(request: Request, project: str, run: str):
         raise HTTPException(404, "Run unavailable.")
     evidence = read_evidence(entry.runtime_summary or {}, snapshot_id=entry.runtime_snapshot_id,
                              composite_hash=entry.composite_hash, scenario_id=entry.last_runtime_scenario_id)
-    return _json({"ok": True, "snapshot_id": entry.runtime_snapshot_id, "evidence": evidence})
+    return _json({
+        "ok": True,
+        "snapshot_id": entry.runtime_snapshot_id,
+        "scenario_name": entry.active_scenario_name or None,
+        "evidence": evidence,
+    })
 
 
 async def _body(request):

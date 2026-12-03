@@ -1623,6 +1623,7 @@ async def react_scenario_compare(request: Request, project: str, scenario_id: st
 
     base_snapshot = dict(ws.draft_snapshot or {})
     overrides = dict(scenario.overrides or {}) if scenario is not None else {}
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key, describe_saved_config
     effective = resolve_scenario_snapshot(base_snapshot, overrides)
 
     from app.v2.scenario_presentation import OVERRIDE_EDITOR_FIELDS
@@ -1630,6 +1631,18 @@ async def react_scenario_compare(request: Request, project: str, scenario_id: st
     editor_labels = {key: (label, unit) for key, label, unit in OVERRIDE_EDITOR_FIELDS}
     differences = []
     for key in sorted(SCENARIO_INPUT_FIELDS):
+        if key == interest_tax_key:
+            if base_snapshot.get(key) != effective.get(key):
+                differences.append({
+                    "field_id": "interest-tax",
+                    "label": "Interest deductibility",
+                    "unit": "",
+                    "base_value": describe_saved_config(base_snapshot.get(key)),
+                    "scenario_value": describe_saved_config(effective.get(key)),
+                    "explicitly_overridden": key in overrides,
+                    "scenario_only": key not in base_snapshot and key in overrides,
+                })
+            continue
         base_value = base_snapshot.get(key)
         scenario_value = effective.get(key)
         if scenario_value != base_value:
@@ -1706,6 +1719,7 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
 
     from app.persistence.scenarios_repository import get_scenario
     from app.v2.scenario_presentation import OVERRIDE_EDITOR_FIELDS
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
     from app.workbook.scenario_override_authority import supported_editor_fields
 
     scenario = get_scenario(scenario_id, owner)
@@ -1729,7 +1743,8 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
                      "is_base_case": bool(scenario.is_base_case)},
         "editable": editable,
         "fields": fields,
-        "unsupported_override_keys": sorted(k for k in overrides if k not in supported),
+        "interest_tax_override": interest_tax_key in overrides,
+        "unsupported_override_keys": sorted(k for k in overrides if k != interest_tax_key and k not in supported),
         "mutations": {
             "update": {"url": "/v2/workbook/scenarios/update-overrides", "csrf_token": mutation_token(request, project, "scenario-update-overrides"), "fields": ["project", "scenario_id", "<field_id>"]},
             "remove": {"url": "/v2/workbook/scenarios/remove-override", "csrf_token": mutation_token(request, project, "scenario-remove-override"), "fields": ["project", "scenario_id", "field"]},
