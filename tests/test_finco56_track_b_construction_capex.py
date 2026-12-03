@@ -696,3 +696,200 @@ def test_legacy_pre_finco56_persisted_payload_stays_compatible_missing_not_zero(
     assert outputs["debt"]["mode"] == "AGGREGATE_SENIOR"
     assert outputs["debt"]["facilities"][0]["construction"]["available"] is False
     assert outputs["construction_bridge"] is None
+
+
+def test_eng03_explicit_only_bind_edge_cases_and_c13_basis(finco56_app):
+    """FINCO56B: verify bind_inputs / apply_snapshot_profiles fail-closed edge cases and temporary zero-copy isolation."""
+    import dataclasses
+    import json as _json
+
+    from app.capex_profiles.runtime import CapexProfileBindingError, apply_snapshot_profiles, bind_inputs
+    from app.persistence.run_history_repository import get_run_history
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.workbook.service import WorkbookService
+    from financial_engine.financing.generic_product_policy import derive_construction_financing
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    client = finco56_app.client
+
+    def _create_wind(name):
+        return create_reference_seeded_project(
+            user_id="finco56-u1",
+            requested_name=name,
+            capacity_mw=20,
+            template_source="generic_wind_reference",
+        )
+
+    def _effective_pi(rec):
+        ws = get_workspace_state("finco56-u1", rec.project_id)
+        pis = WorkbookService.build_draft_input_set_from_workspace(ws)
+        pi = WorkbookService.to_projectinputs(pis)
+        folded = apply_user_sub_lines_replacing_base(pi.capex, project_id=rec.project_id, scenario_overrides=None)
+        if folded is not pi.capex:
+            pi = dataclasses.replace(pi, capex=folded)
+        return pis, pi
+
+    # Baseline valid run (legacy unprofiled run remains untouched)
+    base_rec = _create_wind("Wind Edge Baseline")
+    wb_base = client.get("/v2/model-react/workspace", params={"project": base_rec.project_code}).json()["workbook"]
+    r_base = post_valid_csrf(
+        client,
+        "/v2/workbook/run",
+        headers={"HX-Request": "true"},
+        data={"project": base_rec.project_code, "content_hash": wb_base["composite_hash"], "workbook_version": wb_base["version"]},
+    )
+    assert r_base.status_code == 200 and r_base.headers.get("X-Finco-Run-Outcome") != "FAILED"
+    base_bs_op = next(
+        p for p in get_run_history("finco56-u1", base_rec.project_id)[0].financial_statements["balance_sheet"]["periods"]
+        if not p["is_construction"]
+    )
+    base_gfa = float(base_bs_op["gross_fixed_assets_keur"])
+
+    # Populate zero-timing placeholder C.06 (220) + a second active sub-line in C.06 (100) + C.13 = 10%
+    rec = _create_wind("Wind Edge Explicit Only")
+    cl0 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+    ln_c06_base = next(ln for ln in cl0["lines"] if ln["active"] and ln["category"] == "C.06")
+    ln_c01_base = next(ln for ln in cl0["lines"] if ln["active"] and ln["category"] == "C.01")
+    assert client.post(
+        cl0["save"]["url"],
+        data={
+            "project": rec.project_code,
+            "sheet": "capex",
+            "csrf_token": cl0["save"]["csrf_token"],
+            "content_hash": cl0["save"]["content_hash"],
+            "workbook_version": cl0["save"]["workbook_version"],
+            "payload": _json.dumps([{
+                "kind": "capex",
+                "sub_line_id": ln_c06_base["sub_line_id"],
+                "label": ln_c06_base["label"],
+                "amount_keur": "220",
+                "row_version": ln_c06_base["row_version"],
+            }]),
+        },
+        headers={"Accept": "application/json"},
+    ).status_code == 200
+
+    # 1) No-profile early returns leave inputs unchanged and fail closed canonically
+    pis0, pi0 = _effective_pi(rec)
+    assert pi0.capex.insurances.amount_keur == 220.0
+    assert apply_snapshot_profiles(pi0, pis0.snapshot_origin, project_id=rec.project_id) is pi0
+    assert bind_inputs(pi0, "", project_id=rec.project_id).inputs is pi0
+    assert bind_inputs(pi0, {"version": 1, "profiles": []}, project_id=rec.project_id).inputs is pi0
+    with pytest.raises(ValueError, match="PR9_CAPEX_WEIGHTS_SUM"):
+        derive_construction_financing(pi0)
+
+    # Add second sub-line under C.06 (100 kEUR) and set C.13 = 10%
+    cl1 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+    assert post_valid_mutation(client, "/v2/capex/line/add", data={
+        "project": rec.project_code,
+        "parent_category_code": "C.06",
+        "label": "Secondary Pre-Ops Readiness",
+        "amount_keur": "100",
+        "notes": "",
+        "csrf_token": cl1["line_management"]["csrf_tokens"]["add"],
+        "content_hash": cl1["save"]["content_hash"],
+        "workbook_version": cl1["save"]["workbook_version"],
+    }, follow_redirects=False).status_code in (200, 303)
+
+    cl2 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+    assert client.post(
+        cl2["save"]["contingency"]["url"],
+        data={
+            "project": rec.project_code,
+            "kind": "capex",
+            "contingency_pct": "10",
+            "clear": "false",
+            "csrf_token": cl2["save"]["contingency"]["csrf_token"],
+            "content_hash": cl2["save"]["content_hash"],
+            "workbook_version": cl2["save"]["workbook_version"],
+        },
+    ).status_code == 200
+
+    cl3 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+    c06_lines = [pl for pl in cl3["projection"]["lines"] if pl["category"] == "C.06" and pl["active"] and float(pl["amount_keur"] or 0) > 0]
+    c01_line = next(pl for pl in cl3["projection"]["lines"] if pl["sub_line_id"] == ln_c01_base["sub_line_id"])
+    assert len(c06_lines) == 2
+    expected_elig_basis = float(cl3["projection"]["saved_total_keur"])
+
+    _, pi_full = _effective_pi(rec)
+    assert pi_full.capex.insurances.amount_keur == 320.0
+    assert pi_full.capex.contingencies.amount_keur == pytest.approx(expected_elig_basis * 0.10)
+
+    # 2a) Partially profiled positive leaves in C.06 fail closed
+    partial_doc = {"version": 1, "profiles": [{"item_key": c06_lines[0]["finco_display_code"], "shape": "MILESTONE", "explicit_percent": [], "milestone_month": 1}]}
+    with pytest.raises(CapexProfileBindingError) as exc_partial:
+        bind_inputs(pi_full, partial_doc, project_id=rec.project_id)
+    assert exc_partial.value.code == "CAPEX_PLACEHOLDER_EXPLICIT_TIMING_REQUIRED"
+
+    # 2b) Profiling only normal category C.01 while C.06 > 0 is unprofiled also fails closed
+    normal_only_doc = {"version": 1, "profiles": [{"item_key": c01_line["finco_display_code"], "shape": "MILESTONE", "explicit_percent": [], "milestone_month": 1}]}
+    with pytest.raises(CapexProfileBindingError) as exc_normal:
+        bind_inputs(pi_full, normal_only_doc, project_id=rec.project_id)
+    assert exc_normal.value.code == "CAPEX_PLACEHOLDER_EXPLICIT_TIMING_REQUIRED"
+
+    # 3) All positive C.06 leaves explicitly profiled + C.13 = 10%: temporary zero copy never leaks
+    complete_doc = {
+        "version": 1,
+        "profiles": [
+            {"item_key": pl["finco_display_code"], "shape": "MILESTONE", "explicit_percent": [], "milestone_month": idx + 1}
+            for idx, pl in enumerate(c06_lines)
+        ],
+    }
+    expected_dates = derive_construction_financing(
+        dataclasses.replace(pi_full, capex=dataclasses.replace(pi_full.capex, insurances=dataclasses.replace(pi_full.capex.insurances, amount_keur=0.0)))
+    )
+    bound_res = bind_inputs(pi_full, complete_doc, project_id=rec.project_id)
+    assert bound_res.inputs.capex.insurances.amount_keur == 320.0
+    assert bound_res.inputs.capex.contingencies.amount_keur == pytest.approx(expected_elig_basis * 0.10)
+    grid = bound_res.bound.evidence.grid
+    assert grid.starts[0] == expected_dates.periods[0].start_date
+    for p_idx, sem_period in enumerate(expected_dates.periods):
+        first_m = next(k for k, p in enumerate(grid.month_to_period) if p == p_idx)
+        assert grid.starts[first_m] == sem_period.start_date
+        assert grid.ends[grid.period_last_month[p_idx]] == sem_period.end_date
+
+    from app.capex_profiles.service import save_profiles
+    ws3 = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+    save_profiles(
+        owner="finco56-u1",
+        project_id=rec.project_id,
+        expected_hash=cl3["save"]["content_hash"],
+        expected_scenario_id=ws3["scenario_id"] or "",
+        raw=_json.dumps(complete_doc),
+    )
+    wb3 = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+    r_ok = post_valid_csrf(
+        client,
+        "/v2/workbook/run",
+        headers={"HX-Request": "true"},
+        data={"project": rec.project_code, "content_hash": wb3["composite_hash"], "workbook_version": wb3["version"]},
+    )
+    assert r_ok.status_code == 200 and r_ok.headers.get("X-Finco-Run-Outcome") != "FAILED"
+    rr_ok = get_run_history("finco56-u1", rec.project_id)[0]
+    cb = rr_ok.financial_statements["construction_bridge"]
+    assert abs(float(cb["summary"]["sources_uses_residual_keur"])) <= 1e-6
+    hard_capex = sum(float(p["hard_capex_uses_keur"] or 0.0) for p in cb["periods"])
+    assert hard_capex == pytest.approx(expected_elig_basis * 1.10, abs=0.05)
+    op_bs = next(p for p in rr_ok.financial_statements["balance_sheet"]["periods"] if not p["is_construction"])
+    # Gross fixed assets must reflect full C.06 + C.13 (temporary pi_for_derive zero copy never reaches asset/tax base)
+    assert float(op_bs["gross_fixed_assets_keur"]) > base_gfa + 320.0
+
+    # 4) Clearing the profile while C.06 > 0 fails closed again
+    ws4 = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+    cl4 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+    save_profiles(
+        owner="finco56-u1",
+        project_id=rec.project_id,
+        expected_hash=cl4["save"]["content_hash"],
+        expected_scenario_id=ws4["scenario_id"] or "",
+        raw=_json.dumps({"version": 1, "profiles": []}),
+    )
+    wb4 = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+    r_cleared = post_valid_csrf(
+        client,
+        "/v2/workbook/run",
+        headers={"HX-Request": "true"},
+        data={"project": rec.project_code, "content_hash": wb4["composite_hash"], "workbook_version": wb4["version"]},
+    )
+    assert r_cleared.status_code == 422 or r_cleared.headers.get("X-Finco-Run-Outcome") == "FAILED"

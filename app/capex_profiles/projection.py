@@ -118,9 +118,9 @@ def build_timeline(snapshot: dict[str, Any], months: int) -> Timeline:
         info = pi.info
         if info.period_frequency != InputPeriodFrequency.SEMESTRIAL:
             return Timeline(False, "UNSUPPORTED_PERIOD_FREQUENCY", months)      # same boundary as the construction financing derivation
-        # Zero-timing placeholders (amount > 0, y0_share == 0, spending_profile == ())
-        # have no default timing until profiled in the planner; omit them only when
-        # asking derive_construction_financing for construction period dates.
+        # Positive placeholder amounts with an empty timing vector and zero year-zero
+        # share have no default schedule until profiled in the planner; omit them only
+        # when asking derive_construction_financing for construction period dates.
         updates = {
             f: dataclasses.replace(getattr(pi.capex, f), amount_keur=0.0)
             for f in pi.capex._CAPEX_ITEM_FIELDS

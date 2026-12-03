@@ -195,6 +195,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   const contDirty = Boolean(contBase && contBase.project === project && contBase.sheet === sheet && contInput.trim() !== contBaselineText);
   const contDirtyRef = useRef(false); contDirtyRef.current = contDirty;
 
+  const isSameScope = (b: ContBase | null, proj: string, sh: Sheet): b is ContBase =>
+    b !== null && proj === b.project && sh === b.sheet;
   const snapshotContBase = (p: CostLinesPayload, proj: string, sh: Sheet): ContBase | null => {
     if (!p.contingency) return null;
     return {
@@ -371,7 +373,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       setContStatus({ tone: "conflict", text: "Save or discard your staged cost-line edits first before changing contingency so stale CAS tokens are never mixed. Nothing was changed." });
       return;
     }
-    if (!c || !cmd || !base || base.project !== project || base.sheet !== sheet || readOnlyProject || !c.editable || loadedKey !== reloadKey || inFlight || unknownBatch !== null || contBusy || contLockedRef.current || contMoved || otherPending) {
+    if (!c || !cmd || !isSameScope(base, project, sheet) || readOnlyProject || !c.editable || loadedKey !== reloadKey || inFlight || unknownBatch !== null || contBusy || contLockedRef.current || contMoved || otherPending) {
       return;
     }
     const raw = contInput.trim();
