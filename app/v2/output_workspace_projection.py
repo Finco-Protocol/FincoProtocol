@@ -185,17 +185,22 @@ REPAYMENT_LABELS = {
 def _repayment(closing: Optional[float], basis: str) -> dict[str, Any]:
     """Repayment status of the PERSISTED closing balance.  Display rounding never decides it: the balance is shown
     as persisted and a non-zero balance is never reported as repaid because it rounds to 0.00."""
+    dust_tol_keur = 1e-6
+    eff_basis = basis
     if closing is None:
         status = "UNAVAILABLE"
     elif closing == 0.0:
         status = "REPAID"
+    elif 0.0 < closing <= dust_tol_keur:
+        status = "REPAID"
+        eff_basis = f"{basis} (settled within 1e-6 kEUR numerical tolerance; raw {closing:.3e} kEUR)"
     elif closing < 0.0:
         status = "NEGATIVE_BALANCE"
     elif closing >= UNPAID_DISPLAY_FLOOR_KEUR:
         status = "OUTSTANDING"
     else:
         status = "OUTSTANDING_BELOW_DISPLAY"
-    return {"status": status, "label": REPAYMENT_LABELS[status], "balance": _cell(closing), "basis": basis,
+    return {"status": status, "label": REPAYMENT_LABELS[status], "balance": _cell(closing), "basis": eff_basis,
             "exact_text": None if closing is None else f"{closing:.6g}",
             "problem": status in ("OUTSTANDING", "OUTSTANDING_BELOW_DISPLAY", "NEGATIVE_BALANCE", "UNAVAILABLE")}
 
@@ -225,6 +230,9 @@ def _agg_annual_values(
             out.append(matched[0])
         elif mode == "last":
             out.append(matched[-1])
+        elif mode == "min":
+            valid = [v for v in matched if v is not None]
+            out.append(min(valid) if valid else None)
         else:
             out.append(None if any(v is None for v in matched) else math.fsum(matched))
     return out
@@ -604,15 +612,71 @@ def _debt_section(summary: Mapping[str, Any], debt_schedule: Optional[Mapping[st
             op = sealed_open.get(idx_int)
         openings.append(op)
 
-    spec = (("interest", "Interest", "senior_interest_keur", False),
-            ("principal", "Principal", "senior_principal_keur", False), ("service", "Debt service", "senior_ds_keur", True),
-            ("closing", "Closing balance", "senior_balance_keur", True), ("dscr", "DSCR (x)", "dscr", False))
+    fc = evidence.get("financial_core_v1") if isinstance(evidence, Mapping) else None
+    llc = fc.get("loan_life_coverage") if isinstance(fc, Mapping) else None
+    llcr_by_idx = (
+        {int(o["period_index"]): _num(o.get("ratio")) for o in (llc.get("rolling") or ()) if isinstance(o, Mapping) and isinstance(o.get("period_index"), int)}
+        if isinstance(llc, Mapping) and llc.get("status") == "OK" else {}
+    )
+    plcr_by_idx = (
+        {int(o["period_index"]): _num(o.get("ratio")) for o in (llc.get("rolling_plcr") or ()) if isinstance(o, Mapping) and isinstance(o.get("period_index"), int)}
+        if isinstance(llc, Mapping) and llc.get("status") == "OK" else {}
+    )
+    llcr_vals = [
+        llcr_by_idx.get(int(p["period"]), _num(p.get("llcr")))
+        if isinstance(p.get("period"), (int, float)) and not isinstance(p.get("period"), bool) and p.get("is_operation")
+        else None
+        for p in periods
+    ]
+    plcr_vals = [
+        plcr_by_idx.get(int(p["period"]), _num(p.get("plcr")))
+        if isinstance(p.get("period"), (int, float)) and not isinstance(p.get("period"), bool) and p.get("is_operation")
+        else None
+        for p in periods
+    ]
+
+    spec = (("interest", "Interest", "senior_interest_keur", False, "sum"),
+            ("principal", "Principal", "senior_principal_keur", False, "sum"),
+            ("service", "Debt service", "senior_ds_keur", True, "sum"),
+            ("closing", "Closing balance", "senior_balance_keur", True, "last"),
+            ("dscr", "DSCR (x)", "dscr", False, "min"))
     rows = [{"key": "opening", "label": "Opening balance", "unit": "keur", "total": False,
              "not_exposed": all(v is None for v in openings), "cells": [_cell(v, "keur") for v in openings]}]
-    for key, label, source, total in spec:
+    ann_specs: list[tuple[str, str, str, bool, str, list[Optional[float]]]] = [
+        ("opening", "Opening balance", "keur", False, "first", openings),
+    ]
+    for key, label, source, total, ann_mode in spec:
         unit = "x" if key == "dscr" else "keur"
+        vals = [_num(p.get(source)) for p in periods]
         rows.append({"key": key, "label": label, "unit": unit, "total": total, "not_exposed": False,
-                     "cells": [_cell(p.get(source), unit) for p in periods]})
+                     "cells": [_cell(v, unit) for v in vals]})
+        ann_specs.append((key, label, unit, total, ann_mode, vals))
+    if any(v is not None for v in llcr_vals):
+        rows.append({"key": "llcr", "label": "LLCR (x)", "unit": "x", "total": False, "not_exposed": False,
+                     "cells": [_cell(v, "x") for v in llcr_vals]})
+        ann_specs.append(("llcr", "LLCR (x)", "x", False, "min", llcr_vals))
+    if any(v is not None for v in plcr_vals):
+        rows.append({"key": "plcr", "label": "PLCR (x)", "unit": "x", "total": False, "not_exposed": False,
+                     "cells": [_cell(v, "x") for v in plcr_vals]})
+        ann_specs.append(("plcr", "PLCR (x)", "x", False, "min", plcr_vals))
+
+    col_dates = [str(p.get("date") or "") for p in periods]
+    annual_years: list[str] = []
+    for d in col_dates:
+        yr = d[:4] if len(d) >= 4 and d[:4].isdigit() else ""
+        if yr and yr not in annual_years:
+            annual_years.append(yr)
+    ann_cols = [{"index": i, "date": yr, "label": yr, "year0": False} for i, yr in enumerate(annual_years)]
+    ann_rows = [
+        {
+            "key": key,
+            "label": label,
+            "unit": unit,
+            "total": total,
+            "cells": [_cell(v, unit) for v in _agg_annual_values(vals, col_dates, annual_years, mode=ann_mode)],
+        }
+        for key, label, unit, total, ann_mode, vals in ann_specs
+    ]
     at_maturity = None
     basis = "closing balance in the last persisted period"
     if canonical and canonical["maturity_index"] is not None:
@@ -628,7 +692,19 @@ def _debt_section(summary: Mapping[str, Any], debt_schedule: Optional[Mapping[st
         "id": "senior", "label": "Senior debt (aggregate)", "commitment": _cell(None), "maturity_index": canonical["maturity_index"] if canonical else None,
         "maturity_date": canonical["maturity_date"] if canonical else None, "repayment": repayment,
         "construction": con_table, "fees_supported": con_avail,
-        "operating": {"columns": cols, "rows": rows, "available": True}}],
+        "operating": {
+            "columns": cols,
+            "rows": rows,
+            "available": True,
+            "annual": {
+                "id": "debt-annual",
+                "title": "Senior debt (annual)",
+                "available": bool(ann_cols),
+                "columns": ann_cols,
+                "rows": ann_rows,
+                "note": "Canonical annual view · flows summed; balances first/last; coverage ratios (DSCR, LLCR, PLCR) aggregated by annual minimum, never summed.",
+            },
+        }}],
         "service_check": {"state": "NOT_APPLICABLE"}, "canonical_terminal": canonical,
         "note": ("This Run carries an aggregate Senior schedule (construction draws, IDC, fees and operating service are persisted); "
                  "per-facility F3 splits are not persisted."

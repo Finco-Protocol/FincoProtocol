@@ -123,10 +123,19 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
     sponsor = thaw_runtime_payload(getattr(rr, "sponsor_schedule", None) or {})
     summary = sponsor.get("summary") or {}
 
+    fe = runtime.get("financing_evidence") if isinstance(runtime, Mapping) else {}
+    fc = (fe.get("financial_core_v1") if isinstance(fe, Mapping) else None) or {}
+    terms_ev = fc.get("equity_shl_terms_evidence") if isinstance(fc, Mapping) else None
+    has_persisted_terms = isinstance(terms_ev, Mapping) and terms_ev.get("schema_version") == "EQUITY_SHL_RUN_TERMS_V1"
+
     if historical:
         fin = None
-        input_source_prefix = "RunHistoryEntry.financing_inputs."
+        input_source_prefix = (
+            "RunHistoryEntry.financing_evidence.financial_core_v1.equity_shl_terms_evidence."
+            if has_persisted_terms else "RunHistoryEntry.financing_inputs."
+        )
         missing_input_reason = (
+            "" if has_persisted_terms else
             "Historical financing input assumptions are not persisted in Run History; "
             "current working inputs are omitted."
         )
@@ -140,7 +149,16 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
         missing_return_reason = ""
         source_scope = "CURRENT_WORKING_AND_LAST_RUN"
 
+    _TERM_KEY_MAP = {
+        "other_equity_funding_before_shl_keur": "other_equity_funding_before_shl_keur",
+        "clean_shl_repayment_method": "shl_repayment_method",
+    }
+
     def value(name):
+        if historical:
+            if not has_persisted_terms:
+                return None
+            return terms_ev.get(_TERM_KEY_MAP.get(name, name))
         return getattr(fin, name, None) if fin is not None else None
 
     def amount(title, name):
@@ -148,7 +166,7 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
 
     out = {
         "source_scope": source_scope,
-        "inputs_available": (not historical) and (fin is not None),
+        "inputs_available": has_persisted_terms if historical else (fin is not None),
         "mode": label(value("sponsor_funding_mode")),
         "equity": (
             amount("Share capital", "share_capital_keur"),
@@ -168,9 +186,12 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
             metric("Total Sponsor IRR", summary.get("total_sponsor_xirr"), "%", return_prefix + "sponsor_schedule.summary.total_sponsor_xirr", missing_return_reason),
             metric("Pure Equity MOIC", summary.get("pure_equity_moic"), "x", return_prefix + "sponsor_schedule.summary.pure_equity_moic", missing_return_reason),
             metric("Total Sponsor MOIC", summary.get("total_sponsor_moic"), "x", return_prefix + "sponsor_schedule.summary.total_sponsor_moic", missing_return_reason),
+            metric("Pure Equity NPV", runtime.get("pure_equity_npv_keur") if runtime.get("pure_equity_npv_keur") is not None else runtime.get("equity_npv_keur"),
+                   "kEUR", return_prefix + "runtime_summary.pure_equity_npv_keur", missing_return_reason),
+            metric("Total Sponsor NPV", runtime.get("sponsor_npv_keur"), "kEUR", return_prefix + "runtime_summary.sponsor_npv_keur", missing_return_reason),
         ),
     }
-    if historical:
+    if historical and not has_persisted_terms:
         out["inputs_unavailable_reason"] = missing_input_reason
     return out
 

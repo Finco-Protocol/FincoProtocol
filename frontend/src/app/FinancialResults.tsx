@@ -162,7 +162,9 @@ const METRIC_GROUPS: ReadonlyArray<{ id: string; title: string; match: RegExp }>
 const METRIC_MEANING: ReadonlyArray<{ match: RegExp; text: string }> = [
   { match: /^project irr$/i, text: "Return on the project's cash flows before financing." },
   { match: /pure equity irr/i, text: "Share-capital return: only the equity paid in and the dividends received on it." },
+  { match: /pure equity npv/i, text: "Discounted present value of share-capital cash flows only (excludes SHL flows)." },
   { match: /total sponsor irr/i, text: "Total sponsor return: share capital and shareholder-loan (SHL) cash flows together." },
+  { match: /total sponsor npv/i, text: "Discounted present value of all sponsor cash flows (share capital plus SHL)." },
   { match: /moic/i, text: "Multiple of the sponsor capital invested, from the sponsor schedule." },
   { match: /total equity invested/i, text: "Share capital contributed by the sponsor." },
   { match: /total shl funded/i, text: "Shareholder-loan cash contributed by the sponsor." },

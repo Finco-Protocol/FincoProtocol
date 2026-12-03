@@ -51,6 +51,10 @@ class LoanLifeCoverage:
     plcr: CoverageObservation | None = None
     rolling: tuple[CoverageObservation, ...] = ()
     minimum: CoverageObservation | None = None
+    rolling_plcr: tuple[CoverageObservation, ...] = ()
+    minimum_plcr: CoverageObservation | None = None
+    valid_llcr_observation_count: int = 0
+    valid_plcr_observation_count: int = 0
 
 
 def calculate_loan_life_coverage(model, policy, debt_evidence, senior_terminal):
@@ -120,11 +124,23 @@ def calculate_loan_life_coverage(model, policy, debt_evidence, senior_terminal):
             return CoverageObservation(period.period_index, period.period_start.isoformat(), end,
                 by_index[end].period_end.isoformat(), balance, pv, ratio, audit)
         end = actual if policy.rolling_loan_life is LoanLifeConvention.ACTUAL_REPAYMENT else contractual
+        project_end = operating[-1].period_index
         rolling = tuple(at(p, end) for p in observations if p.period_index <= end)
+        rolling_plcr = tuple(at(p, project_end) for p in observations if p.period_index <= end)
         first = observations[0]
-        return LoanLifeCoverage(LoanLifeStatus.OK, "CFADS excludes reserve additions; BANK is the debt-sizing case, not P50",
-            at(first, contractual), at(first, actual), at(first, operating[-1].period_index), rolling,
-            min(rolling, key=lambda p: p.ratio))
+        return LoanLifeCoverage(
+            LoanLifeStatus.OK,
+            "CFADS excludes reserve additions; BANK is the debt-sizing case, not P50",
+            at(first, contractual),
+            at(first, actual),
+            at(first, project_end),
+            rolling,
+            min(rolling, key=lambda p: p.ratio),
+            rolling_plcr,
+            min(rolling_plcr, key=lambda p: p.ratio) if rolling_plcr else None,
+            len(rolling),
+            len(rolling_plcr),
+        )
     except _DiscountError as exc:
         return LoanLifeCoverage(LoanLifeStatus.INVALID_DISCOUNT_POLICY, exc.code)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

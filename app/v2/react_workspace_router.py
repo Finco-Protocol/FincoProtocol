@@ -178,14 +178,14 @@ def _vertical_scope(record) -> dict[str, Any]:
             "pilot_tier": "UNCLASSIFIED", "limitations": [], "status_note": ""}
 
 
-_LENDER_METRICS = ("min_dscr", "avg_dscr", "min_llcr", "project_npv_keur", "equity_npv_keur")
+_LENDER_METRICS = ("min_dscr", "avg_dscr", "min_llcr", "plcr", "project_npv_keur", "equity_npv_keur", "sponsor_npv_keur")
 
 
 def _lender_metrics(runtime_result) -> list[dict[str, Any]]:
     """Which lender/valuation metrics the committed Run actually persisted.
 
     Read through the same persisted-KPI view and catalog formatter the Run History uses; a metric the Run
-    did not persist is unavailable (never zero, never a proxy).  PLCR has no approved persisted projection.
+    did not persist is unavailable (never zero, never a proxy).
     """
     unavailable_reason = "This metric is not available in the saved Run."
     rows: list[dict[str, Any]] = []
@@ -198,14 +198,15 @@ def _lender_metrics(runtime_result) -> list[dict[str, Any]]:
         for key in _LENDER_METRICS:
             _key, label, unit, fmt, _source = catalog[key]
             raw = _safe_float(kpis.get(key))
+            reason = ""
+            if raw is None:
+                reason = "Coverage valuation rate not configured for this Run." if key in ("min_llcr", "plcr") else unavailable_reason
             rows.append({"key": key, "label": label, "unit": unit, "available": raw is not None,
                          "display": _apply_fmt(raw, fmt) if raw is not None else None,
-                         "reason": "" if raw is not None else unavailable_reason})
+                         "reason": reason})
     except Exception:  # noqa: BLE001 - presentation adapter fails closed, never fabricates
         rows = [{"key": key, "label": key, "unit": "", "available": False, "display": None,
                  "reason": "Lender metrics could not be read from the committed Run."} for key in _LENDER_METRICS]
-    rows.append({"key": "plcr", "label": "PLCR", "unit": "x", "available": False, "display": None,
-                 "reason": "The model does not produce PLCR."})
     return rows
 
 
@@ -414,20 +415,29 @@ def _debt_sheet(outputs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, A
     by_facility: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
     model_periods: list[str] = []
+    annual_periods: list[str] = []
     for facility in debt.get("facilities") or ():
         operating = facility.get("operating") or {}
         if not operating.get("available"):
             continue
         fid = str(facility.get("id") or "senior")
+        ann = operating.get("annual") or {}
+        ann_ok = bool(ann.get("available"))
+        ann_by_key = {str(r.get("key")): r for r in (ann.get("rows") or ()) if isinstance(r, Mapping)} if ann_ok else {}
+        ann_cols = [str(c.get("label") or "") for c in ann.get("columns") or ()] if ann_ok else []
         facility_rows = [{"id": str(r.get("key")), "label": f"{facility.get('label')} — {r.get('label')}",
-                          "model": _row_texts(r), "annual": [],
+                          "model": _row_texts(r),
+                          "annual": _row_texts(ann_by_key[str(r.get("key"))]) if str(r.get("key")) in ann_by_key else (["—"] * len(ann_cols)),
                           "kind": "metric" if r.get("total") else "detail",
-                          "unit": r.get("unit"), "model_v": _row_values(r), "annual_v": []}
+                          "unit": r.get("unit"),
+                          "model_v": _row_values(r),
+                          "annual_v": _row_values(ann_by_key[str(r.get("key"))]) if str(r.get("key")) in ann_by_key else ([None] * len(ann_cols))}
                          for r in operating.get("rows") or ()]
         by_facility[fid] = facility_rows
         if not rows:
             rows = facility_rows
             model_periods = [str(c.get("label") or "") for c in operating.get("columns") or ()]
+            annual_periods = ann_cols
     if not rows:
         sheet = {"id": "debt", "label": "Debt", "title": "Debt schedules", "unit": "keur",
                  "rows": [], "available": False,
@@ -436,6 +446,9 @@ def _debt_sheet(outputs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, A
     sheet = {"id": "debt", "label": "Debt", "title": "Debt schedules", "unit": "keur",
              "units": sorted({str(r["unit"]) for r in rows if r.get("unit")}),
              "rows": rows, "available": True, "note": debt.get("note") or "",
+             "modelPeriods": model_periods, "annualPeriods": annual_periods,
+             "periodBands": _period_band(model_periods),
+             "_model_periods": model_periods, "_annual_periods": annual_periods,
              "unavailable": []}
     return sheet, {"by_facility": by_facility, "model_periods": model_periods}
 
@@ -1725,9 +1738,11 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
 # A read-only GET over the same OPEX view model as the group projection. Its own section, outside the historical RC-M and RC-UX blocks.
 from app.v2.react_opex_lines import router as _u2_opex_lines_router  # noqa: E402
 from app.v2.react_revenue_curves import router as _finco57_revenue_curves_router  # noqa: E402
+from app.v2.react_equity_shl import router as _finco58_equity_shl_router  # noqa: E402
 
 router.include_router(_u2_opex_lines_router)
 router.include_router(_finco57_revenue_curves_router)
+router.include_router(_finco58_equity_shl_router)
 
 
 # ───────────────────────────── RC-M: React adapters (own modules) ─────────────────────────────

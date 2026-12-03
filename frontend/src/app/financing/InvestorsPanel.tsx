@@ -5,6 +5,7 @@ import "../../styles/rcm-financing.css";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import type { SheetFieldsPayload } from "../types";
 import { StatusNote, useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
+import { EquityShlEditor } from "./EquityShlEditor";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
 import {
   buildNextPolicyDoc,
@@ -74,8 +75,15 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
     shlDirtyRef.current = d;
     setShlDirty(d);
   }, []);
+  const [eqShlDirty, setEqShlDirty] = useState(false);
+  const eqShlDirtyRef = useRef(false);
+  const onEqShlDirtyChange = useCallback((d: boolean) => {
+    eqShlDirtyRef.current = d;
+    setEqShlDirty(d);
+  }, []);
   const [shlInFlight, setShlInFlight] = useState(false);
   const [shlDiscardNonce, setShlDiscardNonce] = useState(0);
+  const [eqShlDiscardNonce, setEqShlDiscardNonce] = useState(0);
   const [shlPolicy, setShlPolicy] = useState<{
     state: "loading" | "ready" | "unavailable";
     raw: string;
@@ -186,11 +194,14 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       inFlight || shlInFlight || locked || shlLocked
       || isUnresolved("sheet-debt-investors")
       || isUnresolved("sheet-debt-shl-policy")
+      || isUnresolved("sheet-debt-equity-shl")
       || live.pendingKeys.includes("sheet-debt-shl-policy")
+      || live.pendingKeys.includes("sheet-debt-equity-shl")
     ) return;
     setConfirmRemove(false);
     const hasShlDirty = shlDirty || shlDirtyRef.current || (live.breakdown["sheet-debt-shl-policy"] ?? 0) > 0;
-    if (targetHistoryId !== null && !isHistorical && (dirty || hasShlDirty)) {
+    const hasEqShlDirty = eqShlDirty || eqShlDirtyRef.current || (live.breakdown["sheet-debt-equity-shl"] ?? 0) > 0;
+    if (targetHistoryId !== null && !isHistorical && (dirty || hasShlDirty || hasEqShlDirty)) {
       setPendingHistoryTarget(targetHistoryId);
       return;
     }
@@ -295,7 +306,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
               ? `Read-only historical Run ${data.identity.snapshot_id || data.selected_history_id} · scenario ${data.identity.scenario_name || "Base"}${data.identity.ran_at ? ` · ran ${data.identity.ran_at}` : ""}${data.identity.content_hash ? ` · hash ${data.identity.content_hash.slice(0, 12)}` : ""}.`
               : "Read-only: templates cannot be edited. Start a project from this template to define an agreement."}
           </p>
-          {isHistorical && (dirty || shlDirty) && (
+          {isHistorical && (dirty || shlDirty || eqShlDirty) && (
             <p className="rx-note" data-investor-draft-parked="true">
               Unsaved changes in your working draft remain preserved locally until you return to Last Run / Working agreement.
             </p>
@@ -315,6 +326,15 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       )}
       {locked && <p className="rx-status rx-status-conflict" role="alert" data-investors-locked="true">A previous save has an unknown outcome. Reload the workspace to reconcile before editing again.</p>}
 
+      <EquityShlEditor
+        project={project}
+        reloadKey={reloadKey}
+        historical={isHistorical}
+        onSaved={() => { void load(null); onSaved(); }}
+        onDirtyChange={onEqShlDirtyChange}
+        discardNonce={eqShlDiscardNonce}
+      />
+
       <ShlPolicyReadOnly
         project={project}
         historical={isHistorical}
@@ -330,8 +350,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
       {!isHistorical && (
         <div className="ux-eq-shl-top">
-          <h4 className="rcm-h4">Sponsor funding &amp; shareholder loan <span className="rcm-badge rcm-badge-derived">EFFECTIVE · READ ONLY</span></h4>
-          <p className="rx-note" data-shl-readonly="true">No shareholder-loan control is editable under the released authority: Share capital, SHL interest rate, and SHL principal timing/repayment remain read-only because only Valuation &amp; SHL timing policy and Common-equity agreements are authorized by the current typed writer.</p>
+          <h4 className="rcm-h4">Sponsor funding &amp; shareholder loan <span className="rcm-badge rcm-badge-derived">EFFECTIVE SUMMARY · READ ONLY</span></h4>
+          <p className="rx-note" data-shl-readonly="true">Effective sponsor structure and shareholder-loan terms for the current inputs and last Run. Edit capital stack and SHL parameters in the editor above.</p>
           <dl className="rcm-facts" data-sponsor-facts="true">
             <div><dt>Funding mode</dt><dd>{sponsor.mode}</dd></div>
             {[...sponsor.equity, ...sponsor.other, ...sponsor.shl].map((m) => <Metric key={m.label} m={m} />)}
@@ -354,7 +374,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
       {!isHistorical && (
         <>
-          <h4 className="rcm-h4">Common-equity investor agreement &amp; co-investor allocation <span className="rcm-badge rcm-badge-input">WORKING COPY</span></h4>
+          <h4 className="rcm-h4">Common-equity investor agreement &amp; co-investor allocation <span className="rcm-badge rcm-badge-input">DRAFT</span></h4>
           <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
           <fieldset className="rcm-fieldset" disabled={disabled}>
             <legend>Agreement &amp; holders</legend>
@@ -479,6 +499,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
                     setPendingHistoryTarget(undefined);
                     setDraft(workingBaseline);
                     setShlDiscardNonce((n) => n + 1);
+                    setEqShlDiscardNonce((n) => n + 1);
                     setStatus(null);
                     setSelectedHistoryId(target ?? null);
                   }}
@@ -770,27 +791,27 @@ function ShlPolicyReadOnly({
             )}
             {parsed.coverage && (
               <div>
-                <dt>Coverage valuation policy</dt>
-                <dd>{parsed.coverage.cfads_case ?? "None"} · {parsed.coverage.discount_convention} (preserved)</dd>
+                <dt>Credit coverage policy (LLCR / PLCR)</dt>
+                <dd>{parsed.coverage.discount_rate_pct !== null && parsed.coverage.discount_rate_pct !== undefined ? `${parsed.coverage.discount_rate_pct}%` : "Not set"} · {parsed.coverage.cfads_case ?? "None"} · {parsed.coverage.discount_convention} · {parsed.coverage.rolling_loan_life}</dd>
               </div>
             )}
           </dl>
-          <details className="rx-tech"><summary>Contract JSON (read-only)</summary><pre className="fm-mono" style={{ fontSize: "11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{policy.raw}</pre></details>
+          <details className="rx-tech"><summary>Technical policy details (read-only)</summary><pre className="fm-mono" style={{ fontSize: "11px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{policy.raw}</pre></details>
         </div>
       )}
       {canEdit && (
-        <section className="rcm-fieldset" data-shl-policy-editor="true" aria-label="Edit Valuation and SHL timing policy" style={{ marginTop: "0.5rem" }}>
-          <h4 className="rcm-h4" style={{ marginTop: 0 }}>Valuation &amp; SHL timing policy <span className="rcm-badge rcm-badge-input">EDITABLE</span></h4>
+        <section className="rcm-fieldset" data-shl-policy-editor="true" aria-label="Edit Valuation, Coverage and SHL timing policy" style={{ marginTop: "0.5rem" }}>
+          <h4 className="rcm-h4" style={{ marginTop: 0 }}>Valuation, Coverage &amp; SHL Timing Policy <span className="rcm-badge rcm-badge-input">EDITABLE</span></h4>
           {invalid && (
             <p className="rx-note" role="alert">
-              Stored policy does not satisfy the canonical FIN_V2_3_POLICY_V1 contract. Clear policy to reset before editing.
+              Stored policy does not satisfy the canonical valuation policy contract. Clear policy to reset before editing.
             </p>
           )}
           <div className="rcm-controls" style={{ marginTop: "0.35rem" }}>
             <label className="rcm-field">SHL timing basis
               <select value={draft.basis} disabled={fieldsDisabled} data-shl-timing-basis="true" onChange={(e) => updateDraft({ basis: e.target.value as ShlTimingBasis })}>
-                <option value="ABSOLUTE_INDEX">ABSOLUTE_INDEX</option>
-                <option value="COD_RELATIVE">COD_RELATIVE</option>
+                <option value="ABSOLUTE_INDEX">Explicit period schedule</option>
+                <option value="COD_RELATIVE">COD-relative</option>
               </select>
             </label>
             <label className="rcm-field">Project authority label
@@ -808,6 +829,36 @@ function ShlPolicyReadOnly({
             <label className="rcm-field">Sponsor discount rate (%)
               <input type="text" inputMode="decimal" value={draft.sponsorRate} disabled={fieldsDisabled} data-shl-sponsor-rate="true" placeholder="Not set"
                 onChange={(e) => updateDraft({ sponsorRate: e.target.value })} />
+            </label>
+            <label className="rcm-field">Credit coverage CFADS case (LLCR / PLCR)
+              <select value={draft.coverageCfadsCase} disabled={fieldsDisabled} data-shl-coverage-case="true"
+                onChange={(e) => updateDraft({ coverageCfadsCase: e.target.value as "" | "BASE" | "BANK" })}>
+                <option value="">Not configured</option>
+                <option value="BASE">Base Case CFADS</option>
+                <option value="BANK">Bank Case CFADS</option>
+              </select>
+            </label>
+            <label className="rcm-field">Credit coverage discount rate (%)
+              <input type="text" inputMode="decimal" value={draft.coverageRate} disabled={fieldsDisabled} data-shl-coverage-rate="true" placeholder="Not set"
+                onChange={(e) => updateDraft({ coverageRate: e.target.value })} />
+            </label>
+            <label className="rcm-field">Credit coverage discount convention
+              <select value={draft.coverageConvention} disabled={fieldsDisabled} data-shl-coverage-convention="true"
+                onChange={(e) => updateDraft({ coverageConvention: e.target.value as "ACT_365_FIXED" | "PERIODIC_COMPOUNDING" })}>
+                <option value="ACT_365_FIXED">ACT/365 Fixed</option>
+                <option value="PERIODIC_COMPOUNDING">Periodic Compounding</option>
+              </select>
+            </label>
+            <label className="rcm-field">Credit coverage loan-life horizon
+              <select value={draft.coverageRollingLoanLife} disabled={fieldsDisabled} data-shl-coverage-loan-life="true"
+                onChange={(e) => updateDraft({ coverageRollingLoanLife: e.target.value as "CONTRACTUAL_MATURITY" | "ACTUAL_REPAYMENT" })}>
+                <option value="CONTRACTUAL_MATURITY">Contractual Senior Maturity</option>
+                <option value="ACTUAL_REPAYMENT">Actual Repayment Profile</option>
+              </select>
+            </label>
+            <label className="rcm-field">Credit coverage authority label
+              <input type="text" value={draft.coverageAuthority} disabled={fieldsDisabled} data-shl-coverage-authority="true" placeholder="FINANCIAL_OWNER:..."
+                onChange={(e) => updateDraft({ coverageAuthority: e.target.value })} />
             </label>
           </div>
           <div className="rcm-controls-actions" style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>

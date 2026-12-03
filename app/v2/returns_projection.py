@@ -142,6 +142,12 @@ def build_returns_projection(
         _metric("sponsor_moic", "Sponsor MOIC",
                 sponsor_summary.get("total_sponsor_moic"), "multiple",
                 _unclosed_note if (_shl_unclosed and sponsor_summary.get("total_sponsor_moic") is None) else "RuntimeResult.sponsor_schedule.summary.total_sponsor_moic"),
+        _metric("pure_equity_npv_keur", "Pure Equity NPV",
+                runtime.get("pure_equity_npv_keur") if runtime.get("pure_equity_npv_keur") is not None else runtime.get("equity_npv_keur"),
+                "keur", "RuntimeResult.runtime_summary.pure_equity_npv_keur"),
+        _metric("total_sponsor_npv_keur", "Total Sponsor NPV",
+                runtime.get("sponsor_npv_keur"),
+                "keur", "RuntimeResult.runtime_summary.sponsor_npv_keur"),
     )
 
     return ReturnsProjection(

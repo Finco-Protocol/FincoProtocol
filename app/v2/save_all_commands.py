@@ -51,7 +51,7 @@ MAX_PROFILE_BYTES = 64 * 1024   # the profile document bound (``capex_profiles.c
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 #: Fields with their own, separately authorised editor: never part of a Save All cell list.
-EXCLUDED_FIELDS = frozenset({"debt.financing.instruments", "revenue.multistream.contracts"})
+EXCLUDED_FIELDS = frozenset({"debt.financing.instruments", "debt.equity_shl.configuration", "revenue.multistream.contracts"})
 
 
 class SaveAllError(ValueError):

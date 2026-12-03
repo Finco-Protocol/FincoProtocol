@@ -142,7 +142,10 @@ def _write_executive(wb: Workbook, ev: RunEvidence, ledger: _Ledger) -> None:
          "Multiple of invested capital as persisted by the sponsor-returns authority", MULTIPLE_FORMAT),
         ("Project NPV", number(rs.get("project_npv_keur")), "runtime_summary.project_npv_keur",
          "n/a when the Run published no NPV (never shown as 0)", KEUR_FORMAT),
-        ("Equity NPV", number(rs.get("equity_npv_keur")), "runtime_summary.equity_npv_keur", "", KEUR_FORMAT),
+        ("Pure Equity NPV", number(rs.get("pure_equity_npv_keur") if rs.get("pure_equity_npv_keur") is not None else rs.get("equity_npv_keur")), "runtime_summary.pure_equity_npv_keur",
+         "Excludes SHL contributions and receipts", KEUR_FORMAT),
+        ("Total Sponsor NPV", number(rs.get("sponsor_npv_keur")), "runtime_summary.sponsor_npv_keur",
+         "Share capital + SHL contributions and receipts", KEUR_FORMAT),
     ]))
     cur.section("3. Capital and financing")
     su, su_src = V2._su_source(ev)
@@ -361,6 +364,8 @@ def _write_lender(wb: Workbook, ev: RunEvidence, ledger: _Ledger) -> None:
         ("Target DSCR (sizing)", pick("target_dscr"), "debt_schedule.summary / runtime_summary",
          "Sizing target used by the engine -- not a contractual covenant", MULTIPLE_FORMAT),
         ("Minimum LLCR", pick("min_llcr"), "debt_schedule.summary / runtime_summary", "n/a when not published", MULTIPLE_FORMAT),
+        ("PLCR", pick("plcr"), "debt_schedule.summary / runtime_summary", "n/a when not published", MULTIPLE_FORMAT),
+        ("Minimum rolling PLCR", pick("min_rolling_plcr"), "debt_schedule.summary / runtime_summary", "n/a when not published", MULTIPLE_FORMAT),
         ("Periods in lock-up (engine output)", summ.get("periods_in_lockup", rs.get("periods_in_lockup")),
          "debt_schedule.summary / runtime_summary", "Engine output, not a contractual test", None),
         ("Covenant compliance", "NOT DECLARED", "no contractual covenant terms persisted",

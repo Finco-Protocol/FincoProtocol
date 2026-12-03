@@ -12,7 +12,7 @@ OPERATIONS = frozenset({
     "reference-seed-reset", "workbook-export", "grid-save", "grid-cost-lines-save",
     "capex-add", "capex-update", "capex-deactivate", "capex-reactivate", "capex-reorder", "capex-contingency",
     "opex-add", "opex-update", "opex-deactivate", "opex-reactivate", "opex-reorder", "opex-annual-exceptions",
-    "revenue-curves-save",
+    "revenue-curves-save", "equity-shl-save",
 })
 
 

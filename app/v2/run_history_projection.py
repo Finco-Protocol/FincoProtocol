@@ -67,7 +67,7 @@ def _enriched_kpis(entry: Any) -> dict:
     kpis = dict(getattr(entry, "runtime_summary", None) or {})
     debt_summary = (getattr(entry, "debt_schedule", None) or {}).get(
         "summary", {}) or {}
-    for key in ("min_llcr", "target_dscr"):
+    for key in ("min_llcr", "min_rolling_llcr", "plcr", "min_rolling_plcr", "target_dscr"):
         if key in debt_summary and kpis.get(key) is None:
             kpis[key] = debt_summary.get(key)
     sponsor_summary = (getattr(entry, "sponsor_schedule", None) or {}).get(

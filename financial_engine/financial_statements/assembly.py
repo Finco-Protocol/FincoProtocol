@@ -403,10 +403,16 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     # account, never folded into share capital or SHL.
     _construction_sc_total = sum(r.share_capital_draw_keur for r in construction_rows)
     _construction_sp_total = sum(r.share_premium_draw_keur for r in construction_rows)
-    _construction_ae_total = sum(r.additional_equity_draw_keur for r in construction_rows)
+    _construction_ae_total = sum(
+        r.additional_equity_draw_keur + r.other_committed_equity_draw_keur
+        for r in construction_rows
+    )
     _nc_fc_sc = float(getattr(non_construction_fc_row, "share_capital_draw_keur", 0.0) or 0.0) if non_construction_fc_row else 0.0
     _nc_fc_sp = float(getattr(non_construction_fc_row, "share_premium_draw_keur", 0.0) or 0.0) if non_construction_fc_row else 0.0
-    _nc_fc_ae = float(getattr(non_construction_fc_row, "additional_equity_draw_keur", 0.0) or 0.0) if non_construction_fc_row else 0.0
+    _nc_fc_ae = (
+        float(getattr(non_construction_fc_row, "additional_equity_draw_keur", 0.0) or 0.0)
+        + float(getattr(non_construction_fc_row, "other_committed_equity_draw_keur", 0.0) or 0.0)
+    ) if non_construction_fc_row else 0.0
 
     cumulative_book_dep = 0.0
     cumulative_share_capital = _construction_sc_total + _nc_fc_sc
@@ -831,8 +837,10 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                 getattr(wp, "share_capital_contribution_keur", 0.0) or 0.0)
             cumulative_share_premium += float(
                 getattr(wp, "share_premium_contribution_keur", 0.0) or 0.0)
-            cumulative_additional_equity += float(
-                getattr(wp, "additional_equity_contribution_keur", 0.0) or 0.0)
+            cumulative_additional_equity += (
+                float(getattr(wp, "additional_equity_contribution_keur", 0.0) or 0.0)
+                + float(getattr(wp, "other_committed_equity_contribution_keur", 0.0) or 0.0)
+            )
         dsra_close = (
             float(dpr.closing_balance_keur) if dpr is not None else None
         )
@@ -861,7 +869,10 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                 _c_shl = _c_shl_val if _c_shl_val > 0.0 else None
                 _c_sc = float(_cf_match.cumulative_share_capital_draw_keur)
                 _c_sp = float(_cf_match.cumulative_share_premium_draw_keur)
-                _c_ae = float(_cf_match.cumulative_additional_equity_draw_keur)
+                _c_ae = (
+                    float(_cf_match.cumulative_additional_equity_draw_keur)
+                    + float(getattr(_cf_match, "cumulative_other_committed_equity_draw_keur", 0.0) or 0.0)
+                )
                 _c_jun = float(getattr(_cf_match, "cumulative_junior_or_other_main_funding_draw_keur", 0.0) or 0.0)
                 _c_uc = 0.0
                 _c_dsra = 0.0

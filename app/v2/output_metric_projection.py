@@ -132,8 +132,12 @@ KPI_CATALOG: list[tuple] = [
     # another, and no arithmetic is performed.
     ("sponsor_moic",       "Total Sponsor MOIC", "x", "ratio", "sponsor_schedule.summary"),
     ("pure_equity_moic",   "Pure Equity MOIC", "x",   "ratio", "sponsor_schedule.summary"),
-    ("equity_npv_keur",    "Equity NPV",     "kEUR", "keur",  "runtime_summary"),
+    ("equity_npv_keur",    "Pure Equity NPV", "kEUR", "keur",  "runtime_summary"),
+    ("sponsor_npv_keur",   "Total Sponsor NPV", "kEUR", "keur", "runtime_summary"),
     ("project_npv_keur",   "Project NPV",    "kEUR", "keur",  "runtime_summary"),
+    ("plcr",               "PLCR",           "x",    "ratio", "runtime_summary"),
+    ("min_rolling_llcr",   "Min Rolling LLCR", "x",  "ratio", "debt_schedule.summary"),
+    ("min_rolling_plcr",   "Min Rolling PLCR", "x",  "ratio", "debt_schedule.summary"),
 ]
 
 # Fast lookup sets derived from catalog

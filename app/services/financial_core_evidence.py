@@ -12,7 +12,7 @@ from enum import Enum
 from finco_core.inputs.serialization import _ser_valuation_policies
 from financial_engine.shl.timing_contract import timing_evidence
 from financial_engine.valuation.loan_life import calculate_loan_life_coverage
-from financial_engine.valuation.sponsor import calculate_total_sponsor_npv
+from financial_engine.valuation.sponsor import calculate_pure_equity_npv, calculate_total_sponsor_npv
 
 EVIDENCE_KEY = "financial_core_v1"
 VERSION = "FIN_V2_3_EVIDENCE_V1"
@@ -181,6 +181,44 @@ def math_fsum(values):
     return _math.fsum(float(v) for v in values if v is not None)
 
 
+def _equity_shl_terms_evidence(pi, fin_res, model):
+    fin_in = pi.financing
+    shl_in = getattr(fin_res, "shareholder_loan_model_input", None)
+    derived_shl = getattr(fin_res, "derived_shl_cash_principal_keur", None)
+    shl_active = (shl_in is not None) or (isinstance(derived_shl, (int, float)) and derived_shl > 0.0)
+    op_dates = {p.period_index: p.period_end.isoformat() for p in model.periods if p.is_operation}
+    elig_idx = shl_in.repayment_start_period_index if shl_in else getattr(fin_in, "shl_principal_eligibility_start_period", None)
+    mat_idx = shl_in.maturity_period_index if shl_in else getattr(fin_in, "shl_maturity_period_index", None)
+    return {
+        "schema_version": "EQUITY_SHL_RUN_TERMS_V1",
+        "sponsor_funding_mode": getattr(getattr(fin_in, "sponsor_funding_mode", None), "value", None),
+        "share_capital_keur": getattr(fin_res, "share_capital_keur", getattr(fin_in, "share_capital_keur", None)),
+        "share_premium_keur": getattr(fin_res, "share_premium_keur", getattr(fin_in, "share_premium_keur", None)),
+        "other_equity_funding_before_shl_keur": getattr(
+            fin_res,
+            "other_equity_funding_before_shl_keur",
+            getattr(fin_in, "other_equity_funding_before_shl_keur", None),
+        ),
+        "derived_shl_cash_principal_keur": derived_shl,
+        "additional_equity_keur": getattr(fin_res, "additional_equity_keur", None),
+        "shl_construction_pik_keur": getattr(fin_res, "shl_construction_pik_keur", None),
+        "opening_operating_shl_balance_keur": getattr(fin_res, "opening_operating_shl_balance_keur", None),
+        "sponsor_funding_timing_policy": getattr(getattr(fin_in, "sponsor_funding_timing_policy", None), "value", None),
+        "shl_active": shl_active,
+        "shl_rate": getattr(fin_in, "shl_rate", None) if shl_active else None,
+        "shl_day_count_convention": getattr(fin_in, "shl_day_count_convention", None) if shl_active else None,
+        "shl_construction_pik_enabled": bool((getattr(fin_in, "shl_construction_day_count_fraction", None) or 0.0) > 0.0) if shl_active else False,
+        "shl_construction_interest_method": getattr(getattr(fin_in, "shl_construction_interest_method", None), "value", None) if shl_active else None,
+        "shl_repayment_method": getattr(getattr(fin_in, "clean_shl_repayment_method", None), "value", None) if shl_active else None,
+        "shl_priority": "SUBORDINATED_AFTER_SENIOR" if shl_active else None,
+        "shl_timing_basis": getattr(getattr(fin_in, "shl_timing_basis", None), "value", None) if shl_active else None,
+        "shl_principal_eligibility_start_period": elig_idx if shl_active else None,
+        "shl_principal_eligibility_start_date": op_dates.get(elig_idx) if (shl_active and elig_idx is not None) else None,
+        "shl_maturity_period_index": mat_idx if shl_active else None,
+        "shl_maturity_date": op_dates.get(mat_idx) if (shl_active and mat_idx is not None) else None,
+    }
+
+
 def build_financial_core_evidence(clean_run, debt_evidence=None):
     g = clean_run.g2c_result
     pi = clean_run.project_inputs
@@ -189,6 +227,8 @@ def build_financial_core_evidence(clean_run, debt_evidence=None):
     extended = calculate_loan_life_coverage(model, policy.coverage, debt_evidence,
                                            g.return_summary.terminal.senior)
     sponsor = calculate_total_sponsor_npv(g.waterfall_periods, policy.sponsor,
+        g.shl_bullet_unpaid_at_maturity, financial_close=pi.info.financial_close)
+    pure_equity = calculate_pure_equity_npv(g.waterfall_periods, policy.sponsor,
         g.shl_bullet_unpaid_at_maturity, financial_close=pi.info.financial_close)
     c2 = json_value(g.valuation_summary)
     senior = model.senior_debt
@@ -239,9 +279,24 @@ def build_financial_core_evidence(clean_run, debt_evidence=None):
         "min_rolling_llcr": coverage_value(extended.minimum),
         "rolling_loan_life": policy.coverage.rolling_loan_life.value if policy.coverage else None,
         "plcr": g.valuation_summary.lender_coverage.plcr.ratio,
+        "min_rolling_plcr": coverage_value(extended.minimum_plcr),
+        "valid_llcr_observation_count": extended.valid_llcr_observation_count,
+        "valid_plcr_observation_count": extended.valid_plcr_observation_count,
+        "coverage_measurement_basis": ({
+            "cfads_case": policy.coverage.cfads_case.value if policy.coverage.cfads_case else None,
+            "annual_discount_rate": policy.coverage.annual_discount_rate,
+            "discount_convention": policy.coverage.discount_convention.value if policy.coverage.discount_convention else None,
+            "rolling_loan_life": policy.coverage.rolling_loan_life.value if policy.coverage.rolling_loan_life else None,
+            "denominator_basis": policy.coverage.denominator_basis.value if policy.coverage.denominator_basis else None,
+            "calculation_date_policy": policy.coverage.calculation_date_policy.value if policy.coverage.calculation_date_policy else None,
+            "reserves_excluded": True,
+        } if policy.coverage else None),
         "sponsor_npv": json_value(sponsor),
         "sponsor_policy": json_value(policy.sponsor),
         "sponsor_npv_keur": sponsor.npv_keur,
+        "pure_equity_npv": json_value(pure_equity),
+        "pure_equity_npv_keur": pure_equity.npv_keur,
+        "equity_shl_terms_evidence": _equity_shl_terms_evidence(pi, g.financing_result, model),
         "shl_timing": timing_evidence(pi.financing, model.periods, g.return_summary.terminal.shareholder_loan),
         "sponsor_metric_policy": {
             "primary": "TOTAL_SPONSOR_XIRR", "secondary": "PURE_EQUITY_XIRR",
@@ -273,8 +328,41 @@ def attach_financial_core(payload, clean_run):
             "SHL_MATURITY_NOT_AT_MODEL_END: the absolute SHL maturity differs from the current model end; review the explicit timing contract."]
     payload["valuation_summary"] = evidence["valuation_summary"]
     for key in ("llcr_contractual_maturity", "llcr_actual_repayment", "llcr_at_first_senior_opening",
-                "min_rolling_llcr", "plcr", "sponsor_npv_keur"):
+                "min_rolling_llcr", "plcr", "min_rolling_plcr", "sponsor_npv_keur", "pure_equity_npv_keur"):
         payload["kpis"][key] = evidence[key]
+    if payload["kpis"].get("equity_npv_keur") is None:
+        payload["kpis"]["equity_npv_keur"] = evidence["pure_equity_npv_keur"]
+    if payload["kpis"].get("min_llcr") is None:
+        payload["kpis"]["min_llcr"] = evidence["min_rolling_llcr"]
+    ds = payload.get("debt_schedule")
+    if isinstance(ds, dict):
+        summary = ds.get("summary")
+        if isinstance(summary, dict):
+            if summary.get("min_llcr") is None:
+                summary["min_llcr"] = evidence["min_rolling_llcr"]
+            summary["min_rolling_llcr"] = evidence["min_rolling_llcr"]
+            summary["plcr"] = evidence["plcr"]
+            summary["min_rolling_plcr"] = evidence["min_rolling_plcr"]
+            summary["llcr_contractual_maturity"] = evidence["llcr_contractual_maturity"]
+            summary["llcr_actual_repayment"] = evidence["llcr_actual_repayment"]
+            summary["valid_llcr_observation_count"] = evidence["valid_llcr_observation_count"]
+            summary["valid_plcr_observation_count"] = evidence["valid_plcr_observation_count"]
+        llc = evidence.get("loan_life_coverage") or {}
+        llcr_by_idx = {
+            obs["period_index"]: obs.get("ratio")
+            for obs in (llc.get("rolling") or ())
+            if isinstance(obs, dict) and obs.get("period_index") is not None
+        }
+        plcr_by_idx = {
+            obs["period_index"]: obs.get("ratio")
+            for obs in (llc.get("rolling_plcr") or ())
+            if isinstance(obs, dict) and obs.get("period_index") is not None
+        }
+        for row in ds.get("periods") or ():
+            if isinstance(row, dict) and row.get("is_operation"):
+                p_idx = row.get("period")
+                row["llcr"] = llcr_by_idx.get(p_idx)
+                row["plcr"] = plcr_by_idx.get(p_idx)
 
 
 def from_runtime_summary(runtime_summary, *, snapshot_id=None, composite_hash=None):

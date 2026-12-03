@@ -32,6 +32,7 @@ export function describeDirtyKey(key: string): string {
   if (key.startsWith("sheet-project_setup")) return "Project setup";
   if (key.startsWith("sheet-tax")) return "Tax and depreciation";
   if (key === "sheet-debt-shl-policy") return "Valuation & SHL timing policy";
+  if (key === "sheet-debt-equity-shl") return "Equity & SHL terms";
   if (key.startsWith("sheet-debt")) return "Financing";
   if (key.startsWith("cost-")) return "CAPEX & OPEX";
   if (key === "capex-profile") return "CAPEX spending profile";

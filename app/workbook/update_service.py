@@ -407,6 +407,13 @@ class WorkbookUpdateService:
             except ValueError as exc:
                 return FieldValidationResult(field_id=field_id, raw_value=raw_value,
                     typed_value=None, spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)
+        if field_id == "debt.equity_shl.configuration":
+            from app.workbook.equity_shl_config import canonical_json
+            try:
+                typed = canonical_json(typed)
+            except ValueError as exc:
+                return FieldValidationResult(field_id=field_id, raw_value=raw_value,
+                    typed_value=None, spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)
         if field_id == "debt.bankability.configuration":
             from app.workbook.bankability_config import parse_config
             try:
@@ -578,6 +585,17 @@ class WorkbookUpdateService:
                     f"COST_CATEGORY_LINE_OWNED: {line_owned[field_id]}",
                     FieldErrorClass.INVALID,
                 )
+
+        if field_id == "debt.equity_shl.configuration":
+            from app.workbook.equity_shl_config import validate_effective_financing_stack
+            snap_eq = dict(ws.draft_snapshot or {})
+            snap_eq[validation.spec.snapshot_key] = str(validation.typed_value or "")
+            try:
+                pi_eq = ProjectInputSet.from_snapshot(snap_eq).to_projectinputs()
+                if str(validation.typed_value or "").strip():
+                    validate_effective_financing_stack(pi_eq)
+            except ValueError as exc:
+                raise FieldValidationError(str(exc), FieldErrorClass.INVALID) from exc
 
         # --- E2E-01 / C1F-A-5: enforce positive senior gearing and horizon > senior tenor on proposed state ---
         if field_id in (
