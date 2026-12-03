@@ -66,3 +66,19 @@ fresh-context financial/security review; CODEOWNERS human approval; real host ca
 
 One commit reverting together: `ACTIVATION_ENABLED = False`, registry row, `_PILOT_TIER`, flag inventory. Runs and history are kept;
 Storage projects stay readable and are refused at Save/Run (writer and creator re-check the switch). No automatic DB restore.
+
+## 6. FINCO53C update — closed-flag candidate implementation (completion ≠ approval)
+
+`ACTIVATION_ENABLED` is still the literal `False` and Storage is `RELEASE_CLOSED`. "Implemented" below means code and tests
+exist on the FINCO53C draft PR. It does **not** mean the owner approved it.
+
+| # | Implementation status (FINCO53C) | Owner approval |
+|---|---|---|
+| D1 | Not changed. The activation overlay is kept outside Git (evidence pack) | **PENDING** |
+| D2 | Implemented as option (b). The Storage panel shows the CIT input the Run uses (0 % valid; edited through the existing reviewed Tax field). A Run is refused until the user confirms the exact effective CIT/tax inputs (digest; any change invalidates it). Rates 0/10/25 % bind and reload. The FIFO vintage ledger matches an independent oracle, and the 5-year expiry test is non-vacuous (50 kEUR expires). Generic template disclosure; no statutory claim | **PENDING** |
+| D3 | Implemented as a Storage-only candidate: `project_setup.bess.financing_mode = ALL_EQUITY`, saved with an explicit 0 % gearing (single and Save All paths). Senior sizing is skipped (`NO_SENIOR_FACILITY`); no SHL/DSRA/fees; DSCR/LLCR/PLCR `None` with `NOT_APPLICABLE_NO_SENIOR_DEBT`; equity = 100 % of uses; project IRR equals the leveraged twin's. Unselected 0 % gearing and failed sizing (`NO_DEBT_CAPACITY`) stay refusals. **Edits the native-pinned `financial_engine/financing/project.py`: a reviewed successor seal of the stage-3 manifest is required (owner action) before the native identity tests pass** | **PENDING** + **seal required** |
+| D4 | Total-only fallback implemented. The exact effective hard CAPEX lines and fixed OPEX items are confirmed (digest) before Run; enforced server-side, any change invalidates the confirmation, and the UI shows the values from the server refusal. Categories, asset classes and lives are **not** implemented (no approved taxonomy; generic CAPEX binding is FINCO56 scope) | **OWNER_POLICY_BLOCKED** (taxonomy) |
+| D5 | Unchanged: exclusions closed, typed refusals | **PENDING** |
+| D6 | Lifecycle verified on the overlay with the real PROCESS executor and Chromium: refusal → confirm → reload → Run → CURRENT, 1440/768/390, keyboard, axe, and rollback keeping history | **PENDING** |
+| D7 | Re-profiled with the PROCESS executor (container, 4 CPU): 25 y worker peak ≈ 1.03 GB / 15 s; 34 y ≈ 1.37 GB / 21.5 s. Production host data still missing | **PENDING — operator input missing** |
+| D8 | Unchanged (point-to-point windows, final-day exclusion disclosed) | **PENDING** |
