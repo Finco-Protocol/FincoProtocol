@@ -1103,7 +1103,18 @@ _dt_contract = _section("contract", "Contractual DSCR terms", _DT, order=1, fiel
        export_mapping="Contractual DSCR (x)", order=1),
 ])
 
-_SHEET_DEBT = _sheet(_DT, "Senior Debt", [_dt_senior, _dt_contract], icon="🏦", order=4)
+_dt_equity = _section("equity_shl", "Equity & Shareholder Loan", _DT, order=2, fields=[
+    _f(f"{_DT}.equity_shl.configuration", "Equity & SHL configuration", "equity_shl_config_json",
+       FieldType.TEXT, _DT, "equity_shl",
+       kind=FieldKind.INPUT, persisted=True, source_of_truth=SourceOfTruth.INPUT_SET,
+       engine_path="financing",
+       scenario_policy=ScenarioPolicy.OVERRIDE, binding_status=BindingStatus.BOUND,
+       editable=True,
+       description="FINCO58 versioned Solar/Wind Equity & SHL contract (EQUITY_SHL_CONFIG_V1). Empty = legacy/factory terms.",
+       order=0),
+])
+
+_SHEET_DEBT = _sheet(_DT, "Senior Debt", [_dt_senior, _dt_contract, _dt_equity], icon="🏦", order=4)
 
 
 # ---------------------------------------------------------------------------

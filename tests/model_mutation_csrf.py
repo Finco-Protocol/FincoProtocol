@@ -17,6 +17,7 @@ ROUTES = {
     '/v2/workbook/grid/save': 'grid-save',
     '/v2/workbook/grid/cost-lines/save': 'grid-cost-lines-save',
     '/v2/model-react/revenue/curves': 'revenue-curves-save',
+    '/v2/model-react/financing/equity-shl': 'equity-shl-save',
     **{'/v2/workbook/scenarios/'+op:'scenario-'+op for op in ('create','select','rename','archive','update-overrides','remove-override')},
     **{'/v2/'+kind+'/line/'+op:kind+'-'+op for kind in ('capex','opex') for op in ('add','update','deactivate','reactivate','reorder')},
     '/v2/capex/contingency': 'capex-contingency',

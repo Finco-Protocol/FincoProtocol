@@ -645,6 +645,8 @@ def _write_debt(wb: Workbook, ev: RunEvidence) -> None:
         ("Target DSCR (sizing)", pick("target_dscr"), "debt_schedule.summary / kpis",
          "Sizing target used by the engine -- not a contractual covenant", MULTIPLE_FORMAT),
         ("Minimum LLCR", pick("min_llcr"), "debt_schedule.summary / kpis", "", MULTIPLE_FORMAT),
+        ("PLCR", pick("plcr"), "debt_schedule.summary / kpis", "", MULTIPLE_FORMAT),
+        ("Minimum rolling PLCR", pick("min_rolling_plcr"), "debt_schedule.summary / kpis", "", MULTIPLE_FORMAT),
         ("Total senior debt service", pick("total_senior_ds_keur"), "debt_schedule.summary / kpis", "", KEUR_FORMAT),
         ("Periods in lock-up", s.get("periods_in_lockup", km.get("periods_in_lockup")), "persisted", "Engine output"),
         ("Covenant compliance", "NOT DECLARED", "no contractual covenant terms persisted",
@@ -868,7 +870,8 @@ def _write_returns(wb: Workbook, ev: RunEvidence) -> None:
         ("Total Sponsor XIRR", number(k.get("total_sponsor_xirr")), "kpis.total_sponsor_xirr",
          "Status: " + str(k.get("total_sponsor_xirr_status") or NOT_AVAILABLE) + ". Share capital + shareholder loan", PCT_FORMAT),
         ("Project NPV", number(k.get("project_npv_keur")), "kpis.project_npv_keur", "kEUR", KEUR_FORMAT),
-        ("Equity NPV", number(k.get("equity_npv_keur")), "kpis.equity_npv_keur", "kEUR", KEUR_FORMAT),
+        ("Pure Equity NPV", number(k.get("pure_equity_npv_keur") if k.get("pure_equity_npv_keur") is not None else k.get("equity_npv_keur")), "kpis.pure_equity_npv_keur", "kEUR (excludes SHL)", KEUR_FORMAT),
+        ("Total Sponsor NPV", number(k.get("sponsor_npv_keur")), "kpis.sponsor_npv_keur", "kEUR (equity + SHL)", KEUR_FORMAT),
     ])
     cur.section("Totals and coverage")
     cur.kv([(a, number(k.get(key)), f"kpis.{key}", unit, fmt) for a, key, unit, fmt in (

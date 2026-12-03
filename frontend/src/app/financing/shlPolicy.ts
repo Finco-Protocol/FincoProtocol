@@ -44,6 +44,11 @@ export interface ShlPolicyDraft {
   projectRate: string;
   sponsorAuthority: string;
   sponsorRate: string;
+  coverageAuthority: string;
+  coverageRate: string;
+  coverageCfadsCase: "" | "BASE" | "BANK";
+  coverageConvention: "ACT_365_FIXED" | "PERIODIC_COMPOUNDING";
+  coverageRollingLoanLife: "CONTRACTUAL_MATURITY" | "ACTUAL_REPAYMENT";
 }
 
 export const DEFAULT_AUTHORITY_PREFIX = "FINANCIAL_OWNER:";
@@ -54,6 +59,11 @@ export const EMPTY_POLICY_DRAFT: ShlPolicyDraft = {
   projectRate: "",
   sponsorAuthority: DEFAULT_AUTHORITY_PREFIX,
   sponsorRate: "",
+  coverageAuthority: DEFAULT_AUTHORITY_PREFIX,
+  coverageRate: "",
+  coverageCfadsCase: "",
+  coverageConvention: "ACT_365_FIXED",
+  coverageRollingLoanLife: "CONTRACTUAL_MATURITY",
 };
 
 const TOP_KEYS = ["coverage", "project", "rate_unit", "schema_version", "shl_timing_basis", "sponsor"] as const;
@@ -181,8 +191,16 @@ export function parseFinV23Policy(raw: string): FinV23PolicyDoc | null {
   }
 }
 
+export function normalizeAuthorityInput(raw: string): string {
+  const t = raw.trim();
+  if (!t) return DEFAULT_AUTHORITY_PREFIX;
+  if (t.startsWith(DEFAULT_AUTHORITY_PREFIX)) return t;
+  return `${DEFAULT_AUTHORITY_PREFIX}${t}`;
+}
+
 export function draftFromPolicy(parsed: FinV23PolicyDoc | null): ShlPolicyDraft {
   if (!parsed) return { ...EMPTY_POLICY_DRAFT };
+  const cov = parsed.coverage;
   return {
     basis: parsed.shl_timing_basis,
     projectAuthority: parsed.project?.authority_label ?? DEFAULT_AUTHORITY_PREFIX,
@@ -193,6 +211,13 @@ export function draftFromPolicy(parsed: FinV23PolicyDoc | null): ShlPolicyDraft 
     sponsorRate: parsed.sponsor?.discount_rate_pct !== null && parsed.sponsor?.discount_rate_pct !== undefined
       ? String(parsed.sponsor.discount_rate_pct)
       : "",
+    coverageAuthority: cov?.authority_label ?? DEFAULT_AUTHORITY_PREFIX,
+    coverageRate: cov?.discount_rate_pct !== null && cov?.discount_rate_pct !== undefined
+      ? String(cov.discount_rate_pct)
+      : "",
+    coverageCfadsCase: cov?.cfads_case === "BASE" || cov?.cfads_case === "BANK" ? cov.cfads_case : "",
+    coverageConvention: cov?.discount_convention === "PERIODIC_COMPOUNDING" ? "PERIODIC_COMPOUNDING" : "ACT_365_FIXED",
+    coverageRollingLoanLife: cov?.rolling_loan_life === "ACTUAL_REPAYMENT" ? "ACTUAL_REPAYMENT" : "CONTRACTUAL_MATURITY",
   };
 }
 
@@ -203,6 +228,11 @@ export function samePolicyDraft(a: ShlPolicyDraft, b: ShlPolicyDraft): boolean {
     && a.projectRate === b.projectRate
     && a.sponsorAuthority === b.sponsorAuthority
     && a.sponsorRate === b.sponsorRate
+    && a.coverageAuthority === b.coverageAuthority
+    && a.coverageRate === b.coverageRate
+    && a.coverageCfadsCase === b.coverageCfadsCase
+    && a.coverageConvention === b.coverageConvention
+    && a.coverageRollingLoanLife === b.coverageRollingLoanLife
   );
 }
 
@@ -230,6 +260,8 @@ export function buildNextPolicyDoc(
   if (!projectRateParsed.ok) return projectRateParsed;
   const sponsorRateParsed = parseRateText(draft.sponsorRate, "Sponsor valuation rate");
   if (!sponsorRateParsed.ok) return sponsorRateParsed;
+  const coverageRateParsed = parseRateText(draft.coverageRate, "Coverage valuation rate");
+  if (!coverageRateParsed.ok) return coverageRateParsed;
 
   const projectChanged = !baseline?.project
     ? (projectRateParsed.value !== null || draft.projectAuthority.trim() !== baseDraft.projectAuthority.trim())
@@ -239,11 +271,27 @@ export function buildNextPolicyDoc(
     ? (sponsorRateParsed.value !== null || draft.sponsorAuthority.trim() !== baseDraft.sponsorAuthority.trim())
     : (draft.sponsorAuthority.trim() !== baseDraft.sponsorAuthority || draft.sponsorRate.trim() !== baseDraft.sponsorRate);
 
+  const coverageChanged = !baseline?.coverage
+    ? (
+        coverageRateParsed.value !== null
+        || draft.coverageCfadsCase !== ""
+        || draft.coverageAuthority.trim() !== baseDraft.coverageAuthority.trim()
+        || draft.coverageConvention !== baseDraft.coverageConvention
+        || draft.coverageRollingLoanLife !== baseDraft.coverageRollingLoanLife
+      )
+    : (
+        draft.coverageAuthority.trim() !== baseDraft.coverageAuthority
+        || draft.coverageRate.trim() !== baseDraft.coverageRate
+        || draft.coverageCfadsCase !== baseDraft.coverageCfadsCase
+        || draft.coverageConvention !== baseDraft.coverageConvention
+        || draft.coverageRollingLoanLife !== baseDraft.coverageRollingLoanLife
+      );
+
   let nextProject: FinV23DatedSection | null = baseline?.project ? cloneJson(baseline.project) : null;
   if (projectChanged) {
-    const auth = draft.projectAuthority.trim();
+    const auth = normalizeAuthorityInput(draft.projectAuthority);
     if (!isValidAuthorityLabel(auth)) {
-      return { ok: false, error: "Project authority label must start with FINANCIAL_OWNER: followed by owner identification." };
+      return { ok: false, error: "Project authority label must identify the financial owner after FINANCIAL_OWNER:." };
     }
     nextProject = baseline?.project
       ? {
@@ -262,9 +310,9 @@ export function buildNextPolicyDoc(
 
   let nextSponsor: FinV23DatedSection | null = baseline?.sponsor ? cloneJson(baseline.sponsor) : null;
   if (sponsorChanged) {
-    const auth = draft.sponsorAuthority.trim();
+    const auth = normalizeAuthorityInput(draft.sponsorAuthority);
     if (!isValidAuthorityLabel(auth)) {
-      return { ok: false, error: "Sponsor authority label must start with FINANCIAL_OWNER: followed by owner identification." };
+      return { ok: false, error: "Sponsor authority label must identify the financial owner after FINANCIAL_OWNER:." };
     }
     nextSponsor = baseline?.sponsor
       ? {
@@ -281,18 +329,51 @@ export function buildNextPolicyDoc(
         };
   }
 
+  let nextCoverage: FinV23CoverageSection | null = baseline?.coverage ? cloneJson(baseline.coverage) : null;
+  if (coverageChanged) {
+    if (draft.coverageCfadsCase === "" && coverageRateParsed.value === null && draft.coverageAuthority.trim() === DEFAULT_AUTHORITY_PREFIX) {
+      nextCoverage = null;
+    } else {
+      const auth = normalizeAuthorityInput(draft.coverageAuthority);
+      if (!isValidAuthorityLabel(auth)) {
+        return { ok: false, error: "Coverage authority label must identify the financial owner after FINANCIAL_OWNER:." };
+      }
+      const cfadsCase = draft.coverageCfadsCase === "" ? null : draft.coverageCfadsCase;
+      const baseCov = baseline?.coverage ? cloneJson(baseline.coverage) : null;
+      const periodicExtra = draft.coverageConvention === "PERIODIC_COMPOUNDING"
+        ? {
+            periodic_rate_conversion: "AS_QUOTED_PER_MODEL_PERIOD",
+            periods_per_year: baseCov?.periods_per_year ?? 2,
+            first_cashflow_timing: "END_OF_FIRST_PERIOD",
+          }
+        : {};
+      nextCoverage = {
+        authority_label: auth,
+        discount_convention: draft.coverageConvention,
+        discount_rate_pct: coverageRateParsed.value,
+        cfads_case: cfadsCase,
+        calculation_date_policy: "FIRST_SENIOR_PERIOD_OPENING",
+        llcr_cashflow_basis: baseCov?.llcr_cashflow_basis ?? "RAW_SELECTED_CFADS",
+        plcr_cashflow_basis: baseCov?.plcr_cashflow_basis ?? "RAW_SELECTED_CFADS",
+        denominator_basis: baseCov?.denominator_basis ?? "SENIOR_OPENING_BALANCE",
+        rolling_loan_life: draft.coverageRollingLoanLife,
+        ...periodicExtra,
+      };
+    }
+  }
+
   const candidate: FinV23PolicyDoc = {
     schema_version: "FIN_V2_3_POLICY_V1",
     rate_unit: "human_percent_v1",
     shl_timing_basis: draft.basis,
     project: nextProject,
-    coverage: baseline?.coverage ? cloneJson(baseline.coverage) : null,
+    coverage: nextCoverage,
     sponsor: nextSponsor,
   };
 
   const validated = parseFinV23Policy(JSON.stringify(candidate));
   if (!validated) {
-    return { ok: false, error: "Valuation & SHL timing policy does not satisfy the canonical FIN_V2_3_POLICY_V1 contract." };
+    return { ok: false, error: "Valuation & coverage policy does not satisfy the canonical contract." };
   }
   return { ok: true, doc: validated };
 }

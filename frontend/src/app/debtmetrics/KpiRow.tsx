@@ -26,7 +26,11 @@ export function KpiRow({ view }: { view: DebtMetricsView }) {
               <dd className={k.available ? "dm-kpi-v" : "dm-kpi-v dm-na"}>{k.available ? k.display : "Not available"}</dd>
               {reqs.map((r) => <dd key={r} className="dm-kpi-req">{r}</dd>)}
               {key === "achieved_min_dscr" && k.period && <dd className="dm-sub">in {k.period.date ?? `P${k.period.period_index}`}</dd>}
-              <dd className="dm-sub" title={k.basis}>{k.available ? k.basis : k.reason || k.basis}</dd>
+              <dd className="dm-sub" title={k.basis}>
+                {k.available
+                  ? `${k.basis}${typeof k.min_rolling_llcr === "number" ? ` · min rolling ${k.min_rolling_llcr.toFixed(2)}x` : ""}${typeof k.min_rolling_plcr === "number" ? ` · min rolling ${k.min_rolling_plcr.toFixed(2)}x` : ""}${typeof (k.valid_observation_count ?? k.observation_count) === "number" ? ` · ${k.valid_observation_count ?? k.observation_count} observations` : ""}`
+                  : k.reason || k.basis}
+              </dd>
             </div>
           );
         })}

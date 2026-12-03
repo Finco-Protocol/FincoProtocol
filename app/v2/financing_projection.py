@@ -123,6 +123,14 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
     sponsor = thaw_runtime_payload(getattr(rr, "sponsor_schedule", None) or {})
     summary = sponsor.get("summary") or {}
 
+    fe = runtime.get("financing_evidence") if isinstance(runtime, Mapping) else {}
+    fc = (fe.get("financial_core_v1") if isinstance(fe, Mapping) else None) or {}
+    credit_ext = (fe.get("equity_shl_credit_v1") if isinstance(fe, Mapping) else None) or {}
+    terms_ev = credit_ext.get("equity_shl_terms_evidence") if isinstance(credit_ext, Mapping) else None
+    if not isinstance(terms_ev, Mapping):
+        terms_ev = fc.get("equity_shl_terms_evidence") if isinstance(fc, Mapping) else None
+    has_persisted_terms = isinstance(terms_ev, Mapping) and terms_ev.get("schema_version") == "EQUITY_SHL_RUN_TERMS_V1"
+
     if historical:
         fin = None
         input_source_prefix = "RunHistoryEntry.financing_inputs."
@@ -148,7 +156,8 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
 
     out = {
         "source_scope": source_scope,
-        "inputs_available": (not historical) and (fin is not None),
+        "inputs_available": fin is not None,
+        "persisted_terms": dict(terms_ev) if has_persisted_terms else None,
         "mode": label(value("sponsor_funding_mode")),
         "equity": (
             amount("Share capital", "share_capital_keur"),
@@ -168,6 +177,22 @@ def build_sponsor_view(fin: Any, rr: Any, *, historical: bool = False) -> dict:
             metric("Total Sponsor IRR", summary.get("total_sponsor_xirr"), "%", return_prefix + "sponsor_schedule.summary.total_sponsor_xirr", missing_return_reason),
             metric("Pure Equity MOIC", summary.get("pure_equity_moic"), "x", return_prefix + "sponsor_schedule.summary.pure_equity_moic", missing_return_reason),
             metric("Total Sponsor MOIC", summary.get("total_sponsor_moic"), "x", return_prefix + "sponsor_schedule.summary.total_sponsor_moic", missing_return_reason),
+        ),
+        "valuation": (
+            metric(
+                "Pure Equity NPV",
+                runtime.get("pure_equity_npv_keur"),
+                "kEUR",
+                return_prefix + "runtime_summary.pure_equity_npv_keur",
+                missing_return_reason or "Not available in this Run; sponsor valuation policy not set.",
+            ),
+            metric(
+                "Total Sponsor NPV",
+                runtime.get("sponsor_npv_keur"),
+                "kEUR",
+                return_prefix + "runtime_summary.sponsor_npv_keur",
+                missing_return_reason or "Not available in this Run; sponsor valuation policy not set.",
+            ),
         ),
     }
     if historical:

@@ -137,6 +137,43 @@ def request_spec(env,record,operation):
             'points':[{'year':y,'price_eur_mwh':55.0} for y in req_years],
         }
         return '/v2/model-react/revenue/curves',payload,True
+    if operation=='equity-shl-save':
+        proj_resp=env.client.get('/v2/model-react/financing/equity-shl',params={'project':p})
+        assert proj_resp.status_code==200,(proj_resp.status_code,proj_resp.text[:200])
+        pbody=proj_resp.json()
+        eq_shl=pbody.get('equity_shl') or {}
+        save=pbody.get('save') or {}
+        assert pbody.get('ok') is True and save.get('csrf_token') and save.get('base_token'),pbody
+        payload={
+            'project':p,
+            'content_hash':save['content_hash'],
+            'workbook_version':save['workbook_version'],
+            'scenario_id':(eq_shl.get('scope') or {}).get('scenario_id'),
+            'base_token':save['base_token'],
+            'action':'save',
+            'config':{
+                'schema_version':'EQUITY_SHL_CONFIG_V1',
+                'amount_unit':'kEUR',
+                'rate_unit':'human_percent_v1',
+                'sponsor_funding_mode':'SHARE_CAPITAL_THEN_SHL',
+                'share_capital_keur':500.0,
+                'share_premium_keur':100.0,
+                'other_equity_before_shl_keur':0.0,
+                'sponsor_funding_timing_policy':'PRO_RATA_CONSTRUCTION',
+                'shl':{
+                    'annual_coupon_pct':6.0,
+                    'day_count_convention':'PERIOD_AXIS_ACTUAL_YEAR',
+                    'construction_pik_enabled':True,
+                    'construction_interest_method':'SIMPLE',
+                    'repayment_method':'CASH_SWEEP',
+                    'priority':'SUBORDINATED_AFTER_SENIOR',
+                    'timing_basis':'COD_RELATIVE',
+                    'principal_eligibility_start_period':None,
+                    'maturity_period_index':None,
+                },
+            },
+        }
+        return '/v2/model-react/financing/equity-shl',payload,True
     if operation.startswith(('capex-','opex-')):
         kind,op=operation.split('-',1)
         data.update(label='Attempt',amount_keur='1',sub_line_id='unknown-row',row_version='unknown-version',parent_category_code='C.01',parent_group_code='B.09',kind='capex',contingency_pct='5')
@@ -453,4 +490,88 @@ def test_revenue_curves_save_csrf_token_and_positive_write_control(secured):
         'target':'co2','action':'clear',
     })
     assert f_resp.status_code in (403,404) and snapshot()==snap_after
+
+
+def test_equity_shl_save_csrf_cas_and_positive_write_control(secured):
+    from app.persistence.scenarios_repository import list_scenarios
+    from app.persistence.workspace_repository import get_workspace_state
+
+    record=secured.create('solar')
+    p=record.project_code
+    req=SimpleNamespace(cookies={auth.COOKIE_NAME:secured.cookie},state=SimpleNamespace())
+    url,payload,is_json=request_spec(secured,record,'equity-shl-save')
+    assert url=='/v2/model-react/financing/equity-shl' and is_json is True
+
+    get_resp=secured.client.get(url,params={'project':p}).json()
+    tok=get_resp['save']['csrf_token']
+    assert validate_mutation_token(req,p,tok,'equity-shl-save')
+    assert not validate_mutation_token(req,p,tok,'workbook-export')
+    assert not validate_mutation_token(req,'other-project',tok,'equity-shl-save')
+
+    # Positive control: valid CSRF + CAS + base_token saves draft only without running engine
+    with db.get_connection() as connection:
+        hist_before=connection.execute('SELECT COUNT(*) FROM model_run_history WHERE project_id=?',(record.project_id,)).fetchone()[0]
+    ok_payload={**payload,'csrf_token':tok}
+    resp=secured.client.post(url,json=ok_payload)
+    assert resp.status_code==200,resp.text[:300]
+    body=resp.json()
+    assert body['ok'] is True and body['save']['content_hash']!=payload['content_hash'] and body['save']['base_token']!=payload['base_token']
+    assert get_workspace_state(secured.owner,record.project_id).dirty is True
+    with db.get_connection() as connection:
+        assert connection.execute('SELECT COUNT(*) FROM model_run_history WHERE project_id=?',(record.project_id,)).fetchone()[0]==hist_before
+
+    # Idempotent reload readback + stale CAS / version / malformed payload fail closed
+    reloaded=secured.client.get(url,params={'project':p}).json()
+    assert reloaded['equity_shl']['config']['share_capital_keur']==pytest.approx(500.0)
+    snap_after=snapshot()
+    for bad_patch in (
+        {'content_hash':payload['content_hash']},
+        {'base_token':payload['base_token']},
+        {'workbook_version':'0'},
+        {'scenario_id':'nonexistent-scenario-id'},
+    ):
+        r_cas=secured.client.post(url,json={
+            **ok_payload,'csrf_token':reloaded['save']['csrf_token'],
+            'content_hash':reloaded['save']['content_hash'],'base_token':reloaded['save']['base_token'],
+            'workbook_version':reloaded['save']['workbook_version'],
+            **bad_patch,
+        })
+        assert r_cas.status_code==409 and snapshot()==snap_after
+    r_bad=secured.client.post(url,json={
+        **ok_payload,'csrf_token':reloaded['save']['csrf_token'],
+        'content_hash':reloaded['save']['content_hash'],'base_token':reloaded['save']['base_token'],
+        'workbook_version':reloaded['save']['workbook_version'],
+        'config':{**ok_payload['config'],'share_capital_keur':-10.0},
+    })
+    assert r_bad.status_code==422 and snapshot()==snap_after
+
+    # Scenario isolation & Base inherit
+    sc_resp=secured.client.post('/v2/workbook/scenarios/create',data={'project':p,'scenario_name':'SHL Sec Alt','csrf_token':secured.token(p,'scenario-create')},follow_redirects=False)
+    assert sc_resp.status_code==303
+    alt=next(s for s in list_scenarios(secured.owner,record.project_id) if s.scenario_name=='SHL Sec Alt')
+    assert secured.client.post('/v2/workbook/scenarios/select',data={'project':p,'scenario_id':alt.scenario_id,'csrf_token':secured.token(p,'scenario-select')},follow_redirects=False).status_code==303
+    alt_ed=secured.client.get(url,params={'project':p}).json()
+    sv_alt=secured.client.post(url,json={
+        'project':p,'csrf_token':alt_ed['save']['csrf_token'],'content_hash':alt_ed['save']['content_hash'],
+        'workbook_version':alt_ed['save']['workbook_version'],'base_token':alt_ed['save']['base_token'],
+        'scenario_id':alt.scenario_id,'action':'save','config':{**ok_payload['config'],'share_capital_keur':700.0},
+    })
+    assert sv_alt.status_code==200 and sv_alt.json()['equity_shl']['scope']['overridden_in_scenario'] is True
+    assert get_workspace_state(secured.owner,record.project_id).draft_snapshot['equity_shl_config_json']!=sv_alt.json()['equity_shl']['raw_json']
+
+    # Protected reference & foreign tenant fail closed with zero writes
+    snap_sc=snapshot()
+    ref=secured.ref('generic_solar_reference')
+    ref_resp=secured.client.post(url,json={
+        'project':ref.project_code,'csrf_token':secured.token(ref.project_code,'equity-shl-save'),
+        'content_hash':alt_ed['save']['content_hash'],'workbook_version':alt_ed['save']['workbook_version'],'base_token':'','action':'clear',
+    })
+    assert ref_resp.status_code in (403,404,409) and snapshot()==snap_sc
+    foreign_cookie=auth.create_session_token(user_id='foreign-eqshl-user',username='foreign')
+    secured.client.cookies.set(auth.COOKIE_NAME,foreign_cookie)
+    f_resp=secured.client.post(url,json={
+        'project':p,'csrf_token':secured.token(p,'equity-shl-save',session=foreign_cookie),
+        'content_hash':alt_ed['save']['content_hash'],'workbook_version':alt_ed['save']['workbook_version'],'base_token':'','action':'clear',
+    })
+    assert f_resp.status_code in (403,404) and snapshot()==snap_sc
 

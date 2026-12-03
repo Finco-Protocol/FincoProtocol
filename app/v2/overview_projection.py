@@ -81,8 +81,9 @@ class OverviewProjection:
     target_dscr: str                       # "1.30x" | NOT_AVAILABLE
     periods_in_lockup: str                 # "0" | NOT_AVAILABLE
 
-    # ── Phase B4 gaps (not in any persisted output) ────────────────────── #
+    # ── KPIs populated from persisted Run evidence when present ───────── #
     equity_npv: str = NOT_AVAILABLE
+    sponsor_npv: str = NOT_AVAILABLE
     plcr: str = NOT_AVAILABLE
 
     # ── Chart data — raw debt schedule periods (thawed dicts) ────────────── #
@@ -158,9 +159,10 @@ def build_overview_projection(
     rs: Dict[str, Any] = extract_numeric_runtime_kpis(_rs_thawed)
 
     _PCT_KEYS  = {"project_irr", "equity_irr", "sponsor_irr"}
-    _RATIO_KEYS = {"avg_dscr", "min_dscr"}
+    _RATIO_KEYS = {"avg_dscr", "min_dscr", "plcr"}
     _KEUR_KEYS  = {"total_capex_keur", "senior_debt_keur",
-                   "total_revenue_keur", "total_ebitda_keur", "total_cfads_keur"}
+                   "total_revenue_keur", "total_ebitda_keur", "total_cfads_keur",
+                   "equity_npv_keur", "sponsor_npv_keur"}
 
     def _get(key: str) -> str:
         v = rs.get(key, NOT_AVAILABLE)
@@ -183,11 +185,16 @@ def build_overview_projection(
         except (TypeError, ValueError):
             return str(v)
 
-    # ── min_llcr / target_dscr from debt_schedule.summary ─────────────── #
+    # ── min_llcr / plcr / target_dscr from debt_schedule.summary ──────── #
     _debt_summary: Dict[str, Any] = (
         debt_schedule.get("summary", {}) if debt_schedule else {}
     )
-    min_llcr = _fmt_x(_debt_summary.get("min_llcr"))
+    _llcr_val = _debt_summary.get("min_llcr")
+    if _llcr_val is None:
+        _llcr_val = rs.get("min_llcr")
+    min_llcr = _fmt_x(_llcr_val)
+    _plcr_val = rs.get("plcr") if rs.get("plcr") is not None else _debt_summary.get("plcr")
+    plcr_str = _fmt_x(_plcr_val)
     target_dscr_str = _fmt_x(_debt_summary.get("target_dscr"))
     _raw_lockup = _debt_summary.get("periods_in_lockup")
     periods_lockup = (
@@ -290,6 +297,9 @@ def build_overview_projection(
         total_ebitda_keur=_get("total_ebitda_keur"),
         total_cfads_keur=_get("total_cfads_keur"),
         min_llcr=min_llcr,
+        equity_npv=_get("equity_npv_keur"),
+        sponsor_npv=_get("sponsor_npv_keur"),
+        plcr=plcr_str,
         target_dscr=target_dscr_str,
         periods_in_lockup=periods_lockup,
         chart_debt_periods=chart_debt_periods,

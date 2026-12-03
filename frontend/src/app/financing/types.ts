@@ -61,7 +61,7 @@ export interface ReserveView {
 }
 export interface SponsorView {
   mode: string; equity: EvidenceMetric[]; other: EvidenceMetric[]; shl: EvidenceMetric[]; repayment: string; day_count: string;
-  eligibility: number | null; maturity: number | null; returns: EvidenceMetric[];
+  eligibility: number | null; maturity: number | null; returns: EvidenceMetric[]; valuation?: EvidenceMetric[];
 }
 
 export interface FinancingStudioPayload {
@@ -138,7 +138,7 @@ export interface InvestorPayload {
     inputs_available?: boolean;
     inputs_unavailable_reason?: string;
     mode: string; equity: SponsorMetric[]; other: SponsorMetric[]; shl: SponsorMetric[]; repayment: string; day_count: string;
-    eligibility: number | null; maturity: number | null; returns: SponsorMetric[];
+    eligibility: number | null; maturity: number | null; returns: SponsorMetric[]; valuation?: SponsorMetric[];
   };
   save: { url: string; csrf_token: string; next_version: number; saved_agreement_id: string; ledger_next_versions?: Record<string, number> } | null;
   export_url: string;

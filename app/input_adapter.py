@@ -1457,6 +1457,10 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
         raise SnapshotInputError(
             "REVENUE_CURVES_UNSUPPORTED_VERTICAL: annual merchant and CO2 price curves apply to Solar and Wind only."
         )
+    if project_type not in {"Solar", "Wind"} and str(snapshot.get("equity_shl_config_json") or "").strip():
+        raise SnapshotInputError(
+            "EQUITY_SHL_UNSUPPORTED_VERTICAL: Equity & SHL overrides apply to Solar and Wind only."
+        )
     if project_type == "Storage":
         adapter_snapshot = dict(snapshot)
         for key in ("tariff_eur_mwh", "ppa_term_years", "p50_hours", "rev_ppa_base_tariff", "rev_ppa_term_years"):
@@ -1548,6 +1552,11 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     result = apply_developer(result, snapshot.get(DEV_KEY))
     from app.workbook.financial_core_config import SNAPSHOT_KEY as FIN_KEY, apply_config as apply_financial_core
     result = apply_financial_core(result, snapshot.get(FIN_KEY))
+    from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQ_KEY, apply_config as apply_equity_shl
+    try:
+        result = apply_equity_shl(result, snapshot.get(EQ_KEY))
+    except ValueError as exc:
+        raise SnapshotInputError(str(exc)) from exc
     # RC-7B: an explicit 3/3 operating/debt frequency selection (release-closed).
     # Absent/empty is the released 6/6 contract and returns the same object.
     from app.workbook.quarterly_frequency_config import SNAPSHOT_KEY as Q_KEY, apply_config as apply_quarterly

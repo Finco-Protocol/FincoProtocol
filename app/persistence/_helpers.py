@@ -89,6 +89,7 @@ SCENARIO_INPUT_FIELDS: set[str] = {
     "rev_co2_price_curve_json",
     "bess_native_config_json",
     "developer_economics_json",
+    "equity_shl_config_json",
 }
 
 
