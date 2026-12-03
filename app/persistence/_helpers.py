@@ -90,6 +90,7 @@ SCENARIO_INPUT_FIELDS: set[str] = {
     "bess_native_config_json",
     "developer_economics_json",
     "equity_shl_config_json",
+    "interest_tax_config_json",
 }
 
 

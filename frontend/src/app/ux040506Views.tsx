@@ -1,3 +1,4 @@
+import { HistoricalFinancingTax } from "./tax/InterestTaxEditor";
 // UX-04/05/06 canonical surface views (CAPEX/OPEX batch editor, Run history, Diagnostics, Trust).
 // The Financing/Revenue editors and the Run action moved to ./workflow in WF-React-2.  Presentation only: every value shown
 // comes from a canonical JSON projection over the existing authorities, every
@@ -224,7 +225,8 @@ export function CostLinesView({ project, reloadKey = 0, onMutated, requestedShee
 
 // ───────────────────────────── UX-05: Run + history ─────────────────────────────
 
-export function RunsView({ project }: { project: string }) {
+export function RunsView({ project, showFinancingTax = false }: { project: string; showFinancingTax?: boolean }) {
+  const [selected, setSelected] = useState<{ project: string; run: string } | null>(null);
   const fetcher = useCallback(() => fetchRuns(project), [project]);
   const state = useCanonical(fetcher, [project]);
   const historyRows = state.state === "ready" ? state.data.runs : [];
@@ -237,7 +239,7 @@ export function RunsView({ project }: { project: string }) {
       <p id="run-contract-note" className="fm-info-note">Runs are started with the Run model button in the bar at the top. Saving never starts a Run. If another change was saved since you loaded the page, the Run is refused until you reload, so old inputs are never run silently.</p>
       <div className="fm-table-wrap">
         <table className="fm-table">
-          <thead><tr><th>Run</th><th>Scenario</th><th>Origin</th><th>Model version</th><th>Saved version</th></tr></thead>
+          <thead><tr><th>Run</th><th>Scenario</th><th>Origin</th><th>Model version</th><th>Saved version</th>{showFinancingTax && <th>Financing evidence</th>}</tr></thead>
           <tbody>
             {historyRows.map((run, index) => (
               <tr key={run.history_id ?? index}>
@@ -246,12 +248,16 @@ export function RunsView({ project }: { project: string }) {
                 <td style={{ whiteSpace: "nowrap" }}>{run.runtime_origin ?? "—"}</td>
                 <td>{run.engine_version ?? "—"}</td>
                 <td className="fm-mono" style={{ overflowWrap: "anywhere" }}>{run.composite_hash ?? "—"}</td>
+                {showFinancingTax && <td>{run.history_id && <button type="button" className="rx-button"
+                  onClick={() => setSelected({ project, run: run.history_id })}>View evidence</button>}</td>}
               </tr>
             ))}
-            {!historyRows.length && <tr><td colSpan={5}><span role="status">NOT RUN — no committed Run exists for this project yet.</span></td></tr>}
+            {!historyRows.length && <tr><td colSpan={showFinancingTax ? 6 : 5}><span role="status">NOT RUN — no committed Run exists for this project yet.</span></td></tr>}
           </tbody>
         </table>
       </div>
+      {selected?.project === project && showFinancingTax &&
+        <HistoricalFinancingTax key={selected.run} project={project} run={selected.run} />}
     </section>
   );
 }

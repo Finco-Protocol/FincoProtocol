@@ -813,6 +813,10 @@ def update_scenario_overrides(
                         f"sub_line_id {sub_line_id!r}: {exc}"
                     ) from exc
 
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
+    if interest_tax_key in overrides:
+        raise ValueError("Use the Interest Tax editor to change this scenario's interest tax assumptions.")
+
     # Merge: existing overrides + new ones (new ones win)
     merged = dict(record.overrides)
     for key, value in overrides.items():
@@ -883,6 +887,10 @@ def remove_scenario_overrides(
         return None
     if record.is_base_case:
         return None  # base-case values live in base_input_set; not removable here
+
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
+    if interest_tax_key in keys_to_remove:
+        raise ValueError("Use the Interest Tax editor to change this scenario's interest tax assumptions.")
 
     merged = dict(record.overrides)
     for key in keys_to_remove:

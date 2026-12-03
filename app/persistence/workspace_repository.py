@@ -333,6 +333,7 @@ def save_workspace_state(
     # These must be preserved from the existing draft when the incoming
     # draft_snapshot omits or blanks them — prevents legacy saves from
     # silently erasing V2-set Tax field values.
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
     _V2_ONLY_SNAPSHOT_KEYS = frozenset({"tax_corporate_rate_pct", "tax_loss_carryforward_years"})
 
     existing = get_workspace_state(user_id, project_id)
@@ -436,6 +437,11 @@ def save_workspace_state(
                     json.loads(rate_row[0] or "{}"), draft_snapshot or {})
                 saved_snapshot = preserve_rate_provenance(
                     json.loads(rate_row[1] or "{}"), saved_snapshot or {})
+            # Older form saves have no authority over the dedicated tax document.
+            live_draft = json.loads(rate_row[0] or "{}") if rate_row is not None else {}
+            draft_snapshot = {key: value for key, value in (draft_snapshot or {}).items() if key != interest_tax_key}
+            if interest_tax_key in live_draft:
+                draft_snapshot[interest_tax_key] = live_draft[interest_tax_key]
             _dch = _rate_coherent_draft_hash(draft_snapshot or {}, v2_draft_content_hash)
             cur.execute(
                 """

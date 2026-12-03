@@ -38,6 +38,7 @@ import { PpaContractsEditor } from "./workflow/PpaContractsEditor";
 import { RevenueCurvesEditor } from "./revenue/RevenueCurvesEditor";
 import { ScenarioWorkspace } from "./workflow/ScenarioWorkspace";
 import { SheetFieldsEditor } from "./workflow/SheetFieldsEditor";
+import { InterestTaxEditor } from "./tax/InterestTaxEditor";
 import { WorkflowBar } from "./workflow/WorkflowBar";
 import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from "./workflow/workflowShared";
 import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
@@ -650,6 +651,9 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div id="wf-inputs-grid" tabIndex={-1}>
                       {route.input === "tax" && !gridPayload.grid.sections.some((item) => item.section_id === "tax-assumptions") &&
                         <p role="status" data-tax-navigation-fallback="true">Tax assumptions are not available in this project's input grid. Showing available assumptions.</p>}
+                      {route.input === "tax" && ["solar", "wind"].includes(workspace.project.project_type.toLowerCase()) &&
+                        <InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id}
+                          reloadKey={dataVersion} onSaved={afterMutation} />}
                       <CanonicalInputGrid payload={gridPayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} query={inputQuery} onFocusRow={setFocusInfo} />
                     </div>
                     </div>
@@ -729,7 +733,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
               <VerticalScopeBanner vertical={workspace.vertical} />
               <FinancialResults payload={statements} page="results" />
-              <RunsView project={project} />
+              <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />
               <ModelExportView project={project} freshness={workspace.freshness.state} />
             </div>
             : <p className="rx-boot-loading" role="status">Loading the results…</p>

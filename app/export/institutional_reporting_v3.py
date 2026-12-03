@@ -524,6 +524,8 @@ def write_reporting_v3_sheets(wb: Workbook, ev: RunEvidence, *, v2_names: Sequen
     _write_lender(wb, ev, ledger)
     from app.export.financial_core_reporting import write_financial_core
     write_financial_core(wb, ev, ledger, _rows, SHEET_EXECUTIVE, SHEET_LENDER)
+    from app.export.financing_tax_reserve_reporting import write_financing_tax_reserve
+    write_financing_tax_reserve(wb, ev, ledger, _rows, SHEET_LENDER)
     _write_limits(wb, ev, ledger)
     from app.export.bess_reporting import write_bess_sheets
     write_bess_sheets(wb, ev)          # FINCO53A: only for a Run that recorded a native BESS contract; absent otherwise

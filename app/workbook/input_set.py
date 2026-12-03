@@ -81,6 +81,8 @@ _SYSTEM_META_KEYS: frozenset[str] = frozenset({
     "active_project",
     "project_origin",
     "template_source",
+    # Dedicated interest-tax writer, outside the generic workbook field grid.
+    "interest_tax_config_json",
 })
 
 # BindingStatus values that are never user-editable.
