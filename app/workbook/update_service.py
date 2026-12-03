@@ -360,6 +360,14 @@ class WorkbookUpdateService:
                 typed = canonical_json(typed)
             except ValueError as exc:
                 return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
+        if field_id == "project_setup.bess.run_confirmation":
+            from app.workbook.bess_config import parse_run_confirmation, ACTIVATION_ENABLED
+            try:
+                if not ACTIVATION_ENABLED:
+                    raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+                typed = parse_run_confirmation(str(typed or "").strip())
+            except ValueError as exc:
+                return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
         if field_id == "revenue.multistream.contracts":
             from app.workbook.revenue_multistream import canonical_json
             try:
@@ -560,6 +568,7 @@ class WorkbookUpdateService:
         # --- E2E-01 / C1F-A-5: enforce positive senior gearing and horizon > senior tenor on proposed state ---
         if field_id in (
             "debt.senior.gearing_pct",
+            "project_setup.bess.financing_mode",
             "debt.senior.tenor_years",
             "project_setup.technical.horizon_years",
             "project_setup.technical.cod_date",
@@ -753,6 +762,7 @@ class WorkbookUpdateService:
         # E2E-01 / C1F-A-5: validate complete proposed gearing and horizon > senior tenor atomically
         if seen_ids & {
             "debt.senior.gearing_pct",
+            "project_setup.bess.financing_mode",
             "debt.senior.tenor_years",
             "project_setup.technical.horizon_years",
             "project_setup.technical.cod_date",
@@ -801,12 +811,22 @@ def validate_proposed_financing_horizon_snapshot(proposed_snapshot: Mapping[str,
     combinations fail closed before any DB write.
     """
     raw_gear = proposed_snapshot.get("gearing_pct")
+    from app.workbook.bess_config import validate_proposed_financing_mode
+    all_equity = validate_proposed_financing_mode(proposed_snapshot)
+    if all_equity and (raw_gear is None or str(raw_gear).strip() == ""):
+        raise FieldValidationError(
+            "BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING: an all-equity Storage structure needs an explicit 0% gearing; "
+            "a missing gearing is never read as zero.", FieldErrorClass.INVALID)
     if raw_gear is not None and str(raw_gear).strip() != "":
         try:
             gear_f = float(str(raw_gear).strip())
         except (TypeError, ValueError):
             gear_f = None
-        if gear_f is not None and gear_f <= 0.0:
+        if all_equity and gear_f != 0.0:
+            raise FieldValidationError(
+                "BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING: an all-equity Storage structure has no Senior facility; "
+                "save it together with an explicit 0% gearing.", FieldErrorClass.INVALID)
+        if gear_f is not None and gear_f <= 0.0 and not all_equity:
             raise FieldValidationError(
                 "ZERO_SENIOR_GEARING_NOT_SUPPORTED: explicit zero senior gearing (0%) is not supported "
                 "until genuine all-equity no-debt economics are approved.",

@@ -3225,6 +3225,26 @@ async def v2_workbook_run(
         import logging
         logging.getLogger(__name__).info("v2_workbook_run: ON-08 SHL indices %s -> %s project=%s", _on08_outcome.before, _on08_outcome.after, project)
 
+    # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX and CIT inputs the user
+    # confirmed. The digest is computed from the SAME `override` the engine receives; a missing/stale confirmation is a typed
+    # refusal before any reservation, engine call or write.
+    if _supported_bess:
+        from app.workbook.bess_config import (RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
+                                              require_run_confirmation)
+        _bess_rc_raw = (ws.draft_snapshot or {}).get(_bess_rc_key)
+        if _scenario_overrides_for_fold and _bess_rc_key in _scenario_overrides_for_fold:
+            _bess_rc_raw = _scenario_overrides_for_fold[_bess_rc_key]
+        try:
+            _bess_run_confirmation = require_run_confirmation(override, _bess_rc_raw)
+        except StorageRunConfirmationRequired as exc:
+            v = exc.values
+            msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
+                   f"CIT {v['cit_rate_pct']:g} %; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
+                   f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
+                   f"({len(v['fixed_opex_items'])} items); tax losses carried forward {v['loss_carryforward_years']} y. "
+                   f"{v['tax_template']}")
+            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+
     # ── Step 11: run the engine ────────────────────────────────────────────── #
     from app.model_v2.investor_f4 import EVIDENCE_KEY as f4_evidence_key, parse_terms as parse_f4_terms
     from app.workbook.investor_agreement_service import effective_raw as f4_effective_raw
@@ -3340,6 +3360,12 @@ async def v2_workbook_run(
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json
+        from app.workbook.bess_config import run_financing_structure
+        _structure = run_financing_structure(override, _kpis_enriched)
+        _kpis_enriched.update(_structure)
+        if _supported_bess:
+            _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
+        result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #
     runtime_snapshot_id = _utc_compact()

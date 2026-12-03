@@ -1571,6 +1571,11 @@ def v2_apply_batch_draft_update_in_tx(
             except ValueError as exc:
                 raise FieldValidationError(str(exc)) from exc
 
+    if seen_ids & {"project_setup.bess.financing_mode", "debt.senior.gearing_pct"}:
+        # FINCO53C: the Storage financing structure and its explicit 0 % gearing are validated together.
+        from app.workbook.bess_config import validate_proposed_storage_financing
+        validate_proposed_storage_financing(candidate.to_snapshot())
+
     if "project_setup.technical.p90_10y_hours" in seen_ids or "project_setup.technical.p50_hours" in seen_ids:
         from app.workbook.update_service import validate_proposed_p90_p50_snapshot
         validate_proposed_p90_p50_snapshot(candidate.to_snapshot())

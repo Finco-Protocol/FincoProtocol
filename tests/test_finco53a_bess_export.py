@@ -13,7 +13,7 @@ from tests.test_finco53_bess_creator_lifecycle import (  # noqa: F401  (fixtures
     BASE, USER, _projection, _save, _shorten, released,
 )
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
-from tests.test_model_financing_f2 import run
+from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit cost/tax confirmation before a Storage Run
 
 openpyxl = pytest.importorskip("openpyxl")
 

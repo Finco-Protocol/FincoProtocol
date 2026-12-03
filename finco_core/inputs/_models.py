@@ -158,6 +158,9 @@ class DebtSizingMode(Enum):
     MINIMUM_DSCR_SCULPTED = "minimum_dscr_sculpted"
     FLAT_DSCR_SCULPTED = "flat_dscr_sculpted"
     GEARING_CAP = "gearing_cap"
+    # FINCO53C candidate (Storage only, closed release): an explicit all-equity structure with no Senior facility.
+    # Never a fallback for failed sizing; selected only by the typed Storage financing mode.
+    NO_SENIOR_FACILITY = "no_senior_facility"
 
     def validate_and_resolve(self) -> "DebtSizingMode":
         """Return resolved mode, raising for unimplemented future modes.
@@ -172,6 +175,7 @@ class DebtSizingMode(Enum):
             DebtSizingMode.MINIMUM_DSCR_SCULPTED,
             DebtSizingMode.FLAT_DSCR_SCULPTED,
             DebtSizingMode.GEARING_CAP,
+            DebtSizingMode.NO_SENIOR_FACILITY,
         ):
             return self
         raise ValueError(f"Unknown DebtSizingMode: {self}")

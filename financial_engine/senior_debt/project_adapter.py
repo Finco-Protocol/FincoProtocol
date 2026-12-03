@@ -121,6 +121,13 @@ def build_senior_debt_contract_from_project_inputs(
                 "gearing_basis_mode=TOTAL_PROJECT_USES"
             )
         sizing_mode = SeniorDebtSizingMode.GEARING_CAP
+    elif raw_mode == DebtSizingMode.NO_SENIOR_FACILITY:
+        # FINCO53C: explicit all-equity structure. There is no facility to size: the existing explicit-schedule
+        # forward roll is given a zero opening balance and no principal, so every senior row is exactly zero and
+        # no sizing iteration runs. Zero gearing is required; anything else is a contradictory input.
+        if fin.gearing_ratio != 0.0 or (fin.fixed_debt_keur or 0.0) != 0.0:
+            raise ValueError("NO_SENIOR_FACILITY_REQUIRES_ZERO_GEARING")
+        sizing_mode = SeniorDebtSizingMode.EXPLICIT_SCHEDULE
     else:
         raise ValueError(
             f"build_senior_debt_contract_from_project_inputs: unsupported "
@@ -304,6 +311,18 @@ def build_senior_debt_contract_from_project_inputs(
     # eligible_project_cost_keur, so the two formulations are equivalent.
     # For projects with financing costs the seed underestimates eligible_cost but
     # convergence to the correct COMBINED_MINIMUM result is unaffected.
+    if sizing_mode == SeniorDebtSizingMode.EXPLICIT_SCHEDULE:
+        # NO_SENIOR_FACILITY: exact zero balance and an empty principal schedule (no epsilon debt, no sizing).
+        return policy, SeniorDebtInputs(
+            eligible_project_cost_keur=0.0,
+            initial_debt_guess_keur=0.0,
+            period_rates=period_rates,
+            explicit_principal_schedule=(),
+            opening_debt_balance_keur=0.0,
+            period_dscr_targets=dscr_targets,
+            period_debt_service_availability=avail,
+        )
+
     inputs = SeniorDebtInputs(
         eligible_project_cost_keur=eligible_cost,
         initial_debt_guess_keur=(

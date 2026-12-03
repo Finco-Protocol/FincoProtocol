@@ -1524,8 +1524,8 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
         else:
             raise SnapshotInputError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {raw_da_ver!r}")
     if project_type == "Storage" and snapshot.get("bess_native_config_json"):
-        from app.workbook.bess_config import apply_config
-        result = apply_config(result, snapshot["bess_native_config_json"])
+        from app.workbook.bess_config import apply_config, financing_mode
+        result = apply_config(result, snapshot["bess_native_config_json"], financing_mode(snapshot))
 
     # Per-line OPEX fold: apply B.01–B.12 scalar overrides from the snapshot onto
     # the calibrated base item tuple, preserving step_changes, annual_inflation, etc.
