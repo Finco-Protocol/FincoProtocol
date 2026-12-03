@@ -25,6 +25,7 @@ from app.v2.react_workspace_router import (
     _identity_tokens, _is_protected, _json, _resolve_project, _workspace_or_404,
 )
 from app.workbook import bess_config
+from app.workbook.financing_csrf import issue_token as _issue_csrf_token
 
 router = APIRouter()
 
@@ -199,6 +200,14 @@ async def react_bess(request: Request, project: str):
         # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited
         # through the typed Project Setup / Debt / Tax fields), and the Run confirmation endpoint. Nothing is derived.
         "run_inputs": _run_inputs(ws.draft_snapshot or {}, ws, owner),
+        # FINCO53C-A: the structure and its gearing are only valid TOGETHER (ALL_EQUITY needs an explicit 0 %), so the panel
+        # saves both in ONE all-or-none canonical Save All (same CAS, bound token, idempotent request id). Never a Run.
+        "structure_save": (None if readonly or not bess_config.ACTIVATION_ENABLED else {
+            "url": "/v2/workbook/save-all",
+            "csrf_token": _issue_csrf_token(request, record.project_code, purpose="model-save-all-v1"),
+            "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
+            "scenario_id": getattr(ws, "active_scenario_id", None) or None,
+            "mode_field": "project_setup.bess.financing_mode", "gearing_field": "debt.senior.gearing_pct"}),
     })
 
 

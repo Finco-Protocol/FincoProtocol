@@ -2,6 +2,7 @@
 // server-authoritative; values shown after a Run are the committed Last Run's own evidence, never recomputed here.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
+import { BessStructureEditor } from "./BessStructureEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import "./bess.css";
 
@@ -354,7 +355,12 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
             <dd data-bess-confirmation-saved={String(data.run_inputs.confirmation_saved)}>{data.run_inputs.confirmation_saved
               ? "saved; Run checks it against the exact current values" : "not yet confirmed: the first Run shows the values to confirm"}</dd>
           </dl>
-          <p className="rx-note">{data.run_inputs.tax_template} Edit the structure and gearing under Project Setup / Debt, and the rate under Tax; Save, then Run.</p>
+          {data.structure_save && !data.project.read_only && (dirty || locked
+            ? <p className="rx-note" data-bess-structure-blocked="true">Save or discard the Storage input changes above before changing the financing structure.</p>
+            : <BessStructureEditor key={`${project}|${data.identity.composite_hash}`} project={project} save={data.structure_save}
+                mode={data.run_inputs.financing_mode} gearing={data.run_inputs.gearing_pct ?? null}
+                onSaved={(text) => { setStatus({ tone: "ok", text }); onSaved(); void load(true); }} />)}
+          <p className="rx-note">{data.run_inputs.tax_template} Change the structure here (or the gearing under Debt), and the rate under Tax; Save, then Run.</p>
         </section>
       )}
       <section className="bess-evidence" aria-label="Last Run Storage evidence" data-bess-evidence={data.evidence.present ? "present" : "absent"}>

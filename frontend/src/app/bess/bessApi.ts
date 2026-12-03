@@ -17,6 +17,61 @@ export interface BessProjection {
   };
   save: { url: string; method: string; csrf_token: string; content_hash: string; workbook_version: string; contracts_base_token: string };
   run_inputs?: BessRunInputs;
+  structure_save?: StructureSave | null;
+}
+
+/** FINCO53C-A: the Storage financing structure and its gearing are saved TOGETHER in one canonical all-or-none Save All. */
+export interface StructureSave {
+  url: string; csrf_token: string; content_hash: string; workbook_version: string; scenario_id: string | null;
+  mode_field: string; gearing_field: string;
+}
+export type StructureChoice = { mode: "SENIOR_DEBT" | "ALL_EQUITY"; gearing: string };
+export type StructureOutcome = { kind: "saved" } | { kind: "refused"; message: string } | { kind: "unknown"; message: string };
+
+const UNKNOWN_STRUCTURE = "The outcome of saving the financing structure is UNKNOWN (no reliable answer arrived). It may or may not "
+  + "have been saved. Run is blocked until you check the saved state.";
+
+/** Read back the committed structure. `null` = could not be read (still unknown). */
+export async function readStructure(project: string): Promise<{ mode: string; gearing: string } | null> {
+  const read = await fetchBess(project);
+  if (read.kind !== "ok" || !read.data.run_inputs) return null;
+  const g = read.data.run_inputs.gearing_pct;
+  return { mode: read.data.run_inputs.financing_mode, gearing: g === null || g === undefined ? "" : String(g) };
+}
+
+export async function verifyStructure(project: string, choice: StructureChoice): Promise<StructureOutcome> {
+  const back = await readStructure(project);
+  if (back === null) return { kind: "unknown", message: UNKNOWN_STRUCTURE };
+  const same = back.mode === choice.mode && back.gearing.trim() !== "" && Number(back.gearing) === Number(choice.gearing);
+  return same ? { kind: "saved" }
+    : { kind: "refused", message: "The server does not hold this structure, so it was not saved (or the project changed since). Reload and choose again." };
+}
+
+/** Save (never Run) mode + gearing in ONE all-or-none Save All, pinned to the composite-hash CAS this panel was read at. */
+export async function saveStructure(project: string, save: StructureSave, choice: StructureChoice, requestId: string): Promise<StructureOutcome> {
+  const body = {
+    project, csrf_token: save.csrf_token, workbook_version: save.workbook_version, content_hash: save.content_hash,
+    scenario_id: save.scenario_id, request_id: requestId,
+    cells: [{ field_id: save.mode_field, value: choice.mode }, { field_id: save.gearing_field, value: choice.gearing }],
+  };
+  let response: Response;
+  try {
+    response = await fetch(save.url, { method: "POST", credentials: "same-origin", redirect: "manual",
+      headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    return { kind: "unknown", message: UNKNOWN_STRUCTURE };
+  }
+  if (response.type === "opaqueredirect" || !(response.headers.get("content-type") || "").includes("application/json")) {
+    return { kind: "unknown", message: UNKNOWN_STRUCTURE };
+  }
+  let payload: { ok?: unknown; code?: unknown; message?: unknown; model_executed?: unknown } | null = null;
+  try { payload = await response.json(); } catch { payload = null; }
+  if (response.status >= 400 && response.status < 500 && payload && payload.ok === false && typeof payload.code === "string") {
+    const text = typeof payload.message === "string" && payload.message ? payload.message : payload.code;
+    return { kind: "refused", message: `Not saved (${payload.code}): ${text}` };          // all-or-none: nothing was written
+  }
+  if (!(response.ok && payload?.ok === true && payload.model_executed === false)) return { kind: "unknown", message: UNKNOWN_STRUCTURE };
+  return verifyStructure(project, choice);
 }
 
 export interface BessContract {

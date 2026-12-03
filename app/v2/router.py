@@ -3237,15 +3237,17 @@ async def v2_workbook_run(
     # write. The refusal carries a structured offer pinned (bound CSRF purpose) to scope + composite-hash CAS + digest.
     if _supported_bess:
         from app.workbook.bess_config import (RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
-                                              confirmation_scope, offer_payload, offer_purpose, require_run_confirmation)
+                                              cit_rate_source, confirmation_scope, offer_payload, offer_purpose,
+                                              require_run_confirmation)
         _bess_scope = confirmation_scope(active_scenario_id, _scenario_overrides_for_fold is None)
         try:
             _bess_run_confirmation = require_run_confirmation(
-                override, (ws.draft_snapshot or {}).get(_bess_rc_key), _bess_scope)
+                override, (ws.draft_snapshot or {}).get(_bess_rc_key), _bess_scope,
+                cit_rate_source(ws.draft_snapshot, _scenario_overrides_for_fold))
         except StorageRunConfirmationRequired as exc:
             v = exc.values
             msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
-                   f"CIT {v['effective_cit_rate_pct']:g} %; variable O&M {v['variable_om_eur_per_dc_mwh']:g} EUR/DC-MWh; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
+                   f"CIT {v['effective_cit_rate_pct']:g} % ({v['cit_rate_source']}); variable O&M {v['variable_om_eur_per_dc_mwh']:g} EUR/DC-MWh; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
                    f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
                    f"({len(v['fixed_opex_items'])} items); tax losses carried forward {v['loss_carryforward_years']} y. "
                    f"{v['tax_template']}")
@@ -3378,6 +3380,8 @@ async def v2_workbook_run(
         if _supported_bess:
             _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
         result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
+        from app.workbook.bess_config import apply_no_senior_evidence
+        apply_no_senior_evidence(override, result)   # persisted Senior sizing/coverage evidence: N/A, never a fabricated 0
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #
     runtime_snapshot_id = _utc_compact()

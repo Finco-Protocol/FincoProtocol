@@ -5,6 +5,7 @@ field services, Run through the production route. The structure is an explicit t
 (``project_setup.bess.financing_mode = ALL_EQUITY``) saved together with an explicit 0 % gearing; it is never inferred from a
 missing gearing, an unselected 0 % or a failed Senior sizing (``NO_DEBT_CAPACITY`` stays a refusal).
 """
+import json
 from datetime import date
 from decimal import Decimal
 
@@ -329,3 +330,42 @@ def _replace_item(capex, item, **changes):
         if getattr(capex, f.name) is item:
             return replace(capex, **{f.name: replace(item, **changes)})
     raise AssertionError("capex item not found")
+
+
+def test_all_equity_not_applicable_on_every_downstream_surface_and_history_is_immutable(released):
+    """Persisted evidence, Debt metrics / credit decision, XLSX and History show N/A with the reason; the leveraged twin is unchanged."""
+    env = released
+    import io
+    import openpyxl
+    from tests.model_mutation_csrf import post_valid_mutation
+    from app.export.bess_reporting import SHEET_BESS_ASSUMPTIONS
+    from app.persistence.run_history_repository import get_run_history
+    lev = _prepare(env, "Twin levered")
+    lev_ws, _ = run(env, lev)
+    assert lev_ws.last_runtime_summary["financing_evidence"]["bankability"]["dscr_debt_capacity_keur"] > 0
+    assert lev_ws.last_debt_schedule["summary"]["target_dscr"] == 1.3
+    record = _prepare(env, "Twin equity")
+    _all_equity(env, record)
+    ws, _ = run(env, record)
+    bank = ws.last_runtime_summary["financing_evidence"]["bankability"]
+    assert bank["dscr_debt_capacity_keur"] is None and bank["gearing_debt_capacity_keur"] is None
+    assert bank["status"] == NA and bank["senior_facility"] == "NONE" and bank["binding_senior_constraint"] is None
+    assert ws.last_debt_schedule["summary"]["target_dscr"] is None and ws.last_debt_schedule["summary"]["status"] == NA
+    assert ws.last_debt_schedule["summary"]["periods_in_lockup"] is None
+    decision = env.client.get("/v2/model-react/analysis/credit-decision", params={"project": record.project_code}).json()
+    blob = json.dumps(decision)
+    assert "NOT_APPLICABLE_NO_SENIOR_DEBT" in blob and '"sizing_target_dscr": 1.3' not in blob
+    book = openpyxl.load_workbook(io.BytesIO(post_valid_mutation(env.client, "/v2/workbook/export",
+                                                                 data={"project": record.project_code}).content), data_only=True)
+    sheet = book[SHEET_BESS_ASSUMPTIONS]
+    cells = {str(r[0].value): [c.value for c in r[1:4]] for r in sheet.iter_rows() if r[0].value}
+    assert cells["Financing structure"][0] == "ALL_EQUITY -- no Senior facility"
+    assert cells["min_dscr (coverage / lender metric)"][:2] == ["n/a", NA]
+    lender = {str(r[0].value): r[1].value for r in book["Lender_Overview"].iter_rows() if r[0].value}
+    assert lender["DSCR debt capacity"] == "n/a" and lender["Target DSCR (sizing)"] == "n/a"
+    assert lender["Minimum DSCR"] == "n/a"
+    # History readback is immutable: a later draft change does not alter the committed Run.
+    history = get_run_history(USER, record.project_id)
+    frozen = json.dumps(history[0].runtime_summary, sort_keys=True, default=str)
+    _batch(env, record, [(MODE, "SENIOR_DEBT"), (GEARING, "60")])
+    assert json.dumps(get_run_history(USER, record.project_id)[0].runtime_summary, sort_keys=True, default=str) == frozen

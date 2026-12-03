@@ -100,6 +100,7 @@ def test_competing_change_before_commit_is_refused_and_a_new_offer_resets_acknow
         context, page, log = session(browser, live)
         code = _ready(page, live, "Confirm competing")
         first = page.locator("[data-bess-run-confirmation]").get_attribute("data-bess-run-confirmation")
+        expect(page.locator("[data-bess-confirm-cit-source='TEMPLATE_DEFAULT_NOT_ENTERED']")).to_contain_text("template default")
         page.locator("[data-bess-run-confirm-check='true']").check()
         # Another editor changes the tax rate after the values were shown (same owner, canonical typed field Save).
         from app.persistence.projects_repository import get_project_by_code
@@ -120,6 +121,7 @@ def test_competing_change_before_commit_is_refused_and_a_new_offer_resets_acknow
         page.wait_for_function("(f) => { const e = document.querySelector('[data-bess-run-confirmation]');"
                                " return e && e.getAttribute('data-bess-run-confirmation') !== f; }", arg=first, timeout=60000)
         expect(page.locator("[data-bess-confirm-cit='0']")).to_be_visible()
+        expect(page.locator("[data-bess-confirm-cit-source='ENTERED_BY_USER']")).to_contain_text("entered by you")   # D2
         expect(page.locator("[data-bess-run-confirm-check='true']")).not_to_be_checked()
         shot(page, "53c-confirm-new-offer-cit0")
         context.close()

@@ -149,6 +149,11 @@ def test_numeric_zero_gearing_is_not_read_as_missing_and_missing_kpi_is_not_zero
         bess_config.validate_proposed_storage_financing(snap)                     # numeric 0 is an explicit zero
         with pytest.raises(FieldValidationError):
             bess_config.validate_proposed_storage_financing(dict(snap, gearing_pct=None))
+        # Red before FINCO53C-A: Save All accepted a Storage 0 % gearing under the Senior structure (UI test reproduced 200).
+        with pytest.raises(FieldValidationError, match="ZERO_SENIOR_GEARING_NOT_SUPPORTED"):
+            bess_config.validate_proposed_storage_financing(dict(snap, bess_financing_mode="SENIOR_DEBT"))
+        bess_config.validate_proposed_storage_financing(dict(snap, bess_financing_mode="", gearing_pct="60"))
+        bess_config.validate_proposed_storage_financing({"project_type": "Wind", "gearing_pct": 0})     # other verticals unchanged
     finally:
         bess_config.ACTIVATION_ENABLED = original
     from types import SimpleNamespace
@@ -160,3 +165,28 @@ def test_numeric_zero_gearing_is_not_read_as_missing_and_missing_kpi_is_not_zero
         bess_config.run_financing_structure(project, {"senior_debt_keur": 0.0, "total_senior_ds_keur": float("nan")})
     assert bess_config.run_financing_structure(project, {"senior_debt_keur": 0.0, "total_senior_ds_keur": 0})[
         "bess_financing_structure"]["mode"] == "ALL_EQUITY"
+
+
+def test_cit_source_template_default_vs_entered_is_part_of_the_reviewed_offer(released):
+    """D2: a blank CIT is disclosed as the template default; typing the SAME number is a new, separately reviewed value."""
+    env = released
+    record = _prepare(env, "CIT source battery")
+    from app.workbook import bess_config
+    assert bess_config.cit_rate_source({"tax_corporate_rate_pct": 0}) == bess_config.CIT_SOURCE_ENTERED      # numeric 0
+    assert bess_config.cit_rate_source({"tax_corporate_rate_pct": " "}) == bess_config.CIT_SOURCE_TEMPLATE
+    assert bess_config.cit_rate_source({}, {"tax_corporate_rate_pct": "0"}) == bess_config.CIT_SOURCE_ENTERED
+    from tests.test_model_financing_f2 import save as save_any
+    draft = _draft(record)
+    if str(draft.get("tax_corporate_rate_pct") or "").strip():
+        assert save_any(env, record, "", field="tax.assumptions.cit_rate_pct").status_code == 200
+    default = _offer(env, record)
+    assert default["values"]["cit_rate_source"] == "TEMPLATE_DEFAULT_NOT_ENTERED"
+    same_number = f"{default['values']['effective_cit_rate_pct']:g}"
+    assert save_any(env, record, same_number, field="tax.assumptions.cit_rate_pct").status_code == 200
+    entered = _offer(env, record)
+    assert entered["values"]["cit_rate_source"] == "ENTERED_BY_USER"
+    assert entered["values"]["effective_cit_rate_pct"] == default["values"]["effective_cit_rate_pct"]
+    assert entered["digest"] != default["digest"]                     # a default confirmation never carries over
+    assert save_any(env, record, "0", field="tax.assumptions.cit_rate_pct").status_code == 200
+    zero = _offer(env, record)
+    assert zero["values"]["effective_cit_rate_pct"] == 0 and zero["values"]["cit_rate_source"] == "ENTERED_BY_USER"

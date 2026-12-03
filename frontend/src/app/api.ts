@@ -224,7 +224,7 @@ interface RunIntentBody {
 /** FINCO53C (closed candidate): the structured Storage cost/tax confirmation offer of a typed Run refusal. */
 export interface BessConfirmationOffer {
   scope: string; content_hash: string; workbook_version: string; digest: string; csrf_token: string; confirm_url: string;
-  values: { effective_cit_rate_pct: number; cit_rate_pct: number; variable_om_eur_per_dc_mwh: number; hard_capex_total_keur: number;
+  values: { effective_cit_rate_pct: number; cit_rate_pct: number; cit_rate_source: "ENTERED_BY_USER" | "TEMPLATE_DEFAULT_NOT_ENTERED"; variable_om_eur_per_dc_mwh: number; hard_capex_total_keur: number;
     fixed_opex_y1_total_keur: number; loss_carryforward_years: number; loss_carryforward_cap: number; tax_template: string };
   capex_lines: Array<{ name: string; amount_keur: number; asset_class: string }>;
   fixed_opex_lines: Array<{ name: string | null; y1_amount_keur: number | null }>;
@@ -237,7 +237,8 @@ export function asBessConfirmationOffer(raw: unknown): BessConfirmationOffer | u
   if (!o || typeof o !== "object" || typeof o.scope !== "string" || !o.scope || typeof o.content_hash !== "string" || !o.content_hash
     || typeof o.workbook_version !== "string" || typeof o.digest !== "string" || !/^[0-9a-f]{64}$/.test(o.digest)
     || typeof o.csrf_token !== "string" || !o.csrf_token || o.confirm_url !== "/v2/workbook/bess/run-confirmation"
-    || !o.values || !finite(o.values.effective_cit_rate_pct) || !finite(o.values.variable_om_eur_per_dc_mwh)
+    || !o.values || !finite(o.values.effective_cit_rate_pct)
+    || (o.values.cit_rate_source !== "ENTERED_BY_USER" && o.values.cit_rate_source !== "TEMPLATE_DEFAULT_NOT_ENTERED") || !finite(o.values.variable_om_eur_per_dc_mwh)
     || !finite(o.values.hard_capex_total_keur) || !finite(o.values.fixed_opex_y1_total_keur)
     || !Array.isArray(o.capex_lines) || !Array.isArray(o.fixed_opex_lines)) return undefined;
   return o as BessConfirmationOffer;

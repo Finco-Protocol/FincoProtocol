@@ -52,6 +52,8 @@ def live(tmp_path, monkeypatch):
     app.include_router(v2_router, prefix="/v2")
     app.include_router(workspace_router, prefix="/v2")
     app.include_router(poc_router, prefix="/v2")
+    from app.v2.grid_router import router as grid_router      # canonical Save All, mounted as in main_web
+    app.include_router(grid_router, prefix="/v2")
     app.mount("/static", StaticFiles(directory="static"), name="static")
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))

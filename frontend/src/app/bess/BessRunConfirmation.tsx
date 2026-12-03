@@ -61,7 +61,12 @@ export function BessRunConfirmation({ project, offer, onSaved }: { project: stri
       <h3 id="bess-run-confirm-title">Confirm Storage costs and tax before Run</h3>
       <dl data-bess-run-confirmation-values="true">
         <dt>Scope</dt><dd>{offer.scope === "base" ? "Base case" : `Scenario ${offer.scope}`}</dd>
-        <dt>Corporate income tax rate</dt><dd data-bess-confirm-cit={v.effective_cit_rate_pct}>{fmt(v.effective_cit_rate_pct, 6)} %</dd>
+        <dt>Corporate income tax rate</dt><dd data-bess-confirm-cit={v.effective_cit_rate_pct} data-bess-confirm-cit-source={v.cit_rate_source}>
+          {fmt(v.effective_cit_rate_pct, 6)} %{" "}
+          {v.cit_rate_source === "ENTERED_BY_USER"
+            ? "(entered by you)"
+            : <strong>(template default: no rate was entered for this project; check it against your tax advice or enter the rate in Tax)</strong>}
+        </dd>
         <dt>Hard CAPEX</dt><dd data-bess-confirm-capex={v.hard_capex_total_keur}>{fmt(v.hard_capex_total_keur)} kEUR ({offer.capex_lines.length} lines)</dd>
         <dt>Fixed OPEX, year 1</dt><dd>{fmt(v.fixed_opex_y1_total_keur)} kEUR ({offer.fixed_opex_lines.length} items)</dd>
         <dt>Variable O&amp;M</dt><dd data-bess-confirm-vom={v.variable_om_eur_per_dc_mwh}>{fmt(v.variable_om_eur_per_dc_mwh, 6)} EUR/DC-MWh</dd>

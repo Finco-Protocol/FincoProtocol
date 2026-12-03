@@ -41,6 +41,18 @@ def validate_proposed_storage_financing(snapshot) -> None:
     """Save All path: an ALL_EQUITY selection must carry an explicit 0 % gearing (other gearing rules are unchanged here)."""
     from app.workbook.update_service import FieldValidationError, FieldErrorClass
     if not validate_proposed_financing_mode(snapshot):
+        # FINCO53C-A: a Storage project under the Senior structure never accepts a 0 % gearing on Save All either (it is
+        # not read as all equity; the single-field/batch Saves already refuse it). Other verticals are unchanged here.
+        if ACTIVATION_ENABLED and str((snapshot or {}).get("project_type") or "").strip().lower() == "storage":
+            raw_gear = _text((snapshot or {}).get("gearing_pct"))
+            try:
+                zero = raw_gear != "" and float(raw_gear) <= 0.0
+            except ValueError:
+                zero = False
+            if zero:
+                raise FieldValidationError(
+                    "ZERO_SENIOR_GEARING_NOT_SUPPORTED: a 0% gearing under the Senior debt structure is refused; choose the "
+                    "all-equity structure explicitly to model a Storage project without Senior debt.", FieldErrorClass.INVALID)
         return
     raw = _text((snapshot or {}).get("gearing_pct"))
     try:
@@ -171,8 +183,26 @@ def run_financing_structure(project_inputs, kpis) -> dict:
                 "equity_irr_basis": "dated equity injections and distributions"}}
 
 
-def run_confirmation_values(project_inputs) -> dict:
-    """The exact effective cost and tax inputs a Storage Run will use (read only; the SAME object handed to the engine)."""
+CIT_SOURCE_ENTERED = "ENTERED_BY_USER"
+CIT_SOURCE_TEMPLATE = "TEMPLATE_DEFAULT_NOT_ENTERED"
+_CIT_KEY = "tax_corporate_rate_pct"
+
+
+def cit_rate_source(draft_snapshot, scenario_overrides=None) -> str:
+    """Whether the effective CIT rate was typed by the user (Working Copy or the active scenario) or is the template default.
+
+    A numeric 0 is an entered value; only an absent / blank value is the template default (never ``value or ""``)."""
+    for source in (scenario_overrides or {}, draft_snapshot or {}):
+        if _CIT_KEY in source and _text(source.get(_CIT_KEY)):
+            return CIT_SOURCE_ENTERED
+    return CIT_SOURCE_TEMPLATE
+
+
+def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
+    """The exact effective cost and tax inputs a Storage Run will use (read only; the SAME object handed to the engine).
+
+    ``cit_source`` says whether the effective CIT rate was entered or is the template default; it is part of the digest, so
+    a confirmation of a template default never carries over to the same number typed later (or vice versa)."""
     import dataclasses
     tax = project_inputs.tax
     capex = [{"name": i.name, "amount_keur": i.amount_keur, "asset_class": getattr(i.asset_class, "value", str(i.asset_class)),
@@ -190,6 +220,7 @@ def run_confirmation_values(project_inputs) -> dict:
     return {
         "cit_rate_pct": round(float(tax.corporate_rate) * 100.0, 12),
         "effective_cit_rate_pct": round(effective_rate * 100.0, 12),
+        "cit_rate_source": cit_source,
         "variable_om_eur_per_dc_mwh": float(variable_om) if variable_om is not None else 0.0,
         "cit_rate_override_pct": (None if getattr(tax, "corporate_rate_override", None) is None
                                   else round(float(tax.corporate_rate_override) * 100.0, 12)),
@@ -261,7 +292,8 @@ def confirmation_json(scopes: dict) -> str:
     return json.dumps({"version": 2, "scopes": dict(sorted(scopes.items()))}, sort_keys=True, separators=(",", ":"))
 
 
-def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE_SCOPE) -> dict:
+def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE_SCOPE,
+                             cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
     """Run gate (Storage candidate): the user must have confirmed exactly these effective hard CAPEX, fixed OPEX,
     variable O&M and CIT/tax inputs for THIS scope (base case or the active scenario).
 
@@ -269,7 +301,7 @@ def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE
     equals the digest of the inputs this Run would use, the Run is refused (typed, nothing written). Any later change to a
     cost line, amount, timing, asset class, life, OPEX item, variable O&M or the tax inputs changes the digest.
     """
-    values = run_confirmation_values(project_inputs)
+    values = run_confirmation_values(project_inputs, cit_source)
     digest = run_confirmation_digest(values)
     try:
         scopes = confirmation_map(confirmation_raw)
@@ -280,7 +312,7 @@ def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE
     if scopes[scope] != digest:
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_STALE", values, digest)
     return {"digest": digest, "scope": scope, **{k: values[k] for k in (
-        "cit_rate_pct", "effective_cit_rate_pct", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur",
+        "cit_rate_pct", "effective_cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur",
         "fixed_opex_y1_total_keur", "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
 
 
@@ -303,10 +335,52 @@ def offer_payload(values: dict, digest: str, scope: str, content_hash: str, work
     return {
         "scope": scope, "content_hash": content_hash, "workbook_version": workbook_version, "digest": digest,
         "csrf_token": token, "confirm_url": "/v2/workbook/bess/run-confirmation",
-        "values": {k: values[k] for k in ("effective_cit_rate_pct", "cit_rate_pct", "variable_om_eur_per_dc_mwh",
+        "values": {k: values[k] for k in ("effective_cit_rate_pct", "cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh",
                                           "hard_capex_total_keur", "fixed_opex_y1_total_keur", "loss_carryforward_years",
                                           "loss_carryforward_cap", "tax_template")},
         "capex_lines": [{"name": i["name"], "amount_keur": i["amount_keur"], "asset_class": i["asset_class"]}
                         for i in values["capex_items"]],
         "fixed_opex_lines": [{"name": i.get("name"), "y1_amount_keur": i.get("y1_amount_keur")} for i in values["fixed_opex_items"]],
     }
+
+
+def apply_no_senior_evidence(project_inputs, result: dict) -> None:
+    """ALL_EQUITY only: replace Senior sizing/coverage evidence that was never computed with explicit not-applicable statuses.
+
+    No DSCR capacity solve and no Senior facility exist on this path, so a persisted ``0.0`` DSCR capacity, a sizing target
+    DSCR or a "0 periods in lock-up" count would be fabricated facts. Amounts that ARE exact facts (Senior balance, service,
+    interest and DSRA all exactly 0) stay as they are and are checked to be exactly zero first. No-op for SENIOR_DEBT.
+    """
+    import math
+    from finco_core.inputs._models import DebtSizingMode
+    if project_inputs.financing.debt_sizing_mode != DebtSizingMode.NO_SENIOR_FACILITY:
+        return
+    def _zero(value, what):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value != 0.0:
+            raise ValueError(f"NO_SENIOR_FACILITY_SENIOR_RESULT_NOT_ZERO:{what}")
+    bank = (result.get("financing_evidence") or {}).get("bankability")
+    if isinstance(bank, dict):
+        _zero(bank.get("final_senior_commitment_keur"), "final_senior_commitment_keur")
+        for key in ("dscr_debt_capacity_keur", "gearing_debt_capacity_keur"):
+            if key in bank:
+                _zero(bank[key], key)
+                bank[key] = None
+        bank["binding_senior_constraint"] = None
+        bank["status"] = NO_SENIOR_DEBT_STATUS
+        bank["senior_facility"] = "NONE"
+    schedule = result.get("debt_schedule")
+    if isinstance(schedule, dict):
+        summary = schedule.get("summary")
+        if isinstance(summary, dict):
+            _zero(summary.get("total_senior_ds_keur"), "total_senior_ds_keur")
+            for key in ("target_dscr", "periods_in_lockup", "actual_min_dscr", "actual_avg_dscr", "min_llcr"):
+                if key in summary:
+                    summary[key] = None
+            summary["status"] = NO_SENIOR_DEBT_STATUS
+        for row in schedule.get("periods") or ():
+            for key in ("senior_balance_keur", "senior_ds_keur", "senior_interest_keur", "senior_principal_keur"):
+                if row.get(key) is not None:
+                    _zero(row[key], f"period.{key}")
+            for key in ("dscr", "lockup_active", "sizing_target_dscr", "target_dscr"):
+                if key in row:
+                    row[key] = None
