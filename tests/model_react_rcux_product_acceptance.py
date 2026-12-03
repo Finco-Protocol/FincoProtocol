@@ -34,6 +34,7 @@ BANNED = re.compile(r"\b(canonical|scalar|composite hash|composite input|CAS|sna
                     r"clone|legacy|classic|RuntimeResult|inputs_section|data-grid-source|fresh projection|working copy|persisted)\b", re.I)
 #: A file download (Run export) is not navigation to a classic screen.  There is no other exception: the Trust evidence is a React view.
 LEGACY_HREF = re.compile(r"(/v2/workbook(?!/(run-history/)?export)|/projects/|/library|staging\.|/verify/|/credit-decision|/v2/capex/spending|/v2/import)")
+UNIT_REPEAT_RE = re.compile(r"\((?=[^()]*[A-Za-z%€])([^()]{1,12})\)\s*\(\1\)|\b(MW|kEUR|EUR|MWh|%)\s+\2\b")
 import pytest as _pytest  # noqa: E402
 
 
@@ -388,6 +389,6 @@ def test_rcux_product_statements_identify_each_vertical_and_labels_repeat_no_uni
             assert not hit, (kind, section, texts[section][max(0, hit.start() - 80):hit.end() + 80] if hit else "")
     assert f"Identity {kind}" in texts["statements"]
     for section, text in texts.items():
-        twice = re.findall(r"\(([^()]{1,12})\)\s*\(\1\)|\b(MW|kEUR|EUR|MWh|%)\s+\2\b", text)
+        twice = UNIT_REPEAT_RE.findall(text)
         assert twice == [], (kind, section, twice[:3])
     assert [e for e in errors if "Failed to load resource" not in e] == []

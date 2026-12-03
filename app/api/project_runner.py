@@ -530,6 +530,15 @@ def _run_project_impl(project_type: str, scenario: str, period_view: str = "Semi
         provenance = clean_run.g2c_result.financing_result.project_model_result.provenance
         evidence = next(e for e in provenance.derivation_evidence if e.output_path == "operating_schedules.revenue_keur")
         payload["bess_operating_audit"] = [json.loads(note) for note in evidence.notes]
+    if clean_run is not None and (project_type or "").strip().lower() in ("solar", "wind"):
+        from app.workbook.revenue_run_evidence import build_run_revenue_breakdown
+        rb = build_run_revenue_breakdown(
+            clean_run.project_inputs,
+            clean_run,
+            project_type=project_type,
+        )
+        if rb is not None:
+            payload["revenue_breakdown"] = rb
     # Gearing fields from the same clean_run — no second engine calculation.
     try:
         _fr = clean_run.g2c_result.financing_result

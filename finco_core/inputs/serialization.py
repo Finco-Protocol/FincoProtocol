@@ -839,6 +839,9 @@ def project_inputs_to_dict(inputs: ProjectInputs) -> dict:
             "balancing_cost_schedule": _ser_revenue_adjustment(rev.balancing_cost_schedule),
             "co2_sales_schedule": _ser_revenue_adjustment(rev.co2_sales_schedule),
             "first_merchant_operating_period_index": rev.first_merchant_operating_period_index,
+            **({"co2_price_calendar_start_year": rev.co2_price_calendar_start_year,
+                "co2_prices_by_calendar_year_eur_mwh": list(rev.co2_prices_by_calendar_year_eur_mwh)}
+               if rev.co2_prices_by_calendar_year_eur_mwh else {}),
         },
         "financing": {
             "share_capital_keur": fin.share_capital_keur,
@@ -1239,6 +1242,8 @@ def project_inputs_from_dict(d: dict) -> ProjectInputs:
         balancing_cost_schedule=_deser_revenue_adjustment(rev_d.get("balancing_cost_schedule")),
         co2_sales_schedule=_deser_revenue_adjustment(rev_d.get("co2_sales_schedule")),
         first_merchant_operating_period_index=rev_d.get("first_merchant_operating_period_index"),
+        co2_price_calendar_start_year=rev_d.get("co2_price_calendar_start_year"),
+        co2_prices_by_calendar_year_eur_mwh=tuple(rev_d.get("co2_prices_by_calendar_year_eur_mwh", ())),
     )
 
     dsm_raw = fin_d.get("debt_sizing_mode")

@@ -164,7 +164,34 @@ def from_project_inputs(
 
     co2_semiannual: tuple[float, ...] = ()
     if rev.co2_sales_schedule is not None and rev.co2_sales_schedule.semiannual_values:
+        if getattr(rev, "co2_prices_by_calendar_year_eur_mwh", ()):
+            raise ValueError(
+                "CO2_DUAL_SCHEDULE_CONFLICT: cannot supply both co2_sales_schedule and "
+                "co2_prices_by_calendar_year_eur_mwh"
+            )
         co2_semiannual = tuple(rev.co2_sales_schedule.semiannual_values)
+    elif getattr(rev, "co2_prices_by_calendar_year_eur_mwh", ()) and frequency_name != "QUARTERLY":
+        from finco_core.engine.date_authority import dated_life_end_exclusive
+        from finco_core.engine.period_engine import PeriodAxisConvention as _PAC, PeriodEngine, PeriodFrequency as _PF
+        from finco_core.revenue.generation import resolve_co2_semiannual_from_calendar_schedule
+
+        _dated_end = dated_life_end_exclusive(
+            info.cod_date,
+            int(info.horizon_years),
+            getattr(rev, "multistream_config_json", ""),
+            date_authority_version=getattr(info, "date_authority_version", None),
+        )
+        _co2_engine = PeriodEngine(
+            financial_close=info.financial_close,
+            construction_months=info.construction_months,
+            horizon_years=int(info.horizon_years),
+            ppa_years=int(round(float(rev.ppa_term_years))),
+            frequency=_PF.SEMESTRIAL,
+            cod_date=info.cod_date,
+            period_axis_convention=_PAC(info.period_axis_convention.value),
+            dated_life_end_exclusive=_dated_end,
+        )
+        co2_semiannual = resolve_co2_semiannual_from_calendar_schedule(inputs, _co2_engine)
 
     _policy_str = getattr(rev, "ppa_indexation_start_policy", None)
     if _policy_str is None:

@@ -18,8 +18,16 @@ Q4_ACTION = "q4_finding_whatif_v1"
 
 #: Scalar editor keys applied by the canonical Run (``bind_scenario_tariff`` in the Run route).
 EFFECTIVE_SCALAR_KEYS = frozenset({"tariff_eur_mwh"})
-#: Payload keys applied by their own authority (Revenue V2 contract book, BESS config, developer economics): not scalar editor keys.
-EFFECTIVE_PAYLOAD_KEYS = frozenset({"rev_multistream_config_json", "bess_native_config_json", "developer_economics_json"})
+#: Payload keys applied by their own authority (Revenue V2 contract book, Revenue curves/CO2, BESS config, developer economics): not scalar editor keys.
+EFFECTIVE_PAYLOAD_KEYS = frozenset({
+    "rev_multistream_config_json",
+    "rev_merchant_price_curve_json",
+    "rev_co2_enabled",
+    "rev_co2_price_eur_mwh",
+    "rev_co2_price_curve_json",
+    "bess_native_config_json",
+    "developer_economics_json",
+})
 
 
 class ScenarioOverrideUnbound(ValueError):
@@ -153,7 +161,15 @@ def resolve_effective_scenario_inputs(
             "value": validation.typed_value,
         }
 
-    if any(key in overrides for key in ("tariff_eur_mwh", "rev_multistream_config_json", "bess_native_config_json")):
+    if any(key in overrides for key in (
+        "tariff_eur_mwh",
+        "rev_multistream_config_json",
+        "rev_merchant_price_curve_json",
+        "rev_co2_enabled",
+        "rev_co2_price_eur_mwh",
+        "rev_co2_price_curve_json",
+        "bess_native_config_json",
+    )):
         from app.workbook.scenario_revenue_authority import bind_scenario_tariff
         from app.workbook.service import WorkbookService
 

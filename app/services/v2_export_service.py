@@ -316,6 +316,8 @@ def _build_persisted_bundle(
             "serialization_template": project_key_norm,
             **({"revenue_multistream_audit": result_adapter.revenue_multistream_audit}
                if result_adapter.revenue_multistream_audit else {}),
+            **({"revenue_breakdown": dict(result_adapter.revenue_breakdown)}
+               if result_adapter.revenue_breakdown else {}),
         },
         contingency_authority=dict(contingency_authority) if contingency_authority else None,
         export_authority=export_authority,

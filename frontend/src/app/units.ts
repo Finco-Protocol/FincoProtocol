@@ -32,7 +32,7 @@ export function formatFromCanonicalUnit(raw: string | null | undefined): RowForm
   if (unit === "meur" || unit === "m€" || unit === "mneur") return { kind: "money", base: "mEUR" };
   if (unit === "x" || unit === "ratio" || unit === "multiple") return { kind: "ratio" };
   if (unit === "%" || unit === "pct" || unit === "percent") return { kind: "percent" };
-  if (["mw", "mwh", "kwh", "kw", "hours", "h/yr", "months", "years"].includes(unit)) return { kind: "quantity", unit: raw!.trim() };
+  if (["mw", "mwh", "kwh", "kw", "hours", "h/yr", "months", "years", "eur/mwh", "eurmwh"].includes(unit)) return { kind: "quantity", unit: raw!.trim() };
   return null;
 }
 

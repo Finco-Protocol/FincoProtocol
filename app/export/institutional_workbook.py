@@ -438,7 +438,7 @@ def _build_export_bundle(
         project_inputs = PROJECT_FACTORIES[project_key]()
     execution = execute_production_waterfall(project_inputs)
     runtime_result = execution.result
-    authority_metadata = execution.authority_metadata or {}
+    authority_metadata = dict(execution.authority_metadata or {})
 
     # Correction A: authoritative senior debt from the clean G2C result.
     # This is the ONLY valid source — never a residual or self-comparison.
@@ -541,6 +541,18 @@ def _build_export_bundle(
             current_snapshot=current_snapshot,
             effective_project_inputs=project_inputs,
         )
+    if execution.clean_run is not None:
+        _ctx_tech = str(getattr(project_record, "project_type", "") or getattr(context, "technology", "") or "").strip().lower()
+        _sw_ptype = "solar" if _ctx_tech.startswith("solar") else ("wind" if _ctx_tech.startswith("wind") else _ctx_tech)
+        if _sw_ptype in ("solar", "wind"):
+            from app.workbook.revenue_run_evidence import build_run_revenue_breakdown
+            _rb = build_run_revenue_breakdown(
+                execution.clean_run.project_inputs,
+                execution.clean_run,
+                project_type=_sw_ptype,
+            )
+            if _rb is not None:
+                authority_metadata["revenue_breakdown"] = _rb
     export_code = getattr(project_record, "project_code", None) or project_key
     export_name = getattr(project_record, "project_name", None) or runtime_rows[0]["project"]
     for row in runtime_rows:
@@ -955,7 +967,53 @@ def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             ("Merchant start operating period", getattr(revenue, "first_merchant_operating_period_index", "NOT_AVAILABLE"), "template assumption", "Existing revenue input where available."),
         ]
     next_row = _write_key_value_section(sheet, 6, "Revenue assumptions and totals", rows, include_format=True)
-    _write_dataframe_section(sheet, next_row, "Revenue period table", bundle.revenue_table, "runtime", "Existing revenue table builder.")
+    next_row = _write_dataframe_section(sheet, next_row, "Revenue period table", bundle.revenue_table, "runtime", "Existing revenue table builder.")
+    rb = (bundle.authority_metadata or {}).get("revenue_breakdown")
+    if isinstance(rb, dict) and rb.get("periods"):
+        rb_summary = [
+            ("Merchant pricing mode", rb.get("merchant_mode", "NOT_AVAILABLE"), "runtime", "Persisted Run merchant authority."),
+            ("CO2 pricing mode", rb.get("co2_mode", "NOT_AVAILABLE") if rb.get("co2_enabled") else "disabled", "runtime", "Persisted Run CO2 authority (EUR/MWh on generation)."),
+            ("Contracted PPA revenue total", rb.get("totals", {}).get("ppa_revenue_keur"), "runtime", "Persisted Run PPA total.", K_EUR_FORMAT),
+            ("Gross merchant revenue total", rb.get("totals", {}).get("gross_merchant_revenue_keur"), "runtime", "Persisted Run merchant total.", K_EUR_FORMAT),
+            ("CO2 certificate revenue total", rb.get("totals", {}).get("co2_certificate_revenue_keur"), "runtime", "Persisted Run CO2 total.", K_EUR_FORMAT),
+            ("Balancing deduction total", rb.get("totals", {}).get("balancing_cost_keur"), "runtime", "Persisted Run balancing deduction.", K_EUR_FORMAT),
+        ]
+        next_row = _write_key_value_section(sheet, next_row, "Persisted Run revenue decomposition summary", rb_summary, include_format=True)
+        op_rows = [
+            (
+                p["period_index"],
+                p["date"],
+                p["calendar_year"],
+                p["ppa_generation_mwh"],
+                p["merchant_generation_mwh"],
+                p["ppa_tariff_eur_mwh"] if p["ppa_tariff_eur_mwh"] is not None else "NOT_AVAILABLE",
+                p["market_price_eur_mwh"] if p["market_price_eur_mwh"] is not None else "NOT_AVAILABLE",
+                p["co2_eur_mwh"] if p["co2_eur_mwh"] is not None else "NOT_AVAILABLE",
+                p["ppa_revenue_keur"],
+                p["gross_merchant_revenue_keur"],
+                p["co2_certificate_revenue_keur"],
+                -float(p["balancing_cost_keur"]),
+                p["net_revenue_after_balancing_keur"],
+            )
+            for p in rb["periods"] if p.get("is_operation")
+        ]
+        if op_rows:
+            _write_simple_table(
+                sheet,
+                next_row,
+                "Persisted Run revenue breakdown by period",
+                (
+                    "Period", "Date", "Calendar year", "PPA MWh", "Merchant MWh",
+                    "PPA tariff EUR/MWh", "Merchant price EUR/MWh", "CO2 price EUR/MWh",
+                    "PPA revenue kEUR", "Gross merchant kEUR", "CO2 revenue kEUR",
+                    "Balancing deduction kEUR", "Net operating revenue kEUR",
+                ),
+                op_rows,
+                format_columns={
+                    4: "0.0000", 5: "0.0000", 6: "0.0000", 7: "0.0000", 8: "0.0000",
+                    9: K_EUR_FORMAT, 10: K_EUR_FORMAT, 11: K_EUR_FORMAT, 12: K_EUR_FORMAT, 13: K_EUR_FORMAT,
+                },
+            )
 
 
 def _write_senior_debt_sheet(sheet, bundle: WorkbookExportBundle) -> None:

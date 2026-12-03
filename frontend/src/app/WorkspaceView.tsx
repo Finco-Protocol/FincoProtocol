@@ -35,6 +35,7 @@ import "../styles/rc-react-mvp.css";
 import "../styles/ux-pr1-workbench.css";
 import { ModelExportView } from "./workflow/ModelExportView";
 import { PpaContractsEditor } from "./workflow/PpaContractsEditor";
+import { RevenueCurvesEditor } from "./revenue/RevenueCurvesEditor";
 import { ScenarioWorkspace } from "./workflow/ScenarioWorkspace";
 import { SheetFieldsEditor } from "./workflow/SheetFieldsEditor";
 import { WorkflowBar } from "./workflow/WorkflowBar";
@@ -659,6 +660,12 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       <div data-revenue-assumptions="true">
                         <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} />
                       </div>
+                      <RevenueCurvesEditor
+                        project={project}
+                        protectedReference={protectedReference}
+                        reloadKey={dataVersion}
+                        onSaved={afterMutation}
+                      />
                       {revenuePayload && (
                         <PpaContractsEditor
                           project={project}
