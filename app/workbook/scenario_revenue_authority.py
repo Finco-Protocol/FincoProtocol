@@ -26,6 +26,8 @@ def bind_scenario_tariff(snapshot: dict, overrides: dict) -> dict:
         raise ValueError("REVENUE_V2_SCENARIO: replace the explicit contracts, not legacy PPA aliases")
     from app.workbook.revenue_curves import bind_scenario_revenue_curves
     effective = bind_scenario_revenue_curves(effective, overrides)
+    from app.workbook.equity_shl_config import bind_scenario_equity_shl
+    effective = bind_scenario_equity_shl(effective, overrides)
     if "tariff_eur_mwh" not in overrides:
         return effective
     project_type = str(snapshot.get("project_type") or "").strip().lower()

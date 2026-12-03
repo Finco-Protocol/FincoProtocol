@@ -127,12 +127,6 @@ def build_kpi_rows(entries, identities) -> list[dict[str, Any]]:
                     abs_deltas=data.pop("deltas"), pct_deltas=[p[1] for p in pct], pct_raw=[p[0] for p in pct])
         data.pop("variances", None)
         rows.append(data)
-    rows.append({"key": "plcr", "label": "PLCR", "fmt": "ratio", "unit": "x", "kind": "kpi",
-                 "values": [NA] * len(entries), "raw_values": [None] * len(entries), "abs_deltas": [NA] * len(entries),
-                 "pct_deltas": [NA] * len(entries), "pct_raw": [None] * len(entries),
-                 "availability": ["not_available"] * len(entries),
-                 "source": "PLCR is not available",
-                 "reason": "PLCR is not available in the saved Run results."})
     return rows
 
 

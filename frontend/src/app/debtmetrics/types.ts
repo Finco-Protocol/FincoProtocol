@@ -12,10 +12,10 @@ export interface DmTableRow {
   status: string; status_label: string; severity: "CRITICAL" | "WARNING" | "OK" | "NEUTRAL"; reason: string; periods: DmPoint[]; periods_total: number;
 }
 export interface DmKpi { label: string; available: boolean; value: number | string | null; display: string; basis: string; reason: string;
-  period?: DmPoint | null; status?: string | null; reproduced_from_periods?: boolean }
+  observation_count?: number | null; valid_observation_count?: number | null; min_rolling_llcr?: number | null; min_rolling_plcr?: number | null; period?: DmPoint | null; status?: string | null; reproduced_from_periods?: boolean }
 export interface DmPeriod {
   period_index: number; date: string | null; year: number | null; period_in_year: number | null; label: string; has_debt_service: boolean;
-  dscr: number | null; bank_dscr: number | null; sizing_target_dscr: number | null;
+  dscr: number | null; bank_dscr: number | null; sizing_target_dscr: number | null; llcr?: number | null; plcr?: number | null;
   base_cfads_keur: number | null; bank_cfads_keur: number | null; debt_service_keur: number | null; principal_keur: number | null; interest_keur: number | null;
   senior_opening_keur: number | null; senior_closing_keur: number | null; shortfall_keur: number | null; cash_after_senior_keur: number | null;
   below_one: boolean | null; eod_breach: boolean | null; covenant_breach: boolean | null; lockup_active: boolean | null;
@@ -55,7 +55,11 @@ export interface DebtMetricsView {
   evaluation: DmEvaluation; covenant_table: DmTableRow[]; kpis: Record<string, DmKpi>;
   axis: { frequency: string; periods_per_year: number | null; period_count: number; note: string };
   periods: DmPeriod[];
-  series: { llcr: { available: boolean; reason: string }; thresholds: { coverage_x: number; eod_x: number | null; contractual_x: number | null; sizing_target_note: string } };
+  series: {
+    llcr: { available: boolean; reason: string; points?: Array<{ period_index: number; date: string | null; ratio: number }> };
+    plcr?: { available: boolean; reason: string; points?: Array<{ period_index: number; date: string | null; ratio: number }> };
+    thresholds: { coverage_x: number; eod_x: number | null; contractual_x: number | null; sizing_target_note: string };
+  };
   reserves: DmReserves | null; period_matrix: DmPeriodMatrix | null; schedule: Array<{ id: string; label: string; rows: DmScheduleRow[] }>;
   integrity: { status: string; failures: Array<{ id: string; title?: string; reason?: string }> };
 }

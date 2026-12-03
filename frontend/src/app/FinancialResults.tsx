@@ -10,7 +10,7 @@ import {
 } from "./units";
 import { reportCell as formatStatementCell, reportMetric as formatMetricDisplay } from "./reportFormatting";
 import { useReportPrecision } from "./ReportPrecision";
-import { plain } from "./productLanguage";
+import { dataSourceLabel, plain } from "./productLanguage";
 import { debtMetricsHref, prepareDebtMetrics } from "./debtmetrics/debtMetricsLink";
 
 // Canonical presentation of the persisted Run.  Every figure on this page is a
@@ -162,7 +162,9 @@ const METRIC_GROUPS: ReadonlyArray<{ id: string; title: string; match: RegExp }>
 const METRIC_MEANING: ReadonlyArray<{ match: RegExp; text: string }> = [
   { match: /^project irr$/i, text: "Return on the project's cash flows before financing." },
   { match: /pure equity irr/i, text: "Share-capital return: only the equity paid in and the dividends received on it." },
+  { match: /pure equity npv/i, text: "Discounted present value of share-capital cash flows only (excludes SHL flows)." },
   { match: /total sponsor irr/i, text: "Total sponsor return: share capital and shareholder-loan (SHL) cash flows together." },
+  { match: /total sponsor npv/i, text: "Discounted present value of all sponsor cash flows (share capital plus SHL)." },
   { match: /moic/i, text: "Multiple of the sponsor capital invested, from the sponsor schedule." },
   { match: /total equity invested/i, text: "Share capital contributed by the sponsor." },
   { match: /total shl funded/i, text: "Shareholder-loan cash contributed by the sponsor." },
@@ -203,7 +205,15 @@ export function MetricCards({ payload, unit, precision }: { payload: StatementsP
                 <div className="rx-live-kpi-label">{metric.label}</div>
                 <div className="rx-live-kpi-value">{metric.available ? metricDisplay(metric.display, unit, precision) : "Not available"}</div>
                 <div className="rx-live-kpi-source">
-                  {metric.available ? meaningOf(metric.label) : `Not available in this Run: ${plain(metric.source).replace(/^Not saved by the (.*)$/i, "the $1 does not provide it")}`}
+                  {metric.available
+                    ? meaningOf(metric.label)
+                    : (() => {
+                        const raw = plain(metric.source).replace(/^Not saved by the (.*)$/i, "the $1 does not provide it");
+                        const safe = /RuntimeResult\.|_keur\b|_pct\b|\.[a-z0-9_]+\.[a-z0-9_]+/i.test(raw)
+                          ? dataSourceLabel(metric.source)
+                          : raw;
+                        return `Not available in this Run: ${safe}`;
+                      })()}
                 </div>
               </div>
             ))}

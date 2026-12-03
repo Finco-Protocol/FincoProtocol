@@ -9,6 +9,7 @@ financial_cost_useful_life_years so the clean engine carries no financing depend
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -498,9 +499,12 @@ def _build_shareholder_loan_model_input_from_project_inputs(
     if amount <= 0.0:
         return None
 
-    rate = float(getattr(financing, "shl_rate", 0.0) or 0.0)
-    if rate <= 0.0:
-        raise ValueError("ProjectInputs clean SHL requires positive shl_rate")
+    raw_rate = getattr(financing, "shl_rate", None)
+    if raw_rate is None or isinstance(raw_rate, bool):
+        raise ValueError("ProjectInputs clean SHL requires finite non-negative shl_rate")
+    rate = float(raw_rate)
+    if not math.isfinite(rate) or rate < 0.0:
+        raise ValueError("ProjectInputs clean SHL requires finite non-negative shl_rate")
 
     method = getattr(financing, "clean_shl_repayment_method", None)
     if not isinstance(method, SHLRepaymentMethod) or method not in _CLEAN_SHL_REPAYMENT_MODE_MAP:
