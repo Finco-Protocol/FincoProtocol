@@ -168,6 +168,7 @@ export function RevenueCurvesEditor({
 
   const [merchantDraft, setMerchantDraft] = useState<Record<number, string>>({});
   const [merchantBaseline, setMerchantBaseline] = useState<Record<number, string>>({});
+  const [merchantOpen, setMerchantOpen] = useState(false);
   const [merchantPasteOpen, setMerchantPasteOpen] = useState(false);
   const [merchantPasteText, setMerchantPasteText] = useState("");
   const [merchantPasteError, setMerchantPasteError] = useState<string | null>(null);
@@ -182,6 +183,7 @@ export function RevenueCurvesEditor({
     scalar: string;
     schedule: Record<number, string>;
   } | null>(null);
+  const [co2Open, setCo2Open] = useState(false);
   const [co2PasteOpen, setCo2PasteOpen] = useState(false);
   const [co2PasteText, setCo2PasteText] = useState("");
   const [co2PasteError, setCo2PasteError] = useState<string | null>(null);
@@ -198,7 +200,9 @@ export function RevenueCurvesEditor({
     setLiveResponse(null);
     setMerchantDraft({});
     setMerchantBaseline({});
+    setMerchantOpen(false);
     setCo2Baseline(null);
+    setCo2Open(false);
     setConfirmAction(null);
     setStatus(null);
     setScopeKey("");
@@ -323,6 +327,8 @@ export function RevenueCurvesEditor({
   const multistreamActive = Boolean(curves.multistream_active);
   const merchantLocked = isProtected || multistreamActive || locked || inFlight !== null;
   const co2Locked = isProtected || locked || inFlight !== null;
+  const isMerchantExpanded = merchantOpen || merchantDirty > 0 || locked;
+  const isCo2Expanded = co2Open || co2Dirty > 0 || locked;
 
   async function commitCurveUpdate(
     target: "merchant" | "co2",
@@ -518,7 +524,7 @@ export function RevenueCurvesEditor({
         <div>
           <h3>Annual Merchant &amp; CO2 Price Curves</h3>
           <p className="rx-note">
-            Scope: <strong>{curves.scope?.label ?? "Working Copy / Base"}</strong>
+            Scope: <strong>{curves.scope?.label ?? "Project inputs / Base"}</strong>
             {" · "}Calendar: <code>{curves.date_authority_version}</code>
             {" · "}Saves separately from Save All; Save never runs the model.
           </p>
@@ -539,13 +545,13 @@ export function RevenueCurvesEditor({
 
       {isProtected && (
         <p className="rx-note" role="status" data-curves-readonly="protected">
-          Protected reference project is read-only. Create a working copy to edit annual merchant or CO2 curves.
+          Protected template project is read-only. Create an editable copy to change annual merchant or CO2 curves.
         </p>
       )}
 
       {locked && (
         <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-curves-unresolved-lock="true">
-          <span>Unresolved save outcome locked to prevent blind retry. Review the authoritative saved values below. </span>
+          <span>Unresolved save outcome locked to prevent blind retry. Review the saved values below. </span>
           <button type="button" className="fm-btn" data-curves-ack-unlock="true" onClick={handleAcknowledgeUnlock}>
             Acknowledge &amp; reload
           </button>
@@ -566,403 +572,455 @@ export function RevenueCurvesEditor({
 
       {/* ── Merchant Price Curve Panel ── */}
       <div className="wf-stream" data-merchant-curve-panel="true">
-        <div className="wf-stream-head">
+        <div className="wf-curves-summary-row">
           <div>
             <h4>1. Annual Merchant Price Curve (Nominal EUR/MWh)</h4>
             <p className="wf-hint">
-              Explicit nominal EUR/MWh by calendar year (never re-escalated). Required for all years with residual or post-PPA merchant generation ({requiredMerchantYears.length} year(s)). Explicit 0 is valid.
+              {curves.merchant?.has_saved_schedule
+                ? `Saved curve covers ${curves.merchant.saved_years_count} of ${requiredMerchantYears.length} required merchant year(s). Explicit 0 is valid.`
+                : `No saved calendar-year merchant curve (${requiredMerchantYears.length} year(s) with merchant exposure). Uses project fallback price until saved.`}
             </p>
           </div>
-          <div className="wf-stream-actions">
-            {!merchantLocked && requiredMerchantYears.length > 0 && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-merchant-paste-toggle="true"
-                onClick={() => { setMerchantPasteOpen((v) => !v); setMerchantPasteError(null); }}
-              >
-                {merchantPasteOpen ? "Close paste" : "Paste TSV / CSV"}
-              </button>
-            )}
-            {!merchantLocked && merchantDirty > 0 && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-merchant-discard="true"
-                onClick={() => { setMerchantDraft(merchantBaseline); setStatus(null); }}
-              >
-                Discard draft
-              </button>
-            )}
-            {!merchantLocked && (curves.merchant?.has_saved_schedule || curves.scope?.merchant_overridden) && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-merchant-clear-btn="true"
-                onClick={() => setConfirmAction(curves.scope?.is_base_case ? "clear-merchant" : "inherit-merchant")}
-              >
-                {curves.scope?.is_base_case ? "Clear saved curve" : "Inherit Base / Clear"}
-              </button>
-            )}
-            {!merchantLocked && requiredMerchantYears.length > 0 && (
-              <button
-                type="button"
-                className="fm-btn fm-btn-primary"
-                data-merchant-save-btn="true"
-                disabled={merchantDirty === 0 || Object.keys(merchantValidation).length > 0}
-                onClick={handleSaveMerchant}
-              >
-                {inFlight === "merchant" ? "Saving…" : "Save merchant curve"}
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            className="fm-btn"
+            data-merchant-toggle="true"
+            aria-expanded={isMerchantExpanded}
+            aria-controls="wf-merchant-curve-body"
+            onClick={() => setMerchantOpen((v) => !v)}
+          >
+            {isMerchantExpanded ? "Hide merchant curve" : "Edit / view merchant curve"}
+          </button>
         </div>
 
-        {multistreamActive && (
-          <p className="rx-note" role="status" data-merchant-multistream-lock="true">
-            Explicit Revenue &amp; PPA contracts are active on this project and govern merchant pricing. Remove or edit streams in Revenue &amp; PPA contracts above.
-          </p>
-        )}
-
-        {curves.merchant?.trailing_fallback_note && (
-          <div className="fm-info-note wf-status" role="status" data-tone="conflict" data-merchant-fallback-note="true">
-            {curves.merchant.trailing_fallback_note}
-          </div>
-        )}
-
-        {(confirmAction === "clear-merchant" || confirmAction === "inherit-merchant") && (
-          <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-merchant-confirm="true">
-            <span>
-              {confirmAction === "inherit-merchant"
-                ? "Clear scenario merchant override or inherit Base Case curve? "
-                : "Confirm clearing the saved calendar-year merchant curve (reverts to fallback pricing)? "}
-            </span>
-            <button
-              type="button"
-              className="fm-btn wf-btn-danger"
-              data-merchant-confirm-yes="true"
-              onClick={() => void commitCurveUpdate("merchant", "clear", {})}
-            >
-              Confirm clear
-            </button>
-            {confirmAction === "inherit-merchant" && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-merchant-confirm-inherit="true"
-                onClick={() => void commitCurveUpdate("merchant", "inherit", {})}
-              >
-                Inherit from Base
-              </button>
-            )}
-            <button type="button" className="fm-btn" data-merchant-confirm-cancel="true" onClick={() => setConfirmAction(null)}>
-              Cancel
-            </button>
-          </div>
-        )}
-
-        {merchantPasteOpen && !merchantLocked && (
-          <div className="wf-curves-paste" data-merchant-paste-box="true">
-            <label htmlFor="merchant-paste-input" className="wf-hint">
-              Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {requiredMerchantYears.length} required years). Formulas are rejected.
-            </label>
-            <textarea
-              id="merchant-paste-input"
-              className="fm-input"
-              rows={5}
-              value={merchantPasteText}
-              onChange={(e) => setMerchantPasteText(e.target.value)}
-              placeholder={"2042\t85.50\n2043\t87.10"}
-            />
-            {merchantPasteError && <p className="wf-error" role="alert" data-merchant-paste-error="true">{merchantPasteError}</p>}
+        <div id="wf-merchant-curve-body" className="wf-stream-body" hidden={!isMerchantExpanded}>
+          <div className="wf-stream-head">
+            <p className="wf-hint">
+              Explicit nominal EUR/MWh by calendar year (never re-escalated). Required for all years with residual or post-PPA merchant generation ({requiredMerchantYears.length} year(s)). Explicit 0 is valid.
+            </p>
             <div className="wf-stream-actions">
-              <button type="button" className="fm-btn fm-btn-primary" data-merchant-paste-apply="true" onClick={() => handleApplyPaste("merchant")}>
-                Apply pasted prices
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="wf-table-wrap">
-          <table className="fm-table wf-curves-table" data-merchant-curve-table="true">
-            <thead>
-              <tr>
-                <th>Year</th>
-                <th>Contract Phase</th>
-                <th>Saved (EUR/MWh)</th>
-                <th>Draft (EUR/MWh)</th>
-                <th>Last Run (EUR/MWh)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const draftVal = merchantDraft[row.year] ?? "";
-                const err = row.merchant_required ? merchantValidation[row.year] : undefined;
-                const rowDirty = row.merchant_required && draftVal !== (merchantBaseline[row.year] ?? "");
-                return (
-                  <tr key={row.year} data-curve-year={row.year} data-curve-phase={row.phase}>
-                    <td>
-                      <strong>{row.year}</strong>
-                      {row.is_partial_year && <span className="wf-hint"> (partial)</span>}
-                    </td>
-                    <td>
-                      <span className="wf-class">{PHASE_LABEL[row.phase]}</span>
-                    </td>
-                    <td>
-                      {row.merchant_saved_eur_mwh !== null
-                        ? fmtPrice(row.merchant_saved_eur_mwh)
-                        : (row.merchant_required && row.merchant_fallback_eur_mwh !== null
-                          ? `${fmtPrice(row.merchant_fallback_eur_mwh)} (fallback)`
-                          : "—")}
-                    </td>
-                    <td>
-                      {row.merchant_required ? (
-                        <div className="wf-field" data-invalid={Boolean(err)}>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            className="fm-input wf-curves-input"
-                            aria-label={`Merchant price EUR/MWh for ${row.year}`}
-                            data-merchant-year-input={row.year}
-                            data-dirty={rowDirty ? "true" : "false"}
-                            disabled={merchantLocked}
-                            value={draftVal}
-                            onChange={(e) => {
-                              const v = e.target.value;
-                              setMerchantDraft((prev) => ({ ...prev, [row.year]: v }));
-                            }}
-                          />
-                          {err && draftVal !== "" && <span className="wf-error">{err}</span>}
-                        </div>
-                      ) : (
-                        <span className="wf-hint">100% contracted PPA</span>
-                      )}
-                    </td>
-                    <td>{fmtPrice(row.merchant_last_run_eur_mwh)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* ── CO2 Certificate Price Schedule Panel ── */}
-      <div className="wf-stream" data-co2-curve-panel="true">
-        <div className="wf-stream-head">
-          <div>
-            <h4>2. CO2 Certificate Price (EUR/MWh on Total Generation)</h4>
-            <p className="wf-hint">{curves.co2?.unit_note ?? "EUR/MWh applied to total generation (not EUR/tCO2)."}</p>
-          </div>
-          <div className="wf-stream-actions">
-            {!co2Locked && co2Dirty > 0 && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-co2-discard="true"
-                onClick={() => {
-                  if (co2Baseline) {
-                    setCo2Enabled(co2Baseline.enabled);
-                    setCo2Mode(co2Baseline.mode);
-                    setCo2Scalar(co2Baseline.scalar);
-                    setCo2Schedule(co2Baseline.schedule);
-                  }
-                  setStatus(null);
-                }}
-              >
-                Discard draft
-              </button>
-            )}
-            {!co2Locked && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-co2-clear-btn="true"
-                onClick={() => setConfirmAction(curves.scope?.is_base_case ? "clear-co2" : "inherit-co2")}
-              >
-                {curves.scope?.is_base_case ? "Disable & clear CO2" : "Inherit Base / Clear"}
-              </button>
-            )}
-            {!co2Locked && (
-              <button
-                type="button"
-                className="fm-btn fm-btn-primary"
-                data-co2-save-btn="true"
-                disabled={co2Dirty === 0 || Object.keys(co2Validation).length > 0}
-                onClick={handleSaveCo2}
-              >
-                {inFlight === "co2" ? "Saving…" : "Save CO2 settings"}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {(confirmAction === "clear-co2" || confirmAction === "inherit-co2") && (
-          <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-co2-confirm="true">
-            <span>
-              {confirmAction === "inherit-co2"
-                ? "Clear scenario CO2 override or inherit from Base Case? "
-                : "Confirm disabling CO2 certificate revenue and clearing any saved CO2 scalar/schedule? "}
-            </span>
-            <button
-              type="button"
-              className="fm-btn wf-btn-danger"
-              data-co2-confirm-yes="true"
-              onClick={() => void commitCurveUpdate("co2", "clear", {})}
-            >
-              Confirm clear
-            </button>
-            {confirmAction === "inherit-co2" && (
-              <button
-                type="button"
-                className="fm-btn"
-                data-co2-confirm-inherit="true"
-                onClick={() => void commitCurveUpdate("co2", "inherit", {})}
-              >
-                Inherit from Base
-              </button>
-            )}
-            <button type="button" className="fm-btn" onClick={() => setConfirmAction(null)}>Cancel</button>
-          </div>
-        )}
-
-        <div className="wf-inline-form">
-          <div className="wf-field">
-            <label htmlFor="co2-enabled-select">CO2 Revenue Status</label>
-            <select
-              id="co2-enabled-select"
-              className="fm-input"
-              data-co2-enabled-select="true"
-              disabled={co2Locked}
-              value={co2Enabled ? "true" : "false"}
-              onChange={(e) => setCo2Enabled(e.target.value === "true")}
-            >
-              <option value="false">Disabled (0.00 kEUR)</option>
-              <option value="true">Enabled</option>
-            </select>
-          </div>
-
-          <div className="wf-field">
-            <label htmlFor="co2-mode-select">CO2 Pricing Mode</label>
-            <select
-              id="co2-mode-select"
-              className="fm-input"
-              data-co2-mode-select="true"
-              disabled={co2Locked}
-              value={co2Mode}
-              onChange={(e) => {
-                const next = e.target.value === "annual_schedule" ? "annual_schedule" : "scalar";
-                setCo2Mode(next);
-              }}
-            >
-              <option value="scalar">Scalar (flat EUR/MWh)</option>
-              <option value="annual_schedule">Annual schedule (EUR/MWh by calendar year)</option>
-            </select>
-          </div>
-
-          {co2Mode === "scalar" && (
-            <div className="wf-field" data-invalid={Boolean(co2Validation.scalar)}>
-              <label htmlFor="co2-scalar-input">Scalar CO2 Price (EUR/MWh)</label>
-              <input
-                id="co2-scalar-input"
-                type="text"
-                inputMode="decimal"
-                className="fm-input"
-                data-co2-scalar-input="true"
-                disabled={co2Locked}
-                value={co2Scalar}
-                onChange={(e) => setCo2Scalar(e.target.value)}
-              />
-              {co2Validation.scalar && <span className="wf-error">{co2Validation.scalar}</span>}
-              <span className="wf-hint">
-                Saved: {curves.co2?.mode === "scalar" ? fmtPrice(curves.co2.scalar_eur_mwh) : "—"} EUR/MWh
-              </span>
-            </div>
-          )}
-        </div>
-
-        {co2Mode === "annual_schedule" && (
-          <>
-            <div className="wf-stream-actions">
-              {!co2Locked && (
+              {!merchantLocked && requiredMerchantYears.length > 0 && (
                 <button
                   type="button"
                   className="fm-btn"
-                  data-co2-paste-toggle="true"
-                  onClick={() => { setCo2PasteOpen((v) => !v); setCo2PasteError(null); }}
+                  data-merchant-paste-toggle="true"
+                  onClick={() => { setMerchantPasteOpen((v) => !v); setMerchantPasteError(null); }}
                 >
-                  {co2PasteOpen ? "Close paste" : "Paste CO2 TSV / CSV"}
+                  {merchantPasteOpen ? "Close paste" : "Paste TSV / CSV"}
+                </button>
+              )}
+              {!merchantLocked && merchantDirty > 0 && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-merchant-discard="true"
+                  onClick={() => { setMerchantDraft(merchantBaseline); setStatus(null); }}
+                >
+                  Discard draft
+                </button>
+              )}
+              {!merchantLocked && (curves.merchant?.has_saved_schedule || curves.scope?.merchant_overridden) && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-merchant-clear-btn="true"
+                  onClick={() => setConfirmAction(curves.scope?.is_base_case ? "clear-merchant" : "inherit-merchant")}
+                >
+                  {curves.scope?.is_base_case ? "Clear saved curve" : "Inherit Base / Clear"}
+                </button>
+              )}
+              {!merchantLocked && requiredMerchantYears.length > 0 && (
+                <button
+                  type="button"
+                  className="fm-btn fm-btn-primary"
+                  data-merchant-save-btn="true"
+                  disabled={merchantDirty === 0 || Object.keys(merchantValidation).length > 0}
+                  onClick={handleSaveMerchant}
+                >
+                  {inFlight === "merchant" ? "Saving…" : "Save merchant curve"}
                 </button>
               )}
             </div>
+          </div>
 
-            {co2PasteOpen && !co2Locked && (
-              <div className="wf-curves-paste" data-co2-paste-box="true">
-                <label htmlFor="co2-paste-input" className="wf-hint">
-                  Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {allOperatingYears.length} operating years). Formulas are rejected.
-                </label>
-                <textarea
-                  id="co2-paste-input"
-                  className="fm-input"
-                  rows={5}
-                  value={co2PasteText}
-                  onChange={(e) => setCo2PasteText(e.target.value)}
-                  placeholder={"2030\t4.10\n2031\t3.75"}
-                />
-                {co2PasteError && <p className="wf-error" role="alert" data-co2-paste-error="true">{co2PasteError}</p>}
-                <div className="wf-stream-actions">
-                  <button type="button" className="fm-btn fm-btn-primary" data-co2-paste-apply="true" onClick={() => handleApplyPaste("co2")}>
-                    Apply pasted CO2 prices
-                  </button>
-                </div>
+          {multistreamActive && (
+            <p className="rx-note" role="status" data-merchant-multistream-lock="true">
+              Explicit Revenue &amp; PPA contracts are active on this project and govern merchant pricing. Remove or edit streams in Revenue &amp; PPA contracts above.
+            </p>
+          )}
+
+          {curves.merchant?.trailing_fallback_note && (
+            <div className="fm-info-note wf-status" role="status" data-tone="conflict" data-merchant-fallback-note="true">
+              {curves.merchant.trailing_fallback_note}
+            </div>
+          )}
+
+          {(confirmAction === "clear-merchant" || confirmAction === "inherit-merchant") && (
+            <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-merchant-confirm="true">
+              <span>
+                {confirmAction === "inherit-merchant"
+                  ? "Clear scenario merchant override or inherit Base Case curve? "
+                  : "Confirm clearing the saved calendar-year merchant curve (reverts to fallback pricing)? "}
+              </span>
+              <button
+                type="button"
+                className="fm-btn wf-btn-danger"
+                data-merchant-confirm-yes="true"
+                onClick={() => void commitCurveUpdate("merchant", "clear", {})}
+              >
+                Confirm clear
+              </button>
+              {confirmAction === "inherit-merchant" && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-merchant-confirm-inherit="true"
+                  onClick={() => void commitCurveUpdate("merchant", "inherit", {})}
+                >
+                  Inherit from Base
+                </button>
+              )}
+              <button type="button" className="fm-btn" data-merchant-confirm-cancel="true" onClick={() => setConfirmAction(null)}>
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {merchantPasteOpen && !merchantLocked && (
+            <div className="wf-curves-paste" data-merchant-paste-box="true">
+              <label htmlFor="merchant-paste-input" className="wf-hint">
+                Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {requiredMerchantYears.length} required years). Formulas are rejected.
+              </label>
+              <textarea
+                id="merchant-paste-input"
+                className="fm-input"
+                rows={5}
+                value={merchantPasteText}
+                onChange={(e) => setMerchantPasteText(e.target.value)}
+                placeholder={"2042\t85.50\n2043\t87.10"}
+              />
+              {merchantPasteError && <p className="wf-error" role="alert" data-merchant-paste-error="true">{merchantPasteError}</p>}
+              <div className="wf-stream-actions">
+                <button type="button" className="fm-btn fm-btn-primary" data-merchant-paste-apply="true" onClick={() => handleApplyPaste("merchant")}>
+                  Apply pasted prices
+                </button>
               </div>
-            )}
+            </div>
+          )}
 
-            <div className="wf-table-wrap">
-              <table className="fm-table wf-curves-table" data-co2-curve-table="true">
-                <thead>
-                  <tr>
-                    <th>Year</th>
-                    <th>Saved (EUR/MWh)</th>
-                    <th>Draft (EUR/MWh)</th>
-                    <th>Last Run (EUR/MWh)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const draftVal = co2Schedule[row.year] ?? "";
-                    const err = co2Validation[row.year];
-                    return (
-                      <tr key={row.year} data-co2-year={row.year}>
-                        <td><strong>{row.year}</strong></td>
-                        <td>{curves.co2?.mode === "annual_schedule" ? fmtPrice(row.co2_saved_eur_mwh) : "—"}</td>
-                        <td>
+          <div
+            className="wf-table-wrap wf-curves-table-wrap"
+            role="region"
+            aria-label="Annual merchant price curve table"
+            tabIndex={0}
+          >
+            <table className="fm-table wf-curves-table" data-merchant-curve-table="true">
+              <thead>
+                <tr>
+                  <th scope="col">Year</th>
+                  <th scope="col">Contract Phase</th>
+                  <th scope="col">Saved (EUR/MWh)</th>
+                  <th scope="col">Draft (EUR/MWh)</th>
+                  <th scope="col">Last Run (EUR/MWh)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const draftVal = merchantDraft[row.year] ?? "";
+                  const err = row.merchant_required ? merchantValidation[row.year] : undefined;
+                  const rowDirty = row.merchant_required && draftVal !== (merchantBaseline[row.year] ?? "");
+                  return (
+                    <tr key={row.year} data-curve-year={row.year} data-curve-phase={row.phase}>
+                      <th scope="row">
+                        <strong>{row.year}</strong>
+                        {row.is_partial_year && <span className="wf-hint"> (partial)</span>}
+                      </th>
+                      <td>
+                        <span className="wf-class">{PHASE_LABEL[row.phase]}</span>
+                      </td>
+                      <td>
+                        {row.merchant_saved_eur_mwh !== null
+                          ? fmtPrice(row.merchant_saved_eur_mwh)
+                          : (row.merchant_required && row.merchant_fallback_eur_mwh !== null
+                            ? `${fmtPrice(row.merchant_fallback_eur_mwh)} (fallback)`
+                            : "—")}
+                      </td>
+                      <td>
+                        {row.merchant_required ? (
                           <div className="wf-field" data-invalid={Boolean(err)}>
                             <input
                               type="text"
                               inputMode="decimal"
                               className="fm-input wf-curves-input"
-                              aria-label={`CO2 price EUR/MWh for ${row.year}`}
-                              data-co2-year-input={row.year}
-                              disabled={co2Locked}
+                              aria-label={`Merchant price EUR/MWh for ${row.year}`}
+                              data-merchant-year-input={row.year}
+                              data-dirty={rowDirty ? "true" : "false"}
+                              disabled={merchantLocked}
                               value={draftVal}
                               onChange={(e) => {
                                 const v = e.target.value;
-                                setCo2Schedule((prev) => ({ ...prev, [row.year]: v }));
+                                setMerchantDraft((prev) => ({ ...prev, [row.year]: v }));
                               }}
                             />
                             {err && draftVal !== "" && <span className="wf-error">{err}</span>}
                           </div>
-                        </td>
-                        <td>{fmtPrice(row.co2_last_run_eur_mwh)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        ) : (
+                          <span className="wf-hint">100% contracted PPA</span>
+                        )}
+                      </td>
+                      <td>{fmtPrice(row.merchant_last_run_eur_mwh)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* ── CO2 Certificate Price Curve Panel ── */}
+      <div className="wf-stream" data-co2-curve-panel="true">
+        <div className="wf-curves-summary-row">
+          <div>
+            <h4>2. CO2 Certificate Price (EUR/MWh on Total Generation)</h4>
+            <p className="wf-hint">
+              {!curves.co2?.enabled
+                ? "CO2 revenue is disabled (0.00 kEUR)."
+                : curves.co2.mode === "annual_schedule"
+                  ? `Annual curve enabled across ${allOperatingYears.length} operating year(s). ${curves.co2.unit_note ?? ""}`
+                  : `Flat rate enabled: ${fmtPrice(curves.co2.scalar_eur_mwh)} EUR/MWh on total generation.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="fm-btn"
+            data-co2-toggle="true"
+            aria-expanded={isCo2Expanded}
+            aria-controls="wf-co2-curve-body"
+            onClick={() => setCo2Open((v) => !v)}
+          >
+            {isCo2Expanded ? "Hide CO2 settings" : "Edit / view CO2 settings"}
+          </button>
+        </div>
+
+        <div id="wf-co2-curve-body" className="wf-stream-body" hidden={!isCo2Expanded}>
+          <div className="wf-stream-head">
+            <p className="wf-hint">{curves.co2?.unit_note ?? "EUR/MWh applied to total generation (not EUR/tCO2)."}</p>
+            <div className="wf-stream-actions">
+              {!co2Locked && co2Dirty > 0 && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-co2-discard="true"
+                  onClick={() => {
+                    if (co2Baseline) {
+                      setCo2Enabled(co2Baseline.enabled);
+                      setCo2Mode(co2Baseline.mode);
+                      setCo2Scalar(co2Baseline.scalar);
+                      setCo2Schedule(co2Baseline.schedule);
+                    }
+                    setStatus(null);
+                  }}
+                >
+                  Discard draft
+                </button>
+              )}
+              {!co2Locked && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-co2-clear-btn="true"
+                  onClick={() => setConfirmAction(curves.scope?.is_base_case ? "clear-co2" : "inherit-co2")}
+                >
+                  {curves.scope?.is_base_case ? "Disable & clear CO2" : "Inherit Base / Clear"}
+                </button>
+              )}
+              {!co2Locked && (
+                <button
+                  type="button"
+                  className="fm-btn fm-btn-primary"
+                  data-co2-save-btn="true"
+                  disabled={co2Dirty === 0 || Object.keys(co2Validation).length > 0}
+                  onClick={handleSaveCo2}
+                >
+                  {inFlight === "co2" ? "Saving…" : "Save CO2 settings"}
+                </button>
+              )}
             </div>
-          </>
-        )}
+          </div>
+
+          {(confirmAction === "clear-co2" || confirmAction === "inherit-co2") && (
+            <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-co2-confirm="true">
+              <span>
+                {confirmAction === "inherit-co2"
+                  ? "Clear scenario CO2 override or inherit from Base Case? "
+                  : "Confirm disabling CO2 certificate revenue and clearing any saved CO2 rate or curve? "}
+              </span>
+              <button
+                type="button"
+                className="fm-btn wf-btn-danger"
+                data-co2-confirm-yes="true"
+                onClick={() => void commitCurveUpdate("co2", "clear", {})}
+              >
+                Confirm clear
+              </button>
+              {confirmAction === "inherit-co2" && (
+                <button
+                  type="button"
+                  className="fm-btn"
+                  data-co2-confirm-inherit="true"
+                  onClick={() => void commitCurveUpdate("co2", "inherit", {})}
+                >
+                  Inherit from Base
+                </button>
+              )}
+              <button type="button" className="fm-btn" onClick={() => setConfirmAction(null)}>Cancel</button>
+            </div>
+          )}
+
+          <div className="wf-inline-form">
+            <div className="wf-field">
+              <label htmlFor="co2-enabled-select">CO2 Revenue Status</label>
+              <select
+                id="co2-enabled-select"
+                className="fm-input"
+                data-co2-enabled-select="true"
+                disabled={co2Locked}
+                value={co2Enabled ? "true" : "false"}
+                onChange={(e) => setCo2Enabled(e.target.value === "true")}
+              >
+                <option value="false">Disabled (0.00 kEUR)</option>
+                <option value="true">Enabled</option>
+              </select>
+            </div>
+
+            <div className="wf-field">
+              <label htmlFor="co2-mode-select">CO2 Pricing Mode</label>
+              <select
+                id="co2-mode-select"
+                className="fm-input"
+                data-co2-mode-select="true"
+                disabled={co2Locked}
+                value={co2Mode}
+                onChange={(e) => {
+                  const next = e.target.value === "annual_schedule" ? "annual_schedule" : "scalar";
+                  setCo2Mode(next);
+                }}
+              >
+                <option value="scalar">Flat price (EUR/MWh)</option>
+                <option value="annual_schedule">Annual curve (EUR/MWh by calendar year)</option>
+              </select>
+            </div>
+
+            {co2Mode === "scalar" && (
+              <div className="wf-field" data-invalid={Boolean(co2Validation.scalar)}>
+                <label htmlFor="co2-scalar-input">Flat CO2 Price (EUR/MWh)</label>
+                <input
+                  id="co2-scalar-input"
+                  type="text"
+                  inputMode="decimal"
+                  className="fm-input"
+                  data-co2-scalar-input="true"
+                  disabled={co2Locked}
+                  value={co2Scalar}
+                  onChange={(e) => setCo2Scalar(e.target.value)}
+                />
+                {co2Validation.scalar && <span className="wf-error">{co2Validation.scalar}</span>}
+                <span className="wf-hint">
+                  Saved: {curves.co2?.mode === "scalar" ? fmtPrice(curves.co2.scalar_eur_mwh) : "—"} EUR/MWh
+                </span>
+              </div>
+            )}
+          </div>
+
+          {co2Mode === "annual_schedule" && (
+            <>
+              <div className="wf-stream-actions">
+                {!co2Locked && (
+                  <button
+                    type="button"
+                    className="fm-btn"
+                    data-co2-paste-toggle="true"
+                    onClick={() => { setCo2PasteOpen((v) => !v); setCo2PasteError(null); }}
+                  >
+                    {co2PasteOpen ? "Close paste" : "Paste CO2 TSV / CSV"}
+                  </button>
+                )}
+              </div>
+
+              {co2PasteOpen && !co2Locked && (
+                <div className="wf-curves-paste" data-co2-paste-box="true">
+                  <label htmlFor="co2-paste-input" className="wf-hint">
+                    Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {allOperatingYears.length} operating years). Formulas are rejected.
+                  </label>
+                  <textarea
+                    id="co2-paste-input"
+                    className="fm-input"
+                    rows={5}
+                    value={co2PasteText}
+                    onChange={(e) => setCo2PasteText(e.target.value)}
+                    placeholder={"2030\t4.10\n2031\t3.75"}
+                  />
+                  {co2PasteError && <p className="wf-error" role="alert" data-co2-paste-error="true">{co2PasteError}</p>}
+                  <div className="wf-stream-actions">
+                    <button type="button" className="fm-btn fm-btn-primary" data-co2-paste-apply="true" onClick={() => handleApplyPaste("co2")}>
+                      Apply pasted CO2 prices
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div
+                className="wf-table-wrap wf-curves-table-wrap"
+                role="region"
+                aria-label="Annual CO2 certificate price curve table"
+                tabIndex={0}
+              >
+                <table className="fm-table wf-curves-table" data-co2-curve-table="true">
+                  <thead>
+                    <tr>
+                      <th scope="col">Year</th>
+                      <th scope="col">Saved (EUR/MWh)</th>
+                      <th scope="col">Draft (EUR/MWh)</th>
+                      <th scope="col">Last Run (EUR/MWh)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row) => {
+                      const draftVal = co2Schedule[row.year] ?? "";
+                      const err = co2Validation[row.year];
+                      return (
+                        <tr key={row.year} data-co2-year={row.year}>
+                          <th scope="row"><strong>{row.year}</strong></th>
+                          <td>{curves.co2?.mode === "annual_schedule" ? fmtPrice(row.co2_saved_eur_mwh) : "—"}</td>
+                          <td>
+                            <div className="wf-field" data-invalid={Boolean(err)}>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                className="fm-input wf-curves-input"
+                                aria-label={`CO2 price EUR/MWh for ${row.year}`}
+                                data-co2-year-input={row.year}
+                                disabled={co2Locked}
+                                value={draftVal}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setCo2Schedule((prev) => ({ ...prev, [row.year]: v }));
+                                }}
+                              />
+                              {err && draftVal !== "" && <span className="wf-error">{err}</span>}
+                            </div>
+                          </td>
+                          <td>{fmtPrice(row.co2_last_run_eur_mwh)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </section>
   );

@@ -24,7 +24,7 @@ EFFECTIVE_PAYLOAD_KEYS = frozenset({
     "rev_merchant_price_curve_json",
     "rev_co2_enabled",
     "rev_co2_price_eur_mwh",
-    "rev_co2_price_schedule_json",
+    "rev_co2_price_curve_json",
     "bess_native_config_json",
     "developer_economics_json",
 })
@@ -167,7 +167,7 @@ def resolve_effective_scenario_inputs(
         "rev_merchant_price_curve_json",
         "rev_co2_enabled",
         "rev_co2_price_eur_mwh",
-        "rev_co2_price_schedule_json",
+        "rev_co2_price_curve_json",
         "bess_native_config_json",
     )):
         from app.workbook.scenario_revenue_authority import bind_scenario_tariff

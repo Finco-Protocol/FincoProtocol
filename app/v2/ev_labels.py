@@ -31,7 +31,7 @@ _EV_HIDDEN: frozenset[str] = frozenset({
     "revenue.balancing.cost_eur_per_mwh",
     "revenue.balancing.co2_enabled",
     "revenue.balancing.co2_price_eur_mwh",
-    "revenue.balancing.co2_price_schedule_json",
+    "revenue.balancing.co2_price_curve_json",
     "revenue.merchant.price_curve_json",
 })
 

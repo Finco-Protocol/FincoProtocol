@@ -31,16 +31,16 @@ from app.workbook.revenue_curves import (
     ADMITTED_TECHNOLOGIES,
     CO2_ENABLED_SNAPSHOT_KEY,
     CO2_SCALAR_SNAPSHOT_KEY,
-    CO2_SCHEDULE_SNAPSHOT_KEY,
+    CO2_CURVE_SNAPSHOT_KEY,
     MERCHANT_SNAPSHOT_KEY,
     MAX_CURVE_BYTES,
     assert_complete_coverage,
     build_revenue_curves_projection,
-    canonical_annual_schedule_json,
+    canonical_annual_curve_json,
     curves_document_token,
     resolve_operating_calendar_years,
     stored_curves_scope_and_state,
-    validate_annual_price_schedule_json,
+    validate_annual_price_curve_json,
     validate_non_negative_scalar,
     verify_curves_base_token,
 )
@@ -118,6 +118,41 @@ async def react_revenue_curves_get(request: Request, project: str = ""):
     })
 
 
+class _PayloadTooLarge(Exception):
+    pass
+
+
+class _DuplicateJsonKey(ValueError):
+    pass
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise _DuplicateJsonKey(f"Duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > max_bytes:
+                raise _PayloadTooLarge()
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise _PayloadTooLarge()
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/model-react/revenue/curves")
 async def react_revenue_curves_save(request: Request):
     from app.v2.react_workspace_router import _is_protected, _resolve_project
@@ -127,15 +162,18 @@ async def react_revenue_curves_save(request: Request):
     from app.ui.protected_reference_service import is_protected_reference
     from app.workbook.input_set import ProjectInputSet
 
-    raw_bytes = await request.body()
-    if len(raw_bytes) > MAX_CURVE_BYTES:
+    try:
+        raw_bytes = await _read_bounded_body(request, MAX_CURVE_BYTES)
+    except _PayloadTooLarge:
         return _json({
             "ok": False,
             "code": "PAYLOAD_TOO_LARGE",
             "message": f"Payload exceeds {MAX_CURVE_BYTES} bytes.",
         }, 413)
     try:
-        body = json.loads(raw_bytes.decode("utf-8"))
+        body = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except _DuplicateJsonKey as exc:
+        return _json({"ok": False, "code": "DUPLICATE_JSON_KEY", "message": str(exc)}, 400)
     except Exception:
         return _json({"ok": False, "code": "INVALID_JSON", "message": "Invalid JSON body."}, 400)
     if not isinstance(body, Mapping):
@@ -147,13 +185,13 @@ async def react_revenue_curves_save(request: Request):
         return failure
     assert record is not None and owner is not None
 
-    if not validate_mutation_token(request, project, body.get("csrf_token"), "revenue-curves-save"):
+    if not validate_mutation_token(request, record.project_code, body.get("csrf_token"), "revenue-curves-save"):
         return _json({"ok": False, "code": "CSRF_INVALID", "message": "Invalid mutation CSRF token."}, 403)
     if _is_protected(record):
         return _json({
             "ok": False,
             "code": "PROTECTED_REFERENCE",
-            "message": "Protected reference project; create a working copy before editing.",
+            "message": "Protected template project; create an editable copy before modifying.",
         }, 409)
 
     project_type = str(getattr(record, "project_type", "") or "").strip().lower()
@@ -249,9 +287,12 @@ async def react_revenue_curves_save(request: Request):
                 project_id=record.project_id,
                 scope=scope,
                 state=scope_state,
+                require=True,
             )
         except ValueError as exc:
-            raise _CurvesConflict(str(exc), code="CURVES_BASE_TOKEN_STALE") from exc
+            msg_tok = str(exc)
+            tok_code = msg_tok.split(":", 1)[0].strip() if ":" in msg_tok else "CURVES_BASE_TOKEN_STALE"
+            raise _CurvesConflict(msg_tok, code=tok_code) from exc
 
         if action == "inherit" and is_base_case:
             raise ValueError("BASE_CANNOT_INHERIT: Base Case cannot inherit from another scenario.")
@@ -284,29 +325,29 @@ async def react_revenue_curves_save(request: Request):
                 if not isinstance(points, list):
                     raise ValueError("MERCHANT_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
                 raw_json = json.dumps(points, allow_nan=False)
-                items = validate_annual_price_schedule_json(raw_json, label="Merchant curve")
+                items = validate_annual_price_curve_json(raw_json, label="Merchant curve")
                 assert_complete_coverage(
                     items,
                     timeline["required_merchant_years"],
                     code="MERCHANT_CURVE_INCOMPLETE_COVERAGE",
                     label="Merchant price curve",
                 )
-                updates[MERCHANT_SNAPSHOT_KEY] = canonical_annual_schedule_json(items, label="Merchant curve")
+                updates[MERCHANT_SNAPSHOT_KEY] = canonical_annual_curve_json(items, label="Merchant curve")
 
         else:  # target == "co2"
             if action == "inherit":
-                deletes = (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_SCHEDULE_SNAPSHOT_KEY)
+                deletes = (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_CURVE_SNAPSHOT_KEY)
             elif action == "clear":
                 updates[CO2_ENABLED_SNAPSHOT_KEY] = "false"
-                updates[CO2_SCALAR_SNAPSHOT_KEY] = ""
-                updates[CO2_SCHEDULE_SNAPSHOT_KEY] = ""
+                updates[CO2_SCALAR_SNAPSHOT_KEY] = "0.0"
+                updates[CO2_CURVE_SNAPSHOT_KEY] = ""
             else:
                 raw_enabled = body.get("co2_enabled")
                 if not isinstance(raw_enabled, bool):
                     raise ValueError("CO2_ENABLED_INVALID: 'co2_enabled' must be a boolean.")
                 co2_mode = str(body.get("co2_mode") or "scalar").strip().lower()
                 if co2_mode not in ("scalar", "annual_schedule"):
-                    raise ValueError("CO2_MODE_INVALID: 'co2_mode' must be 'scalar' or 'annual_schedule'.")
+                    raise ValueError("CO2_MODE_INVALID: 'co2_mode' must be flat or annual_schedule.")
                 updates[CO2_ENABLED_SNAPSHOT_KEY] = "true" if raw_enabled else "false"
                 if co2_mode == "scalar":
                     scalar_val = validate_non_negative_scalar(
@@ -314,21 +355,21 @@ async def react_revenue_curves_save(request: Request):
                         label="CO2 certificate price",
                     )
                     updates[CO2_SCALAR_SNAPSHOT_KEY] = repr(scalar_val)
-                    updates[CO2_SCHEDULE_SNAPSHOT_KEY] = ""
+                    updates[CO2_CURVE_SNAPSHOT_KEY] = ""
                 else:
                     points = body.get("points")
                     if not isinstance(points, list):
                         raise ValueError("CO2_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
                     raw_json = json.dumps(points, allow_nan=False)
-                    items = validate_annual_price_schedule_json(raw_json, label="CO2 certificate schedule")
+                    items = validate_annual_price_curve_json(raw_json, label="CO2 certificate curve")
                     assert_complete_coverage(
                         items,
                         timeline["all_operating_years"],
                         code="CO2_SCHEDULE_INCOMPLETE_COVERAGE",
-                        label="CO2 certificate schedule",
+                        label="CO2 certificate curve",
                     )
-                    updates[CO2_SCHEDULE_SNAPSHOT_KEY] = canonical_annual_schedule_json(
-                        items, label="CO2 certificate schedule"
+                    updates[CO2_CURVE_SNAPSHOT_KEY] = canonical_annual_curve_json(
+                        items, label="CO2 certificate curve"
                     )
                     updates[CO2_SCALAR_SNAPSHOT_KEY] = ""
 

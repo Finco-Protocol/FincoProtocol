@@ -99,8 +99,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     setPhase(p => ({ ...p, [blockOf(f)]: 'dirty' }));setNotice('');
   };
   return <section className="pr3b2" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
-    <header><h3>Debt &amp; Bankability assumptions <small className="rcm-badge rcm-badge-input">WORKING COPY</small></h3><button type="button" disabled={busy !== null || locked} onClick={() => void load()}>Reload saved values</button></header>
-    <p className="pr3b2-note">Save each block explicitly. Saving updates the Working Copy only and does not recalculate or overwrite Last Run.</p>
+    <header><h3>Debt &amp; Bankability assumptions <small className="rcm-badge rcm-badge-input">SAVED INPUTS</small></h3><button type="button" disabled={busy !== null || locked} onClick={() => void load()}>Reload saved values</button></header>
+    <p className="pr3b2-note">Save each block explicitly. Saving updates Project inputs only and does not recalculate or overwrite Last Run.</p>
     {notice && <p role={Object.values(phase).some(x => x === 'error' || x === 'stale') || locked ? 'alert' : 'status'}>{notice}</p>}
     {locked && !unknown && <p role="alert">A previous Save has an unresolved outcome. Reload the workspace to reconcile saved values before editing.</p>}
     {unknown && <button type="button" disabled={busy !== null} onClick={() => void flight(async () => { setBusy(unknown.block);try { await commit(unknown.block, unknown.url, unknown.request); } finally { setBusy(null); } })}>Check and retry identical Save</button>}

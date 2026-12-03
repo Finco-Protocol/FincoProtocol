@@ -35,7 +35,7 @@ const STRUCTURED_PAYLOAD_FIELDS = new Set([
   "debt.financing.instruments",
   "debt.bankability.configuration",
   "revenue.merchant.price_curve_json",
-  "revenue.balancing.co2_price_schedule_json",
+  "revenue.balancing.co2_price_curve_json",
 ]);
 const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "project_setup.technical.construction_months"]);
 /** Delegated to the typed Valuation & SHL timing policy editor in Financing -> Investors & sponsor. */

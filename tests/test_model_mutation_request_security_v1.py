@@ -118,6 +118,25 @@ def request_spec(env,record,operation):
         assert ebody.get('ok') is True and ebody.get('editable') is True and ebody.get('csrf_token'),ebody
         payload={'project':p,'content_hash':ebody['content_hash'],'workbook_version':ebody['workbook_version'],'scenario_id':ebody['scenario_id'],'base_token':ebody['base_token'],'overrides':[]}
         return '/v2/model-react/opex-projection/annual-exceptions',payload,True
+    if operation=='revenue-curves-save':
+        proj_resp=env.client.get('/v2/model-react/revenue/curves',params={'project':p})
+        assert proj_resp.status_code==200,(proj_resp.status_code,proj_resp.text[:200])
+        pbody=proj_resp.json()
+        curves=pbody.get('curves') or {}
+        save=pbody.get('save') or {}
+        assert pbody.get('ok') is True and save.get('csrf_token') and save.get('base_token'),pbody
+        req_years=[r['year'] for r in curves.get('rows',[]) if r.get('merchant_required')]
+        payload={
+            'project':p,
+            'content_hash':save['content_hash'],
+            'workbook_version':save['workbook_version'],
+            'scenario_id':(curves.get('scope') or {}).get('scenario_id'),
+            'base_token':save['base_token'],
+            'target':'merchant',
+            'action':'save',
+            'points':[{'year':y,'price_eur_mwh':55.0} for y in req_years],
+        }
+        return '/v2/model-react/revenue/curves',payload,True
     if operation.startswith(('capex-','opex-')):
         kind,op=operation.split('-',1)
         data.update(label='Attempt',amount_keur='1',sub_line_id='unknown-row',row_version='unknown-version',parent_category_code='C.01',parent_group_code='B.09',kind='capex',contingency_pct='5')
@@ -160,7 +179,7 @@ def test_each_operation_rejects_missing_invalid_cross_scope_tokens_without_write
                 values['csrf_token']=secured.token(record.project_code,operation)
         before=snapshot();response=secured.client.post(url,**({'json':values} if is_json else {'data':values}),follow_redirects=False)
         assert response.status_code==403,(operation,bad,response.status_code,response.text[:200])
-        if operation=='opex-annual-exceptions':
+        if operation in ('opex-annual-exceptions','revenue-curves-save'):
             assert response.json().get('code')=='CSRF_INVALID',(bad,response.text[:200])
         assert snapshot()==before,(operation,bad)
 
@@ -381,4 +400,57 @@ def test_opex_annual_exceptions_editor_token_positive_save_and_cas_scope_refusal
         'content_hash':sbody['content_hash'],'workbook_version':ebody['workbook_version'],'scenario_id':ebody['scenario_id'],'base_token':sbody['base_token'],'overrides':[],
     })
     assert f_resp.status_code in (403,404) and snapshot()==after
+
+
+def test_revenue_curves_save_csrf_token_and_positive_write_control(secured):
+    from app.persistence.scenarios_repository import list_scenarios
+    from app.persistence.workspace_repository import get_workspace_state
+
+    record=secured.create('wind')
+    p=record.project_code
+    req=SimpleNamespace(cookies={auth.COOKIE_NAME:secured.cookie},state=SimpleNamespace())
+    url,payload,is_json=request_spec(secured,record,'revenue-curves-save')
+    assert url=='/v2/model-react/revenue/curves' and is_json is True
+
+    get_resp=secured.client.get(url,params={'project':p}).json()
+    tok=get_resp['save']['csrf_token']
+    assert validate_mutation_token(req,p,tok,'revenue-curves-save')
+    assert not validate_mutation_token(req,p,tok,'workbook-export')
+    assert not validate_mutation_token(req,'other-project',tok,'revenue-curves-save')
+
+    # Positive control: valid CSRF + CAS + base_token succeeds, writes draft only (scenarios/history untouched)
+    before_scenarios=[s.scenario_id for s in list_scenarios(secured.owner,record.project_id)]
+    with db.get_connection() as connection:
+        hist_before=connection.execute('SELECT COUNT(*) FROM model_run_history WHERE project_id=?',(record.project_id,)).fetchone()[0]
+    before_export=secured.client.get('/v2/model-react/runs',params={'project':p}).json()['exports']['last_run']['available']
+
+    ok_payload={**payload,'csrf_token':tok}
+    resp=secured.client.post(url,json=ok_payload)
+    assert resp.status_code==200,resp.text[:300]
+    body=resp.json()
+    assert body['ok'] is True and body['content_hash']!=payload['content_hash'] and body['base_token']!=payload['base_token']
+    assert get_workspace_state(secured.owner,record.project_id).dirty is True
+    assert [s.scenario_id for s in list_scenarios(secured.owner,record.project_id)]==before_scenarios
+    with db.get_connection() as connection:
+        assert connection.execute('SELECT COUNT(*) FROM model_run_history WHERE project_id=?',(record.project_id,)).fetchone()[0]==hist_before
+    assert secured.client.get('/v2/model-react/runs',params={'project':p}).json()['exports']['last_run']['available']==before_export
+
+    # Protected reference & foreign tenant fail closed with zero DB changes
+    snap_after=snapshot()
+    ref=secured.ref('generic_solar_reference')
+    ref_resp=secured.client.post(url,json={
+        'project':ref.project_code,'csrf_token':secured.token(ref.project_code,'revenue-curves-save'),
+        'content_hash':body['content_hash'],'workbook_version':body['workbook_version'],'base_token':body['base_token'],
+        'target':'co2','action':'clear',
+    })
+    assert ref_resp.status_code in (403,404,409) and snapshot()==snap_after
+
+    foreign_cookie=auth.create_session_token(user_id='foreign-curves-user',username='foreign')
+    secured.client.cookies.set(auth.COOKIE_NAME,foreign_cookie)
+    f_resp=secured.client.post(url,json={
+        'project':p,'csrf_token':secured.token(p,'revenue-curves-save',session=foreign_cookie),
+        'content_hash':body['content_hash'],'workbook_version':body['workbook_version'],'base_token':body['base_token'],
+        'target':'co2','action':'clear',
+    })
+    assert f_resp.status_code in (403,404) and snapshot()==snap_after
 

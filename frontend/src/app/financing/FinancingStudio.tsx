@@ -101,7 +101,7 @@ function LastRunSummaryRail({
       </div>
       {studio.freshness === "STALE" && (
         <p className="rx-banner rx-banner-stale" role="status" data-fin-rail-stale="true">
-          Results outdated — Working Copy edits are not in Last Run until you press Run model.
+          Results outdated — Saved input edits are not in Last Run until you press Run model.
         </p>
       )}
       <dl className={`rcm-facts ux-fin-rail-facts${focusBlock ? ` is-focus-${focusBlock}` : ""}`} data-fin-rail-metrics="true">

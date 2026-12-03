@@ -148,7 +148,7 @@ def test_save_is_not_run_and_full_cycle_reconciles(env):
     assert len(get_run_history(USER, rec.project_id)) == n_hist  # Save != Run
     ws = get_workspace_state(USER, rec.project_id)
     assert ws.draft_snapshot["rev_co2_enabled"] in ("true", True)
-    assert json.loads(ws.draft_snapshot["rev_co2_price_schedule_json"])[0]["price_eur_mwh"] == 0.0
+    assert json.loads(ws.draft_snapshot["rev_co2_price_curve_json"])[0]["price_eur_mwh"] == 0.0
 
     st1, b1 = _run(env, rec.project_code)
     assert st1 == 200 and b1["outcome"] == "COMMITTED", b1
@@ -317,7 +317,7 @@ def test_scenario_override_compare_inherit_and_readonly_stress(env):
     assert cmp_r.status_code == 200, cmp_r.text[:300]
     diff_keys = {d["field_id"] for d in cmp_r.json()["differences"]}
     assert "rev_merchant_price_curve_json" in diff_keys
-    assert "rev_co2_price_schedule_json" in diff_keys
+    assert "rev_co2_price_curve_json" in diff_keys
 
     # Run alt scenario -> higher merchant + higher CO2
     st1, b1 = _run(env, rec.project_code)
@@ -374,3 +374,112 @@ def test_process_execution_mode_persists_breakdown(env, monkeypatch):
     assert st == 200 and body["outcome"] == "COMMITTED", body
     rb = _find_breakdown(_history_entry(rec, body["history_id"]))
     assert rb is not None and rb["co2_mode"] == "annual_schedule" and rb["totals"]["co2_certificate_revenue_keur"] > 0
+
+
+def test_base_token_mandatory_race_streaming_limit_and_duplicate_json_keys(env):
+    rec = _project("solar")
+    g = _get(env, rec.project_code)
+    save = g["save"]
+    ok_scalar = {"target": "co2", "action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": 2.5}
+
+    # 1) Missing, empty, whitespace, wrong-scenario/malformed base_token all fail closed before mutation
+    draft_before = dict(get_workspace_state(USER, rec.project_id).draft_snapshot)
+    for bad_tok in (None, "", "   ", "wrong-token"):
+        body = {
+            "project": rec.project_code,
+            "csrf_token": save["csrf_token"],
+            "content_hash": save["content_hash"],
+            "workbook_version": save["workbook_version"],
+            **ok_scalar,
+        }
+        if bad_tok is not None:
+            body["base_token"] = bad_tok
+        r_bad = env.post(URL, json=body)
+        assert r_bad.status_code == 409, (bad_tok, r_bad.status_code, r_bad.text[:300])
+        assert r_bad.json()["code"] in ("CURVES_BASE_TOKEN_REQUIRED", "CURVES_BASE_TOKEN_STALE")
+        assert dict(get_workspace_state(USER, rec.project_id).draft_snapshot) == draft_before
+
+    # 2) Same composite CAS? Negative control: even if a base curve changed elsewhere, stale base_token refuses
+    from app.persistence.scenarios_repository import list_scenarios
+    from app.workbook.revenue_curves import curves_document_token, stored_curves_scope_and_state
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    # Concurrent race: two GET callers obtain identical tokens; 1st wins, 2nd fails 409 with zero overwrite
+    r_win = env.post(URL, json={
+        "project": rec.project_code,
+        "csrf_token": save["csrf_token"],
+        "content_hash": save["content_hash"],
+        "workbook_version": save["workbook_version"],
+        "base_token": save["base_token"],
+        **ok_scalar,
+    })
+    assert r_win.status_code == 200, r_win.text[:300]
+    r_lose = env.post(URL, json={
+        "project": rec.project_code,
+        "csrf_token": save["csrf_token"],
+        "content_hash": save["content_hash"],
+        "workbook_version": save["workbook_version"],
+        "base_token": save["base_token"],
+        "target": "co2", "action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": 9.9,
+    })
+    assert r_lose.status_code == 409
+    assert float(get_workspace_state(USER, rec.project_id).draft_snapshot["rev_co2_price_eur_mwh"]) == 2.5
+
+    # Even with fresh composite content_hash, passing stale base_token fails closed
+    g_fresh = _get(env, rec.project_code)
+    r_stale_doc = env.post(URL, json={
+        "project": rec.project_code,
+        "csrf_token": g_fresh["save"]["csrf_token"],
+        "content_hash": g_fresh["save"]["content_hash"],
+        "workbook_version": g_fresh["save"]["workbook_version"],
+        "base_token": save["base_token"],
+        "target": "co2", "action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": 7.7,
+    })
+    assert r_stale_doc.status_code == 409 and r_stale_doc.json()["code"] == "CURVES_BASE_TOKEN_STALE"
+
+    # 3) Duplicate JSON keys rejected cleanly (400 DUPLICATE_JSON_KEY)
+    dup_raw = (
+        f'{{"project":"{rec.project_code}","csrf_token":"{g_fresh["save"]["csrf_token"]}",'
+        f'"content_hash":"{g_fresh["save"]["content_hash"]}","workbook_version":"{g_fresh["save"]["workbook_version"]}",'
+        f'"base_token":"{g_fresh["save"]["base_token"]}","target":"co2","target":"co2","action":"clear"}}'
+    ).encode("utf-8")
+    r_dup = env.post(URL, content=dup_raw, headers={"Content-Type": "application/json"})
+    assert r_dup.status_code == 400 and r_dup.json()["code"] == "DUPLICATE_JSON_KEY"
+
+    # 4) Streaming body > MAX_CURVE_BYTES rejected with 413 without Content-Length header
+    def _chunk_stream():
+        for _ in range(10):
+            yield b" " * 8000
+
+    r_stream = env.post(URL, content=_chunk_stream(), headers={"Content-Type": "application/json"})
+    assert r_stream.status_code == 413
+
+    # 5) Non-base CO2 clear after Base scalar sets co2_scalar_eur_mwh == 0.0 (no 1.5 legacy fallback leak)
+    cr = post_valid_mutation(env, "/v2/workbook/scenarios/create",
+                             data={"project": rec.project_code, "scenario_name": "Clear CO2 Test"})
+    assert cr.status_code == 200
+    sc = next(s for s in list_scenarios(USER, rec.project_id) if not s.is_base_case)
+    g_sc = _get(env, rec.project_code)
+    assert g_sc["curves"]["scope"]["scenario_id"] == sc.scenario_id
+    r_clr = env.post(URL, json={
+        "project": rec.project_code,
+        "csrf_token": g_sc["save"]["csrf_token"],
+        "content_hash": g_sc["save"]["content_hash"],
+        "workbook_version": g_sc["save"]["workbook_version"],
+        "scenario_id": sc.scenario_id,
+        "base_token": g_sc["save"]["base_token"],
+        "target": "co2",
+        "action": "clear",
+    })
+    assert r_clr.status_code == 200, r_clr.text[:300]
+    co2_after = r_clr.json()["curves"]["co2"]
+    assert co2_after["enabled"] is False and co2_after["scalar_eur_mwh"] == 0.0
+    st_clr, b_clr = _run(env, rec.project_code)
+    assert st_clr == 200 and b_clr["outcome"] == "COMMITTED"
+    clr_entry = _history_entry(rec, b_clr["history_id"])
+    clr_rb = _find_breakdown(clr_entry)
+    assert clr_rb is not None
+    assert clr_rb["co2_enabled"] is False
+    assert clr_rb["totals"]["co2_certificate_revenue_keur"] == 0.0
+    sc_after = next(s for s in list_scenarios(USER, rec.project_id) if s.scenario_id == sc.scenario_id)
+    assert sc_after.overrides.get("rev_co2_price_eur_mwh") == "0.0"

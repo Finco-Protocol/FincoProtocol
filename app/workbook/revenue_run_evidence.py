@@ -277,15 +277,15 @@ def enrich_pnl_revenue_breakdown(
         ),
     ]
 
-    # Statement sheets admit only kEUR / ratio units (existing statement contract);
-    # physical drivers & prices (MWh, EUR/MWh) stay in the Revenue curves Last Run
-    # view and the XLSX revenue breakdown sheet.
+    # Preserve original P&L data-row order without inserting a redundant section header
+    # before unchanged rows (keeps <th scope="row"> semantics intact); anchor only the
+    # new revenue breakdown section to its component rows with concise user-facing label.
     orig_rows = list(base_pnl_table.get("rows") or ())
     new_rows = [*orig_rows, *component_rows]
     orig_sections = list(base_pnl_table.get("sections") or ())
     sections = [
-        *(orig_sections if orig_sections else [{"id": "sec_pnl_core", "label": "Income Statement", "row_keys": [r["key"] for r in orig_rows]}]),
-        {"id": "sec_rev_components", "label": "Revenue Decomposition (Persisted Run, kEUR)", "row_keys": [r["key"] for r in component_rows]},
+        *orig_sections,
+        {"id": "sec_rev_components", "label": "Revenue breakdown", "row_keys": [r["key"] for r in component_rows]},
     ]
 
     out = dict(base_pnl_table)
@@ -383,7 +383,7 @@ def scenario_revenue_input_evidence(override_inputs: Any, *, active_scenario_id:
     if getattr(rev, "co2_prices_by_calendar_year_eur_mwh", ()):
         c_start = int(rev.co2_price_calendar_start_year)
         ev["co2_mode"] = "annual_schedule"
-        ev["co2_schedule_json"] = json.dumps(
+        ev["co2_curve_json"] = json.dumps(
             [{"year": c_start + i, "price_eur_mwh": float(p)}
              for i, p in enumerate(rev.co2_prices_by_calendar_year_eur_mwh)],
             separators=(",", ":"),

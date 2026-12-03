@@ -432,9 +432,9 @@ def validate_merchant_curve_json(curve_json: str) -> list:
     Returns sorted list of dicts on success; raises ValueError with a descriptive
     message on any validation failure.
     """
-    from app.workbook.revenue_curves import validate_annual_price_schedule_json
+    from app.workbook.revenue_curves import validate_annual_price_curve_json
 
-    return validate_annual_price_schedule_json(curve_json, label="Merchant curve")
+    return validate_annual_price_curve_json(curve_json, label="Merchant curve")
 
 
 def _set_revenue_merchant_price_curve_json(proj: "ProjectInputs", curve_json: str) -> "ProjectInputs":
@@ -456,11 +456,11 @@ def _set_revenue_merchant_price_curve_json(proj: "ProjectInputs", curve_json: st
     )
 
 
-def _set_revenue_co2_price_schedule_json(proj: "ProjectInputs", schedule_json: str) -> "ProjectInputs":
-    """Parse JSON annual CO2 schedule and supersede scalar CO2 defaults."""
-    from app.workbook.revenue_curves import validate_annual_price_schedule_json
+def _set_revenue_co2_price_curve_json(proj: "ProjectInputs", curve_json: str) -> "ProjectInputs":
+    """Parse JSON annual CO2 curve and supersede flat CO2 defaults."""
+    from app.workbook.revenue_curves import validate_annual_price_curve_json
 
-    sorted_items = validate_annual_price_schedule_json(schedule_json, label="CO2 certificate schedule")
+    sorted_items = validate_annual_price_curve_json(curve_json, label="CO2 certificate curve")
     start_year = sorted_items[0]["year"]
     prices = tuple(x["price_eur_mwh"] for x in sorted_items)
     return dc_replace(
@@ -605,7 +605,7 @@ def _resolve_user_inputs(
     rev_balancing_cost_eur_per_mwh: float = None,
     rev_co2_enabled: bool = None,
     rev_co2_price_eur_mwh: float = None,
-    rev_co2_price_schedule_json: str = None,
+    rev_co2_price_curve_json: str = None,
     rev_merchant_price_curve_json: str = None,
     p50_hours: float = None,
     operating_hours_p90_10y: float = None,
@@ -776,8 +776,8 @@ def _resolve_user_inputs(
         proj = _set_revenue_co2_enabled(proj, rev_co2_enabled)
     if rev_co2_price_eur_mwh is not None:
         proj = _set_revenue_co2_price_eur_mwh(proj, rev_co2_price_eur_mwh)
-    if rev_co2_price_schedule_json is not None:
-        proj = _set_revenue_co2_price_schedule_json(proj, rev_co2_price_schedule_json)
+    if rev_co2_price_curve_json is not None:
+        proj = _set_revenue_co2_price_curve_json(proj, rev_co2_price_curve_json)
     if rev_merchant_price_curve_json is not None:
         proj = _set_revenue_merchant_price_curve_json(proj, rev_merchant_price_curve_json)
 
@@ -1160,7 +1160,7 @@ def _snapshot_to_dict(snapshot: dict) -> dict:
         "rev_balancing_cost_eur_per_mwh": _snapshot_float_strict(snapshot, "rev_balancing_cost_eur_per_mwh", non_negative=True),
         "rev_co2_enabled": _snapshot_bool_strict(snapshot, "rev_co2_enabled"),
         "rev_co2_price_eur_mwh": _snapshot_float_strict(snapshot, "rev_co2_price_eur_mwh", non_negative=True),
-        "rev_co2_price_schedule_json": _snapshot_str_opt(snapshot, "rev_co2_price_schedule_json"),
+        "rev_co2_price_curve_json": _snapshot_str_opt(snapshot, "rev_co2_price_curve_json"),
         "rev_merchant_price_curve_json": _snapshot_str_opt(snapshot, "rev_merchant_price_curve_json"),
     }
 
@@ -1477,10 +1477,11 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
         else:
             raise SnapshotInputError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {raw_da_ver!r}")
     if project_type not in {"Solar", "Wind"} and (
-        str(snapshot.get("rev_co2_price_schedule_json") or "").strip()
+        str(snapshot.get("rev_co2_price_curve_json") or "").strip()
+        or str(snapshot.get("rev_merchant_price_curve_json") or "").strip()
     ):
         raise SnapshotInputError(
-            "CO2_SCHEDULE_UNSUPPORTED_VERTICAL: annual CO2 certificate schedules apply to Solar and Wind only."
+            "REVENUE_CURVES_UNSUPPORTED_VERTICAL: annual merchant and CO2 price curves apply to Solar and Wind only."
         )
     if project_type == "Storage" and snapshot.get("bess_native_config_json"):
         from app.workbook.bess_config import apply_config

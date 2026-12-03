@@ -126,7 +126,7 @@ def build_effective_revenue_inputs(pis: Any, *, contracts_active: bool = False) 
         co2_val = _num(getattr(revenue, "co2_certificate_price_eur_per_mwh", 0.0)) or 0.0
         if entered_co2 is not None:
             co2_src = "Saved input"
-            co2_det = "Flat scalar EUR/MWh applied to total generation (not EUR/tCO2)."
+            co2_det = "Flat EUR/MWh applied to total generation (not EUR/tCO2)."
         else:
             co2_val = _num(getattr(revenue, "co2_price_eur", 0.0)) or 0.0
             co2_src = "Project template default"

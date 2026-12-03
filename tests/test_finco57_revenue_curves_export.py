@@ -148,3 +148,25 @@ def test_enrichment_sums_complete_years_only_and_keeps_stub_unavailable():
     assert ann["rev_ppa_keur"] == [None, pytest.approx(12.0 + 13.0)]  # 2031 stub never summed
     assert ann["rev_co2_keur"] == [None, pytest.approx(1.0)]
     assert ann["rev_balancing_deduction_keur"] == [None, pytest.approx(-0.5)]
+
+
+def test_unit_repeat_regex_rejects_duplicate_units_but_allows_identical_negatives():
+    from tests.model_react_rcux_product_acceptance import UNIT_REPEAT_RE
+
+    # Positive controls: identical parenthesized negative financial cells are valid accounting output.
+    for valid_text in (
+        "Balancing deduction\t(376)\t(376)\t(376)",
+        "Cash tax\t(1,250.5)\t(1,250.5)",
+        "Period row\t(0)\t(0)",
+    ):
+        assert UNIT_REPEAT_RE.findall(valid_text) == [], valid_text
+
+    # Negative controls: real duplicate unit labels must still fail.
+    for bad_text in (
+        "Installed capacity (MW) (MW)",
+        "Revenue (kEUR) (kEUR)",
+        "Merchant price (EUR/MWh) (EUR/MWh)",
+        "Equity IRR (%) (%)",
+        "Generation MWh MWh",
+    ):
+        assert UNIT_REPEAT_RE.findall(bad_text), bad_text

@@ -63,11 +63,14 @@
 .wf-ppa-unavailable ul { margin: 6px 0 0; padding-left: 18px; }
 .wf-ppa-unavailable li { overflow-wrap: anywhere; }
 
-/* FINCO57: Annual Merchant & CO2 curves spreadsheet grid */
-.wf-curves-shell { display: grid; gap: 12px; min-width: 0; }
+/* FINCO57: Annual Merchant & CO2 curves spreadsheet grid (compact progressive disclosure) */
+.wf-curves-shell { display: grid; gap: 10px; min-width: 0; }
 .wf-curves-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .wf-curves-lastrun-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 8px 10px; border: 1px solid var(--line, #dce3e9); background: var(--surface, #fbfcfc); font-size: 12px; }
+.wf-curves-summary-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.wf-curves-table-wrap { max-height: 22rem; overflow: auto; border: 1px solid var(--line, #dce3e9); }
 .wf-curves-table { width: 100%; border-collapse: collapse; min-width: 520px; }
+.wf-curves-table thead th { position: sticky; top: 0; background: var(--surface, #f7f9fb); z-index: 1; }
 .wf-curves-input { max-width: 140px; min-width: 90px; }
 .wf-curves-paste { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line, #dce3e9); background: #fff; }
 @media (max-width: 768px) {

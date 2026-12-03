@@ -20,7 +20,7 @@ from datetime import date
 from typing import Any, Mapping, Sequence
 
 MERCHANT_SNAPSHOT_KEY = "rev_merchant_price_curve_json"
-CO2_SCHEDULE_SNAPSHOT_KEY = "rev_co2_price_schedule_json"
+CO2_CURVE_SNAPSHOT_KEY = "rev_co2_price_curve_json"
 CO2_ENABLED_SNAPSHOT_KEY = "rev_co2_enabled"
 CO2_SCALAR_SNAPSHOT_KEY = "rev_co2_price_eur_mwh"
 
@@ -35,7 +35,7 @@ def _is_bool(value: Any) -> bool:
     return isinstance(value, bool)
 
 
-def validate_annual_price_schedule_json(
+def validate_annual_price_curve_json(
     raw: str,
     *,
     label: str = "Merchant curve",
@@ -142,19 +142,19 @@ def validate_annual_price_schedule_json(
     return sorted_items
 
 
-def canonical_annual_schedule_json(raw: Any, *, label: str = "Merchant curve") -> str:
-    """Validate and return compact canonical JSON for an annual price schedule."""
+def canonical_annual_curve_json(raw: Any, *, label: str = "Merchant curve") -> str:
+    """Validate and return sorted compact JSON for an annual price curve."""
     text = raw if isinstance(raw, str) else json.dumps(raw, allow_nan=False)
-    items = validate_annual_price_schedule_json(text, label=label)
+    items = validate_annual_price_curve_json(text, label=label)
     return json.dumps(items, separators=(",", ":"), allow_nan=False)
 
 
 def parse_schedule_to_map(raw: str | None) -> dict[int, float]:
-    """Best-effort decode of an already-saved schedule JSON into {year: price}."""
+    """Best-effort decode of an already-saved curve JSON into {year: price}."""
     if not isinstance(raw, str) or not raw.strip():
         return {}
     try:
-        items = validate_annual_price_schedule_json(raw, label="Saved schedule")
+        items = validate_annual_price_curve_json(raw, label="Saved curve")
     except ValueError:
         return {}
     return {int(row["year"]): float(row["price_eur_mwh"]) for row in items}
@@ -222,7 +222,7 @@ def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):
         # If an existing draft curve/CO2 draft is malformed, strip only curve draft keys
         # so the server-authoritative calendar axis can still be surfaced for repair.
         clean.pop(MERCHANT_SNAPSHOT_KEY, None)
-        clean.pop(CO2_SCHEDULE_SNAPSHOT_KEY, None)
+        clean.pop(CO2_CURVE_SNAPSHOT_KEY, None)
         return ProjectInputSet.from_snapshot(clean).to_projectinputs()
 
 
@@ -384,7 +384,7 @@ def bind_scenario_revenue_curves(
         MERCHANT_SNAPSHOT_KEY,
         CO2_ENABLED_SNAPSHOT_KEY,
         CO2_SCALAR_SNAPSHOT_KEY,
-        CO2_SCHEDULE_SNAPSHOT_KEY,
+        CO2_CURVE_SNAPSHOT_KEY,
     )
     if not any(k in overrides for k in curve_keys):
         return effective
@@ -397,7 +397,7 @@ def bind_scenario_revenue_curves(
         raw_ovr_m = overrides[MERCHANT_SNAPSHOT_KEY]
         if str(raw_ovr_m or "").strip():
             raise ValueError(
-                "REVENUE_V2_SCENARIO: replace the explicit contracts, not legacy merchant price curve overrides"
+                "REVENUE_V2_SCENARIO: replace the explicit contracts, not merchant price curve overrides"
             )
 
     if MERCHANT_SNAPSHOT_KEY in overrides:
@@ -405,7 +405,7 @@ def bind_scenario_revenue_curves(
         if raw_m is None or str(raw_m).strip() == "":
             effective[MERCHANT_SNAPSHOT_KEY] = ""
         else:
-            effective[MERCHANT_SNAPSHOT_KEY] = canonical_annual_schedule_json(
+            effective[MERCHANT_SNAPSHOT_KEY] = canonical_annual_curve_json(
                 raw_m, label="Merchant curve"
             )
 
@@ -422,8 +422,8 @@ def bind_scenario_revenue_curves(
             else:
                 raise ValueError(f"Scenario CO2 enabled flag must be true/false, got {raw_en!r}")
 
-    has_sched_override = CO2_SCHEDULE_SNAPSHOT_KEY in overrides and str(
-        overrides.get(CO2_SCHEDULE_SNAPSHOT_KEY) or ""
+    has_sched_override = CO2_CURVE_SNAPSHOT_KEY in overrides and str(
+        overrides.get(CO2_CURVE_SNAPSHOT_KEY) or ""
     ).strip() != ""
     has_scalar_override = CO2_SCALAR_SNAPSHOT_KEY in overrides and str(
         overrides.get(CO2_SCALAR_SNAPSHOT_KEY) or ""
@@ -431,16 +431,16 @@ def bind_scenario_revenue_curves(
 
     if has_sched_override and has_scalar_override:
         raise ValueError(
-            "CO2_MODE_CONFLICT: scenario cannot override both CO2 scalar price and CO2 annual schedule."
+            "CO2_MODE_CONFLICT: scenario cannot override both flat CO2 price and CO2 annual curve."
         )
 
-    if CO2_SCHEDULE_SNAPSHOT_KEY in overrides:
-        raw_cs = overrides[CO2_SCHEDULE_SNAPSHOT_KEY]
+    if CO2_CURVE_SNAPSHOT_KEY in overrides:
+        raw_cs = overrides[CO2_CURVE_SNAPSHOT_KEY]
         if raw_cs is None or str(raw_cs).strip() == "":
-            effective[CO2_SCHEDULE_SNAPSHOT_KEY] = ""
+            effective[CO2_CURVE_SNAPSHOT_KEY] = ""
         else:
-            effective[CO2_SCHEDULE_SNAPSHOT_KEY] = canonical_annual_schedule_json(
-                raw_cs, label="CO2 certificate schedule"
+            effective[CO2_CURVE_SNAPSHOT_KEY] = canonical_annual_curve_json(
+                raw_cs, label="CO2 certificate curve"
             )
             effective[CO2_SCALAR_SNAPSHOT_KEY] = ""
 
@@ -451,7 +451,7 @@ def bind_scenario_revenue_curves(
         else:
             val = validate_non_negative_scalar(raw_cp, label="CO2 certificate price")
             effective[CO2_SCALAR_SNAPSHOT_KEY] = repr(val)
-            effective[CO2_SCHEDULE_SNAPSHOT_KEY] = ""
+            effective[CO2_CURVE_SNAPSHOT_KEY] = ""
 
     return effective
 
@@ -462,7 +462,7 @@ def stored_curves_scope_and_state(
     scenario_id: str | None,
     is_base_case: bool,
 ) -> tuple[str, dict[str, str]]:
-    """Return (scope_tag, canonical_persisted_values_for_this_scope) for CAS/base_token."""
+    """Return (scope_tag, stored_values_for_this_scope) for conflict and base_token checks."""
     if scenario_id and not is_base_case and scenario_overrides is not None:
         scope = f"scenario:{scenario_id}"
         src = scenario_overrides
@@ -473,7 +473,7 @@ def stored_curves_scope_and_state(
         MERCHANT_SNAPSHOT_KEY: str(src.get(MERCHANT_SNAPSHOT_KEY) or ""),
         CO2_ENABLED_SNAPSHOT_KEY: str(src.get(CO2_ENABLED_SNAPSHOT_KEY) or ""),
         CO2_SCALAR_SNAPSHOT_KEY: str(src.get(CO2_SCALAR_SNAPSHOT_KEY) or ""),
-        CO2_SCHEDULE_SNAPSHOT_KEY: str(src.get(CO2_SCHEDULE_SNAPSHOT_KEY) or ""),
+        CO2_CURVE_SNAPSHOT_KEY: str(src.get(CO2_CURVE_SNAPSHOT_KEY) or ""),
     }
     return scope, state
 
@@ -484,7 +484,7 @@ def curves_document_token(
     scope: str,
     state: Mapping[str, str],
 ) -> str:
-    """Opaque SHA-256 base token over the persisted merchant & CO2 curve fields in scope."""
+    """Opaque SHA-256 base token over the stored merchant & CO2 curve fields in scope."""
     payload = json.dumps(
         {
             "project_id": str(project_id),
@@ -503,11 +503,17 @@ def verify_curves_base_token(
     project_id: str,
     scope: str,
     state: Mapping[str, str],
+    require: bool = True,
 ) -> None:
-    if not expected_token:
+    token_str = str(expected_token or "").strip()
+    if not token_str:
+        if require:
+            raise ValueError(
+                "CURVES_BASE_TOKEN_REQUIRED: Reload and review the saved merchant/CO2 schedules before saving. Nothing was saved."
+            )
         return
     actual = curves_document_token(project_id=project_id, scope=scope, state=state)
-    if not hmac.compare_digest(str(expected_token), actual):
+    if not hmac.compare_digest(token_str, actual):
         raise ValueError(
             "CURVES_BASE_TOKEN_STALE: The saved merchant/CO2 schedules changed after this page loaded; "
             "reload and review them before saving. Nothing was saved."
@@ -567,7 +573,7 @@ def build_revenue_curves_projection(pis: Any, ws: Any, record: Any, owner: str) 
     active_scenario_id = getattr(ws, "active_scenario_id", None)
     scenario = get_scenario(active_scenario_id, owner) if active_scenario_id else None
     is_base_case = True
-    scenario_name = "Working Copy / Base"
+    scenario_name = "Project inputs / Base"
     scenario_overrides: dict[str, Any] = {}
     if scenario is not None and scenario.project_id == record.project_id and not scenario.archived:
         scenario_name = scenario.scenario_name
@@ -617,7 +623,7 @@ def build_revenue_curves_projection(pis: Any, ws: Any, record: Any, owner: str) 
             legacy_merchant_by_yr[row["year"]] = float(rev.market_price_at_year(op_yr))
 
     # CO2 saved authority
-    raw_co2_sched = str(effective.get(CO2_SCHEDULE_SNAPSHOT_KEY) or "").strip()
+    raw_co2_sched = str(effective.get(CO2_CURVE_SNAPSHOT_KEY) or "").strip()
     saved_co2_map = parse_schedule_to_map(raw_co2_sched)
     co2_enabled = bool(getattr(rev, "co2_enabled", False))
     if saved_co2_map:
@@ -626,7 +632,9 @@ def build_revenue_curves_projection(pis: Any, ws: Any, record: Any, owner: str) 
     else:
         co2_mode = "scalar"
         explicit_scalar = effective.get(CO2_SCALAR_SNAPSHOT_KEY)
-        if explicit_scalar not in (None, ""):
+        if not co2_enabled:
+            co2_scalar = 0.0
+        elif explicit_scalar not in (None, ""):
             co2_scalar = float(getattr(rev, "co2_certificate_price_eur_per_mwh", 0.0))
         else:
             co2_scalar = float(getattr(rev, "co2_certificate_price_eur_per_mwh", 0.0) or getattr(rev, "co2_price_eur", 0.0))
@@ -677,7 +685,7 @@ def build_revenue_curves_projection(pis: Any, ws: Any, record: Any, owner: str) 
             "is_base_case": is_base_case,
             "merchant_overridden": (not is_base_case) and (MERCHANT_SNAPSHOT_KEY in scenario_overrides),
             "co2_overridden": (not is_base_case) and any(
-                k in scenario_overrides for k in (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_SCHEDULE_SNAPSHOT_KEY)
+                k in scenario_overrides for k in (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_CURVE_SNAPSHOT_KEY)
             ),
         },
         "multistream_active": multistream_active,
@@ -689,7 +697,7 @@ def build_revenue_curves_projection(pis: Any, ws: Any, record: Any, owner: str) 
             "missing_early_years": missing_early,
             "uncovered_trailing_years": uncovered_trailing,
             "trailing_fallback_note": (
-                f"Existing saved curve ends before {max(uncovered_trailing)}; legacy engine extrapolates from the last entered year using market inflation ({rev.market_inflation * 100:.2f}%/yr). Saving from this editor requires complete coverage of all required merchant years."
+                f"Existing saved curve ends before {max(uncovered_trailing)}; missing trailing years currently escalate from the last entered year at {rev.market_inflation * 100:.2f}%/yr. Saving from this editor requires complete coverage of all required merchant years."
                 if uncovered_trailing
                 else ""
             ),

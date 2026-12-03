@@ -36,7 +36,16 @@ def test_finco57_responsive_layout_paste_save_run_and_statements(live_server, fi
         _open_curves(page, live_server, record.project_code)
         no_page_overflow(page)
 
+        if width == 390:
+            # FINCO57A: default collapsed layout must stay well below the compact mobile height threshold
+            h = page.evaluate("() => document.documentElement.scrollHeight")
+            assert h <= 10000, f"Compact #inputs at 390px exceeded 10000px ({h}px)"
+
         if width == 1440:
+            # Expand merchant panel on demand (compact by default) & test collapse keeps drafts
+            page.locator("[data-merchant-toggle='true']").click()
+            expect(page.locator("#wf-merchant-curve-body")).to_be_visible()
+
             # 1) Reject Excel formula paste with zero network writes
             posts = []
             page.route(CURVES_URL, lambda route: (posts.append(route.request.method), route.continue_()))
@@ -60,6 +69,8 @@ def test_finco57_responsive_layout_paste_save_run_and_statements(live_server, fi
             expect(page.locator("[data-revenue-curves-editor='true']")).to_contain_text("Merchant curve saved to working inputs")
 
             # 3) Enable CO2 annual schedule via TSV paste & Save
+            page.locator("[data-co2-toggle='true']").click()
+            expect(page.locator("#wf-co2-curve-body")).to_be_visible()
             page.locator("[data-co2-enabled-select='true']").select_option("true")
             page.locator("[data-co2-mode-select='true']").select_option("annual_schedule")
             all_years = page.evaluate(
@@ -74,9 +85,10 @@ def test_finco57_responsive_layout_paste_save_run_and_statements(live_server, fi
             expect(page.locator("[data-revenue-curves-editor='true']")).to_contain_text("CO2 certificate schedule saved to working inputs")
             page.unroute(CURVES_URL)
 
-            # Reload preserves saved values without running
+            # Reload preserves saved values without running (expand to verify input value)
             page.reload()
             page.wait_for_selector("[data-revenue-curves-editor='true']", timeout=30000)
+            page.locator("[data-merchant-toggle='true']").click()
             expect(page.locator(f"[data-merchant-year-input='{req_years[0]}']")).to_have_value("62.5")
 
             # 4) Canonical Run updates Last Run bar & P&L statement decomposition
@@ -111,6 +123,8 @@ def test_finco57_fault_injection_locks_leave_guard_and_protected_readonly(live_s
     context, page, record, errors = fin_session("finco57-locks", kind="solar", width=1440, height=900)
     try:
         _open_curves(page, live_server, record.project_code)
+        page.locator("[data-co2-toggle='true']").click()
+        expect(page.locator("#wf-co2-curve-body")).to_be_visible()
 
         # 1) Network abort / 5xx enters unresolved reconciliation lock (never claims unchanged)
         def abort_post(route):
@@ -184,6 +198,8 @@ def test_finco57_axe_core_wcag_aa_no_serious_or_critical_violations(live_server,
     context, page, record, errors = fin_session("finco57-axe", kind="solar", width=1440, height=900)
     try:
         _open_curves(page, live_server, record.project_code)
+        page.locator("[data-merchant-toggle='true']").click()
+        page.locator("[data-co2-toggle='true']").click()
         page.add_script_tag(path=axe_path)
         violations = page.evaluate(
             "async () => (await axe.run(document.querySelector('[data-revenue-curves-editor]'), "

@@ -85,7 +85,7 @@ def materialize_revenue_snapshot_defaults(revenue) -> dict:
             {"year": co2_start + i, "price_eur_mwh": p}
             for i, p in enumerate(revenue.co2_prices_by_calendar_year_eur_mwh)
         ]
-        result["rev_co2_price_schedule_json"] = json.dumps(co2_curve)
+        result["rev_co2_price_curve_json"] = json.dumps(co2_curve)
 
     # Calendar-year merchant price curve
     if (

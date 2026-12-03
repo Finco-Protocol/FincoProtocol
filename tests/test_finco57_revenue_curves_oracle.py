@@ -20,14 +20,14 @@ import pytest
 from app import project_factories as factories
 from app.input_adapter import (
     _set_revenue_co2_price_eur_mwh,
-    _set_revenue_co2_price_schedule_json,
+    _set_revenue_co2_price_curve_json,
     _set_revenue_merchant_price_curve_json,
     validate_merchant_curve_json,
 )
 from app.workbook.revenue_curves import (
     assert_complete_coverage,
-    canonical_annual_schedule_json,
-    validate_annual_price_schedule_json,
+    canonical_annual_curve_json,
+    validate_annual_price_curve_json,
     validate_non_negative_scalar,
 )
 from financial_engine.adapters.project_inputs import from_project_inputs
@@ -63,7 +63,7 @@ def _with_curves(pi, *, merchant=True, co2_sched=True, co2_enabled=True):
     if merchant:
         pi = _set_revenue_merchant_price_curve_json(pi, _sched_json(MERCHANT))
     if co2_sched:
-        pi = _set_revenue_co2_price_schedule_json(pi, _sched_json(CO2))
+        pi = _set_revenue_co2_price_curve_json(pi, _sched_json(CO2))
     pi = replace(pi, revenue=replace(pi.revenue, co2_enabled=co2_enabled))
     return pi
 
@@ -100,22 +100,22 @@ def _selected_hours(pi) -> D:
 )
 def test_schedule_validation_rejects_malformed(payload, needle):
     with pytest.raises(ValueError, match=needle):
-        validate_annual_price_schedule_json(json.dumps(payload))
+        validate_annual_price_curve_json(json.dumps(payload))
     with pytest.raises(ValueError):
         validate_merchant_curve_json(json.dumps(payload))
 
 
 def test_schedule_validation_rejects_non_json_and_oversize():
     with pytest.raises(ValueError, match="Invalid JSON"):
-        validate_annual_price_schedule_json("{not json")
+        validate_annual_price_curve_json("{not json")
     with pytest.raises(ValueError, match="array"):
-        validate_annual_price_schedule_json('{"year": 2030}')
+        validate_annual_price_curve_json('{"year": 2030}')
     with pytest.raises(ValueError, match="payload size"):
-        validate_annual_price_schedule_json(" " * 70_000)
+        validate_annual_price_curve_json(" " * 70_000)
 
 
 def test_explicit_zero_is_valid_and_canonical():
-    out = canonical_annual_schedule_json([{"year": 2031, "price_eur_mwh": 0}, {"year": 2030, "price_eur_mwh": 0.0}])
+    out = canonical_annual_curve_json([{"year": 2031, "price_eur_mwh": 0}, {"year": 2030, "price_eur_mwh": 0.0}])
     assert json.loads(out) == [{"year": 2030, "price_eur_mwh": 0.0}, {"year": 2031, "price_eur_mwh": 0.0}]
     assert validate_non_negative_scalar("0") == 0.0
     for bad in (True, None, "-1", "inf", "=1+1", "abc"):
@@ -169,7 +169,7 @@ def test_schedule_replaces_scalar_without_double_count(kind):
 def test_co2_schedule_coverage_missing_fails_closed():
     pi = _base("solar", LEGACY_DATE_AUTHORITY_VERSION)
     short = {y: 1.0 for y in range(2033, 2040)}
-    pi = _set_revenue_co2_price_schedule_json(pi, _sched_json(short))
+    pi = _set_revenue_co2_price_curve_json(pi, _sched_json(short))
     pi = replace(pi, revenue=replace(pi.revenue, co2_enabled=True))
     with pytest.raises(ValueError, match="CO2_PRICE_COVERAGE_MISSING"):
         _decomp(pi)
@@ -314,7 +314,7 @@ def test_non_solar_wind_snapshot_refuses_co2_schedule(template):
     if factory is None:
         pytest.skip(f"{template} factory absent in this build")
     snap = {"template_source": template, "project_type": template.split("_")[1],
-            "rev_co2_price_schedule_json": _sched_json(CO2)}
+            "rev_co2_price_curve_json": _sched_json(CO2)}
     with pytest.raises(Exception):
         build_projectinputs_from_snapshot(snap)
 

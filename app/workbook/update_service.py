@@ -351,15 +351,15 @@ class WorkbookUpdateService:
                     error=f"Merchant Price Curve: {exc}",
                     error_class=FieldErrorClass.INVALID,
                 )
-        if field_id == "revenue.balancing.co2_price_schedule_json" and typed is not None:
-            from app.workbook.revenue_curves import validate_annual_price_schedule_json
+        if field_id == "revenue.balancing.co2_price_curve_json" and typed is not None:
+            from app.workbook.revenue_curves import validate_annual_price_curve_json
             try:
-                validate_annual_price_schedule_json(str(typed), label="CO2 certificate schedule")
+                validate_annual_price_curve_json(str(typed), label="CO2 certificate curve")
             except ValueError as exc:
                 return FieldValidationResult(
                     field_id=field_id, raw_value=raw_value, typed_value=None,
                     spec=spec,
-                    error=f"CO2 Certificate Price Schedule: {exc}",
+                    error=f"CO2 Certificate Price Curve: {exc}",
                     error_class=FieldErrorClass.INVALID,
                 )
 
