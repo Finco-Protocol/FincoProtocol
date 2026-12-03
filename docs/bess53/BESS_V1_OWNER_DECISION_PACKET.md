@@ -143,3 +143,34 @@ the native kernels, CI config or manifests. Nothing here approves D1–D8, the t
 4. **D7 host evidence.** See release proposal §11 for the operator's read-only commands.
 5. **Small itemized totals.** Uses below Senior + fixed share capital fail closed in the generic G2A stack (`ENGINE_FAIL_CLOSED`), with no
    Storage-specific message (release proposal §11, gap 2).
+
+## 9. FINCO53E / FINCO53E-A update — release readiness (closed flag; completion ≠ approval)
+
+`ACTIVATION_ENABLED` stays literal `False`. No owner decision below is recorded as taken; an owner request for a fix is not an approval of
+any financial policy. Verdict for this PR: **RELEASE_READINESS_PASS_ACTIVATION_BLOCKED** (blocked on D1–D8 and D7 host evidence).
+
+FINCO53D gaps resolved here (closed-flag code, tests in `tests/test_finco53e_bess_release_readiness.py`):
+
+1. **Save All horizon/tenor** — Storage Senior: horizon must be strictly longer than the Senior tenor at Save All too
+   (`DEBT_TENOR_EXCEEDS_HORIZON`, nothing written); all-equity is exempt; other verticals keep their existing Save All contract.
+2. **Fixed sources > Uses** — typed, actionable refusal with the exact excess for itemized and total-only costs (850 kEUR @ 60 % reproduced);
+   nothing is re-sized; previous Last Run unchanged. Boundary proven with an all-equity pair (500 kEUR template share capital vs Uses).
+3. **Generic grid while ITEMIZED** — generic CAPEX/OPEX rows are inactive (no amount, read-only, explicit reason) and the generic single,
+   batch and Save All writers refuse total-only cost writes (`BESS_COST_TOTAL_ONLY_INACTIVE`); the raw cost document is never a generic field.
+4. **Legacy HTMX clone path (new finding)** — `POST /v2/workbook/bess/working-copy` cloned the protected Storage reference into an unkeyed,
+   unscaled user project once the switch was open (proven on an enabled scratch tree: 303 + new project). It now refuses
+   (`STORAGE_CLONE_NOT_AVAILABLE`, nothing created) whatever the switch says, consistent with FINCO53A and D6 `cloneable=False`.
+   `tests/test_m7_bess_workflow.py` expectation changed 303 → 409: **owner to confirm this contract change**.
+
+Unchanged and disclosed: tax life = book life; the Storage creator is not atomic across project + workspace (FINCO53A recovery path).
+
+| # | FINCO53E state | Status |
+|---|---|---|
+| D1 | Recommended: limited release. Not applied | **PENDING** |
+| D2 / D2-M | Recommended D2-M(ii): blank/default CIT refused before Run, explicit 0 % valid. **Not implemented** (policy change; to be added with tests for both states only after approval) | **PENDING** |
+| D3 | Recommended: Senior or explicit all-equity (both rehearsed enabled) | **PENDING** |
+| D4 | Recommended: D4-A available, TOTAL_ONLY default (both rehearsed enabled) | **PENDING** |
+| D5 | Recommended: keep exclusions closed | **PENDING** |
+| D6 | Recommended: LIVE semantics, runnable, working copy, canonical Last Run, export; `cloneable=False`, `api_available=False`. **Conflict found:** the registry invariant "every LIVE model key has a public API reference key" (`tests/test_product_capability_consistency.py::test_live_keys_match_between_registry_and_api`) contradicts `api_available=False`. Owner to choose: (a) narrow that invariant to `api_available` capabilities, or (b) keep `status=PREVIEW` with the runnable capabilities | **PENDING — D6 invariant choice** |
+| D7 | Container re-profile on a literally enabled tree (release proposal §12). Production host evidence still missing | **`D7_HOST_EVIDENCE_MISSING`** |
+| D8 | Recommended: existing point-to-point calendar, disclosed | **PENDING** |
