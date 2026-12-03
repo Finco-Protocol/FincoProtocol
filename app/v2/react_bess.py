@@ -198,20 +198,34 @@ async def react_bess(request: Request, project: str):
                  "contracts_base_token": base_token},
         # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited
         # through the typed Project Setup / Debt / Tax fields), and the Run confirmation endpoint. Nothing is derived.
-        "run_inputs": _run_inputs(ws.draft_snapshot or {}),
+        "run_inputs": _run_inputs(ws.draft_snapshot or {}, ws, owner),
     })
 
 
-def _run_inputs(snapshot: dict) -> dict:
+def _run_inputs(snapshot: dict, ws=None, owner=None) -> dict:
     from app.workbook import bess_config
-    raw_mode = str(snapshot.get(bess_config.FINANCING_MODE_KEY) or "").strip()
+    raw_mode = snapshot.get(bess_config.FINANCING_MODE_KEY)
+    raw_mode = "" if raw_mode is None else str(raw_mode).strip()
     cit = snapshot.get("tax_corporate_rate_pct")
+    active = getattr(ws, "active_scenario_id", None) or None
+    is_base = True
+    if active:
+        from app.persistence.scenarios_repository import get_scenario
+        rec = get_scenario(active, owner)
+        is_base = bool(rec is None or rec.is_base_case)
+    scope = bess_config.confirmation_scope(active, is_base)
+    try:
+        scopes = bess_config.confirmation_map(snapshot.get(bess_config.RUN_CONFIRMATION_KEY))
+        readable = True
+    except ValueError:
+        scopes, readable = {}, False
     return {
         "financing_mode": raw_mode or bess_config.SENIOR_DEBT,
         "financing_mode_explicit": bool(raw_mode),
         "gearing_pct": snapshot.get("gearing_pct"),
-        "cit_rate_pct": None if cit in (None, "") else str(cit),
+        "cit_rate_pct": None if cit is None or str(cit).strip() == "" else str(cit),
         "tax_template": bess_config.TAX_TEMPLATE_DISCLOSURE,
-        "confirmation_saved": bool(str(snapshot.get(bess_config.RUN_CONFIRMATION_KEY) or "").strip()),
+        "confirmation_saved": scope in scopes,
+        "confirmation": {"scope": scope, "digest": scopes.get(scope), "readable": readable},
         "confirm_url": "/v2/workbook/bess/run-confirmation",
     }

@@ -22,9 +22,14 @@ TAX_TEMPLATE_DISCLOSURE = ("Generic tax template (GENERIC_MVP_POLICY): the corpo
                            "tax losses carry forward up to the template limit and cap. Not a statutory country tax regime.")
 
 
+def _text(value) -> str:
+    """Snapshot value as text without discarding a numeric 0 (``str(value or "")`` would turn 0 into "")."""
+    return "" if value is None else str(value).strip()
+
+
 def financing_mode(snapshot) -> str:
     """The explicit Storage financing structure. Empty means the existing Senior + equity structure; anything else is refused."""
-    raw = str((snapshot or {}).get(FINANCING_MODE_KEY) or "").strip()
+    raw = _text((snapshot or {}).get(FINANCING_MODE_KEY))
     if raw in ("", SENIOR_DEBT):
         return SENIOR_DEBT
     if raw != ALL_EQUITY:
@@ -37,7 +42,7 @@ def validate_proposed_storage_financing(snapshot) -> None:
     from app.workbook.update_service import FieldValidationError, FieldErrorClass
     if not validate_proposed_financing_mode(snapshot):
         return
-    raw = str((snapshot or {}).get("gearing_pct") or "").strip()
+    raw = _text((snapshot or {}).get("gearing_pct"))
     try:
         explicit_zero = raw != "" and float(raw) == 0.0
     except ValueError:
@@ -152,9 +157,11 @@ def run_financing_structure(project_inputs, kpis) -> dict:
     all_equity = project_inputs.financing.debt_sizing_mode == DebtSizingMode.NO_SENIOR_FACILITY
     if not all_equity:
         return {"bess_financing_structure": {"mode": SENIOR_DEBT}}
+    import math
     for key in ("senior_debt_keur", "total_senior_ds_keur"):
-        if float(kpis.get(key) or 0.0) != 0.0:
-            raise ValueError("NO_SENIOR_FACILITY_NONZERO_SENIOR_RESULT")
+        value = kpis.get(key)                    # missing != zero: the committed result must state an exact 0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value != 0.0:
+            raise ValueError(f"NO_SENIOR_FACILITY_SENIOR_RESULT_NOT_ZERO:{key}")
     statuses = {key: NO_SENIOR_DEBT_STATUS for key in _SENIOR_METRICS}
     return {**{key: None for key in _SENIOR_METRICS},
             "bess_financing_structure": {
@@ -211,36 +218,95 @@ class StorageRunConfirmationRequired(ValueError):
         self.code, self.values, self.digest = code, values, digest
 
 
-def require_run_confirmation(project_inputs, confirmation_raw) -> dict:
-    """Run gate (Storage candidate): the user must have confirmed exactly these effective hard CAPEX, fixed OPEX and CIT inputs.
+BASE_SCOPE = "base"
+_SCOPE_RE = r"(base|[A-Za-z0-9_.:-]{1,80})"
+_MAX_SCOPES = 64
+
+
+def confirmation_scope(active_scenario_id, is_base_case: bool) -> str:
+    """The scope a confirmation belongs to: the base case, or the exact active non-base scenario."""
+    return BASE_SCOPE if (not active_scenario_id or is_base_case) else str(active_scenario_id)
+
+
+def confirmation_map(raw) -> dict:
+    """Parse the persisted confirmation map ``{"version": 2, "scopes": {scope: digest}}``; ``{}`` when absent.
+
+    Raises ``ValueError("BESS_RUN_CONFIRMATION_SCHEMA")`` for anything else (never coerced, never partially read)."""
+    import re
+    text = raw if isinstance(raw, str) else ("" if raw is None else None)
+    if text is None:
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+    text = text.strip()
+    if not text:
+        return {}
+    def _no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+        return dict(pairs)
+    try:
+        obj = json.loads(text, object_pairs_hook=_no_duplicates)
+    except ValueError:
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA") from None
+    scopes = obj.get("scopes") if isinstance(obj, dict) else None
+    if (not isinstance(obj, dict) or set(obj) != {"version", "scopes"} or obj.get("version") != 2 or type(obj["version"]) is not int
+            or not isinstance(scopes, dict) or not scopes or len(scopes) > _MAX_SCOPES
+            or any(not isinstance(k, str) or not re.fullmatch(_SCOPE_RE, k) or not isinstance(v, str)
+                   or not re.fullmatch(r"[0-9a-f]{64}", v) for k, v in scopes.items())):
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+    return dict(scopes)
+
+
+def confirmation_json(scopes: dict) -> str:
+    return json.dumps({"version": 2, "scopes": dict(sorted(scopes.items()))}, sort_keys=True, separators=(",", ":"))
+
+
+def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE_SCOPE) -> dict:
+    """Run gate (Storage candidate): the user must have confirmed exactly these effective hard CAPEX, fixed OPEX,
+    variable O&M and CIT/tax inputs for THIS scope (base case or the active scenario).
 
     The seeded/reference costs and the template tax rate are never treated as reviewed: without a confirmation whose digest
     equals the digest of the inputs this Run would use, the Run is refused (typed, nothing written). Any later change to a
-    cost line, amount, timing, asset class, life, OPEX item or the tax rate changes the digest and invalidates it.
+    cost line, amount, timing, asset class, life, OPEX item, variable O&M or the tax inputs changes the digest.
     """
     values = run_confirmation_values(project_inputs)
     digest = run_confirmation_digest(values)
-    raw = str(confirmation_raw or "").strip()
-    if not raw:
-        raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_REQUIRED", values, digest)
     try:
-        confirmed = json.loads(raw)
+        scopes = confirmation_map(confirmation_raw)
     except ValueError:
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_INVALID", values, digest) from None
-    if not isinstance(confirmed, dict) or confirmed.get("digest") != digest:
+    if scope not in scopes:
+        raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_REQUIRED", values, digest)
+    if scopes[scope] != digest:
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_STALE", values, digest)
-    return {"digest": digest, **{k: values[k] for k in ("cit_rate_pct", "effective_cit_rate_pct", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur", "fixed_opex_y1_total_keur",
-                                                        "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
+    return {"digest": digest, "scope": scope, **{k: values[k] for k in (
+        "cit_rate_pct", "effective_cit_rate_pct", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur",
+        "fixed_opex_y1_total_keur", "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
 
 
 def parse_run_confirmation(raw: str) -> str:
     """Save-time shape check for the confirmation field (the digest itself is verified against the Run's inputs at Run)."""
-    import re
-    try:
-        obj = json.loads(raw) if raw else {}
-    except ValueError:
-        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA") from None
-    if raw and (not isinstance(obj, dict) or set(obj) != {"version", "digest"} or obj.get("version") != 1
-                or not isinstance(obj.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", obj["digest"])):
-        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
-    return raw
+    scopes = confirmation_map(raw)
+    return confirmation_json(scopes) if scopes else ""
+
+
+CONFIRMATION_OFFER_PURPOSE = "bess-run-confirmation-v2"
+
+
+def offer_purpose(scope: str, content_hash: str, digest: str) -> str:
+    """Bound-CSRF purpose pinning one confirmation offer: scope + composite-hash CAS + digest the server computed."""
+    return f"{CONFIRMATION_OFFER_PURPOSE}|{scope}|{content_hash}|{digest}"
+
+
+def offer_payload(values: dict, digest: str, scope: str, content_hash: str, workbook_version: str, token: str) -> dict:
+    """Typed, structured confirmation offer returned with a Run refusal (the UI never parses the message)."""
+    return {
+        "scope": scope, "content_hash": content_hash, "workbook_version": workbook_version, "digest": digest,
+        "csrf_token": token, "confirm_url": "/v2/workbook/bess/run-confirmation",
+        "values": {k: values[k] for k in ("effective_cit_rate_pct", "cit_rate_pct", "variable_om_eur_per_dc_mwh",
+                                          "hard_capex_total_keur", "fixed_opex_y1_total_keur", "loss_carryforward_years",
+                                          "loss_carryforward_cap", "tax_template")},
+        "capex_lines": [{"name": i["name"], "amount_keur": i["amount_keur"], "asset_class": i["asset_class"]}
+                        for i in values["capex_items"]],
+        "fixed_opex_lines": [{"name": i.get("name"), "y1_amount_keur": i.get("y1_amount_keur")} for i in values["fixed_opex_items"]],
+    }

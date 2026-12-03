@@ -20,17 +20,30 @@ def refusal_digest(text: str) -> str | None:
     return match.group(1)
 
 
-def save_confirmation(env, project_code: str, digest: str, user: str = "decision-user"):
+def save_confirmation(env, project_code: str, digest: str, user: str = "decision-user", raw: str | None = None):
+    """Save the confirmation for the ACTIVE scope (base case or active scenario) through the canonical typed field service."""
     from app.persistence.projects_repository import get_project_by_code
+    from app.persistence.scenarios_repository import get_scenario
     from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook import bess_config
     from app.workbook.registry import WORKBOOK
     from app.workbook.update_service import WorkbookUpdateService
     from tests.test_model_financing_f2 import _workbook_tokens
     record = get_project_by_code(user, project_code)
     ws = get_workspace_state(user, record.project_id)
+    active = ws.active_scenario_id or None
+    rec = get_scenario(active, user) if active else None
+    scope = bess_config.confirmation_scope(active, rec is None or rec.is_base_case)
+    if raw is None:
+        try:
+            scopes = bess_config.confirmation_map((ws.draft_snapshot or {}).get(bess_config.RUN_CONFIRMATION_KEY))
+        except ValueError:
+            scopes = {}
+        scopes[scope] = digest
+        raw = json.dumps({"version": 2, "scopes": scopes})
     tokens = _workbook_tokens(env, project_code)
     return WorkbookUpdateService.apply_draft_update(
-        ws=ws, field_id=FIELD, raw_value=json.dumps({"version": 1, "digest": digest}),
+        ws=ws, field_id=FIELD, raw_value=raw,
         content_hash=tokens["content_hash"], workbook_version=WORKBOOK.version, project_record=record)
 
 

@@ -247,9 +247,9 @@ _ps_bess = _section("bess", "Standalone Battery", _PS, order=2, fields=[
     _f("project_setup.bess.run_confirmation", "Storage cost and tax confirmation", "bess_run_confirmation",
        FieldType.TEXT, _PS, "bess", kind=FieldKind.INPUT, persisted=True,
        source_of_truth=SourceOfTruth.INPUT_SET, engine_path=None,
-       scenario_policy=ScenarioPolicy.OVERRIDE, binding_status=BindingStatus.BOUND,
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
        editable=True,
-       description=("FINCO53C Storage-only candidate (release closed). {version:1, digest} of the exact effective hard CAPEX "
+       description=("FINCO53C Storage-only candidate (release closed). {version:2, scopes:{base|scenario: digest}} of the exact effective hard CAPEX "
                     "lines, fixed OPEX items and CIT inputs the user reviewed. A Storage Run is refused unless it equals the "
                     "digest of the inputs that Run would use; any later change invalidates it. Not a cost or tax input.")),
 ])

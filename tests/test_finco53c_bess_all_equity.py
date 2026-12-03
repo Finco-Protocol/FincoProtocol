@@ -239,6 +239,8 @@ def test_storage_run_refused_until_exact_costs_and_tax_are_confirmed(released):
     from app.workbook.update_service import FieldValidationError
     with pytest.raises(FieldValidationError, match="BESS_RUN_CONFIRMATION_SCHEMA"):
         save_confirmation(env, record.project_code, "not-a-digest")
+    with pytest.raises(FieldValidationError, match="BESS_RUN_CONFIRMATION_SCHEMA"):     # duplicate keys / old v1 shape
+        save_confirmation(env, record.project_code, "", raw='{"version": 1, "digest": "' + "a" * 64 + '"}')
     save_confirmation(env, record.project_code, "0" * 64)
     stale = _post(env, record)
     assert "BESS_RUN_CONFIRMATION_STALE" in stale.text and _history(record) == 0
@@ -300,7 +302,7 @@ def test_run_confirmation_field_is_closed_with_the_release_switch():
     from app.workbook import bess_config
     from app.workbook.update_service import WorkbookUpdateService
     assert bess_config.ACTIVATION_ENABLED is False
-    result = WorkbookUpdateService.validate_field_update(CONF, '{"version": 1, "digest": "' + "a" * 64 + '"}')
+    result = WorkbookUpdateService.validate_field_update(CONF, '{"version": 2, "scopes": {"base": "' + "a" * 64 + '"}}')
     assert result.error == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" and result.typed_value is None
 
 

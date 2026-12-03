@@ -3231,17 +3231,17 @@ async def v2_workbook_run(
         import logging
         logging.getLogger(__name__).info("v2_workbook_run: ON-08 SHL indices %s -> %s project=%s", _on08_outcome.before, _on08_outcome.after, project)
 
-    # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX and CIT inputs the user
-    # confirmed. The digest is computed from the SAME `override` the engine receives; a missing/stale confirmation is a typed
-    # refusal before any reservation, engine call or write.
+    # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX, variable O&M and CIT/tax
+    # inputs the user confirmed for THIS scope (base case or the active scenario). The digest is computed from the SAME
+    # `override` the engine receives; a missing/stale confirmation is a typed refusal before any reservation, engine call or
+    # write. The refusal carries a structured offer pinned (bound CSRF purpose) to scope + composite-hash CAS + digest.
     if _supported_bess:
         from app.workbook.bess_config import (RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
-                                              require_run_confirmation)
-        _bess_rc_raw = (ws.draft_snapshot or {}).get(_bess_rc_key)
-        if _scenario_overrides_for_fold and _bess_rc_key in _scenario_overrides_for_fold:
-            _bess_rc_raw = _scenario_overrides_for_fold[_bess_rc_key]
+                                              confirmation_scope, offer_payload, offer_purpose, require_run_confirmation)
+        _bess_scope = confirmation_scope(active_scenario_id, _scenario_overrides_for_fold is None)
         try:
-            _bess_run_confirmation = require_run_confirmation(override, _bess_rc_raw)
+            _bess_run_confirmation = require_run_confirmation(
+                override, (ws.draft_snapshot or {}).get(_bess_rc_key), _bess_scope)
         except StorageRunConfirmationRequired as exc:
             v = exc.values
             msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
@@ -3249,6 +3249,12 @@ async def v2_workbook_run(
                    f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
                    f"({len(v['fixed_opex_items'])} items); tax losses carried forward {v['loss_carryforward_years']} y. "
                    f"{v['tax_template']}")
+            if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+                from app.workbook.financing_csrf import issue_token as _bess_issue
+                _offer = offer_payload(v, exc.digest, _bess_scope, content_hash, workbook_version,
+                                       _bess_issue(request, project, purpose=offer_purpose(_bess_scope, content_hash, exc.digest)))
+                return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": exc.code, "message": msg,
+                                     "bess_run_confirmation": _offer}, status_code=409, headers={"Cache-Control": "no-store"})
             return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
 
     # ── Step 11: run the engine ────────────────────────────────────────────── #

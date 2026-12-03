@@ -1,3 +1,4 @@
+import type { BessConfirmationOffer } from "../api";
 // FINCO53 - same-origin adapters for the standalone BESS editor. Reads the server projection; Save posts to the EXISTING
 // transactional writer (composite CAS + signed CSRF + base token). Nothing here calculates, defaults or runs anything.
 
@@ -124,36 +125,69 @@ export async function saveBess(save: BessProjection["save"], project: string, co
 
 /** FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved; edited via the typed fields. */
 export interface BessRunInputs {
-  financing_mode: "SENIOR_DEBT" | "ALL_EQUITY" | string; financing_mode_explicit: boolean; gearing_pct: string | null;
+  financing_mode: "SENIOR_DEBT" | "ALL_EQUITY" | string; financing_mode_explicit: boolean; gearing_pct: string | number | null;
   cit_rate_pct: string | null; tax_template: string; confirmation_saved: boolean; confirm_url: string;
+  confirmation?: { scope: string; digest: string | null; readable: boolean };
 }
 
-/** The typed Run refusal that asks the user to confirm the exact effective Storage costs/tax (the server computed the digest). */
-export function parseRunConfirmationRefusal(message: string): { code: string; digest: string; summary: string } | null {
-  const match = /(BESS_RUN_CONFIRMATION_(?:REQUIRED|STALE|INVALID))[^]*?digest=([0-9a-f]{64});\s*([^]*)$/.exec(message || "");
-  return match ? { code: match[1], digest: match[2], summary: match[3].trim() } : null;
-}
+/** Outcome of a confirmation Save. `saved` is claimed ONLY after the committed scope + digest were read back. */
+export type ConfirmationSave =
+  | { kind: "saved" }
+  | { kind: "refused"; message: string }
+  | { kind: "unknown"; message: string };
 
-/** Save (never Run) the confirmation: CSRF + composite-hash CAS bound; the Run re-derives and checks the digest. */
-export async function saveRunConfirmation(project: string, digest: string): Promise<BessSave> {
+const UNKNOWN_CONFIRMATION = "The confirmation outcome is UNKNOWN: no verified answer was received, so it may or may not have been saved. Run and Save are locked until you check it against the server.";
+
+/** Read back the committed confirmation of this exact project + scope. `null` = could not be read (still unknown). */
+export async function readConfirmation(project: string): Promise<{ scope: string; digest: string | null; composite: string } | null> {
   const read = await fetchBess(project);
-  if (read.kind !== "ok") return { kind: "refused", message: "The Storage inputs could not be read, so nothing was confirmed. Reload and retry." };
-  const { save } = read.data;
-  const url = read.data.run_inputs?.confirm_url ?? "/v2/workbook/bess/run-confirmation";
-  const body = new URLSearchParams({ project, content_hash: save.content_hash, csrf_token: save.csrf_token,
-    workbook_version: save.workbook_version, digest });
+  if (read.kind !== "ok" || !read.data.run_inputs?.confirmation || !read.data.run_inputs.confirmation.readable) return null;
+  return { scope: read.data.run_inputs.confirmation.scope, digest: read.data.run_inputs.confirmation.digest,
+           composite: read.data.identity.composite_hash };
+}
+
+/** Save (never Run) EXACTLY the offer the server issued with the Run refusal: its scope, its composite-hash CAS, its digest
+ *  and its bound token. No fresh tokens are fetched, so values computed at an older state can never be confirmed. */
+export async function saveRunConfirmation(project: string, offer: BessConfirmationOffer): Promise<ConfirmationSave> {
+  const body = new URLSearchParams({ project, scope: offer.scope, content_hash: offer.content_hash,
+    csrf_token: offer.csrf_token, workbook_version: offer.workbook_version, digest: offer.digest });
   let response: Response;
   try {
-    response = await fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual",
+    response = await fetch(offer.confirm_url, { method: "POST", credentials: "same-origin", redirect: "manual",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() });
   } catch {
-    return { kind: "unknown", message: UNKNOWN_SAVE };
+    return { kind: "unknown", message: UNKNOWN_CONFIRMATION };
   }
-  let payload: { ok?: boolean; saved?: boolean; error?: string } | null = null;
-  try { payload = (await response.json()) as { ok?: boolean; saved?: boolean; error?: string }; } catch { payload = null; }
-  if (response.ok && payload?.ok === true && payload.saved === true) return { kind: "saved" };
-  if (response.status >= 400 && response.status < 500 && typeof payload?.error === "string") {
-    return { kind: "refused", message: `The confirmation was refused and nothing was saved: ${payload.error}` };
+  if (response.type === "opaqueredirect" || !(response.headers.get("content-type") || "").includes("application/json")) {
+    return { kind: "unknown", message: UNKNOWN_CONFIRMATION };
   }
-  return { kind: "unknown", message: UNKNOWN_SAVE };
+  let payload: { ok?: unknown; saved?: unknown; scope?: unknown; digest?: unknown; error?: unknown } | null = null;
+  try { payload = await response.json(); } catch { payload = null; }
+  if (response.status >= 400 && response.status < 500 && payload && typeof payload.error === "string" && payload.error) {
+    return { kind: "refused", message: explainConfirmationRefusal(payload.error) };   // typed, atomic: nothing was written
+  }
+  if (!(response.ok && payload?.ok === true && payload.saved === true && payload.scope === offer.scope && payload.digest === offer.digest)) {
+    return { kind: "unknown", message: UNKNOWN_CONFIRMATION };
+  }
+  return verifyConfirmation(project, offer);
+}
+
+/** Reconcile against the server: saved only if the committed scope + digest equal the offer. */
+export async function verifyConfirmation(project: string, offer: BessConfirmationOffer): Promise<ConfirmationSave> {
+  const back = await readConfirmation(project);
+  if (back === null) return { kind: "unknown", message: UNKNOWN_CONFIRMATION };
+  if (back.scope === offer.scope && back.digest === offer.digest) return { kind: "saved" };
+  if (back.scope !== offer.scope) {
+    return { kind: "refused", message: "The active scenario changed, so this confirmation does not apply here. Nothing is confirmed for the current scenario: press Run to review its values." };
+  }
+  return { kind: "refused", message: "The server does not hold this confirmation, so it was not saved (or the project changed since). Reload, then press Run to review the current values." };
+}
+
+export function explainConfirmationRefusal(code: string): string {
+  if (/StaleContentError|SCOPE_CHANGED/.test(code)) {
+    return "The project or scenario changed after these values were shown, so they were not confirmed and nothing was saved. Reload, then press Run to review the current values.";
+  }
+  if (/OFFER_INVALID|CSRF/.test(code)) return "This confirmation offer is no longer valid for your session. Press Run to get a fresh one; nothing was saved.";
+  if (/READ_ONLY/.test(code)) return "This project is read-only for you; nothing was saved.";
+  return `The confirmation was refused and nothing was saved: ${code}`;
 }

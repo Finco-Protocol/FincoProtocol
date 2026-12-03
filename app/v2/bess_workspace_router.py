@@ -138,42 +138,71 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
 
 @router.post('/workbook/bess/run-confirmation')
 async def run_confirmation(request: Request, _: None = Depends(require_v2_active)):
-    """FINCO53C: Save the user's confirmation of the exact effective Storage costs/tax a Run named (a Save, never a Run).
+    """FINCO53C: Save the user's confirmation of the exact effective Storage costs/tax a Run refusal offered (a Save, never a Run).
 
-    The digest comes from the typed Run refusal, which computed it from the inputs that Run would use. Saving it is
-    CAS-bound (composite hash) and CSRF/owner protected; the Run re-derives the digest and refuses on any mismatch.
+    Accepted only for the exact offer the server issued with the typed Run refusal: the bound CSRF purpose pins session,
+    project, scope (base case / active scenario), the composite-hash CAS the values were computed at, and the digest. The
+    write is CAS-bound to THAT composite hash, so any change after the refusal (costs, tax, scenario, contract) is refused
+    instead of being confirmed with stale values. The Run re-derives the digest and refuses on any mismatch.
     """
     if not bess_config.ACTIVATION_ENABLED:
         return JSONResponse({'error': 'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED'}, status_code=404)
     if request.headers.get('content-type', '').split(';')[0] != 'application/x-www-form-urlencoded':
-        return JSONResponse({'error': 'BESS_FORM_ENCODING'}, status_code=409)
-    if int(request.headers.get('content-length') or 0) > 4096:
-        return JSONResponse({'error': 'BESS_REQUEST_TOO_LARGE'}, status_code=413)
+        return JSONResponse({'error': 'BESS_FORM_ENCODING'}, status_code=415)
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > 4096:
+            return JSONResponse({'error': 'BESS_REQUEST_TOO_LARGE'}, status_code=413)
+    from urllib.parse import parse_qs
     try:
-        form = await request.form()
-        required = {'project', 'content_hash', 'csrf_token', 'workbook_version', 'digest'}
-        if set(form) != required or any(len(form.getlist(k)) != 1 for k in required):
+        form = parse_qs(bytes(data).decode('utf-8'), keep_blank_values=True, max_num_fields=7, strict_parsing=True)
+        required = {'project', 'scope', 'content_hash', 'csrf_token', 'workbook_version', 'digest'}
+        if set(form) != required or any(len(v) != 1 for v in form.values()):
             raise ValueError('BESS_FORM_SCHEMA')
-        user, record, owner = scope(request, str(form['project']))
-        if not validate_csrf_token(str(form['csrf_token'])):
-            return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
+        form = {k: v[0] for k, v in form.items()}
+        import re
+        if not re.fullmatch(r'[0-9a-f]{64}', form['digest']):
+            raise ValueError('BESS_RUN_CONFIRMATION_SCHEMA')
+        user, record, owner = scope(request, form['project'])
+        from app.workbook.financing_csrf import extract_bound_token
+        token = extract_bound_token(request, record.project_code, form['csrf_token'], purpose=bess_config.offer_purpose(
+            form['scope'], form['content_hash'], form['digest']))
+        if not validate_csrf_token(token):
+            return JSONResponse({'error': 'BESS_RUN_CONFIRMATION_OFFER_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):
             return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
-        if str(form['workbook_version']) != WORKBOOK.version:
+        if (getattr(record, 'project_type', '') or '').strip().lower() != 'storage':
+            raise ValueError('BESS_RUN_CONFIRMATION_STORAGE_ONLY')
+        if form['workbook_version'] != WORKBOOK.version:
             raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
         ws = get_workspace_state(owner, record.project_id)
         if ws is None:
             raise LookupError('BESS_WORKSPACE_NOT_FOUND')
-        raw = json.dumps({'version': 1, 'digest': str(form['digest'])})
+        active = getattr(ws, 'active_scenario_id', None) or None
+        is_base = True
+        if active:
+            rec = get_scenario(active, owner)
+            if rec is None or rec.project_id != record.project_id or rec.archived:
+                raise ValueError('BESS_RUN_CONFIRMATION_SCOPE_CHANGED')
+            is_base = bool(rec.is_base_case)
+        if bess_config.confirmation_scope(active, is_base) != form['scope']:
+            raise ValueError('BESS_RUN_CONFIRMATION_SCOPE_CHANGED')
+        try:
+            scopes = bess_config.confirmation_map((ws.draft_snapshot or {}).get(bess_config.RUN_CONFIRMATION_KEY))
+        except ValueError:
+            scopes = {}                                  # an unreadable map is replaced, never merged into
+        scopes[form['scope']] = form['digest']
         WorkbookUpdateService.apply_draft_update(
-            ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=raw,
-            content_hash=str(form['content_hash']), workbook_version=WORKBOOK.version, project_record=record)
-        return JSONResponse({'ok': True, 'saved': True}, headers={'Cache-Control': 'no-store'})
+            ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=bess_config.confirmation_json(scopes),
+            content_hash=form['content_hash'], workbook_version=WORKBOOK.version, project_record=record)
+        return JSONResponse({'ok': True, 'saved': True, 'scope': form['scope'], 'digest': form['digest']},
+                            headers={'Cache-Control': 'no-store'})
     except WorkbookUpdateError as exc:
         return JSONResponse({'error': f'{type(exc).__name__}: {exc}'}, status_code=409)
     except PermissionError as exc:
         return JSONResponse({'error': str(exc)}, status_code=401)
     except LookupError as exc:
         return JSONResponse({'error': str(exc)}, status_code=404)
-    except ValueError as exc:
+    except (ValueError, UnicodeDecodeError) as exc:
         return JSONResponse({'error': str(exc)}, status_code=409)
