@@ -558,6 +558,11 @@ def apply_user_sub_lines_replacing_base(
     if not project_id:
         return folded
     pct, _source = _load_contingency_pct(project_id, scenario_overrides, "capex")
+    if folded is not capex or pct is not None:
+        # FINCO53D: itemized Storage costs are the only CAPEX authority (no-op unless a project stores ITEMIZED lines).
+        from app.workbook.bess_costs import refuse_project_authority_with_itemized
+        refuse_project_authority_with_itemized(
+            project_id, "CAPEX contingency" if folded is capex else "CAPEX sub-lines")
     if pct is None:
         return folded
     return apply_capex_contingency(folded, pct)

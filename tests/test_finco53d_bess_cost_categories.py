@@ -483,6 +483,38 @@ def test_coexisting_cost_authority_is_a_typed_run_refusal(released):
     assert _history(record) == 0
 
 
+def test_coexisting_authority_is_refused_on_every_engine_path_not_only_the_run_route(released):
+    """Review M1: the single-authority rule lives in the shared adapter and the shared sub-line/contingency folds."""
+    env = released
+    record = _prepare(env, "Shared guard")
+    n = _n_periods(env, record)
+    w = _ws(record)
+    from app.input_adapter import build_projectinputs_from_snapshot, SnapshotInputError
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+    from app.contingency_authority import SCENARIO_OVERRIDE_KEY
+    from app.workbook.bess_costs import BessCostError
+    total_only = build_projectinputs_from_snapshot(dict(w.draft_snapshot))
+    contingency = {SCENARIO_OVERRIDE_KEY: {"capex": 5.0, "opex": 5.0}}
+    # Total-only: the shared folds behave exactly as before (contingency applies, nothing refused).
+    assert apply_user_sub_lines_replacing_base(total_only.capex, project_id=record.project_id,
+                                               scenario_overrides=contingency) is not total_only.capex
+    apply_user_sub_lines_to_opex(total_only.opex, project_id=record.project_id, scenario_overrides=contingency)
+    _save_costs(env, record, _simple(n))
+    snap = dict(_ws(record).draft_snapshot)
+    itemized = build_projectinputs_from_snapshot(snap)
+    # No other authority: the folds are identity (nothing stacked, nothing refused).
+    assert apply_user_sub_lines_replacing_base(itemized.capex, project_id=record.project_id) is itemized.capex
+    assert apply_user_sub_lines_to_opex(itemized.opex, project_id=record.project_id) is itemized.opex
+    for fold, part in ((apply_user_sub_lines_replacing_base, itemized.capex), (apply_user_sub_lines_to_opex, itemized.opex)):
+        with pytest.raises(BessCostError, match="BESS_COST_DUPLICATE_AUTHORITY"):
+            fold(part, project_id=record.project_id, scenario_overrides=contingency)
+    # Snapshot-level authority: refused by the adapter itself (compare / export / save-run callers included).
+    from app.v2.opex_assembly import SNAPSHOT_KEY_TO_OPEX_CODE
+    with pytest.raises(SnapshotInputError, match="BESS_COST_DUPLICATE_AUTHORITY"):
+        build_projectinputs_from_snapshot(dict(snap, **{next(iter(SNAPSHOT_KEY_TO_OPEX_CODE)): "15"}))
+
+
 def test_material_edit_invalidates_confirmation_and_history_and_xlsx_stay_immutable(released):
     env = released
     record = _prepare(env, "Immutable costs", gearing="60")

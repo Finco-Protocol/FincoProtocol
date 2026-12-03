@@ -415,6 +415,37 @@ def assert_single_authority(snapshot, project_id, scenario_overrides) -> None:
                    + ", ".join(found))
 
 
+def project_has_itemized_costs(project_id: str | None) -> bool:
+    """True when any workspace of this project stores an ITEMIZED cost document (draft or saved snapshot)."""
+    if not project_id:
+        return False
+    from app.persistence.db import get_cursor
+    with get_cursor() as cur:
+        cur.execute("SELECT draft_snapshot_json, saved_snapshot_json FROM workspace_states WHERE project_id=?", (project_id,))
+        rows = cur.fetchall()
+    for row in rows:
+        for raw in (row[0], row[1]):
+            try:
+                snap = json.loads(raw or "{}")
+            except ValueError:
+                continue
+            if isinstance(snap, dict) and str(snap.get(SNAPSHOT_KEY) or "").strip():
+                try:
+                    if mode_of(snap) == MODE_ITEMIZED:
+                        return True
+                except BessCostError:
+                    return True  # an unreadable document is never treated as absent (fail closed)
+    return False
+
+
+def refuse_project_authority_with_itemized(project_id: str | None, authority: str) -> None:
+    """Shared fold guard: project-level CAPEX/OPEX sub-lines or contingency never stack on itemized Storage costs, on ANY
+    engine path (Run, compare, export, save-run, ...). Called only when such an authority actually exists for the project."""
+    if project_has_itemized_costs(project_id):
+        raise _err("BESS_COST_DUPLICATE_AUTHORITY",
+                   f"itemized Storage costs must be the only CAPEX/OPEX amount authority; remove {authority} or switch back to total-only")
+
+
 def _round(x: float) -> float:
     return round(float(x), 9)
 

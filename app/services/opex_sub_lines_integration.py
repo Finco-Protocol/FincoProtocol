@@ -332,6 +332,11 @@ def apply_user_sub_lines_to_opex(
     if not project_id:
         return folded
     pct, _source = _load_contingency_pct(project_id, scenario_overrides, "opex")
+    if folded is not opex or pct is not None:
+        # FINCO53D: itemized Storage costs are the only fixed-OPEX authority (no-op unless a project stores ITEMIZED lines).
+        from app.workbook.bess_costs import refuse_project_authority_with_itemized
+        refuse_project_authority_with_itemized(
+            project_id, "OPEX contingency" if folded is opex else "OPEX sub-lines")
     if pct is None:
         return folded
     return apply_opex_contingency(folded, pct)

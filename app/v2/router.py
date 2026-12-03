@@ -3401,7 +3401,14 @@ async def v2_workbook_run(
             _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
             from app.workbook.bess_costs import run_cost_record
             # FINCO53D: the exact cost lines (class, life, payment weights, indexation) of THIS Run, read from the same inputs.
-            _kpis_enriched["bess_cost_authority"] = run_cost_record(override, _bess_cost_mode, _bess_cost_doc_sha)
+            # A record that cannot be built never fails an otherwise committed Run: it is marked NOT_AVAILABLE (never invented).
+            try:
+                _kpis_enriched["bess_cost_authority"] = run_cost_record(override, _bess_cost_mode, _bess_cost_doc_sha)
+            except Exception as _cost_record_exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning("v2_workbook_run: bess cost record unavailable: %s",
+                                                    type(_cost_record_exc).__name__)
+                _kpis_enriched["bess_cost_authority"] = {"mode": _bess_cost_mode, "authority": "NOT_AVAILABLE",
+                                                         "document_sha256": _bess_cost_doc_sha}
         result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #

@@ -1579,6 +1579,11 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
             _cost_doc = effective_document(snapshot)
             if _cost_doc is not None and _cost_doc["mode"] != "TOTAL_ONLY" and not _bess_cfg.ACTIVATION_ENABLED:
                 raise BessCostError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+            if _cost_doc is not None and _cost_doc["mode"] != "TOTAL_ONLY":
+                # Snapshot-level coexisting authorities are refused on EVERY caller of this adapter (project-level sub-lines /
+                # contingency are refused at their shared fold; the Run route also checks scenario overrides).
+                from app.workbook.bess_costs import assert_single_authority
+                assert_single_authority(snapshot, None, None)
             result = apply_document(result, _cost_doc)
         except BessCostError as exc:
             raise SnapshotInputError(str(exc)) from exc
