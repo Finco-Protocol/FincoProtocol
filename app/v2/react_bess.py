@@ -196,4 +196,22 @@ async def react_bess(request: Request, project: str):
         "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
                  "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
                  "contracts_base_token": base_token},
+        # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited
+        # through the typed Project Setup / Debt / Tax fields), and the Run confirmation endpoint. Nothing is derived.
+        "run_inputs": _run_inputs(ws.draft_snapshot or {}),
     })
+
+
+def _run_inputs(snapshot: dict) -> dict:
+    from app.workbook import bess_config
+    raw_mode = str(snapshot.get(bess_config.FINANCING_MODE_KEY) or "").strip()
+    cit = snapshot.get("tax_corporate_rate_pct")
+    return {
+        "financing_mode": raw_mode or bess_config.SENIOR_DEBT,
+        "financing_mode_explicit": bool(raw_mode),
+        "gearing_pct": snapshot.get("gearing_pct"),
+        "cit_rate_pct": None if cit in (None, "") else str(cit),
+        "tax_template": bess_config.TAX_TEMPLATE_DISCLOSURE,
+        "confirmation_saved": bool(str(snapshot.get(bess_config.RUN_CONFIRMATION_KEY) or "").strip()),
+        "confirm_url": "/v2/workbook/bess/run-confirmation",
+    }

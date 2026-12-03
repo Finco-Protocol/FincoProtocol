@@ -12,6 +12,7 @@ from app.ui.protected_reference_service import is_protected_reference
 from app.utils.workbook_flag import require_v2_active
 from app.workbook import bess_config
 from app.workbook.registry import WORKBOOK
+from app.workbook.update_service import WorkbookUpdateError, WorkbookUpdateService
 from app.workbook.workbook_identity import assemble_consistent_for_get
 from app.v2.bess_candidate_router import templates, MAX_REQUEST_BYTES
 
@@ -132,4 +133,41 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
     except LookupError as exc:
         return JSONResponse({'error': str(exc)}, status_code=404)
     except (ValueError, UnicodeDecodeError) as exc:
+        return JSONResponse({'error': str(exc)}, status_code=409)
+
+
+@router.post('/workbook/bess/run-confirmation')
+async def run_confirmation(request: Request, _: None = Depends(require_v2_active)):
+    """FINCO53C: Save the user's confirmation of the exact effective Storage costs/tax a Run named (a Save, never a Run).
+
+    The digest comes from the typed Run refusal, which computed it from the inputs that Run would use. Saving it is
+    CAS-bound (composite hash) and CSRF/owner protected; the Run re-derives the digest and refuses on any mismatch.
+    """
+    if not bess_config.ACTIVATION_ENABLED:
+        return JSONResponse({'error': 'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED'}, status_code=404)
+    try:
+        form = await request.form()
+        required = {'project', 'content_hash', 'csrf_token', 'workbook_version', 'digest'}
+        if set(form) != required or any(len(form.getlist(k)) != 1 for k in required):
+            raise ValueError('BESS_FORM_SCHEMA')
+        user, record, owner = scope(request, str(form['project']))
+        if not validate_csrf_token(str(form['csrf_token'])):
+            return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
+        if owner != user.user_id or is_protected_reference(record):
+            return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        if str(form['workbook_version']) != WORKBOOK.version:
+            raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
+        ws = get_workspace_state(owner, record.project_id)
+        raw = json.dumps({'version': 1, 'digest': str(form['digest'])})
+        WorkbookUpdateService.apply_draft_update(
+            ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=raw,
+            content_hash=str(form['content_hash']), workbook_version=WORKBOOK.version, project_record=record)
+        return JSONResponse({'ok': True, 'saved': True}, headers={'Cache-Control': 'no-store'})
+    except WorkbookUpdateError as exc:
+        return JSONResponse({'error': f'{type(exc).__name__}: {exc}'}, status_code=409)
+    except PermissionError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=401)
+    except LookupError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=404)
+    except ValueError as exc:
         return JSONResponse({'error': str(exc)}, status_code=409)

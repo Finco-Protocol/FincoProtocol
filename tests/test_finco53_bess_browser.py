@@ -172,6 +172,25 @@ def test_full_browser_lifecycle(live):
         assert freshness(page) in ("NOT_RUN", "NO_RUN")
         # Save != Run: still no evidence.
         expect(page.locator("[data-bess-evidence='absent']")).to_be_visible()
+        # FINCO53C: the panel shows the financing structure and tax the Run uses; nothing is confirmed yet.
+        expect(page.locator("[data-bess-run-inputs='true']")).to_contain_text("Senior debt + sponsor equity")
+        expect(page.locator("[data-bess-confirmation-saved='false']")).to_be_visible()
+        # The first Run is refused (typed, nothing written) until the exact effective costs and tax are confirmed.
+        page.locator("[data-wf-run='true']").click()
+        confirm = page.locator("[data-bess-run-confirmation='BESS_RUN_CONFIRMATION_REQUIRED']")
+        expect(confirm).to_be_visible(timeout=60000)
+        expect(confirm.locator("[data-bess-run-confirmation-values='true']")).to_contain_text("CIT")
+        expect(confirm.locator("[data-bess-run-confirmation-values='true']")).to_contain_text("hard CAPEX")
+        assert freshness(page) in ("NOT_RUN", "NO_RUN")
+        shot(page, "03a-bess-run-confirmation-required")
+        expect(page.locator("[data-bess-run-confirm-save='true']")).to_be_disabled()
+        page.locator("[data-bess-run-confirm-check='true']").check()
+        page.locator("[data-bess-run-confirm-save='true']").click()
+        expect(page.locator("[data-bess-run-confirmation]")).to_have_count(0, timeout=30000)
+        expect(page.locator("[data-bess-run-confirm-note='error']")).to_have_count(0)
+        assert freshness(page) in ("NOT_RUN", "NO_RUN")            # Save != Run
+        open_inputs(page, live, code)
+        expect(page.locator("[data-bess-confirmation-saved='true']")).to_be_visible(timeout=30000)   # persisted (reload)
         page.locator("[data-wf-run='true']").click()
         wait_fresh(page, "CURRENT")
         open_inputs(page, live, code)

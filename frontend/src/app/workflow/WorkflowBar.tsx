@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { fetchRuns, runModel } from "../api";
 import { clearRunIntent, createRunIntent, loadRunIntent, type RunIntent } from "../runIntent";
 import { RunFailureNotice } from "../RunFailureNotice";
+import { BessRunConfirmation } from "../bess/BessRunConfirmation";
 import type { ConfirmedRun } from "../workspaceExtensions";
 import type { RunsPayload } from "../types";
 import { SAVE_ALL_EXCLUDES } from "../InputsGuide";
@@ -193,7 +194,7 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
         </p>
         <p className="fm-info-note">{MEANING[freshness] ?? ""}</p>
       </details>
-      <div style={{ flexBasis: "100%" }}><StatusNote status={status} />{failure && <RunFailureNotice {...failure} />}</div>
+      <div style={{ flexBasis: "100%" }}><StatusNote status={status} />{failure && <RunFailureNotice {...failure} />}{failure && (technology ?? "").toLowerCase() === "storage" && <BessRunConfirmation project={project} message={failure.message} onSaved={(text) => { setFailure(null); setStatus({ tone: "ok", text }); onReload(); }} />}</div>
     </div>
   );
 }

@@ -15,6 +15,7 @@ export interface BessProjection {
     freshness: "NOT_RUN" | "CURRENT" | "STALE" | string; snapshot_id: string; last_run_scenario_id: string | null; same_scenario_as_editor: boolean;
   };
   save: { url: string; method: string; csrf_token: string; content_hash: string; workbook_version: string; contracts_base_token: string };
+  run_inputs?: BessRunInputs;
 }
 
 export interface BessContract {
@@ -117,6 +118,42 @@ export async function saveBess(save: BessProjection["save"], project: string, co
   if (response.ok && payload?.ok === true && payload.saved === true) return { kind: "saved" };
   if (!response.ok && response.status >= 400 && response.status < 500 && typeof payload?.error === "string" && payload.error) {
     return { kind: "refused", message: explainBessRefusal(payload.error) };
+  }
+  return { kind: "unknown", message: UNKNOWN_SAVE };
+}
+
+/** FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved; edited via the typed fields. */
+export interface BessRunInputs {
+  financing_mode: "SENIOR_DEBT" | "ALL_EQUITY" | string; financing_mode_explicit: boolean; gearing_pct: string | null;
+  cit_rate_pct: string | null; tax_template: string; confirmation_saved: boolean; confirm_url: string;
+}
+
+/** The typed Run refusal that asks the user to confirm the exact effective Storage costs/tax (the server computed the digest). */
+export function parseRunConfirmationRefusal(message: string): { code: string; digest: string; summary: string } | null {
+  const match = /(BESS_RUN_CONFIRMATION_(?:REQUIRED|STALE|INVALID))[^]*?digest=([0-9a-f]{64});\s*([^]*)$/.exec(message || "");
+  return match ? { code: match[1], digest: match[2], summary: match[3].trim() } : null;
+}
+
+/** Save (never Run) the confirmation: CSRF + composite-hash CAS bound; the Run re-derives and checks the digest. */
+export async function saveRunConfirmation(project: string, digest: string): Promise<BessSave> {
+  const read = await fetchBess(project);
+  if (read.kind !== "ok") return { kind: "refused", message: "The Storage inputs could not be read, so nothing was confirmed. Reload and retry." };
+  const { save } = read.data;
+  const url = read.data.run_inputs?.confirm_url ?? "/v2/workbook/bess/run-confirmation";
+  const body = new URLSearchParams({ project, content_hash: save.content_hash, csrf_token: save.csrf_token,
+    workbook_version: save.workbook_version, digest });
+  let response: Response;
+  try {
+    response = await fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() });
+  } catch {
+    return { kind: "unknown", message: UNKNOWN_SAVE };
+  }
+  let payload: { ok?: boolean; saved?: boolean; error?: string } | null = null;
+  try { payload = (await response.json()) as { ok?: boolean; saved?: boolean; error?: string }; } catch { payload = null; }
+  if (response.ok && payload?.ok === true && payload.saved === true) return { kind: "saved" };
+  if (response.status >= 400 && response.status < 500 && typeof payload?.error === "string") {
+    return { kind: "refused", message: `The confirmation was refused and nothing was saved: ${payload.error}` };
   }
   return { kind: "unknown", message: UNKNOWN_SAVE };
 }
