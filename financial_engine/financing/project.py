@@ -1317,13 +1317,24 @@ def run_project_financing_model(
         _pass_ctx = _odr_pass_context(capacity_model_input, _odr_evidence)
         if _pass_ctx is not None:
             _odr_passes.append(("CAPACITY", _pass_ctx))
-        capacity_result = _senior_debt_model(
-            capacity_model_input, shl_maturity_context=_pass_ctx,
-        )
-        if capacity_result.senior_debt is None:
-            raise RuntimeError("G2A DSCR capacity result is unavailable")
-        authoritative_dscr_capacity = capacity_result.senior_debt.debt_size_keur
-        if fin.debt_sizing_mode == DebtSizingMode.GEARING_CAP:
+        _no_senior = fin.debt_sizing_mode == DebtSizingMode.NO_SENIOR_FACILITY
+        if _no_senior:
+            # FINCO53C (Storage candidate, release closed): an explicit all-equity structure has no Senior facility,
+            # so no capacity is sized and no DSCR solve runs. Failed sizing never reaches this branch: it is a
+            # typed input, not an outcome.
+            authoritative_dscr_capacity = 0.0
+        else:
+            capacity_result = _senior_debt_model(
+                capacity_model_input, shl_maturity_context=_pass_ctx,
+            )
+            if capacity_result.senior_debt is None:
+                raise RuntimeError("G2A DSCR capacity result is unavailable")
+            authoritative_dscr_capacity = capacity_result.senior_debt.debt_size_keur
+        if _no_senior:
+            if gearing_capacity != 0.0:
+                raise ValueError("NO_SENIOR_FACILITY_REQUIRES_ZERO_GEARING")
+            expected_final_senior = 0.0
+        elif fin.debt_sizing_mode == DebtSizingMode.GEARING_CAP:
             # M6: debt = eligible project cost x maximum gearing. DSCR capacity is
             # informational only; DSCR_SCULPTED repayment never resizes the debt.
             expected_final_senior = gearing_capacity
@@ -1399,12 +1410,17 @@ def run_project_financing_model(
         senior = model_result.senior_debt
         if senior is None:
             raise RuntimeError("G2A Senior result is unavailable")
-        diagnosed_gearing = senior.diagnostics.get("gearing_debt_capacity_keur")
+        if _no_senior:
+            if senior.debt_size_keur != 0.0:
+                raise RuntimeError("NO_SENIOR_FACILITY_NONZERO_SENIOR_RESULT")
+            diagnosed_gearing = gearing_capacity
+        else:
+            diagnosed_gearing = senior.diagnostics.get("gearing_debt_capacity_keur")
         if diagnosed_gearing is None:
             raise RuntimeError("G2A Senior capacity audit fields are unavailable")
         if abs(diagnosed_gearing - gearing_capacity) > 1e-7:
             raise RuntimeError("G2A gearing capacity handshake failed")
-        if fin.debt_sizing_mode != DebtSizingMode.GEARING_CAP:
+        if fin.debt_sizing_mode not in (DebtSizingMode.GEARING_CAP, DebtSizingMode.NO_SENIOR_FACILITY):
             # Capacity and funded schedule must share the SAME Senior/SHL fixed
             # point. A separate DSCR-only solve re-finalises SHL/tax differently
             # and its stopping error is not a second lending constraint.

@@ -12,9 +12,10 @@
 // never recalculates.  A definitive failure consumes the intent.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { fetchRuns, runModel } from "../api";
+import { fetchRuns, runModel, type BessConfirmationOffer } from "../api";
 import { clearRunIntent, createRunIntent, loadRunIntent, type RunIntent } from "../runIntent";
 import { RunFailureNotice } from "../RunFailureNotice";
+import { BessRunConfirmation } from "../bess/BessRunConfirmation";
 import type { ConfirmedRun } from "../workspaceExtensions";
 import type { RunsPayload } from "../types";
 import { SAVE_ALL_EXCLUDES } from "../InputsGuide";
@@ -51,7 +52,7 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
   const fetcher = useCallback(() => fetchRuns(project), [project]);
   const read = useCanonicalRead<RunsPayload>(fetcher, [project]);
   const [status, setStatus] = useState<StatusMessage | null>(null);
-  const [failure, setFailure] = useState<{ code?: string; message: string } | null>(null);
+  const [failure, setFailure] = useState<{ code?: string; message: string; bessConfirmation?: BessConfirmationOffer } | null>(null);
   const [running, setRunning] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("run");
   // The unresolved intent for this project (kept across reloads; bounded client storage, no tokens).
@@ -129,7 +130,7 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
       setLocked(result.outcome === "HISTORY_UNAVAILABLE");
       // The typed outcome keeps its established status contract (conflict for an unreadable history, error otherwise) next to the guidance notice.
       setStatus({ tone: result.outcome === "HISTORY_UNAVAILABLE" ? "conflict" : "error", text: result.message });
-      setFailure({ code: result.errorCode, message: result.message });
+      setFailure({ code: result.errorCode, message: result.message, bessConfirmation: result.bessConfirmation });
     }
     setRunning(false);
     inFlight.current = false;
@@ -193,7 +194,7 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
         </p>
         <p className="fm-info-note">{MEANING[freshness] ?? ""}</p>
       </details>
-      <div style={{ flexBasis: "100%" }}><StatusNote status={status} />{failure && <RunFailureNotice {...failure} />}</div>
+      <div style={{ flexBasis: "100%" }}><StatusNote status={status} />{failure && <RunFailureNotice code={failure.code} message={failure.message} />}{failure?.bessConfirmation && (technology ?? "").toLowerCase() === "storage" && <BessRunConfirmation key={`${project}|${failure.bessConfirmation.scope}|${failure.bessConfirmation.digest}|${failure.bessConfirmation.content_hash}`} project={project} offer={failure.bessConfirmation} onSaved={(text) => { setFailure(null); setStatus({ tone: "ok", text }); onReload(); }} />}</div>
     </div>
   );
 }

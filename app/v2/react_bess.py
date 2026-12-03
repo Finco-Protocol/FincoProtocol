@@ -25,6 +25,7 @@ from app.v2.react_workspace_router import (
     _identity_tokens, _is_protected, _json, _resolve_project, _workspace_or_404,
 )
 from app.workbook import bess_config
+from app.workbook.financing_csrf import issue_token as _issue_csrf_token
 
 router = APIRouter()
 
@@ -196,4 +197,47 @@ async def react_bess(request: Request, project: str):
         "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
                  "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
                  "contracts_base_token": base_token},
+        # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited
+        # through the typed Project Setup / Debt / Tax fields), and the Run confirmation endpoint. Nothing is derived.
+        "run_inputs": _run_inputs(ws.draft_snapshot or {}, ws, owner),
+        # FINCO53C-A: the structure and its gearing are only valid TOGETHER (ALL_EQUITY needs an explicit 0 %), so the panel
+        # saves both in ONE all-or-none canonical Save All (same CAS, bound token, idempotent request id). Never a Run.
+        "structure_save": (None if readonly or not bess_config.ACTIVATION_ENABLED else {
+            "url": "/v2/workbook/save-all",
+            "csrf_token": _issue_csrf_token(request, record.project_code, purpose="model-save-all-v1"),
+            "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
+            "scenario_id": getattr(ws, "active_scenario_id", None) or None,
+            "mode_field": "project_setup.bess.financing_mode", "gearing_field": "debt.senior.gearing_pct"}),
     })
+
+
+def _run_inputs(snapshot: dict, ws=None, owner=None) -> dict:
+    from app.workbook import bess_config
+    raw_mode = snapshot.get(bess_config.FINANCING_MODE_KEY)
+    raw_mode = "" if raw_mode is None else str(raw_mode).strip()
+    cit = snapshot.get("tax_corporate_rate_pct")
+    active = getattr(ws, "active_scenario_id", None) or None
+    is_base, scope_known = True, True
+    if active:
+        from app.persistence.scenarios_repository import get_scenario
+        rec = get_scenario(active, owner)
+        # A missing / archived / foreign active scenario is NOT the base case (Run and the endpoint refuse it): unreadable.
+        scope_known = bool(rec is not None and not rec.archived
+                           and getattr(rec, "project_id", None) == getattr(ws, "project_id", None))
+        is_base = bool(scope_known and rec.is_base_case)
+    scope = bess_config.confirmation_scope(active, is_base)
+    try:
+        scopes = bess_config.confirmation_map(snapshot.get(bess_config.RUN_CONFIRMATION_KEY))
+        readable = scope_known
+    except ValueError:
+        scopes, readable = {}, False
+    return {
+        "financing_mode": raw_mode or bess_config.SENIOR_DEBT,
+        "financing_mode_explicit": bool(raw_mode),
+        "gearing_pct": snapshot.get("gearing_pct"),
+        "cit_rate_pct": None if cit is None or str(cit).strip() == "" else str(cit),
+        "tax_template": bess_config.TAX_TEMPLATE_DISCLOSURE,
+        "confirmation_saved": scope in scopes,
+        "confirmation": {"scope": scope, "digest": scopes.get(scope), "readable": readable},
+        "confirm_url": "/v2/workbook/bess/run-confirmation",
+    }

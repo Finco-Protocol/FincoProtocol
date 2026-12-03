@@ -10,6 +10,76 @@ FIELD_ID = "project_setup.bess.configuration"
 SNAPSHOT_KEY = "bess_native_config_json"
 ACTIVATION_ENABLED = False
 
+# FINCO53C candidate: explicit Storage financing structure (closed with the switch above).
+FINANCING_MODE_FIELD_ID = "project_setup.bess.financing_mode"
+FINANCING_MODE_KEY = "bess_financing_mode"
+SENIOR_DEBT = "SENIOR_DEBT"
+ALL_EQUITY = "ALL_EQUITY"
+NO_SENIOR_DEBT_STATUS = "NOT_APPLICABLE_NO_SENIOR_DEBT"
+RUN_CONFIRMATION_FIELD_ID = "project_setup.bess.run_confirmation"
+RUN_CONFIRMATION_KEY = "bess_run_confirmation"
+TAX_TEMPLATE_DISCLOSURE = ("Generic tax template (GENERIC_MVP_POLICY): the corporate income tax rate is the explicit project input; "
+                           "tax losses carry forward up to the template limit and cap. Not a statutory country tax regime.")
+
+
+def _text(value) -> str:
+    """Snapshot value as text without discarding a numeric 0 (``str(value or "")`` would turn 0 into "")."""
+    return "" if value is None else str(value).strip()
+
+
+def financing_mode(snapshot) -> str:
+    """The explicit Storage financing structure. Empty means the existing Senior + equity structure; anything else is refused."""
+    raw = _text((snapshot or {}).get(FINANCING_MODE_KEY))
+    if raw in ("", SENIOR_DEBT):
+        return SENIOR_DEBT
+    if raw != ALL_EQUITY:
+        raise ValueError("BESS_FINANCING_MODE_INVALID")
+    return ALL_EQUITY
+
+
+def validate_proposed_storage_financing(snapshot) -> None:
+    """Save All path: an ALL_EQUITY selection must carry an explicit 0 % gearing (other gearing rules are unchanged here)."""
+    from app.workbook.update_service import FieldValidationError, FieldErrorClass
+    if not validate_proposed_financing_mode(snapshot):
+        # FINCO53C-A: a Storage project under the Senior structure never accepts a 0 % gearing on Save All either (it is
+        # not read as all equity; the single-field/batch Saves already refuse it). Other verticals are unchanged here.
+        if ACTIVATION_ENABLED and str((snapshot or {}).get("project_type") or "").strip().lower() == "storage":
+            raw_gear = _text((snapshot or {}).get("gearing_pct"))
+            try:
+                zero = raw_gear != "" and float(raw_gear) <= 0.0
+            except ValueError:
+                zero = False
+            if zero:
+                raise FieldValidationError(
+                    "ZERO_SENIOR_GEARING_NOT_SUPPORTED: a 0% gearing under the Senior debt structure is refused; choose the "
+                    "all-equity structure explicitly to model a Storage project without Senior debt.", FieldErrorClass.INVALID)
+        return
+    raw = _text((snapshot or {}).get("gearing_pct"))
+    try:
+        explicit_zero = raw != "" and float(raw) == 0.0
+    except ValueError:
+        explicit_zero = False
+    if not explicit_zero:
+        raise FieldValidationError("BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING: an all-equity Storage structure needs an explicit 0% gearing.",
+                                   FieldErrorClass.INVALID)
+
+
+def validate_proposed_financing_mode(snapshot) -> bool:
+    """Save-time gate. True only for an explicit ALL_EQUITY selection on a Storage project while the release switch is open."""
+    from app.workbook.update_service import FieldValidationError, FieldErrorClass
+    try:
+        mode = financing_mode(snapshot)
+    except ValueError as exc:
+        raise FieldValidationError(str(exc), FieldErrorClass.INVALID) from exc
+    if mode != ALL_EQUITY:
+        return False
+    if str((snapshot or {}).get("project_type") or "").strip().lower() != "storage":
+        raise FieldValidationError("BESS_FINANCING_MODE_STORAGE_ONLY: the all-equity structure exists only for standalone Storage.",
+                                   FieldErrorClass.INVALID)
+    if not ACTIVATION_ENABLED:
+        raise FieldValidationError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED", FieldErrorClass.INVALID)
+    return True
+
 
 def canonical_json(raw):
     return parse_native_contract(raw).canonical_json
@@ -42,9 +112,11 @@ def native_base_inputs():
         tax=replace(project.tax, clean_cash_tax_timing_enabled=True))
 
 
-def apply_config(project, raw):
+def apply_config(project, raw, mode=SENIOR_DEBT):
     if not ACTIVATION_ENABLED:
         raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+    if mode not in (SENIOR_DEBT, ALL_EQUITY):
+        raise ValueError("BESS_FINANCING_MODE_INVALID")
     contract = parse_native_contract(raw)
     config = contract.configuration
     if not project.technical.bess_enabled or project.technical.operating_hours_p50 or project.technical.operating_hours_p90_10y:
@@ -61,6 +133,26 @@ def apply_config(project, raw):
         raise ValueError("BESS_DUPLICATE_REVENUE_AUTHORITY")
     project = replace(project, technical=tech,
         revenue=replace(project.revenue, ppa_base_tariff=0, ppa_term_years=0, ppa_production_share=0))
+    if mode == ALL_EQUITY:
+        # Explicit all-equity structure: exactly zero gearing and no fixed debt, never a reinterpretation of either.
+        from finco_core.inputs._models import DebtSizingMode
+        if project.financing.gearing_ratio != 0.0 or (project.financing.fixed_debt_keur or 0.0) != 0.0:
+            raise ValueError("BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING")
+        if project.financing.shl_amount_keur or project.financing.clean_shl_principal_keur or project.financing.dsra_months:
+            raise ValueError("BESS_ALL_EQUITY_SHL_OR_DSRA_NOT_SUPPORTED")
+        # FINCO53C-C (review hardening): no lender costs or other debt-like funding may ride along silently. These are 0 /
+        # unset in the generic Storage project today; any non-zero value is refused, never dropped or reinterpreted.
+        from finco_core.inputs._models import SponsorFundingMode
+        if project.financing.sponsor_funding_mode == SponsorFundingMode.SHARE_CAPITAL_THEN_SHL:
+            raise ValueError("BESS_ALL_EQUITY_SHL_OR_DSRA_NOT_SUPPORTED")
+        if float(getattr(project.financing, "junior_or_other_project_funding_keur", 0.0) or 0.0) != 0.0:
+            raise ValueError("BESS_ALL_EQUITY_OTHER_DEBT_FUNDING_NOT_SUPPORTED")
+        lender_costs = [name for name in ("idc_keur", "commitment_fees_keur", "bank_fees_keur", "vat_costs_keur",
+                                          "vat_facility_idc_keur", "vat_facility_commitment_fee_keur")
+                        if float(getattr(project.capex, name, 0.0) or 0.0) != 0.0]
+        if lender_costs:
+            raise ValueError("BESS_ALL_EQUITY_LENDER_COSTS_NOT_SUPPORTED:" + ",".join(lender_costs))
+        project = replace(project, financing=replace(project.financing, debt_sizing_mode=DebtSizingMode.NO_SENIOR_FACILITY))
     if project.financing.senior_debt_interest_config is None:
         from app.project_factories import _generic_clean_senior_interest_config
         project = replace(project, financing=replace(project.financing,
@@ -73,3 +165,256 @@ def apply_config(project, raw):
     if config.start.date() != periods[0].start_date or config.end.date() != periods[-1].end_date:
         raise ValueError("BESS_FINANCE_AXIS: configuration must cover complete canonical horizon")
     return project
+
+
+_SENIOR_METRICS = ("min_dscr", "avg_dscr", "min_llcr", "llcr_contractual_maturity", "llcr_actual_repayment",
+                   "llcr_at_first_senior_opening", "min_rolling_llcr", "plcr", "target_dscr", "periods_in_lockup")
+
+
+def run_financing_structure(project_inputs, kpis) -> dict:
+    """Run-bound record of the Storage financing structure (read from the SAME inputs the Run used; no calculation).
+
+    For ALL_EQUITY every Senior coverage metric is NOT_APPLICABLE_NO_SENIOR_DEBT with a null value: never zero,
+    infinity or "compliant". The committed Senior result must be exactly zero, otherwise the Run is refused.
+    """
+    from finco_core.inputs._models import DebtSizingMode
+    all_equity = project_inputs.financing.debt_sizing_mode == DebtSizingMode.NO_SENIOR_FACILITY
+    if not all_equity:
+        return {"bess_financing_structure": {"mode": SENIOR_DEBT}}
+    import math
+    for key in ("senior_debt_keur", "total_senior_ds_keur"):
+        value = kpis.get(key)                    # missing != zero: the committed result must state an exact 0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value != 0.0:
+            raise ValueError(f"NO_SENIOR_FACILITY_SENIOR_RESULT_NOT_ZERO:{key}")
+    statuses = {key: NO_SENIOR_DEBT_STATUS for key in _SENIOR_METRICS}
+    return {**{key: None for key in _SENIOR_METRICS},
+            "bess_financing_structure": {
+                "mode": ALL_EQUITY, "senior_facility": "NONE", "metric_status": statuses,
+                "sources": "100% ordinary equity (share capital + additional equity); no shareholder loan, no DSRA, no lender fees",
+                "project_irr_basis": "unlevered dated project cash flows",
+                "equity_irr_basis": "dated equity injections and distributions"}}
+
+
+CIT_SOURCE_ENTERED = "ENTERED_BY_USER"
+CIT_SOURCE_TEMPLATE = "TEMPLATE_DEFAULT_NOT_ENTERED"
+_CIT_KEY = "tax_corporate_rate_pct"
+
+
+def cit_rate_source(draft_snapshot, scenario_overrides=None) -> str:
+    """Whether the effective CIT rate was typed by the user (Working Copy or the active scenario) or is the template default.
+
+    A numeric 0 is an entered value; only an absent / blank value is the template default (never ``value or ""``)."""
+    for source in (scenario_overrides or {}, draft_snapshot or {}):
+        if _CIT_KEY in source and _text(source.get(_CIT_KEY)):
+            return CIT_SOURCE_ENTERED
+    return CIT_SOURCE_TEMPLATE
+
+
+def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
+    """The exact effective cost and tax inputs a Storage Run will use (read only; the SAME object handed to the engine).
+
+    ``cit_source`` says whether the effective CIT rate was entered or is the template default; it is part of the digest, so
+    a confirmation of a template default never carries over to the same number typed later (or vice versa)."""
+    import dataclasses
+    tax = project_inputs.tax
+    capex = [{"name": i.name, "amount_keur": i.amount_keur, "asset_class": getattr(i.asset_class, "value", str(i.asset_class)),
+              "useful_life_override": i.useful_life_override, "is_depreciable": i.is_depreciable,
+              "y0_share": i.y0_share, "spending_profile": list(i.spending_profile)}
+             for i in project_inputs.capex.capex_items()]
+    opex = [dataclasses.asdict(i) for i in (project_inputs.opex or ())]
+    try:
+        contract = json.loads(getattr(project_inputs.technical, "bess_native_config_json", "") or "{}")
+    except ValueError:
+        contract = {}
+    variable_om = contract.get("variable_om_eur_per_dc_mwh") if isinstance(contract, dict) else None
+    override_rate = getattr(tax, "corporate_rate_override", None)
+    effective_rate = float(tax.corporate_rate if override_rate is None else override_rate)
+    return {
+        "cit_rate_pct": round(float(tax.corporate_rate) * 100.0, 12),
+        "effective_cit_rate_pct": round(effective_rate * 100.0, 12),
+        "cit_rate_source": cit_source,
+        "variable_om_eur_per_dc_mwh": float(variable_om) if variable_om is not None else 0.0,
+        "cit_rate_override_pct": (None if getattr(tax, "corporate_rate_override", None) is None
+                                  else round(float(tax.corporate_rate_override) * 100.0, 12)),
+        "country_tax_policy_id": getattr(tax, "country_tax_policy_id", None),
+        "loss_carryforward_years": tax.loss_carryforward_years,
+        "loss_carryforward_cap": tax.loss_carryforward_cap,
+        "hard_capex_total_keur": round(sum(i["amount_keur"] for i in capex), 9),
+        "fixed_opex_y1_total_keur": round(sum(float(i.get("y1_amount_keur") or 0.0) for i in opex), 9),
+        "capex_items": capex,
+        "fixed_opex_items": opex,
+        "tax_params": {f.name: getattr(tax, f.name) for f in dataclasses.fields(tax)
+                       if isinstance(getattr(tax, f.name), (bool, int, float, str, type(None)))},
+        "tax_template": TAX_TEMPLATE_DISCLOSURE,
+    }
+
+
+def run_confirmation_digest(values: dict) -> str:
+    import hashlib
+    text = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str)
+    return hashlib.sha256(b"finco53c-storage-run-confirmation-v1\0" + text.encode("utf-8")).hexdigest()
+
+
+class StorageRunConfirmationRequired(ValueError):
+    def __init__(self, code: str, values: dict, digest: str):
+        super().__init__(code)
+        self.code, self.values, self.digest = code, values, digest
+
+
+BASE_SCOPE = "base"
+_SCOPE_RE = r"(base|[A-Za-z0-9_.:-]{1,80})"
+_MAX_SCOPES = 64
+
+
+def confirmation_scope(active_scenario_id, is_base_case: bool) -> str:
+    """The scope a confirmation belongs to: the base case, or the exact active non-base scenario."""
+    return BASE_SCOPE if (not active_scenario_id or is_base_case) else str(active_scenario_id)
+
+
+def confirmation_map(raw) -> dict:
+    """Parse the persisted confirmation map ``{"version": 2, "scopes": {scope: digest}}``; ``{}`` when absent.
+
+    Raises ``ValueError("BESS_RUN_CONFIRMATION_SCHEMA")`` for anything else (never coerced, never partially read)."""
+    import re
+    text = raw if isinstance(raw, str) else ("" if raw is None else None)
+    if text is None:
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+    text = text.strip()
+    if not text:
+        return {}
+    def _no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+        return dict(pairs)
+    try:
+        obj = json.loads(text, object_pairs_hook=_no_duplicates)
+    except ValueError:
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA") from None
+    scopes = obj.get("scopes") if isinstance(obj, dict) else None
+    if (not isinstance(obj, dict) or set(obj) != {"version", "scopes"} or obj.get("version") != 2 or type(obj["version"]) is not int
+            or not isinstance(scopes, dict) or not scopes or len(scopes) > _MAX_SCOPES
+            or any(not isinstance(k, str) or not re.fullmatch(_SCOPE_RE, k) or not isinstance(v, str)
+                   or not re.fullmatch(r"[0-9a-f]{64}", v) for k, v in scopes.items())):
+        raise ValueError("BESS_RUN_CONFIRMATION_SCHEMA")
+    return dict(scopes)
+
+
+def confirmation_json(scopes: dict) -> str:
+    return json.dumps({"version": 2, "scopes": dict(sorted(scopes.items()))}, sort_keys=True, separators=(",", ":"))
+
+
+def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE_SCOPE,
+                             cit_source: str = CIT_SOURCE_TEMPLATE) -> dict:
+    """Run gate (Storage candidate): the user must have confirmed exactly these effective hard CAPEX, fixed OPEX,
+    variable O&M and CIT/tax inputs for THIS scope (base case or the active scenario).
+
+    The seeded/reference costs and the template tax rate are never treated as reviewed: without a confirmation whose digest
+    equals the digest of the inputs this Run would use, the Run is refused (typed, nothing written). Any later change to a
+    cost line, amount, timing, asset class, life, OPEX item, variable O&M or the tax inputs changes the digest.
+    """
+    values = run_confirmation_values(project_inputs, cit_source)
+    digest = run_confirmation_digest(values)
+    try:
+        scopes = confirmation_map(confirmation_raw)
+    except ValueError:
+        raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_INVALID", values, digest) from None
+    if scope not in scopes:
+        raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_REQUIRED", values, digest)
+    if scopes[scope] != digest:
+        raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_STALE", values, digest)
+    return {"digest": digest, "scope": scope, **{k: values[k] for k in (
+        "cit_rate_pct", "effective_cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur",
+        "fixed_opex_y1_total_keur", "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
+
+
+def parse_run_confirmation(raw: str) -> str:
+    """Save-time shape check for the confirmation field (the digest itself is verified against the Run's inputs at Run)."""
+    scopes = confirmation_map(raw)
+    return confirmation_json(scopes) if scopes else ""
+
+
+CONFIRMATION_OFFER_PURPOSE = "bess-run-confirmation-v2"
+
+import contextlib as _contextlib
+import contextvars as _contextvars
+
+_CONFIRMATION_WRITE_GATE = _contextvars.ContextVar("bess_run_confirmation_write_gate", default=False)
+
+
+@_contextlib.contextmanager
+def confirmation_write_gate():
+    """Open ONLY by ``POST /v2/workbook/bess/run-confirmation`` (bound offer: scope + CAS + digest + owner checks).
+
+    Every other writer (generic field update, batch, Save All, import) validates the field with the gate closed and is refused,
+    so a digest copied from a refusal text can never be saved around the offer."""
+    token = _CONFIRMATION_WRITE_GATE.set(True)
+    try:
+        yield
+    finally:
+        _CONFIRMATION_WRITE_GATE.reset(token)
+
+
+def confirmation_write_open() -> bool:
+    return bool(_CONFIRMATION_WRITE_GATE.get())
+
+
+def offer_purpose(scope: str, content_hash: str, digest: str) -> str:
+    """Bound-CSRF purpose pinning one confirmation offer: scope + composite-hash CAS + digest the server computed."""
+    return f"{CONFIRMATION_OFFER_PURPOSE}|{scope}|{content_hash}|{digest}"
+
+
+def offer_payload(values: dict, digest: str, scope: str, content_hash: str, workbook_version: str, token: str) -> dict:
+    """Typed, structured confirmation offer returned with a Run refusal (the UI never parses the message)."""
+    return {
+        "scope": scope, "content_hash": content_hash, "workbook_version": workbook_version, "digest": digest,
+        "csrf_token": token, "confirm_url": "/v2/workbook/bess/run-confirmation",
+        "values": {k: values[k] for k in ("effective_cit_rate_pct", "cit_rate_pct", "cit_rate_source", "variable_om_eur_per_dc_mwh",
+                                          "hard_capex_total_keur", "fixed_opex_y1_total_keur", "loss_carryforward_years",
+                                          "loss_carryforward_cap", "tax_template")},
+        "capex_lines": [{"name": i["name"], "amount_keur": i["amount_keur"], "asset_class": i["asset_class"]}
+                        for i in values["capex_items"]],
+        "fixed_opex_lines": [{"name": i.get("name"), "y1_amount_keur": i.get("y1_amount_keur")} for i in values["fixed_opex_items"]],
+    }
+
+
+def apply_no_senior_evidence(project_inputs, result: dict) -> None:
+    """ALL_EQUITY only: replace Senior sizing/coverage evidence that was never computed with explicit not-applicable statuses.
+
+    No DSCR capacity solve and no Senior facility exist on this path, so a persisted ``0.0`` DSCR capacity, a sizing target
+    DSCR or a "0 periods in lock-up" count would be fabricated facts. Amounts that ARE exact facts (Senior balance, service,
+    interest and DSRA all exactly 0) stay as they are and are checked to be exactly zero first. No-op for SENIOR_DEBT.
+    """
+    import math
+    from finco_core.inputs._models import DebtSizingMode
+    if project_inputs.financing.debt_sizing_mode != DebtSizingMode.NO_SENIOR_FACILITY:
+        return
+    def _zero(value, what):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value != 0.0:
+            raise ValueError(f"NO_SENIOR_FACILITY_SENIOR_RESULT_NOT_ZERO:{what}")
+    bank = (result.get("financing_evidence") or {}).get("bankability")
+    if isinstance(bank, dict):
+        _zero(bank.get("final_senior_commitment_keur"), "final_senior_commitment_keur")
+        for key in ("dscr_debt_capacity_keur", "gearing_debt_capacity_keur"):
+            if key in bank:
+                _zero(bank[key], key)
+                bank[key] = None
+        bank["binding_senior_constraint"] = None
+        bank["status"] = NO_SENIOR_DEBT_STATUS
+        bank["senior_facility"] = "NONE"
+    schedule = result.get("debt_schedule")
+    if isinstance(schedule, dict):
+        summary = schedule.get("summary")
+        if isinstance(summary, dict):
+            _zero(summary.get("total_senior_ds_keur"), "total_senior_ds_keur")
+            for key in ("target_dscr", "periods_in_lockup", "actual_min_dscr", "actual_avg_dscr", "min_llcr"):
+                if key in summary:
+                    summary[key] = None
+            summary["status"] = NO_SENIOR_DEBT_STATUS
+        for row in schedule.get("periods") or ():
+            for key in ("senior_balance_keur", "senior_ds_keur", "senior_interest_keur", "senior_principal_keur"):
+                if row.get(key) is not None:
+                    _zero(row[key], f"period.{key}")
+            for key in ("dscr", "lockup_active", "sizing_target_dscr", "target_dscr"):
+                if key in row:
+                    row[key] = None

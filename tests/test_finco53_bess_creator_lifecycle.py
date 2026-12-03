@@ -10,7 +10,7 @@ import json
 import pytest
 
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
-from tests.test_model_financing_f2 import run
+from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit cost/tax confirmation before a Storage Run
 
 BASE = "/v2/model-react/new-project"
 USER = "decision-user"
@@ -248,8 +248,10 @@ def test_25_year_horizon_period_arithmetic_matches_independent_decimal_oracle(re
 def _post_run(env, record):
     from tests.run_clone_csrf import post_valid_csrf
     from tests.test_model_financing_f2 import _workbook_tokens
-    return post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
-                           data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))
+    from tests.bess_run_confirmation import run_confirmed
+    return run_confirmed(env, record.project_code, post=lambda: post_valid_csrf(
+        env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
+        data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code))))
 
 
 def test_run_refusal_matrix_preserves_last_run_and_history(released):

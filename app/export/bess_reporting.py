@@ -113,6 +113,36 @@ def write_bess_sheets(wb: Workbook, ev: RunEvidence) -> list[str]:
         ("Plan source reference", config.get("source_ref"), "run evidence", "Free text declared by the user."),
         ("Variable O&M (EUR per DC MWh)", contract.get("variable_om_eur_per_dc_mwh"), "run evidence", "Explicit input (0 is a declared value)."),
     ])
+    rs = ev.runtime_summary or {}
+    structure = rs.get("bess_financing_structure") if isinstance(rs.get("bess_financing_structure"), dict) else {}
+    cur.section("Financing structure and confirmed cost / tax inputs of this Run")
+    if structure.get("mode") == "ALL_EQUITY":
+        statuses = structure.get("metric_status") or {}
+        cur.kv([
+            ("Financing structure", "ALL_EQUITY -- no Senior facility", "run evidence",
+             "Explicit Storage selection saved with 0% gearing; never inferred from failed debt sizing."),
+            ("Senior facility / schedule", "NONE", "run evidence", "No Senior debt, interest, fees or DSRA exist for this Run."),
+            ("Sources", structure.get("sources", NOT_AVAILABLE), "run evidence", ""),
+            ("Project IRR basis", structure.get("project_irr_basis", NOT_AVAILABLE), "run evidence", ""),
+            ("Equity IRR basis", structure.get("equity_irr_basis", NOT_AVAILABLE), "run evidence", ""),
+        ] + [(f"{key} (coverage / lender metric)", "n/a", statuses.get(key, "NOT_APPLICABLE_NO_SENIOR_DEBT"),
+              "Not applicable: there is no Senior debt to cover (never 0, infinity or compliant).") for key in sorted(statuses)])
+    elif structure.get("mode") == "SENIOR_DEBT":
+        cur.kv([("Financing structure", "SENIOR_DEBT -- Senior debt + sponsor equity (no shareholder loan)", "run evidence", "")])
+    else:
+        cur.kv([("Financing structure", NOT_AVAILABLE, "NOT_AVAILABLE", "This Run predates the recorded Storage financing structure.")])
+    conf = rs.get("bess_run_confirmation") if isinstance(rs.get("bess_run_confirmation"), dict) else None
+    if conf:
+        cur.kv([
+            ("Confirmed corporate income tax rate (%)", conf.get("effective_cit_rate_pct", conf.get("cit_rate_pct")), "run evidence",
+             "Explicit user confirmation of the effective rate before Run; generic tax template, not a statutory regime."),
+            ("Confirmed hard CAPEX (kEUR)", conf.get("hard_capex_total_keur"), "run evidence", "Total-only: Storage cost categories are not approved."),
+            ("Confirmed fixed OPEX year 1 (kEUR)", conf.get("fixed_opex_y1_total_keur"), "run evidence", ""),
+            ("Confirmed variable O&M (EUR per DC MWh)", conf.get("variable_om_eur_per_dc_mwh"), "run evidence", ""),
+            ("Confirmation scope / digest", f"{conf.get('scope', 'base')} / {str(conf.get('digest', ''))[:16]}", "run evidence", ""),
+        ])
+    else:
+        cur.kv([("Cost / tax confirmation", NOT_AVAILABLE, "NOT_AVAILABLE", "This Run predates the Storage cost/tax confirmation.")])
     cur.section("Battery")
     cur.kv([(label, battery.get(key) if key in battery else NOT_AVAILABLE, "run evidence", "") for key, label in _BATTERY_ROWS])
     dispatch = config.get("dispatch") or []

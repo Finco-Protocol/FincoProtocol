@@ -235,7 +235,23 @@ _ps_bess = _section("bess", "Standalone Battery", _PS, order=2, fields=[
        FieldType.TEXT, _PS, "bess", kind=FieldKind.INPUT, persisted=True,
        source_of_truth=SourceOfTruth.INPUT_SET, engine_path="technical.bess_native_config_json",
        scenario_policy=ScenarioPolicy.OVERRIDE, binding_status=BindingStatus.BOUND,
-       editable=True, description="Versioned standalone hourly BESS assumptions; financial activation requires independent review.")
+       editable=True, description="Versioned standalone hourly BESS assumptions; financial activation requires independent review."),
+    _f("project_setup.bess.financing_mode", "Storage financing structure", "bess_financing_mode",
+       FieldType.SELECT, _PS, "bess", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="financing.debt_sizing_mode",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, options=("SENIOR_DEBT", "ALL_EQUITY"),
+       description=("FINCO53C Storage-only candidate (release closed). SENIOR_DEBT (empty = SENIOR_DEBT): one sized Senior "
+                    "facility plus ordinary sponsor equity. ALL_EQUITY: no Senior facility; 100 % of uses funded by ordinary "
+                    "equity; must be saved together with an explicit 0 % gearing. Never inferred from zero or failed sizing.")),
+    _f("project_setup.bess.run_confirmation", "Storage cost and tax confirmation", "bess_run_confirmation",
+       FieldType.TEXT, _PS, "bess", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path=None,
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True,
+       description=("FINCO53C Storage-only candidate (release closed). {version:2, scopes:{base|scenario: digest}} of the exact effective hard CAPEX "
+                    "lines, fixed OPEX items and CIT inputs the user reviewed. A Storage Run is refused unless it equals the "
+                    "digest of the inputs that Run would use; any later change invalidates it. Not a cost or tax input.")),
 ])
 _ps_calendar = _section("calendar", "Operating & Debt Frequency", _PS, order=3, fields=[
     _f("project_setup.calendar.operating_frequency", "Operating / debt-service frequency", "operating_frequency_config_json",

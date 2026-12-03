@@ -8,7 +8,7 @@ import pytest
 
 from tests.model_react_test_helpers import react_workbook_tokens
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
-from tests.test_model_financing_f2 import run
+from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit cost/tax confirmation before a Storage Run
 
 
 @pytest.fixture
@@ -142,7 +142,8 @@ def test_invalid_dispatch_run_preserves_last_run_and_history(env, storage):
     raw['configuration']['dispatch'][0]['discharge_mw'] = .1
     data['configuration'] = json.dumps(raw)
     assert save(env, storage, data).status_code == 303
-    response = post_valid_csrf(env.client, '/v2/workbook/run', data={'project': storage.project_code, **react_workbook_tokens(env.client, storage.project_code)}, headers={'HX-Request': 'true'})
+    from tests.bess_run_confirmation import run_confirmed
+    response = run_confirmed(env, storage.project_code, post=lambda: post_valid_csrf(env.client, '/v2/workbook/run', data={'project': storage.project_code, **react_workbook_tokens(env.client, storage.project_code)}, headers={'HX-Request': 'true'}))
     assert 'role="alert"' in response.text
     assert 'previous Last Run is unchanged' in response.text
     after = get_workspace_state('decision-user', storage.project_id)

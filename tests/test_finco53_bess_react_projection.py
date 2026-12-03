@@ -6,7 +6,7 @@ import pytest
 
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
 from tests.test_m7_bess_workflow import storage  # noqa: F401  (activated working copy, monkeypatched switch)
-from tests.test_model_financing_f2 import run
+from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit cost/tax confirmation before a Storage Run
 
 
 def _get(env, record, **kw):

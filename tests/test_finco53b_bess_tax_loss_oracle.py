@@ -26,7 +26,7 @@ import pytest
 from tests.test_finco53_bess_creator_lifecycle import released, _projection, _save, USER  # noqa: F401
 from tests.test_finco53a_bess_export import _project
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401
-from tests.test_model_financing_f2 import run
+from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit cost/tax confirmation before a Storage Run
 
 D = lambda v: Decimal(str(v))  # noqa: E731
 ROWS = []

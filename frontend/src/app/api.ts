@@ -212,13 +212,36 @@ export type RunModelResult =
   /** The server committed (or had already committed) this exact intent and the exact history row was verified. */
   | { ok: true; outcome: "COMMITTED" | "REPLAYED"; historyId: string; snapshotId: string }
   /** Definitive refusal / failure.  `retain` is true only when the same intent may still be resubmitted. */
-  | { ok: false; outcome: RunOutcome | "REJECTED"; message: string; retain: boolean; errorCode?: string }
+  | { ok: false; outcome: RunOutcome | "REJECTED"; message: string; retain: boolean; errorCode?: string; bessConfirmation?: BessConfirmationOffer }
   /** Ambiguous: the intent MUST be kept and retried with its original binding (never a fresh key). */
   | { kind: "unknown"; message: string };
 
 interface RunIntentBody {
   ok?: unknown; outcome?: unknown; history_id?: unknown; runtime_snapshot_id?: unknown; message?: unknown;
-  error_code?: unknown; reference?: unknown;
+  error_code?: unknown; reference?: unknown; bess_run_confirmation?: unknown;
+}
+
+/** FINCO53C (closed candidate): the structured Storage cost/tax confirmation offer of a typed Run refusal. */
+export interface BessConfirmationOffer {
+  scope: string; content_hash: string; workbook_version: string; digest: string; csrf_token: string; confirm_url: string;
+  values: { effective_cit_rate_pct: number; cit_rate_pct: number; cit_rate_source: "ENTERED_BY_USER" | "TEMPLATE_DEFAULT_NOT_ENTERED"; variable_om_eur_per_dc_mwh: number; hard_capex_total_keur: number;
+    fixed_opex_y1_total_keur: number; loss_carryforward_years: number; loss_carryforward_cap: number; tax_template: string };
+  capex_lines: Array<{ name: string; amount_keur: number; asset_class: string }>;
+  fixed_opex_lines: Array<{ name: string | null; y1_amount_keur: number | null }>;
+}
+
+/** Trust an offer only if every field the confirmation depends on is present and well-formed (never parsed from text). */
+export function asBessConfirmationOffer(raw: unknown): BessConfirmationOffer | undefined {
+  const o = raw as Partial<BessConfirmationOffer> | null;
+  const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  if (!o || typeof o !== "object" || typeof o.scope !== "string" || !o.scope || typeof o.content_hash !== "string" || !o.content_hash
+    || typeof o.workbook_version !== "string" || typeof o.digest !== "string" || !/^[0-9a-f]{64}$/.test(o.digest)
+    || typeof o.csrf_token !== "string" || !o.csrf_token || o.confirm_url !== "/v2/workbook/bess/run-confirmation"
+    || !o.values || !finite(o.values.effective_cit_rate_pct)
+    || (o.values.cit_rate_source !== "ENTERED_BY_USER" && o.values.cit_rate_source !== "TEMPLATE_DEFAULT_NOT_ENTERED") || !finite(o.values.variable_om_eur_per_dc_mwh)
+    || !finite(o.values.hard_capex_total_keur) || !finite(o.values.fixed_opex_y1_total_keur)
+    || !Array.isArray(o.capex_lines) || !Array.isArray(o.fixed_opex_lines)) return undefined;
+  return o as BessConfirmationOffer;
 }
 
 const RUN_OUTCOMES: readonly string[] = [
@@ -309,7 +332,8 @@ export async function runModel(args: RunModelArgs): Promise<RunModelResult> {
         ? "The Run did not complete and nothing was saved. The previous Last Run is unchanged."
         : `Run ${typed.outcome.toLowerCase()}.`);
       return { ok: false, outcome: typed.outcome, retain: false, message: `${reason}${reference}`,
-        errorCode: typeof typed.error_code === "string" ? typed.error_code : undefined };
+        errorCode: typeof typed.error_code === "string" ? typed.error_code : undefined,
+        bessConfirmation: asBessConfirmationOffer(typed.bess_run_confirmation) };
     }
   }
 }
