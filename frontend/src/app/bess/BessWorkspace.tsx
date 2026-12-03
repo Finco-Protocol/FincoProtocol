@@ -2,6 +2,7 @@
 // server-authoritative; values shown after a Run are the committed Last Run's own evidence, never recomputed here.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
+import { BessStructureEditor } from "./BessStructureEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import "./bess.css";
 
@@ -337,6 +338,31 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
       </div>
 
+      {data.run_inputs && (
+        <section className="bess-run-inputs" aria-label="Storage financing structure and tax used by Run" data-bess-run-inputs="true"
+                 data-bess-financing-mode={data.run_inputs.financing_mode}>
+          <h4>Financing structure and tax used by Run</h4>
+          <dl>
+            <dt>Financing structure</dt>
+            <dd data-bess-financing-mode-label="true">{data.run_inputs.financing_mode === "ALL_EQUITY"
+              ? "All equity (no Senior facility): DSCR, LLCR and PLCR are not applicable"
+              : "Senior debt + sponsor equity (no shareholder loan)"}{data.run_inputs.financing_mode_explicit ? "" : " (default)"}</dd>
+            <dt>Senior gearing</dt><dd>{data.run_inputs.gearing_pct ?? "not set"} %</dd>
+            <dt>Corporate income tax rate</dt>
+            <dd data-bess-cit={data.run_inputs.cit_rate_pct ?? "template"}>{data.run_inputs.cit_rate_pct === null
+              ? "not entered: the generic template rate applies until you enter one (0 % is valid)" : `${data.run_inputs.cit_rate_pct} %`}</dd>
+            <dt>Cost and tax confirmation</dt>
+            <dd data-bess-confirmation-saved={String(data.run_inputs.confirmation_saved)}>{data.run_inputs.confirmation_saved
+              ? "saved; Run checks it against the exact current values" : "not yet confirmed: the first Run shows the values to confirm"}</dd>
+          </dl>
+          {data.structure_save && !data.project.read_only && (dirty || locked
+            ? <p className="rx-note" data-bess-structure-blocked="true">Save or discard the Storage input changes above before changing the financing structure.</p>
+            : <BessStructureEditor key={`${project}|${data.identity.composite_hash}`} project={project} save={data.structure_save}
+                mode={data.run_inputs.financing_mode} gearing={data.run_inputs.gearing_pct ?? null}
+                onSaved={(text) => { setStatus({ tone: "ok", text }); onSaved(); void load(true); }} />)}
+          <p className="rx-note">{data.run_inputs.tax_template} Change the structure here (or the gearing under Debt), and the rate under Tax; Save, then Run.</p>
+        </section>
+      )}
       <section className="bess-evidence" aria-label="Last Run Storage evidence" data-bess-evidence={data.evidence.present ? "present" : "absent"}>
         <h4>Last Run · merchant dispatch evidence {runStale && <span className="bess-badge bess-stale" data-bess-stale="true">STALE — the workbook changed after this Run</span>}</h4>
         {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}

@@ -387,8 +387,10 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
     rows: list[dict] = []
     for section in sorted(sheet.sections, key=lambda s: s.order):
         for fspec in sorted(section.fields, key=lambda f: f.order):
-            if fspec.field_id == "project_setup.bess.configuration":
-                continue  # Native structured editor owns this payload and CSRF.
+            if fspec.field_id in ("project_setup.bess.configuration", "project_setup.bess.run_confirmation"):
+                continue  # Native structured editor / Run confirmation flow owns this payload and CSRF.
+            if fspec.field_id == "project_setup.bess.financing_mode" and not is_bess:
+                continue  # FINCO53C: Storage-only typed structure.
             if fspec.field_id == "project_setup.calendar.operating_frequency":
                 continue  # RC-7B: no generic selector; the gated calendar endpoint owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
@@ -3074,6 +3076,10 @@ async def v2_workbook_run(
             from app.v2.run_failure_explanation import explain_run_failure
             return (_htmx_error(_q_msg, ws, explain_run_failure(_build_exc, message=_q_msg, ws=ws, pis=pis_draft))
                     if is_htmx else _non_htmx_error(_q_msg))
+        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_")):
+            # FINCO53C: a typed Storage financing-structure refusal before any calculation or commit; surface the code.
+            _fm_msg = f"{_build_exc} The previous Last Run is unchanged."
+            return _htmx_error(_fm_msg, ws) if is_htmx else _non_htmx_error(_fm_msg)
         if "DUAL_BALANCING_COST_BASIS_FORBIDDEN" in str(_build_exc):
             _bal_msg = _engine_failure_message(_build_exc)
             from app.v2.run_failure_explanation import explain_run_failure
@@ -3225,6 +3231,34 @@ async def v2_workbook_run(
         import logging
         logging.getLogger(__name__).info("v2_workbook_run: ON-08 SHL indices %s -> %s project=%s", _on08_outcome.before, _on08_outcome.after, project)
 
+    # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX, variable O&M and CIT/tax
+    # inputs the user confirmed for THIS scope (base case or the active scenario). The digest is computed from the SAME
+    # `override` the engine receives; a missing/stale confirmation is a typed refusal before any reservation, engine call or
+    # write. The refusal carries a structured offer pinned (bound CSRF purpose) to scope + composite-hash CAS + digest.
+    if _supported_bess:
+        from app.workbook.bess_config import (RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
+                                              cit_rate_source, confirmation_scope, offer_payload, offer_purpose,
+                                              require_run_confirmation)
+        _bess_scope = confirmation_scope(active_scenario_id, _scenario_overrides_for_fold is None)
+        try:
+            _bess_run_confirmation = require_run_confirmation(
+                override, (ws.draft_snapshot or {}).get(_bess_rc_key), _bess_scope,
+                cit_rate_source(ws.draft_snapshot, _scenario_overrides_for_fold))
+        except StorageRunConfirmationRequired as exc:
+            v = exc.values
+            msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
+                   f"CIT {v['effective_cit_rate_pct']:g} % ({v['cit_rate_source']}); variable O&M {v['variable_om_eur_per_dc_mwh']:g} EUR/DC-MWh; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
+                   f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
+                   f"({len(v['fixed_opex_items'])} items); tax losses carried forward {v['loss_carryforward_years']} y. "
+                   f"{v['tax_template']}")
+            if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+                from app.workbook.financing_csrf import issue_token as _bess_issue
+                _offer = offer_payload(v, exc.digest, _bess_scope, content_hash, workbook_version,
+                                       _bess_issue(request, project, purpose=offer_purpose(_bess_scope, content_hash, exc.digest)))
+                return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": exc.code, "message": msg,
+                                     "bess_run_confirmation": _offer}, status_code=409, headers={"Cache-Control": "no-store"})
+            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+
     # ── Step 11: run the engine ────────────────────────────────────────────── #
     from app.model_v2.investor_f4 import EVIDENCE_KEY as f4_evidence_key, parse_terms as parse_f4_terms
     from app.workbook.investor_agreement_service import effective_raw as f4_effective_raw
@@ -3339,6 +3373,23 @@ async def v2_workbook_run(
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json
+        from app.workbook.bess_config import apply_no_senior_evidence, run_financing_structure
+        try:
+            _structure = run_financing_structure(override, _kpis_enriched)
+            apply_no_senior_evidence(override, result)   # persisted Senior sizing/coverage evidence: N/A, never a fabricated 0
+        except (ValueError, TypeError, KeyError) as exc:
+            # FINCO53C-B: an engine result that contradicts the declared structure is a typed refusal; nothing is committed
+            # and the Run reservation is closed (never an untyped 500 with an open reservation).
+            msg = f"BESS_FINANCING_STRUCTURE_EVIDENCE_INVALID: {exc}. No Run was committed."
+            _ri.mark_failed(_ri_reservation, "FINANCIAL_REFUSED")
+            _ri_failure = _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+            if _ri_decision is not None:
+                return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
+            return _ri_failure
+        _kpis_enriched.update(_structure)
+        if _supported_bess:
+            _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
+        result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #
     runtime_snapshot_id = _utc_compact()

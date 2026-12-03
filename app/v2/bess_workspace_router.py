@@ -12,6 +12,7 @@ from app.ui.protected_reference_service import is_protected_reference
 from app.utils.workbook_flag import require_v2_active
 from app.workbook import bess_config
 from app.workbook.registry import WORKBOOK
+from app.workbook.update_service import WorkbookUpdateError, WorkbookUpdateService
 from app.workbook.workbook_identity import assemble_consistent_for_get
 from app.v2.bess_candidate_router import templates, MAX_REQUEST_BYTES
 
@@ -127,6 +128,79 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
             return JSONResponse({'ok': True, 'saved': True}, headers={'Cache-Control': 'no-store'})
         from urllib.parse import quote
         return RedirectResponse('/v2/workbook?project=' + quote(record.project_code), status_code=303)
+    except PermissionError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=401)
+    except LookupError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=404)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return JSONResponse({'error': str(exc)}, status_code=409)
+
+
+@router.post('/workbook/bess/run-confirmation')
+async def run_confirmation(request: Request, _: None = Depends(require_v2_active)):
+    """FINCO53C: Save the user's confirmation of the exact effective Storage costs/tax a Run refusal offered (a Save, never a Run).
+
+    Accepted only for the exact offer the server issued with the typed Run refusal: the bound CSRF purpose pins session,
+    project, scope (base case / active scenario), the composite-hash CAS the values were computed at, and the digest. The
+    write is CAS-bound to THAT composite hash, so any change after the refusal (costs, tax, scenario, contract) is refused
+    instead of being confirmed with stale values. The Run re-derives the digest and refuses on any mismatch.
+    """
+    if not bess_config.ACTIVATION_ENABLED:
+        return JSONResponse({'error': 'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED'}, status_code=404)
+    if request.headers.get('content-type', '').split(';')[0] != 'application/x-www-form-urlencoded':
+        return JSONResponse({'error': 'BESS_FORM_ENCODING'}, status_code=415)
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > 4096:
+            return JSONResponse({'error': 'BESS_REQUEST_TOO_LARGE'}, status_code=413)
+    from urllib.parse import parse_qs
+    try:
+        form = parse_qs(bytes(data).decode('utf-8'), keep_blank_values=True, max_num_fields=7, strict_parsing=True)
+        required = {'project', 'scope', 'content_hash', 'csrf_token', 'workbook_version', 'digest'}
+        if set(form) != required or any(len(v) != 1 for v in form.values()):
+            raise ValueError('BESS_FORM_SCHEMA')
+        form = {k: v[0] for k, v in form.items()}
+        import re
+        if not re.fullmatch(r'[0-9a-f]{64}', form['digest']):
+            raise ValueError('BESS_RUN_CONFIRMATION_SCHEMA')
+        user, record, owner = scope(request, form['project'])
+        from app.workbook.financing_csrf import extract_bound_token
+        token = extract_bound_token(request, record.project_code, form['csrf_token'], purpose=bess_config.offer_purpose(
+            form['scope'], form['content_hash'], form['digest']))
+        if not validate_csrf_token(token):
+            return JSONResponse({'error': 'BESS_RUN_CONFIRMATION_OFFER_INVALID'}, status_code=403)
+        if owner != user.user_id or is_protected_reference(record):
+            return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        if (getattr(record, 'project_type', '') or '').strip().lower() != 'storage':
+            raise ValueError('BESS_RUN_CONFIRMATION_STORAGE_ONLY')
+        if form['workbook_version'] != WORKBOOK.version:
+            raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
+        ws = get_workspace_state(owner, record.project_id)
+        if ws is None:
+            raise LookupError('BESS_WORKSPACE_NOT_FOUND')
+        active = getattr(ws, 'active_scenario_id', None) or None
+        is_base = True
+        if active:
+            rec = get_scenario(active, owner)
+            if rec is None or rec.project_id != record.project_id or rec.archived:
+                raise ValueError('BESS_RUN_CONFIRMATION_SCOPE_CHANGED')
+            is_base = bool(rec.is_base_case)
+        if bess_config.confirmation_scope(active, is_base) != form['scope']:
+            raise ValueError('BESS_RUN_CONFIRMATION_SCOPE_CHANGED')
+        try:
+            scopes = bess_config.confirmation_map((ws.draft_snapshot or {}).get(bess_config.RUN_CONFIRMATION_KEY))
+        except ValueError:
+            scopes = {}                                  # an unreadable map is replaced, never merged into
+        scopes[form['scope']] = form['digest']
+        with bess_config.confirmation_write_gate():      # the ONLY writer of this field
+            WorkbookUpdateService.apply_draft_update(
+                ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=bess_config.confirmation_json(scopes),
+                content_hash=form['content_hash'], workbook_version=WORKBOOK.version, project_record=record)
+        return JSONResponse({'ok': True, 'saved': True, 'scope': form['scope'], 'digest': form['digest']},
+                            headers={'Cache-Control': 'no-store'})
+    except WorkbookUpdateError as exc:
+        return JSONResponse({'error': f'{type(exc).__name__}: {exc}'}, status_code=409)
     except PermissionError as exc:
         return JSONResponse({'error': str(exc)}, status_code=401)
     except LookupError as exc:
