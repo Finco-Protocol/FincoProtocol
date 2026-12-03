@@ -216,14 +216,12 @@ def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):
     from app.workbook.input_set import ProjectInputSet
 
     clean = dict(snapshot)
-    try:
-        return ProjectInputSet.from_snapshot(clean).to_projectinputs()
-    except Exception:
-        # If an existing draft curve/CO2 draft is malformed, strip only curve draft keys
-        # so the server-authoritative calendar axis can still be surfaced for repair.
-        clean.pop(MERCHANT_SNAPSHOT_KEY, None)
-        clean.pop(CO2_CURVE_SNAPSHOT_KEY, None)
-        return ProjectInputSet.from_snapshot(clean).to_projectinputs()
+    # Period timeline axis and PPA/merchant phases never depend on annual price arrays;
+    # clearing them here avoids CO2/merchant coverage errors from wedging GET/POST after
+    # horizon_years or cod_date changes.
+    clean[MERCHANT_SNAPSHOT_KEY] = ""
+    clean[CO2_CURVE_SNAPSHOT_KEY] = ""
+    return ProjectInputSet.from_snapshot(clean).to_projectinputs()
 
 
 def resolve_operating_calendar_years(

@@ -483,3 +483,51 @@ def test_base_token_mandatory_race_streaming_limit_and_duplicate_json_keys(env):
     assert clr_rb["totals"]["co2_certificate_revenue_keur"] == 0.0
     sc_after = next(s for s in list_scenarios(USER, rec.project_id) if s.scenario_id == sc.scenario_id)
     assert sc_after.overrides.get("rev_co2_price_eur_mwh") == "0.0"
+
+
+def test_horizon_extension_after_saved_co2_curve_does_not_wedge_get_or_post(env):
+    from app.persistence import db
+
+    rec = _project("solar")
+    g0 = _get(env, rec.project_code)
+    years0 = [r["year"] for r in g0["curves"]["rows"]]
+    r_save, _ = _post(env, rec.project_code, {
+        "target": "co2", "action": "save",
+        "co2_enabled": True, "co2_mode": "annual_schedule",
+        "points": _points(years0, lambda y: 3.0),
+    })
+    assert r_save.status_code == 200, r_save.text[:300]
+
+    # Extend horizon_years in stored draft snapshot so existing CO2 curve is short of end year
+    ws = get_workspace_state(USER, rec.project_id)
+    snap = dict(ws.draft_snapshot)
+    h0 = int(float(snap["horizon_years"]))
+    snap["horizon_years"] = str(h0 + 2)
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps(snap), rec.project_id))
+
+    # GET must still succeed (200) and surface the two newly extended operating calendar years
+    g1 = _get(env, rec.project_code)
+    years1 = [r["year"] for r in g1["curves"]["rows"]]
+    assert years1 == years0 + [years0[-1] + 1, years0[-1] + 2]
+
+    # POST must be able to save the newly extended complete CO2 annual schedule
+    r_ext, _ = _post(env, rec.project_code, {
+        "target": "co2", "action": "save",
+        "co2_enabled": True, "co2_mode": "annual_schedule",
+        "points": _points(years1, lambda y: 2.5),
+    })
+    assert r_ext.status_code == 200, r_ext.text[:300]
+
+    # Extend horizon_years again and verify POST action="clear" also succeeds cleanly
+    ws2 = get_workspace_state(USER, rec.project_id)
+    snap2 = dict(ws2.draft_snapshot)
+    snap2["horizon_years"] = str(h0 + 3)
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps(snap2), rec.project_id))
+
+    g2 = _get(env, rec.project_code)
+    assert [r["year"] for r in g2["curves"]["rows"]] == years1 + [years1[-1] + 1]
+    r_clr, _ = _post(env, rec.project_code, {"target": "co2", "action": "clear"})
+    assert r_clr.status_code == 200, r_clr.text[:300]
+    assert r_clr.json()["curves"]["co2"]["enabled"] is False

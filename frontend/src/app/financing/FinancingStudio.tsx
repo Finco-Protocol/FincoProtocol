@@ -231,7 +231,7 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved }: {
     <div data-financing-studio="true" data-financing-tab={tab} data-financing-freshness={studio?.freshness ?? "LOADING"}>
       {navigationNotice && <p role="status">{navigationNotice}</p>}
       {leaveDocument && <WorkflowDialog title="Leave this Financing document?"
-        description="Unsaved edits in this document will be discarded. Separate scalar drafts are retained. Leaving does not cancel or retry an unresolved Save; reload the workspace to reconcile its outcome."
+        description="Unsaved edits in this document will be discarded. Separate input drafts are retained. Leaving does not cancel or retry an unresolved Save; reload the workspace to reconcile its outcome."
         confirmLabel="Discard document and continue" cancelLabel="Stay and keep editing" danger
         onCancel={() => setLeaveDocument(null)} onConfirm={() => { const next = leaveDocument; setLeaveDocument(null); applyUrl(next, "push"); }} />}
 

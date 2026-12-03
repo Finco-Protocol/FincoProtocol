@@ -1450,6 +1450,13 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     # non_negative, ISO date, whole-number int) for the
     # remaining fields.
     adapter_snapshot = snapshot
+    if project_type not in {"Solar", "Wind"} and (
+        str(snapshot.get("rev_co2_price_curve_json") or "").strip()
+        or str(snapshot.get("rev_merchant_price_curve_json") or "").strip()
+    ):
+        raise SnapshotInputError(
+            "REVENUE_CURVES_UNSUPPORTED_VERTICAL: annual merchant and CO2 price curves apply to Solar and Wind only."
+        )
     if project_type == "Storage":
         adapter_snapshot = dict(snapshot)
         for key in ("tariff_eur_mwh", "ppa_term_years", "p50_hours", "rev_ppa_base_tariff", "rev_ppa_term_years"):
@@ -1476,13 +1483,6 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
             result = _dc.replace(result, info=_dc.replace(result.info, date_authority_version=LEGACY_DATE_AUTHORITY_VERSION))
         else:
             raise SnapshotInputError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {raw_da_ver!r}")
-    if project_type not in {"Solar", "Wind"} and (
-        str(snapshot.get("rev_co2_price_curve_json") or "").strip()
-        or str(snapshot.get("rev_merchant_price_curve_json") or "").strip()
-    ):
-        raise SnapshotInputError(
-            "REVENUE_CURVES_UNSUPPORTED_VERTICAL: annual merchant and CO2 price curves apply to Solar and Wind only."
-        )
     if project_type == "Storage" and snapshot.get("bess_native_config_json"):
         from app.workbook.bess_config import apply_config
         result = apply_config(result, snapshot["bess_native_config_json"])

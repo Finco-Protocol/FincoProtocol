@@ -423,7 +423,7 @@ async def react_revenue_curves_save(request: Request):
         return _json({
             "ok": False,
             "code": "REVENUE_CURVES_SAVE_FAILED",
-            "message": "Could not save revenue schedule. Reload and verify persisted values.",
+            "message": "Could not save revenue schedule. Reload and verify saved values.",
         }, 500)
     finally:
         conn.close()
