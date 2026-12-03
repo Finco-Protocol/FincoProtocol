@@ -34,7 +34,10 @@ SUPPORTED_SCOPE = (
     "Standalone grid-connected battery with a user-declared fixed daily (24 UTC rows) or explicit hourly dispatch plan.",
     "Explicit prices, grid charges and auxiliary load in EUR/MWh; no price forecast and no dispatch optimisation.",
     "Semiannual operating calendar; the plan must cover the complete operating horizon.",
-    "One Senior facility with debt sizing by the existing solver; equity-only sponsor funding.",
+    "Financing (candidate, release closed): Senior debt sized by the existing solver + ordinary sponsor equity (no shareholder "
+    "loan), or an explicitly selected all-equity structure (0 % gearing, no Senior facility).",
+    "Costs (candidate, release closed): total-only CAPEX/OPEX (existing inputs) or explicitly itemized Storage CAPEX and fixed "
+    "OPEX lines; dispatch-related costs stay in the battery contract.",
 )
 UNSUPPORTED_SCOPE = (
     ("BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED", "Augmentation / replacement events"),
@@ -42,7 +45,9 @@ UNSUPPORTED_SCOPE = (
     ("BESS_DUPLICATE_REVENUE_AUTHORITY", "PPA, certificates or multistream revenue beside the battery"),
     ("BESS_HYBRID_NOT_SUPPORTED", "Hybrid generation + storage"),
     ("BESS_NUMBER", "Negative prices (and any non-finite or negative number)"),
-    ("NO_DEBT_CAPACITY", "Zero financial debt capacity (refused at Run; no released all-equity path)"),
+    ("NO_DEBT_CAPACITY", "Failed Senior debt sizing under the Senior debt structure (refused at Run; never converted to all "
+                         "equity, which must be selected explicitly)"),
+    ("BESS_COST_NON_DEPRECIABLE_UNSUPPORTED", "Non-depreciable hard CAPEX lines and a separate tax life"),
 )
 LIMITS = {"max_horizon_hours": 300_000, "max_contract_bytes": 2_001_000, "calendar": "SEMIANNUAL"}
 _PERIOD_AUDIT_KEYS = (
@@ -200,6 +205,8 @@ async def react_bess(request: Request, project: str):
         # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited
         # through the typed Project Setup / Debt / Tax fields), and the Run confirmation endpoint. Nothing is derived.
         "run_inputs": _run_inputs(ws.draft_snapshot or {}, ws, owner),
+        # FINCO53D (closed candidate): total-only vs explicitly itemized Storage CAPEX / fixed OPEX, saved input vs Last Run.
+        "costs": _costs(request, record, ws, tokens, readonly),
         # FINCO53C-A: the structure and its gearing are only valid TOGETHER (ALL_EQUITY needs an explicit 0 %), so the panel
         # saves both in ONE all-or-none canonical Save All (same CAS, bound token, idempotent request id). Never a Run.
         "structure_save": (None if readonly or not bess_config.ACTIVATION_ENABLED else {
@@ -240,4 +247,54 @@ def _run_inputs(snapshot: dict, ws=None, owner=None) -> dict:
         "confirmation_saved": scope in scopes,
         "confirmation": {"scope": scope, "digest": scopes.get(scope), "readable": readable},
         "confirm_url": "/v2/workbook/bess/run-confirmation",
+    }
+
+
+def _costs(request, record, ws, tokens: dict, readonly: bool) -> dict:
+    """Storage cost lines: the saved document (or the proposed empty labels), what the Working Copy resolves to, the inactive
+    total-only reference while itemized, and the committed Last Run record. Read only; nothing is defaulted or allocated."""
+    from app.input_adapter import build_projectinputs_from_snapshot
+    from app.workbook import bess_costs
+
+    snapshot = dict(ws.draft_snapshot or {})
+    error = None
+    try:
+        doc = bess_costs.effective_document(snapshot)
+    except bess_costs.BessCostError as exc:
+        doc, error = None, str(exc)
+    mode = doc["mode"] if doc else bess_costs.MODE_TOTAL_ONLY
+
+    def _lines(snap):
+        try:
+            inputs = build_projectinputs_from_snapshot(dict(snap))
+            periods = bess_costs.construction_periods(inputs)
+            return bess_costs.effective_cost_lines(inputs), [
+                {"index": i + 1, "start": p.start_date.isoformat(), "end": p.end_date.isoformat()} for i, p in enumerate(periods)], None
+        except Exception as exc:  # noqa: BLE001 - shown as unavailable with its reason, never estimated
+            return None, [], str(exc)[:300]
+
+    effective, periods, build_error = _lines(snapshot)
+    total_only = effective
+    if mode == bess_costs.MODE_ITEMIZED:
+        without = {k: v for k, v in snapshot.items() if k != bess_costs.SNAPSHOT_KEY}
+        total_only, periods_t, _err = _lines(without)
+        periods = periods or periods_t
+    last_run = (ws.last_runtime_summary or {}).get("bess_cost_authority")
+    return {
+        "mode": mode, "explicit": doc is not None, "readable": error is None, "error": error,
+        "document": doc or bess_costs.starting_document(),
+        "document_sha256": bess_costs.document_sha256(bess_costs.canonical_json(doc)) if doc else None,
+        "construction_periods": periods, "effective": effective, "effective_error": build_error,
+        "total_only_reference": total_only,
+        "asset_classes": [{"value": k, "label": v} for k, v in bess_costs.ASSET_CLASSES.items()],
+        "treatments": [bess_costs.DEPRECIABLE, bess_costs.NON_DEPRECIABLE],
+        "life_years_max": bess_costs.MAX_LIFE_YEARS,
+        "indexation_bounds_pct": [float(b) for b in bess_costs.INDEXATION_BOUNDS_PCT],
+        "excluded": [{"cost": c, "where": w} for c, w in bess_costs.EXCLUDED_COSTS],
+        "tax_life_disclosure": bess_costs.TAX_LIFE_DISCLOSURE, "timing_disclosure": bess_costs.TIMING_DISCLOSURE,
+        "last_run": last_run if isinstance(last_run, dict) else None,
+        "save": (None if readonly or not bess_config.ACTIVATION_ENABLED else {
+            "url": "/v2/workbook/bess/costs",
+            "csrf_token": _issue_csrf_token(request, record.project_code, purpose="bess-cost-items-v1"),
+            "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"]}),
     }

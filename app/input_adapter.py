@@ -1599,6 +1599,22 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     except ValueError as exc:
         raise SnapshotInputError(str(exc)) from exc
 
+    # FINCO53D (Storage candidate, release closed with bess_config.ACTIVATION_ENABLED): an explicit ITEMIZED Storage cost document
+    # REPLACES every hard CAPEX item and every fixed OPEX item (one authority, applied last so no total-only resolution above can
+    # add to it). Absent / TOTAL_ONLY returns the same object: every existing project is byte-for-byte unchanged.
+    if str(snapshot.get("bess_cost_items_json") or "").strip():
+        from app.workbook import bess_config as _bess_cfg
+        from app.workbook.bess_costs import BessCostError, apply_document, effective_document
+        try:
+            if project_type != "Storage":
+                raise BessCostError("BESS_COST_STORAGE_ONLY: itemized Storage cost lines exist only for standalone Storage")
+            _cost_doc = effective_document(snapshot)
+            if _cost_doc is not None and _cost_doc["mode"] != "TOTAL_ONLY" and not _bess_cfg.ACTIVATION_ENABLED:
+                raise BessCostError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+            result = apply_document(result, _cost_doc)
+        except BessCostError as exc:
+            raise SnapshotInputError(str(exc)) from exc
+
     return result
 
 

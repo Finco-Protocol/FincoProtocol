@@ -136,13 +136,16 @@ def write_bess_sheets(wb: Workbook, ev: RunEvidence) -> list[str]:
         cur.kv([
             ("Confirmed corporate income tax rate (%)", conf.get("effective_cit_rate_pct", conf.get("cit_rate_pct")), "run evidence",
              "Explicit user confirmation of the effective rate before Run; generic tax template, not a statutory regime."),
-            ("Confirmed hard CAPEX (kEUR)", conf.get("hard_capex_total_keur"), "run evidence", "Total-only: Storage cost categories are not approved."),
+            ("Confirmed hard CAPEX (kEUR)", conf.get("hard_capex_total_keur"), "run evidence",
+             "Itemized Storage cost lines (candidate labels; see below)." if conf.get("cost_mode") == "ITEMIZED"
+             else "Total-only CAPEX/OPEX (cost categories not itemized for this Run)."),
             ("Confirmed fixed OPEX year 1 (kEUR)", conf.get("fixed_opex_y1_total_keur"), "run evidence", ""),
             ("Confirmed variable O&M (EUR per DC MWh)", conf.get("variable_om_eur_per_dc_mwh"), "run evidence", ""),
             ("Confirmation scope / digest", f"{conf.get('scope', 'base')} / {str(conf.get('digest', ''))[:16]}", "run evidence", ""),
         ])
     else:
         cur.kv([("Cost / tax confirmation", NOT_AVAILABLE, "NOT_AVAILABLE", "This Run predates the Storage cost/tax confirmation.")])
+    _write_cost_lines(cur, rs.get("bess_cost_authority"))
     cur.section("Battery")
     cur.kv([(label, battery.get(key) if key in battery else NOT_AVAILABLE, "run evidence", "") for key, label in _BATTERY_ROWS])
     dispatch = config.get("dispatch") or []
@@ -185,3 +188,26 @@ def write_bess_sheets(wb: Workbook, ev: RunEvidence) -> list[str]:
                  ("PASS" if abs(diff) <= _RECONCILIATION_TOLERANCE_KEUR + 0.005 * len(audit) else "FAIL")
                  + f" (tolerance {_RECONCILIATION_TOLERANCE_KEUR} + 0.005 per period)")])
     return list(BESS_SHEETS)
+
+
+def _write_cost_lines(cur, record) -> None:
+    """FINCO53D: the cost lines THIS Run used (its own persisted record; never the current Working Copy)."""
+    cur.section("Hard CAPEX and fixed OPEX lines of this Run")
+    if not isinstance(record, dict):
+        cur.kv([("Cost lines", NOT_AVAILABLE, "NOT_AVAILABLE", "This Run predates the recorded Storage cost lines.")])
+        return
+    cur.kv([
+        ("Cost authority", f"{record.get('mode')} -- {record.get('authority')}", "run evidence", record.get("limitation") or ""),
+        ("Tax depreciation basis", "Book life (straight line)", "run evidence", record.get("tax_life_disclosure") or ""),
+        ("Payment / indexation convention", "Per construction period / annual", "run evidence", record.get("timing_disclosure") or ""),
+    ])
+    cur.table(("Hard CAPEX line", "Amount kEUR", "Asset class", "Book life (years)", "Depreciable", "Payment % by construction period"),
+              [[r.get("name"), _cell_number(r.get("amount_keur")), r.get("asset_class"),
+                r.get("book_life_years") if r.get("book_life_years") is not None else "asset-class table",
+                "yes" if r.get("is_depreciable") else "no",
+                " / ".join(f"{float(w):g}" for w in (r.get("payment_weights_pct") or []))] for r in record.get("capex") or []])
+    cur.table(("Fixed OPEX line", "Year-1 kEUR per year", "Indexation % per year"),
+              [[r.get("name"), _cell_number(r.get("y1_amount_keur")), r.get("indexation_pct")] for r in record.get("fixed_opex") or []])
+    excluded = record.get("excluded_dispatch_costs") or []
+    if excluded:
+        cur.note("Not cost lines (already in the battery contract / dispatch plan): " + "; ".join(excluded) + ".")
