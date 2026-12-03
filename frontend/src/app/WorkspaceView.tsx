@@ -342,12 +342,21 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
 
   // FINCO53E-A: an #inputs/<group> navigation moves focus to its group ONCE.  A later refresh of the Inputs projection (after any
   // Save) re-renders with the same destination and must never pull focus out of the field the user is typing in.
+  // The group is only rendered once the Inputs read lands, so the move can happen well after the navigation: if the user has
+  // meanwhile moved into an editable control (anything but what was focused when they navigated), the jump never takes it away.
   const routeFocusApplied = useRef<string | null>(null);
-  useEffect(() => { routeFocusApplied.current = null; }, [destination, section]);
+  const routeFocusOrigin = useRef<Element | null>(null);
+  useEffect(() => { routeFocusApplied.current = null; routeFocusOrigin.current = document.activeElement; }, [destination, section]);
   useEffect(() => {
     const route = workspaceRoute(destination);
     if (!route.input || section !== "inputs" || !inputs) return;
     if (routeFocusApplied.current === destination) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== routeFocusOrigin.current && active.isConnected
+        && active.matches("input, select, textarea, [contenteditable='true']")) {
+      routeFocusApplied.current = destination;
+      return;
+    }
     const target = isCostWorkbench(route)
       ? document.getElementById("wf-inputs-costs")
       : route.input === "tax"

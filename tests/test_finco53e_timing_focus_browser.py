@@ -128,3 +128,34 @@ def test_a_background_inputs_refresh_never_moves_focus_back_to_the_routed_group(
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_a_late_inputs_read_never_takes_focus_from_a_control_the_user_moved_into(live_server, browser):  # noqa: F811
+    """FINCO53E-A: the #inputs/<group> focus can only be applied once the Inputs read has rendered the group.  When that read is
+    slow and the user has meanwhile moved into an editable control, the late jump must leave their focus alone (hosted FINCO53D
+    keyboard flake: focus left the cost field the user was typing in)."""
+    context, page, record, errors = session(browser, live_server, "finco53e-late-route-focus", "wind")
+    try:
+        context.add_init_script("""(() => { window.__inputsReads = 0; const original = window.fetch.bind(window);
+            window.fetch = async (input, init) => { const response = await original(input, init);
+                if (String(typeof input === 'string' ? input : input.url).includes('/v2/model-react/inputs?')) {
+                    await new Promise(r => setTimeout(r, 1500)); window.__inputsReads += 1; }
+                return response; }; })()""")
+        page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/technical")
+        precision = page.locator("select[aria-label='Report precision']")
+        precision.wait_for(state="visible", timeout=30000)
+        assert page.locator("[data-grid-section='project_setup-technical']").count() == 0   # the slow read is really pending
+        precision.focus()
+        page.wait_for_selector("[data-grid-section='project_setup-technical']", timeout=30000)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert page.evaluate("document.activeElement?.getAttribute('aria-label')") == "Report precision", page.evaluate(
+            "document.activeElement?.outerHTML.slice(0, 160)")
+        # Without a competing user focus the same slow deep link still lands on its group.
+        page.goto("about:blank")
+        page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/technical")
+        page.wait_for_selector("[data-grid-section='project_setup-technical']", timeout=30000)
+        page.wait_for_function("() => document.activeElement?.matches(\"[data-grid-section='project_setup-technical']\") === true",
+                               timeout=15000)
+        assert not errors, errors
+    finally:
+        context.close()
