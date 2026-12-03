@@ -584,12 +584,6 @@ _SCALAR_CAPEX_ITEM_NAMES: dict[str, str] = {
 _CONTINGENCIES_FIELD = "contingencies"
 
 
-def _item_has_valid_spending(item: Any) -> bool:
-    y0 = float(getattr(item, "y0_share", 0.0) or 0.0)
-    prof = tuple(getattr(item, "spending_profile", ()) or ())
-    return abs(y0 + sum(float(x) for x in prof) - 1.0) <= 0.001
-
-
 def _unique_capex_item_label(capex: Any, field_name: str) -> Optional[str]:
     label = _SCALAR_CAPEX_ITEM_NAMES.get(field_name)
     if label is None and field_name == _CONTINGENCIES_FIELD:
@@ -609,15 +603,15 @@ def activate_placeholder_capex_item(
     field_name: str,
     new_amount_keur: float,
     *,
-    basis_capex: Any = None,
     rename_zero: bool = False,
 ) -> Any:
     """Return a replacement ``CapexItem`` for ``field_name`` with ``new_amount_keur``.
 
-    Factory placeholders share ``name="Unused"`` and empty spending timing
-    ``(y0_share=0.0, spending_profile=())``.  Populating one assigns a unique
-    category name (for book depreciable basis) and inherits pro-rata construction
-    spending from ``basis_capex`` without inventing asset class or useful life.
+    Identifier-only helper: when a shared factory ``"Unused"`` placeholder is
+    populated (or explicitly renamed via ``rename_zero``), assign a deterministic
+    unique category name for ``BookDepreciableAssetBasis`` while preserving
+    ``asset_class``, ``y0_share``, ``spending_profile``, ``useful_life_override``,
+    and ``is_depreciable`` untouched.
     """
     import dataclasses
 
@@ -630,14 +624,6 @@ def activate_placeholder_capex_item(
         unique_name = _unique_capex_item_label(capex, field_name)
         if unique_name:
             updates["name"] = unique_name
-    if is_nonzero and not _item_has_valid_spending(existing_item):
-        from app.contingency_authority import _basis_weighted_spending
-
-        y0, prof = _basis_weighted_spending(
-            basis_capex if basis_capex is not None else capex
-        )
-        updates["y0_share"] = y0
-        updates["spending_profile"] = prof
     return dataclasses.replace(existing_item, **updates)
 
 
@@ -713,32 +699,17 @@ def fold_sub_lines_into_capex(
 
     # Build a new CapexStructure. ``CapexStructure`` is a
     # frozen dataclass, so we use ``dataclasses.replace``.
-    # Pass 1 applies categories that already carry valid spending shares so that
-    # Pass 2 (newly populated "Unused" placeholders) derives pro-rata timing from
-    # the active CAPEX structure.
+    # Process fields in deterministic sorted order; never mutate timing metadata.
     import dataclasses
 
-    active_deltas = {
-        field_name: delta
-        for field_name, delta in deltas.items()
-        if abs(delta) >= 1e-12
-    }
-    updates: dict[str, Any] = {}
-    deferred: list[tuple[str, float]] = []
-    for field_name, delta in active_deltas.items():
-        existing_item = getattr(capex, field_name)
-        new_amount = existing_item.amount_keur + delta
-        if new_amount > 1e-12 and not _item_has_valid_spending(existing_item):
-            deferred.append((field_name, new_amount))
+    current_capex = capex
+    for field_name in sorted(deltas):
+        delta = deltas[field_name]
+        if abs(delta) < 1e-12:
             continue
-        updates[field_name] = activate_placeholder_capex_item(
-            capex, field_name, new_amount
-        )
-
-    current_capex = dataclasses.replace(capex, **updates) if updates else capex
-    for field_name, new_amount in deferred:
+        existing_item = getattr(current_capex, field_name)
         new_item = activate_placeholder_capex_item(
-            current_capex, field_name, new_amount, basis_capex=current_capex
+            current_capex, field_name, existing_item.amount_keur + delta
         )
         current_capex = dataclasses.replace(current_capex, **{field_name: new_item})
     return current_capex

@@ -32,6 +32,7 @@ from typing import Mapping, Sequence
 from dateutil.relativedelta import relativedelta
 
 from app.capex_profiles.contract import ProfileSpec, build_weights, reject_duplicates
+from finco_core.inputs._models import CapexStructure
 from finco_core.inputs.construction_financing import (
     ConstructionCapexTimingInput, ConstructionFinancingInput, ConstructionPeriodSpec, ConstructionStructuringFeeInput,
 )
@@ -92,6 +93,11 @@ def month_grid(construction: ConstructionFinancingInput, construction_months: in
         if i > 0 and p.start_date != periods[i - 1].end_date + timedelta(days=1):
             raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", f"gap or overlap before period {i} ({periods[i - 1].end_date}..{p.start_date})")
 
+    fc = periods[0].start_date
+    canonical_cod = fc + relativedelta(months=construction_months)
+    boundary = date(canonical_cod.year, 6, 30) if canonical_cod.month <= 6 else date(canonical_cod.year, 12, 31)
+    rolled_cod = boundary if 0 <= (boundary - canonical_cod).days < 7 else canonical_cod
+
     starts_list: list[date] = []
     ends_list: list[date] = []
     month_to_period: list[int] = []
@@ -122,14 +128,10 @@ def month_grid(construction: ConstructionFinancingInput, construction_months: in
                 raise BindingUnsupported("CAPEX_BINDING_AXIS_MISALIGNED", "a construction period contains no month")
             bounds = [p.start_date + relativedelta(months=k) for k in range(rem + 1)]
             if bounds[-1] != p_excl:
-                # Two approved PeriodEngine mechanisms shift only the final boundary by <= 6 days:
-                # 1) COD strictly < 7 days before Jun 30 / Dec 31 rolls onto that semiannual boundary;
-                # 2) fc day-of-month clamping (e.g. 31st -> 30th across intermediate 6-month steps)
-                #    vs canonical cod = fc + relativedelta(months=construction_months).
-                stub_days = (p_excl - bounds[-1]).days
-                cod_roll = 0 < stub_days < 7 and (p_excl.month, p_excl.day) in ((6, 30), (12, 31))
-                day_clamp = 0 < stub_days <= 3 and periods[0].start_date + relativedelta(months=construction_months) == p_excl
-                if not (cod_roll or day_clamp):
+                # Derive exact canonical final end from PeriodEngine's own rules:
+                # either unrolled canonical COD (with intermediate day-31 clamping)
+                # or PeriodEngine's semiannual boundary roll onto Jun 30 / Dec 31.
+                if not (bounds[-1] < p_excl and p_excl in (canonical_cod, rolled_cod)):
                     raise BindingUnsupported(
                         "CAPEX_BINDING_AXIS_MISALIGNED",
                         f"construction ends {p.end_date} (next boundary {p_excl}) but month grid ends {bounds[-1]}",
@@ -178,7 +180,7 @@ def expand_to_months(construction: ConstructionFinancingInput, grid: MonthGrid) 
 
 
 def bind(construction: ConstructionFinancingInput, *, construction_months: int, category_amounts_keur: Mapping[str, float],
-         leaves: Sequence[Leaf] = ()) -> BoundConstruction:
+         leaves: Sequence[Leaf] = (), explicit_only_items: Mapping[str, str] = ()) -> BoundConstruction:
     """Monthly construction input.  With no profiled leaf the result is the date-preserving monthly equivalent of the input
     (the 'monthly baseline' used to attribute financing effects to the profile rather than to the finer interest grid)."""
     _refuse_unsupported(construction)
@@ -190,7 +192,7 @@ def bind(construction: ConstructionFinancingInput, *, construction_months: int, 
     for leaf in leaves:
         by_code.setdefault(leaf.category_field, []).append(leaf)
     item_codes = {item.code for item in construction.capex_items}
-    items_out: list[ConstructionCapexTimingInput] = []
+    by_out_code: dict[str, ConstructionCapexTimingInput] = {}
     bound_weights: dict[str, tuple[float, ...]] = {}
     default_weights: dict[str, tuple[float, ...]] = {}
     for item in construction.capex_items:
@@ -218,10 +220,46 @@ def bind(construction: ConstructionFinancingInput, *, construction_months: int, 
             weights = [float(x / Fraction(total)) for x in acc]
             bound_weights[item.code] = tuple(weights)
             default_weights[item.code] = tuple(default)
-        items_out.append(dataclasses.replace(item, payment_weights=tuple(weights)))
+        by_out_code[item.code] = dataclasses.replace(item, payment_weights=tuple(weights))
+
+    for code in sorted(explicit_only_items):
+        if code in item_codes:
+            raise BindingUnsupported("CAPEX_BINDING_EXPLICIT_DUPLICATE", code)
+        total = float(category_amounts_keur.get(code, 0.0))
+        category_leaves = by_code.get(code, [])
+        if total <= 0:
+            raise BindingUnsupported("CAPEX_BINDING_ZERO_CATEGORY", code)
+        if abs(sum(leaf.amount_keur for leaf in category_leaves) - total) > max(AMOUNT_TOLERANCE_KEUR, 1e-9 * abs(total)):
+            raise BindingUnsupported("CAPEX_BINDING_AMOUNT_MISMATCH",
+                                     f"{code}: leaves sum to {sum(l.amount_keur for l in category_leaves)!r}, category is {total!r}")
+        if any(leaf.amount_keur > 0.0 and leaf.spec is None for leaf in category_leaves):
+            raise BindingUnsupported(
+                "CAPEX_PLACEHOLDER_EXPLICIT_TIMING_REQUIRED",
+                f"{code} has no default construction timing; every positive line must carry an explicit monthly profile",
+            )
+        acc = [Fraction(0)] * n
+        for leaf in category_leaves:
+            if leaf.spec is None:
+                continue
+            a = Fraction(leaf.amount_keur)
+            for k, w in enumerate(build_weights(leaf.spec, n)):
+                acc[k] += a * w
+        weights = [float(x / Fraction(total)) for x in acc]
+        bound_weights[code] = tuple(weights)
+        by_out_code[code] = ConstructionCapexTimingInput(
+            code=code, name=explicit_only_items[code], payment_weights=tuple(weights),
+        )
+        item_codes.add(code)
+
     stray = sorted({leaf.category_field for leaf in profiled} - item_codes)
     if stray:
         raise BindingUnsupported("CAPEX_BINDING_CATEGORY_NOT_IN_CONSTRUCTION", ", ".join(stray))
+    canonical_order = tuple(CapexStructure._CAPEX_ITEM_FIELDS)
+    order_index = {code: idx for idx, code in enumerate(canonical_order)}
+    items_out = [
+        by_out_code[c]
+        for c in sorted(by_out_code, key=lambda code: (order_index.get(code, 999), code))
+    ]
     fee = construction.structuring_fee
     fee_out: ConstructionStructuringFeeInput | None = fee
     if fee is not None:

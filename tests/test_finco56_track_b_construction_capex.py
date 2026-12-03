@@ -57,17 +57,20 @@ def finco56_app(tmp_path, monkeypatch):
 # ── 1. ENG-01: monthly CAPEX binding on non-month-end COD & 31st-day clamping ─
 
 def test_eng01_non_month_end_cod_and_day31_clamping():
+    import dataclasses
+    from datetime import timedelta
+
     from app.capex_profiles.binding import BindingUnsupported
     from financial_engine.financing.generic_product_policy import derive_construction_financing
 
     for fc, cod, months in (
         (date(2028, 6, 30), date(2029, 12, 30), 18),  # <7d Dec31 COD roll
         (date(2027, 12, 31), date(2029, 1, 31), 13),  # 31 -> 30 clamping across Jun
+        (date(2028, 8, 31), date(2029, 8, 31), 12),   # 31 -> Feb 28 clamping then canonical 31st recovery
         (date(2028, 2, 29), date(2029, 2, 28), 12),   # leap day to non-leap day
         (date(2027, 12, 31), date(2029, 6, 30), 18),  # clean 18m baseline
     ):
         base = pf.create_generic_wind_reference()
-        import dataclasses
         pi = dataclasses.replace(
             base,
             info=dataclasses.replace(base.info, financial_close=fc, cod_date=cod, construction_months=months),
@@ -79,7 +82,6 @@ def test_eng01_non_month_end_cod_and_day31_clamping():
             assert s0 <= e0 and (s1 - e0).days == 1
 
     # Real mismatch (17 months on an 18-month timeline) still refuses cleanly
-    import dataclasses
     base = pf.create_generic_wind_reference()
     bad_pi = dataclasses.replace(
         base,
@@ -87,6 +89,21 @@ def test_eng01_non_month_end_cod_and_day31_clamping():
     )
     with pytest.raises(BindingUnsupported):
         month_grid(derive_construction_financing(bad_pi), 17)
+
+    # Arbitrary non-PeriodEngine end shifts (-1d / +1d / -2d on a clean 12m grid) must fail closed
+    clean_con = derive_construction_financing(
+        dataclasses.replace(
+            base,
+            info=dataclasses.replace(base.info, financial_close=date(2028, 1, 15), cod_date=date(2029, 1, 15), construction_months=12),
+        )
+    )
+    for shift in (-5, -2, -1, 1, 2):
+        altered_last = dataclasses.replace(
+            clean_con.periods[-1], end_date=clean_con.periods[-1].end_date + timedelta(days=shift)
+        )
+        irregular = dataclasses.replace(clean_con, periods=(*clean_con.periods[:-1], altered_last))
+        with pytest.raises(BindingUnsupported, match="CAPEX_BINDING_AXIS_MISALIGNED"):
+            month_grid(irregular, 12)
 
 
 def test_eng01_full_clean_run_with_cod_2029_12_30_18m():
@@ -125,78 +142,229 @@ def test_eng01_full_clean_run_with_cod_2029_12_30_18m():
 # ── 2. ENG-03: Unused CAPEX C.04..C.16 + Contingency API (Save != Run) ────────
 
 def test_eng03_ledger_sha_unchanged_and_unused_capex_runs_cleanly(finco56_app):
+    import json as _json
+    import sqlite3
+
+    from app.capex_profiles.service import save_profiles
+    from app.contingency_authority import CAPEX_ELIGIBLE_FIELDS, capex_basis_keur
+
     assert LEDGER_SHA256 == "b5406e61502edb48bfc29efbe396331f7f2c3bd9d46c38abd0e013e2906c6c6b"
     client = finco56_app.client
 
-    # Scalar helper activates multiple Unused slots cleanly
+    # Scalar helper activates multiple Unused slots strictly identifier-only (timing untouched)
     wind_pi = pf.create_generic_wind_reference()
     scalar_pi = _apply_scalar_capex(wind_pi, {"ops_prep": 120.0, "insurances": 240.0, "lease_tax": 180.0})
-    names = {getattr(scalar_pi.capex, k).name for k in ("ops_prep", "insurances", "lease_tax")}
-    assert "Unused" not in names and len(names) == 3
+    for k in ("ops_prep", "insurances", "lease_tax"):
+        orig = getattr(wind_pi.capex, k)
+        item = getattr(scalar_pi.capex, k)
+        assert item.name != "Unused"
+        assert item.y0_share == orig.y0_share == 0.0
+        assert item.spending_profile == orig.spending_profile == ()
+        assert item.asset_class == orig.asset_class
+        assert item.useful_life_override == orig.useful_life_override
 
-    # Full HTTP edit + save + run on seeded Wind project across Unused categories C.04, C.06, C.07, C.09, C.14
-    rec = create_reference_seeded_project(
-        user_id="finco56-u1",
-        requested_name="Wind Unused Check",
-        capacity_mw=20,
-        template_source="generic_wind_reference",
-    )
-    cl = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
-    assert cl["ok"] is True
-    by_cat = {ln["category"]: ln for ln in cl["lines"] if ln["active"]}
-    edits = []
-    for cat, amt in (("C.04", "110"), ("C.06", "220"), ("C.07", "330"), ("C.09", "440"), ("C.14", "150")):
-        ln = by_cat[cat]
-        edits.append({
-            "kind": "capex",
-            "sub_line_id": ln["sub_line_id"],
-            "label": ln["label"],
-            "amount_keur": amt,
-            "row_version": ln["row_version"],
-        })
+    def _create_wind(name):
+        return create_reference_seeded_project(
+            user_id="finco56-u1",
+            requested_name=name,
+            capacity_mw=20,
+            template_source="generic_wind_reference",
+        )
 
-    import json as _json
-    save_r = client.post(
-        cl["save"]["url"],
+    def _run_and_read(rec):
+        wb = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+        run_r = post_valid_csrf(
+            client,
+            "/v2/workbook/run",
+            headers={"HX-Request": "true"},
+            data={"project": rec.project_code, "content_hash": wb["composite_hash"], "workbook_version": wb["version"]},
+        )
+        return run_r, client.get("/v2/model-react/statements", params={"project": rec.project_code}).json()
+
+    # 0) Default baseline untouched
+    base_rec = _create_wind("Wind Baseline")
+    r_base, st_base = _run_and_read(base_rec)
+    assert r_base.status_code == 200 and r_base.headers.get("X-Finco-Run-Outcome") != "FAILED"
+    assert st_base["state"] == "CURRENT"
+
+    # 1) Populated Unused category WITHOUT explicit monthly timing must fail closed (never fabricate timing)
+    unprof_rec = _create_wind("Wind Unprofiled Refused")
+    cl_u = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": unprof_rec.project_code}).json()
+    ln_c06 = next(ln for ln in cl_u["lines"] if ln["active"] and ln["category"] == "C.06")
+    s_u = client.post(
+        cl_u["save"]["url"],
         data={
-            "project": rec.project_code,
+            "project": unprof_rec.project_code,
             "sheet": "capex",
-            "csrf_token": cl["save"]["csrf_token"],
-            "content_hash": cl["save"]["content_hash"],
-            "workbook_version": cl["save"]["workbook_version"],
-            "payload": _json.dumps(edits),
+            "csrf_token": cl_u["save"]["csrf_token"],
+            "content_hash": cl_u["save"]["content_hash"],
+            "workbook_version": cl_u["save"]["workbook_version"],
+            "payload": _json.dumps([{
+                "kind": "capex",
+                "sub_line_id": ln_c06["sub_line_id"],
+                "label": ln_c06["label"],
+                "amount_keur": "220",
+                "row_version": ln_c06["row_version"],
+            }]),
         },
         headers={"Accept": "application/json"},
     )
-    assert save_r.status_code == 200
-    cl_after = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
-    by_cat_after = {ln["category"]: ln for ln in cl_after["lines"] if ln["active"]}
-    assert by_cat_after["C.06"]["amount_keur"] == pytest.approx(220.0)
+    assert s_u.status_code == 200
+    r_fail, _ = _run_and_read(unprof_rec)
+    assert r_fail.status_code == 422 or r_fail.headers.get("X-Finco-Run-Outcome") == "FAILED"
 
-    wb = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
-    run_r = post_valid_csrf(
-        client,
-        "/v2/workbook/run",
-        headers={"HX-Request": "true"},
-        data={"project": rec.project_code, "content_hash": wb["composite_hash"], "workbook_version": wb["version"]},
+    # 2) Assigning explicit monthly timing (front vs back milestone) binds cleanly at the construction boundary
+    def _setup_profiled_wind(name, edits_in_order, shape="MILESTONE", month=1):
+        rec = _create_wind(name)
+        for cat, amt in edits_in_order:
+            cl = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+            ln = next(l for l in cl["lines"] if l["active"] and l["category"] == cat)
+            sr = client.post(
+                cl["save"]["url"],
+                data={
+                    "project": rec.project_code,
+                    "sheet": "capex",
+                    "csrf_token": cl["save"]["csrf_token"],
+                    "content_hash": cl["save"]["content_hash"],
+                    "workbook_version": cl["save"]["workbook_version"],
+                    "payload": _json.dumps([{
+                        "kind": "capex",
+                        "sub_line_id": ln["sub_line_id"],
+                        "label": ln["label"],
+                        "amount_keur": amt,
+                        "row_version": ln["row_version"],
+                    }]),
+                },
+                headers={"Accept": "application/json"},
+            )
+            assert sr.status_code == 200
+        cl_now = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec.project_code}).json()
+        ws_now = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+        profs = [
+            {"item_key": pl["finco_display_code"], "shape": shape, "explicit_percent": [], "milestone_month": month}
+            for pl in cl_now["projection"]["lines"]
+            if pl["category"] in {c for c, _ in edits_in_order} and pl["active"] and float(pl["amount_keur"] or 0) > 0
+        ]
+        save_profiles(
+            owner="finco56-u1",
+            project_id=rec.project_id,
+            expected_hash=cl_now["save"]["content_hash"],
+            expected_scenario_id=ws_now["scenario_id"] or "",
+            raw=_json.dumps({"version": 1, "profiles": profs}),
+        )
+        run_r, st = _run_and_read(rec)
+        assert run_r.status_code == 200 and run_r.headers.get("X-Finco-Run-Outcome") != "FAILED"
+        assert st["state"] == "CURRENT"
+        return rec, st
+
+    rec_front, st_front = _setup_profiled_wind("Wind Profile Front", [("C.06", "220"), ("C.07", "330")], "MILESTONE", 1)
+    rec_perm, st_perm = _setup_profiled_wind("Wind Profile Perm", [("C.07", "330"), ("C.06", "220")], "MILESTONE", 1)
+    rec_back, st_back = _setup_profiled_wind("Wind Profile Back", [("C.06", "220"), ("C.07", "330")], "MILESTONE", 18)
+
+    # Order-independence: permuting category edit order gives bit-identical financial results & IDC
+    assert st_front["results"]["metrics"] == st_perm["results"]["metrics"]
+    assert st_front["results"]["senior_debt"]["value_keur"] == st_perm["results"]["senior_debt"]["value_keur"]
+
+    # Front-loaded vs back-loaded monthly payment timing alters IDC while preserving Sources == Uses
+    from app.persistence.run_history_repository import get_run_history
+    front_cb = get_run_history("finco56-u1", rec_front.project_id)[0].financial_statements["construction_bridge"]
+    back_cb = get_run_history("finco56-u1", rec_back.project_id)[0].financial_statements["construction_bridge"]
+    idc_front = sum(float(p["senior_idc_accrual_keur"] or 0.0) for p in front_cb["periods"])
+    idc_back = sum(float(p["senior_idc_accrual_keur"] or 0.0) for p in back_cb["periods"])
+    assert idc_front > idc_back
+    assert abs(float(front_cb["summary"]["sources_uses_residual_keur"])) <= 1e-6
+    assert abs(float(back_cb["summary"]["sources_uses_residual_keur"])) <= 1e-6
+
+    # Reversal: zeroing C.06 & C.07 and clearing profiles restores default funding & IDC bit-identically
+    cl_rev = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec_front.project_code}).json()
+    rev_edits = [
+        {"kind": "capex", "sub_line_id": ln["sub_line_id"], "label": ln["label"], "amount_keur": "0", "row_version": ln["row_version"]}
+        for ln in cl_rev["lines"]
+        if ln["active"] and ln["category"] in ("C.06", "C.07")
+    ]
+    assert client.post(
+        cl_rev["save"]["url"],
+        data={
+            "project": rec_front.project_code,
+            "sheet": "capex",
+            "csrf_token": cl_rev["save"]["csrf_token"],
+            "content_hash": cl_rev["save"]["content_hash"],
+            "workbook_version": cl_rev["save"]["workbook_version"],
+            "payload": _json.dumps(rev_edits),
+        },
+        headers={"Accept": "application/json"},
+    ).status_code == 200
+    cl_rev2 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec_front.project_code}).json()
+    ws_rev = client.get("/v2/model-react/workspace", params={"project": rec_front.project_code}).json()["workbook"]
+    save_profiles(
+        owner="finco56-u1",
+        project_id=rec_front.project_id,
+        expected_hash=cl_rev2["save"]["content_hash"],
+        expected_scenario_id=ws_rev["scenario_id"] or "",
+        raw=_json.dumps({"version": 1, "profiles": []}),
     )
-    assert run_r.status_code == 200 and run_r.headers.get("X-Finco-Run-Outcome") != "FAILED"
+    r_rev, st_rev = _run_and_read(rec_front)
+    assert r_rev.status_code == 200
+    assert st_rev["results"]["metrics"] == st_base["results"]["metrics"]
+    assert st_rev["results"]["senior_debt"]["value_keur"] == st_base["results"]["senior_debt"]["value_keur"]
 
-    stmts = client.get("/v2/model-react/statements", params={"project": rec.project_code}).json()
-    assert stmts["state"] == "CURRENT"
+    # Shared C.08/C.11 authority + custom child row + C.13 percentage basis (never double counted)
+    rec_mix = _create_wind("Wind Mixed C08 C11 C13")
+    cl_m = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec_mix.project_code}).json()
+    from tests.model_mutation_csrf import post_valid_mutation
+    assert post_valid_mutation(client, "/v2/capex/line/add", data={
+        "project": rec_mix.project_code,
+        "parent_category_code": "C.11",
+        "label": "Custom Shared Advisory",
+        "amount_keur": "150",
+        "notes": "",
+        "csrf_token": cl_m["line_management"]["csrf_tokens"]["add"],
+        "content_hash": cl_m["save"]["content_hash"],
+        "workbook_version": cl_m["save"]["workbook_version"],
+    }, follow_redirects=False).status_code in (200, 303)
+    cl_m2 = client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec_mix.project_code}).json()
+    assert client.post(
+        cl_m2["save"]["contingency"]["url"],
+        data={
+            "project": rec_mix.project_code,
+            "kind": "capex",
+            "contingency_pct": "10",
+            "clear": "false",
+            "csrf_token": cl_m2["save"]["contingency"]["csrf_token"],
+            "content_hash": cl_m2["save"]["content_hash"],
+            "workbook_version": cl_m2["save"]["workbook_version"],
+        },
+    ).status_code == 200
+    r_mix, st_mix = _run_and_read(rec_mix)
+    assert r_mix.status_code == 200 and st_mix["state"] == "CURRENT"
+    # Verify C.13 uses eligible sum once (excluding C.13 itself and financing/DSRA)
+    assert len(CAPEX_ELIGIBLE_FIELDS) == 14
+    expected_elig_basis = float(cl_m2["projection"]["saved_total_keur"])
+    assert expected_elig_basis == pytest.approx(float(client.get("/v2/model-react/costlines", params={"sheet": "capex", "project": rec_mix.project_code}).json()["projection"]["saved_total_keur"]))
+    mix_cb = get_run_history("finco56-u1", rec_mix.project_id)[0].financial_statements["construction_bridge"]
+    hard_capex_mix = sum(float(p["hard_capex_uses_keur"] or 0.0) for p in mix_cb["periods"])
+    assert hard_capex_mix == pytest.approx(expected_elig_basis * 1.10, abs=0.05)
 
 
 def test_eng03_contingency_react_api_guards_and_save_not_run(finco56_app):
+    import sqlite3
+    from app.cost_line_ledger import assert_no_source_provenance
+
     client = finco56_app.client
-    rec = create_reference_seeded_project(
-        user_id="finco56-u1",
-        requested_name="Wind Contingency",
-        capacity_mw=20,
-        template_source="generic_wind_reference",
-    )
+    # Check full response of GET /costlines across all four {capex,opex}-{solar,wind} pairs is provenance-free
+    for tmpl, nm in (("generic_solar_reference", "Solar Guard"), ("generic_wind_reference", "Wind Contingency")):
+        rec_pair = create_reference_seeded_project(user_id="finco56-u1", requested_name=nm, capacity_mw=20, template_source=tmpl)
+        for sh in ("capex", "opex"):
+            p = client.get("/v2/model-react/costlines", params={"sheet": sh, "project": rec_pair.project_code}).json()
+            assert_no_source_provenance({k: v for k, v in p.items() if k != "save"})
+            assert "workbook_version" not in (p.get("contingency") or {})
+        if tmpl == "generic_wind_reference":
+            rec = rec_pair
 
     opex_cl = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": rec.project_code}).json()
     cont = opex_cl["contingency"]
+    save_env = opex_cl["save"]
+    cont_cmd = save_env["contingency"]
     assert cont["target"] == "B.13"
     assert cont["source"] == "reference_amount"
     assert cont["editable"] is True
@@ -206,48 +374,66 @@ def test_eng03_contingency_react_api_guards_and_save_not_run(finco56_app):
     ref_cl = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": finco56_app.ref_code}).json()
     assert ref_cl["contingency"]["editable"] is False
     ref_post = client.post(
-        "/v2/model-react/costlines/contingency",
+        cont_cmd["url"],
         data={
             "project": finco56_app.ref_code,
             "kind": "opex",
             "contingency_pct": "5",
-            "csrf_token": ref_cl["contingency"]["csrf_token"],
-            "content_hash": ref_cl["contingency"]["content_hash"],
-            "workbook_version": ref_cl["contingency"]["workbook_version"],
+            "csrf_token": ref_cl["save"]["contingency"]["csrf_token"],
+            "content_hash": ref_cl["save"]["content_hash"],
+            "workbook_version": ref_cl["save"]["workbook_version"],
         },
     )
     assert ref_post.status_code == 403
 
+    # Unsupported vertical rejected (422)
+    dc_rec = create_reference_seeded_project(user_id="finco56-u1", requested_name="DC Unsupported", capacity_mw=20, template_source="generic_data_center_reference")
+    dc_cl = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": dc_rec.project_code}).json()
+    assert dc_cl["contingency"] is None
+    dc_post = client.post(
+        cont_cmd["url"],
+        data={
+            "project": dc_rec.project_code,
+            "kind": "opex",
+            "contingency_pct": "5",
+            "csrf_token": cont_cmd["csrf_token"],
+            "content_hash": dc_cl["save"]["content_hash"],
+            "workbook_version": dc_cl["save"]["workbook_version"],
+        },
+    )
+    assert dc_post.status_code in (403, 422)
+
     # Unauthenticated -> 401
     with TestClient(finco56_app.app) as anon:
-        r401 = anon.post("/v2/model-react/costlines/contingency", data={"project": rec.project_code, "kind": "opex", "contingency_pct": "5"})
+        r401 = anon.post(cont_cmd["url"], data={"project": rec.project_code, "kind": "opex", "contingency_pct": "5"})
         assert r401.status_code == 401
 
     # Bad CSRF -> 403
     r_csrf = client.post(
-        "/v2/model-react/costlines/contingency",
+        cont_cmd["url"],
         data={
             "project": rec.project_code,
             "kind": "opex",
             "contingency_pct": "5",
             "csrf_token": "bad-token",
-            "content_hash": cont["content_hash"],
-            "workbook_version": cont["workbook_version"],
+            "content_hash": save_env["content_hash"],
+            "workbook_version": save_env["workbook_version"],
         },
     )
     assert r_csrf.status_code == 403
 
-    # Invalid percentage -> 422
-    for bad in ("-1", "105", "abc"):
+    # Invalid percentage / blank without explicit clear -> 422
+    for bad in ("-1", "105", "abc", "NaN", "inf", ""):
         r_bad = client.post(
-            "/v2/model-react/costlines/contingency",
+            cont_cmd["url"],
             data={
                 "project": rec.project_code,
                 "kind": "opex",
                 "contingency_pct": bad,
-                "csrf_token": cont["csrf_token"],
-                "content_hash": cont["content_hash"],
-                "workbook_version": cont["workbook_version"],
+                "clear": "false",
+                "csrf_token": cont_cmd["csrf_token"],
+                "content_hash": save_env["content_hash"],
+                "workbook_version": save_env["workbook_version"],
             },
         )
         assert r_bad.status_code == 422
@@ -262,43 +448,61 @@ def test_eng03_contingency_react_api_guards_and_save_not_run(finco56_app):
     )
     assert r0.status_code == 200 and r0.headers.get("X-Finco-Run-Outcome") != "FAILED"
 
-    # Re-fetch tokens and set OPEX B.13 = 8.5%: rotates CAS hash, marks Run STALE (Save != Run)
+    # Explicit 0% sets project=0.0 (distinct from clear=true) and marks STALE without running
+    opex_z = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": rec.project_code}).json()
+    saved_zero = client.post(
+        opex_z["save"]["contingency"]["url"],
+        data={
+            "project": rec.project_code,
+            "kind": "opex",
+            "contingency_pct": "0",
+            "clear": "false",
+            "csrf_token": opex_z["save"]["contingency"]["csrf_token"],
+            "content_hash": opex_z["save"]["content_hash"],
+            "workbook_version": opex_z["save"]["workbook_version"],
+        },
+    )
+    assert saved_zero.status_code == 200
+    assert saved_zero.json()["contingency"]["pct"] == 0.0
+    assert saved_zero.json()["contingency"]["source"] == "project"
+
+    # Set OPEX B.13 = 8.5%: rotates CAS hash, marks Run STALE (Save != Run)
     opex2 = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": rec.project_code}).json()
-    cont2 = opex2["contingency"]
     saved = client.post(
-        "/v2/model-react/costlines/contingency",
+        opex2["save"]["contingency"]["url"],
         data={
             "project": rec.project_code,
             "kind": "opex",
             "contingency_pct": "8.5",
-            "csrf_token": cont2["csrf_token"],
-            "content_hash": cont2["content_hash"],
-            "workbook_version": cont2["workbook_version"],
+            "clear": "false",
+            "csrf_token": opex2["save"]["contingency"]["csrf_token"],
+            "content_hash": opex2["save"]["content_hash"],
+            "workbook_version": opex2["save"]["workbook_version"],
         },
     )
     assert saved.status_code == 200
     body = saved.json()
     assert body["contingency"]["pct"] == pytest.approx(8.5)
     assert body["contingency"]["source"] == "project"
-    assert body["content_hash"] != cont2["content_hash"]
+    assert body["save"]["content_hash"] != opex2["save"]["content_hash"]
 
     # Stale old CAS hash rejected (409)
     r_stale = client.post(
-        "/v2/model-react/costlines/contingency",
+        opex2["save"]["contingency"]["url"],
         data={
             "project": rec.project_code,
             "kind": "opex",
             "contingency_pct": "4.0",
-            "csrf_token": cont2["csrf_token"],
-            "content_hash": cont2["content_hash"],
-            "workbook_version": cont2["workbook_version"],
+            "clear": "false",
+            "csrf_token": opex2["save"]["contingency"]["csrf_token"],
+            "content_hash": opex2["save"]["content_hash"],
+            "workbook_version": opex2["save"]["workbook_version"],
         },
     )
     assert r_stale.status_code == 409
 
     # Statements still STALE until explicit Run
-    stmts_before = client.get("/v2/model-react/statements", params={"project": rec.project_code}).json()
-    assert stmts_before["state"] == "STALE"
+    assert client.get("/v2/model-react/statements", params={"project": rec.project_code}).json()["state"] == "STALE"
 
     # Explicit Run makes statements CURRENT with updated authority
     wb3 = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
@@ -314,19 +518,45 @@ def test_eng03_contingency_react_api_guards_and_save_not_run(finco56_app):
     # Clear reverts cleanly back to reference_amount
     opex3 = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": rec.project_code}).json()
     cleared = client.post(
-        "/v2/model-react/costlines/contingency",
+        opex3["save"]["contingency"]["url"],
         data={
             "project": rec.project_code,
             "kind": "opex",
             "clear": "true",
-            "csrf_token": opex3["contingency"]["csrf_token"],
-            "content_hash": opex3["contingency"]["content_hash"],
-            "workbook_version": opex3["contingency"]["workbook_version"],
+            "csrf_token": opex3["save"]["contingency"]["csrf_token"],
+            "content_hash": opex3["save"]["content_hash"],
+            "workbook_version": opex3["save"]["workbook_version"],
         },
     )
     assert cleared.status_code == 200
     assert cleared.json()["contingency"]["pct"] is None
     assert cleared.json()["contingency"]["source"] == "reference_amount"
+
+    # Scenario override active blocks project-level mutation (409) and sets editable=False
+    ws = client.get("/v2/model-react/workspace", params={"project": rec.project_code}).json()["workbook"]
+    scen_id = ws["scenario_id"]
+    if scen_id:
+        with sqlite3.connect(db.DB_PATH) as conn:
+            conn.execute(
+                "UPDATE project_scenarios SET overrides_json=? WHERE project_id=? AND scenario_id=?",
+                ('{"_contingency_pct_overrides": {"opex": 4.5}}', rec.project_id, scen_id),
+            )
+            conn.commit()
+        opex_sc = client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": rec.project_code}).json()
+        assert opex_sc["contingency"]["source"] == "scenario_override" and opex_sc["contingency"]["editable"] is False
+        r_ov = client.post(
+            opex_sc["save"]["contingency"]["url"],
+            data={
+                "project": rec.project_code,
+                "kind": "opex",
+                "contingency_pct": "9.0",
+                "clear": "false",
+                "csrf_token": opex_sc["save"]["contingency"]["csrf_token"],
+                "content_hash": opex_sc["save"]["content_hash"],
+                "workbook_version": opex_sc["save"]["workbook_version"],
+            },
+        )
+        assert r_ov.status_code == 409
 
 
 # ── 3. TB-01 / TB-02 / TB-03 Persistence, Decimal Checks & Legacy Compatibility

@@ -108,6 +108,7 @@ def catalogue(pis, project_id: str) -> tuple[tuple[CapexItemView, ...], tuple[Ca
 def build_timeline(snapshot: dict[str, Any], months: int) -> Timeline:
     """Month dates and the existing construction-period index of each month.  Degrades to 'unavailable' rather than inventing dates."""
     try:
+        import dataclasses
         from app.capex_profiles.binding import month_grid
         from app.input_adapter import build_projectinputs_from_snapshot
         from finco_core.inputs import PeriodFrequency as InputPeriodFrequency
@@ -117,7 +118,18 @@ def build_timeline(snapshot: dict[str, Any], months: int) -> Timeline:
         info = pi.info
         if info.period_frequency != InputPeriodFrequency.SEMESTRIAL:
             return Timeline(False, "UNSUPPORTED_PERIOD_FREQUENCY", months)      # same boundary as the construction financing derivation
-        construction = derive_construction_financing(pi)
+        # Zero-timing placeholders (amount > 0, y0_share == 0, spending_profile == ())
+        # have no default timing until profiled in the planner; omit them only when
+        # asking derive_construction_financing for construction period dates.
+        updates = {
+            f: dataclasses.replace(getattr(pi.capex, f), amount_keur=0.0)
+            for f in pi.capex._CAPEX_ITEM_FIELDS
+            if float(getattr(pi.capex, f).amount_keur) > 0.0
+            and float(getattr(pi.capex, f).y0_share) == 0.0
+            and len(getattr(pi.capex, f).spending_profile) == 0
+        }
+        pi_dates = dataclasses.replace(pi, capex=dataclasses.replace(pi.capex, **updates)) if updates else pi
+        construction = derive_construction_financing(pi_dates)
         grid = month_grid(construction, months)
         starts = tuple(p.start_date for p in construction.periods)
         ends = tuple(p.end_date for p in construction.periods)

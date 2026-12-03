@@ -435,10 +435,7 @@ export interface CostLineContingencyInfo {
   basis_mode: string;
   editable: boolean;
   scenario_error?: string | null;
-  url: string;
-  csrf_token: string;
-  content_hash: string;
-  workbook_version: string;
+  scenario_id?: string | null;
 }
 
 export interface CostLinesPayload {
@@ -448,7 +445,7 @@ export interface CostLinesPayload {
   lines: CostLinePayload[];
   /** WF-06B additive ledger classification and saved group subtotals; `null` when unavailable (never fabricated). */
   projection?: CostLinesProjection | null;
-  /** FINCO56: typed C.13 / B.13 percentage contingency authority & Save contract. */
+  /** FINCO56: typed C.13 / B.13 percentage contingency authority (pure metadata; mutation command lives under save.contingency). */
   contingency?: CostLineContingencyInfo | null;
   save: {
     url: string;
@@ -457,6 +454,11 @@ export interface CostLinesPayload {
     content_hash: string;
     workbook_version: string;
     max_batch_lines: number;
+    contingency?: {
+      url: string;
+      method: string;
+      csrf_token: string;
+    };
   };
   /** WF-React-2: canonical line-management routes (add / deactivate / reactivate). */
   line_management: {

@@ -594,24 +594,10 @@ def _apply_scalar_capex(
     NOT the snapshot key.  Values must already be floats.
     """
     new_capex = proj.capex
-    deferred: list[tuple[str, float]] = []
-    for field_name, amount_keur in scalars.items():
-        current_item = getattr(new_capex, field_name)
-        amount = float(amount_keur)
-        if amount > 1e-12 and (
-            abs(float(getattr(current_item, "y0_share", 0.0) or 0.0)
-                + sum(float(x) for x in (getattr(current_item, "spending_profile", ()) or ())) - 1.0)
-            > 0.001
-        ):
-            deferred.append((field_name, amount))
-            continue
+    for field_name in sorted(scalars):
+        amount = float(scalars[field_name])
         new_item = activate_placeholder_capex_item(
             new_capex, field_name, amount, rename_zero=True
-        )
-        new_capex = dc_replace(new_capex, **{field_name: new_item})
-    for field_name, amount in deferred:
-        new_item = activate_placeholder_capex_item(
-            new_capex, field_name, amount, basis_capex=new_capex, rename_zero=True
         )
         new_capex = dc_replace(new_capex, **{field_name: new_item})
     return dc_replace(proj, capex=new_capex)

@@ -60,9 +60,13 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
   const shlPolicyBlocking = (dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
     || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy");
   const bessBlocking = (dirtyTotal.breakdown["bess-contract"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("bess-contract");
+  const contingencyBlocking = dirtyTotal.pendingKeys.some((k) => k.startsWith("cost-contingency-"))
+    || Object.entries(dirtyTotal.breakdown).some(([k, v]) => k.startsWith("cost-contingency-") && (v ?? 0) > 0);
   const shlPolicyReason = bessBlocking && !shlPolicyBlocking
     ? "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel before Save All."
-    : "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All.";
+    : contingencyBlocking && !shlPolicyBlocking
+      ? "Cost contingency percentage has unsaved or unresolved changes. Save, discard, or reconcile it before Save All."
+      : "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All.";
 
   // Escape closes the panel and returns focus to its toggle.
   useEffect(() => {
@@ -74,9 +78,9 @@ export function ChangesDrawer({ capability, onSaveAll, saving = false, waiting =
     return () => window.removeEventListener("keydown", onKey);
   }, [open, confirm]);
 
-  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || shlPolicyBlocking || bessBlocking || saving || waiting || !onSaveAll;
+  const saveDisabled = availability.state === "blocked" || changes.blocking !== null || shlPolicyBlocking || bessBlocking || contingencyBlocking || saving || waiting || !onSaveAll;
   const saveReason = waiting ? "Updating to the latest saved version… Save changes is available again in a moment; your edits are kept."
-    : shlPolicyBlocking || bessBlocking ? shlPolicyReason
+    : shlPolicyBlocking || bessBlocking || contingencyBlocking ? shlPolicyReason
     : availability.state === "blocked" ? availability.reason : changes.blocking;
   // Mirror the one Save All action into the top bar (same handler, same availability); removed again when this panel unmounts.
   useEffect(() => {

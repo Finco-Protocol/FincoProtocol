@@ -636,29 +636,74 @@ export interface SaveCostContingencyArgs {
   project: string;
   kind: "capex" | "opex";
   contingencyPct: number | null;
+  clear: boolean;
   csrfToken: string;
   contentHash: string;
   workbookVersion: string;
 }
 
 export type SaveCostContingencyResult =
-  | { ok: true; contingency: CostLineContingencyInfo; content_hash: string; workbook_version: string }
-  | { ok: false; status: number; code: string; message: string };
+  | { kind: "saved"; contingency: CostLineContingencyInfo; contentHash: string; workbookVersion: string }
+  | { kind: "refused"; status: number; code: string; message: string }
+  | { kind: "unknown"; message: string };
+
+export function isValidContingencyInfo(raw: unknown, expectedKind: "capex" | "opex"): raw is CostLineContingencyInfo {
+  if (!raw || typeof raw !== "object") return false;
+  const c = raw as Partial<CostLineContingencyInfo>;
+  const expectedTarget = expectedKind === "capex" ? "C.13" : "B.13";
+  if (c.kind !== expectedKind || c.target !== expectedTarget) return false;
+  if (c.pct !== null && (typeof c.pct !== "number" || !Number.isFinite(c.pct) || c.pct < 0 || c.pct > 100)) return false;
+  if (c.source !== "project" && c.source !== "scenario_override" && c.source !== "reference_amount") return false;
+  if (c.reference_pct !== null && (typeof c.reference_pct !== "number" || !Number.isFinite(c.reference_pct))) return false;
+  if (typeof c.basis_mode !== "string" || !c.basis_mode) return false;
+  if (typeof c.editable !== "boolean") return false;
+  return true;
+}
+
+export function contingencyMatchesAttempt(
+  c: CostLineContingencyInfo,
+  attempt: { clear: boolean; pct: number | null },
+): boolean {
+  if (attempt.clear) return c.pct === null && c.source !== "project";
+  return (
+    attempt.pct !== null
+    && c.pct !== null
+    && Math.abs(c.pct - attempt.pct) <= 1e-9
+    && c.source === "project"
+  );
+}
+
+const UNKNOWN_CONTINGENCY_SAVE =
+  "The Save outcome is UNKNOWN: no definitive answer was received, so the contingency save may or may not have been committed. Your value is kept and contingency editing is locked until reconciled against the server.";
 
 /** Save or clear the typed C.13 / B.13 percentage contingency (never runs the model). */
 export async function saveCostContingency(args: SaveCostContingencyArgs): Promise<SaveCostContingencyResult> {
   const body = new URLSearchParams({
     project: args.project,
     kind: args.kind,
-    contingency_pct: args.contingencyPct === null ? "" : String(args.contingencyPct),
-    clear: args.contingencyPct === null ? "true" : "false",
+    contingency_pct: args.clear || args.contingencyPct === null ? "" : String(args.contingencyPct),
+    clear: args.clear ? "true" : "false",
     csrf_token: args.csrfToken,
     content_hash: args.contentHash,
     workbook_version: args.workbookVersion,
   });
-  const response = await postForm(args.url, body);
-  if (response === null) {
-    return { ok: false, status: 0, code: "NETWORK_ERROR", message: "Could not reach the server. Contingency was not changed." };
+  let response: Response;
+  try {
+    response = await fetch(args.url, {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "manual",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: body.toString(),
+    });
+  } catch {
+    return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };
+  }
+  if (response.type === "opaqueredirect" || !(response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
+    return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };
   }
   let payload: Record<string, unknown> | null = null;
   try {
@@ -666,18 +711,35 @@ export async function saveCostContingency(args: SaveCostContingencyArgs): Promis
   } catch {
     payload = null;
   }
-  if (!response.ok || !payload || payload.ok !== true) {
+  if (!payload) {
+    return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };
+  }
+  if (response.ok && payload.ok === true) {
+    const saveMeta = (payload.save && typeof payload.save === "object" ? payload.save : null) as Record<string, unknown> | null;
+    const contentHash = String(saveMeta?.content_hash ?? "");
+    const workbookVersion = String(saveMeta?.workbook_version ?? "");
+    if (
+      isValidContingencyInfo(payload.contingency, args.kind)
+      && contingencyMatchesAttempt(payload.contingency, { clear: args.clear, pct: args.contingencyPct })
+      && contentHash.length > 0
+      && workbookVersion.length > 0
+    ) {
+      return {
+        kind: "saved",
+        contingency: payload.contingency,
+        contentHash,
+        workbookVersion,
+      };
+    }
+    return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };
+  }
+  if (!response.ok && response.status >= 400 && response.status < 500 && payload.ok === false && typeof payload.code === "string" && payload.code) {
     return {
-      ok: false,
+      kind: "refused",
       status: response.status,
-      code: String(payload?.code ?? "CONTINGENCY_SAVE_REFUSED"),
-      message: String(payload?.message ?? `Could not save contingency (HTTP ${response.status}).`),
+      code: payload.code,
+      message: String(payload.message ?? `Could not save contingency (HTTP ${response.status}).`),
     };
   }
-  return {
-    ok: true,
-    contingency: payload.contingency as CostLineContingencyInfo,
-    content_hash: String(payload.content_hash ?? ""),
-    workbook_version: String(payload.workbook_version ?? ""),
-  };
+  return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };
 }
