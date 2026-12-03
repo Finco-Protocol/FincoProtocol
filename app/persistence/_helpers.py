@@ -83,6 +83,10 @@ SCENARIO_INPUT_FIELDS: set[str] = {
     "opex_y1_total_keur",
     "senior_tenor_years",
     "rev_multistream_config_json",
+    "rev_merchant_price_curve_json",
+    "rev_co2_enabled",
+    "rev_co2_price_eur_mwh",
+    "rev_co2_price_schedule_json",
     "bess_native_config_json",
     "developer_economics_json",
 }

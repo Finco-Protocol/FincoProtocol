@@ -80,6 +80,61 @@ def build_effective_revenue_inputs(pis: Any, *, contracts_active: bool = False) 
         rows.append(_row("merchant_balancing", "Merchant balancing", round(merchant_fraction * 100, 6), "% of spot sales",
                          "Saved input", "Deducted from merchant (spot) electricity revenue only, not from contracted PPA revenue.",
                          "Editable in 2. Merchant Adjustments."))
+
+    # --- merchant price authority ------------------------------------------------------------------------------------------------------------
+    if contracts_active:
+        rows.append(_row("merchant_curve", "Merchant price curve", None, "EUR/MWh", "Not used",
+                         "Explicit revenue contracts govern merchant streams.", "Edit streams in Revenue & PPA contracts."))
+    else:
+        cal_prices = tuple(getattr(revenue, "market_prices_by_calendar_year_eur_mwh", ()) or ())
+        cal_start = getattr(revenue, "market_price_calendar_start_year", None)
+        if cal_prices and cal_start is not None:
+            rows.append(_row(
+                "merchant_curve", "Merchant price curve", float(cal_prices[0]), "EUR/MWh",
+                f"Calendar-year schedule ({cal_start}-{cal_start + len(cal_prices) - 1})",
+                f"Nominal calendar-year schedule covering {len(cal_prices)} years ({cal_start}-{cal_start + len(cal_prices) - 1}); market inflation is not re-applied.",
+                "Editable in Annual Merchant & CO2 Price Curves.",
+            ))
+        elif getattr(revenue, "market_prices_curve", ()):
+            legacy_curve = tuple(getattr(revenue, "market_prices_curve", ()) or ())
+            rows.append(_row(
+                "merchant_curve", "Merchant price curve", float(legacy_curve[0]), "EUR/MWh",
+                "Project template / operating-year curve",
+                "Operating-year fallback curve applies when no calendar-year merchant schedule is saved.",
+                "Editable in Annual Merchant & CO2 Price Curves.",
+            ))
+
+    # --- CO2 certificate pricing (EUR/MWh on total generation) ------------------------------------------------------------------------------
+    co2_enabled = bool(getattr(revenue, "co2_enabled", False))
+    co2_cal_prices = tuple(getattr(revenue, "co2_prices_by_calendar_year_eur_mwh", ()) or ())
+    co2_cal_start = getattr(revenue, "co2_price_calendar_start_year", None)
+    if not co2_enabled:
+        rows.append(_row(
+            "co2", "CO2 certificate price", 0.0, "EUR/MWh", "Disabled",
+            "CO2 certificate revenue is disabled (0.00 kEUR).",
+            "Editable in Annual Merchant & CO2 Price Curves.",
+        ))
+    elif co2_cal_prices and co2_cal_start is not None:
+        rows.append(_row(
+            "co2", "CO2 certificate price", float(co2_cal_prices[0]), "EUR/MWh",
+            f"Annual schedule ({co2_cal_start}-{co2_cal_start + len(co2_cal_prices) - 1})",
+            "Annual nominal EUR/MWh schedule applied to total generation (not EUR/tCO2).",
+            "Editable in Annual Merchant & CO2 Price Curves.",
+        ))
+    else:
+        entered_co2 = _num(snapshot.get("rev_co2_price_eur_mwh"))
+        co2_val = _num(getattr(revenue, "co2_certificate_price_eur_per_mwh", 0.0)) or 0.0
+        if entered_co2 is not None:
+            co2_src = "Saved input"
+            co2_det = "Flat scalar EUR/MWh applied to total generation (not EUR/tCO2)."
+        else:
+            co2_val = _num(getattr(revenue, "co2_price_eur", 0.0)) or 0.0
+            co2_src = "Project template default"
+            co2_det = "Template default EUR/MWh applied to total generation (not EUR/tCO2)."
+        rows.append(_row(
+            "co2", "CO2 certificate price", co2_val, "EUR/MWh", co2_src, co2_det,
+            "Editable in Annual Merchant & CO2 Price Curves.",
+        ))
     return tuple(rows)
 
 

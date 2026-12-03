@@ -1724,8 +1724,10 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
 # ───────────────────────────── PR-U2b: OPEX lines by year (read-only, own module) ─────────────────────────────
 # A read-only GET over the same OPEX view model as the group projection. Its own section, outside the historical RC-M and RC-UX blocks.
 from app.v2.react_opex_lines import router as _u2_opex_lines_router  # noqa: E402
+from app.v2.react_revenue_curves import router as _finco57_revenue_curves_router  # noqa: E402
 
 router.include_router(_u2_opex_lines_router)
+router.include_router(_finco57_revenue_curves_router)
 
 
 # ───────────────────────────── RC-M: React adapters (own modules) ─────────────────────────────

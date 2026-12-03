@@ -31,7 +31,12 @@ const SHEET_SECTION: Partial<Record<Props["sheet"], EditSection>> = { project_se
 /** Structured configuration payloads owned by dedicated typed editors (Capital
  *  Stack proposal, bankability configuration). They are stored as JSON documents;
  *  a free-text box would be raw JSON mutation, so they stay read-only here. */
-const STRUCTURED_PAYLOAD_FIELDS = new Set(["debt.financing.instruments", "debt.bankability.configuration"]);
+const STRUCTURED_PAYLOAD_FIELDS = new Set([
+  "debt.financing.instruments",
+  "debt.bankability.configuration",
+  "revenue.merchant.price_curve_json",
+  "revenue.balancing.co2_price_schedule_json",
+]);
 const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "project_setup.technical.construction_months"]);
 /** Delegated to the typed Valuation & SHL timing policy editor in Financing -> Investors & sponsor. */
 const INVESTOR_POLICY_DELEGATED_FIELDS = new Set(["debt.valuation.configuration"]);

@@ -37,6 +37,9 @@ def financial_statement_tables(projection, *, payload=None, runtime_result=None)
         table["annual"] = statement_table(getattr(projection, attr + "_annual_rows"),
                                           getattr(projection, attr + "_annual_labels"),
                                           table_id + "-annual", title, "Canonical annual view · flows summed; stocks year-end.")
+        if table_id == "pnl" and runtime_result is not None:
+            from app.workbook.revenue_run_evidence import enrich_pnl_revenue_breakdown
+            table = enrich_pnl_revenue_breakdown(table, runtime_result=runtime_result)
         if table_id == "cash_flow" and runtime_result is not None:
             table = enrich_pf_cash_flow_table(table, runtime_result=runtime_result)
         result.append(table)

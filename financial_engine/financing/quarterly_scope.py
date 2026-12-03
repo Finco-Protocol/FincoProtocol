@@ -79,6 +79,9 @@ def require_supported_quarterly_project(pi) -> None:
         schedule = getattr(rev, name)
         if schedule is not None and schedule.semiannual_values:
             _refuse("QUARTERLY_LEGACY_PERIOD_VECTOR_UNSUPPORTED", f"revenue.{name} is keyed to six-month rows")
+    if getattr(rev, "co2_prices_by_calendar_year_eur_mwh", ()):
+        _refuse("QUARTERLY_LEGACY_PERIOD_VECTOR_UNSUPPORTED",
+                "revenue.co2_prices_by_calendar_year_eur_mwh is not admitted on a 3/3 axis")
     if rev.first_merchant_operating_period_index is not None or rev.ppa_tariff_by_operating_period:
         _refuse("QUARTERLY_LEGACY_PERIOD_VECTOR_UNSUPPORTED",
                 "first-merchant row index / per-row tariff vector is keyed to six-month rows")

@@ -6,6 +6,7 @@ import { OpexProjection } from "../projection/OpexProjection";
 import { ConstructionTiming } from "../timing/ConstructionTiming";
 import type { GridSaveOutcome } from "../CanonicalInputGrid";
 import { SheetFieldsEditor } from "../workflow/SheetFieldsEditor";
+import { RevenueCurvesEditor } from "../revenue/RevenueCurvesEditor";
 
 export type StudioId = "capex-profile" | "revenue-assumptions" | "opex-projection" | "construction-timing" | "import";
 const STUDIOS: ReadonlyArray<{ id: StudioId; label: string }> = [
@@ -44,6 +45,7 @@ export function InputStudios({ project, protectedReference, reloadKey, onSaved, 
         <div data-revenue-assumptions="true">
           <p className="rx-note">Revenue price, indexation and operating assumptions of the project. Each field saves on its own and never runs the model. Contract-level terms are edited under Revenue &amp; PPA contracts above.</p>
           <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={reloadKey} onSaved={onSaved} />
+          <RevenueCurvesEditor project={project} protectedReference={protectedReference} reloadKey={reloadKey} onSaved={onSaved} />
         </div>
       )}
       {studio === "construction-timing" && <ConstructionTiming project={project} protectedReference={protectedReference} reloadKey={reloadKey} onSaveCells={onSaveCells} onSaved={onSaved} />}

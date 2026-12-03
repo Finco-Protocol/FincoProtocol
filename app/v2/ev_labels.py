@@ -31,6 +31,7 @@ _EV_HIDDEN: frozenset[str] = frozenset({
     "revenue.balancing.cost_eur_per_mwh",
     "revenue.balancing.co2_enabled",
     "revenue.balancing.co2_price_eur_mwh",
+    "revenue.balancing.co2_price_schedule_json",
     "revenue.merchant.price_curve_json",
 })
 
@@ -142,6 +143,8 @@ _EV_REGISTER_HIDDEN: frozenset[str] = frozenset({
     "revenue.co2_enabled",
     "revenue.co2_price_eur",
     "revenue.co2_certificate_price_eur_per_mwh",
+    "revenue.co2_price_calendar_start_year",
+    "revenue.co2_prices_by_calendar_year_eur_mwh",
     "financing.debt_sizing_case.production_yield_scenario",
     "technical.operating_hours_p90_10y",
     "technical.operating_hours_p90_1y",

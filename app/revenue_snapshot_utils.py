@@ -73,6 +73,20 @@ def materialize_revenue_snapshot_defaults(revenue) -> dict:
     if co2_price is not None:
         result["rev_co2_price_eur_mwh"] = str(co2_price)
 
+    # Calendar-year CO2 certificate price schedule
+    if (
+        hasattr(revenue, "co2_price_calendar_start_year")
+        and hasattr(revenue, "co2_prices_by_calendar_year_eur_mwh")
+        and revenue.co2_price_calendar_start_year is not None
+        and revenue.co2_prices_by_calendar_year_eur_mwh
+    ):
+        co2_start = revenue.co2_price_calendar_start_year
+        co2_curve = [
+            {"year": co2_start + i, "price_eur_mwh": p}
+            for i, p in enumerate(revenue.co2_prices_by_calendar_year_eur_mwh)
+        ]
+        result["rev_co2_price_schedule_json"] = json.dumps(co2_curve)
+
     # Calendar-year merchant price curve
     if (
         hasattr(revenue, "market_price_calendar_start_year")

@@ -787,6 +787,15 @@ def _collect_revenue(inputs: ProjectInputs, sec) -> None:
     sec.add("revenue.co2_certificate_price", revenue.co2_certificate_price_eur_per_mwh,
             path="revenue.co2_certificate_price_eur_per_mwh",
             label="CO2 Certificate Price", unit="EUR/MWh")
+    if getattr(revenue, "co2_prices_by_calendar_year_eur_mwh", ()):
+        sec.add("revenue.co2_price_calendar_start_year",
+                revenue.co2_price_calendar_start_year,
+                path="revenue.co2_price_calendar_start_year",
+                label="CO2 Schedule Calendar Start Year", unit="year")
+        sec.add("revenue.co2_prices_by_calendar_year",
+                list(revenue.co2_prices_by_calendar_year_eur_mwh),
+                path="revenue.co2_prices_by_calendar_year_eur_mwh",
+                label="CO2 Certificate Prices by Calendar Year", unit="EUR/MWh")
     sec.add("revenue.first_merchant_operating_period",
             revenue.first_merchant_operating_period_index,
             path="revenue.first_merchant_operating_period_index",

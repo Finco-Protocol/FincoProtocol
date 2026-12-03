@@ -339,7 +339,7 @@ class WorkbookUpdateService:
                     error_class=FieldErrorClass.OUT_OF_BOUNDS,
                 )
 
-        # --- 6. Merchant curve semantic validation -----------------------
+        # --- 6. Merchant curve & CO2 schedule semantic validation --------
         if field_id == "revenue.merchant.price_curve_json" and typed is not None:
             from app.input_adapter import validate_merchant_curve_json
             try:
@@ -349,6 +349,17 @@ class WorkbookUpdateService:
                     field_id=field_id, raw_value=raw_value, typed_value=None,
                     spec=spec,
                     error=f"Merchant Price Curve: {exc}",
+                    error_class=FieldErrorClass.INVALID,
+                )
+        if field_id == "revenue.balancing.co2_price_schedule_json" and typed is not None:
+            from app.workbook.revenue_curves import validate_annual_price_schedule_json
+            try:
+                validate_annual_price_schedule_json(str(typed), label="CO2 certificate schedule")
+            except ValueError as exc:
+                return FieldValidationResult(
+                    field_id=field_id, raw_value=raw_value, typed_value=None,
+                    spec=spec,
+                    error=f"CO2 Certificate Price Schedule: {exc}",
                     error_class=FieldErrorClass.INVALID,
                 )
 

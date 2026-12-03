@@ -617,6 +617,35 @@ class RevenueParams:
     # re-applied to them.
     market_price_calendar_start_year: int | None = None
     market_prices_by_calendar_year_eur_mwh: tuple[float, ...] = ()
+    # Calendar-year CO2 certificate price schedule (EUR/MWh on generation).
+    # When co2_prices_by_calendar_year_eur_mwh is non-empty, co2_price_calendar_start_year
+    # must be set and every operating calendar year must be covered (fail closed).
+    co2_price_calendar_start_year: int | None = None
+    co2_prices_by_calendar_year_eur_mwh: tuple[float, ...] = ()
+
+    def co2_price_for_calendar_year(self, calendar_year: int) -> float | None:
+        """Return calendar-year CO2 price (EUR/MWh) when a calendar schedule is active."""
+        if not self.co2_prices_by_calendar_year_eur_mwh:
+            if self.co2_price_calendar_start_year is not None:
+                raise ValueError(
+                    "CO2_SCHEDULE_EMPTY: co2_price_calendar_start_year is set but "
+                    "co2_prices_by_calendar_year_eur_mwh is empty"
+                )
+            return None
+        if self.co2_price_calendar_start_year is None:
+            raise ValueError(
+                "CO2_SCHEDULE_START_YEAR_MISSING: co2_prices_by_calendar_year_eur_mwh is set "
+                "but co2_price_calendar_start_year is None"
+            )
+        idx = calendar_year - self.co2_price_calendar_start_year
+        n = len(self.co2_prices_by_calendar_year_eur_mwh)
+        if idx < 0 or idx >= n:
+            raise ValueError(
+                f"CO2_PRICE_COVERAGE_MISSING: calendar year {calendar_year} is outside "
+                f"CO2 schedule range {self.co2_price_calendar_start_year}.."
+                f"{self.co2_price_calendar_start_year + n - 1}"
+            )
+        return float(self.co2_prices_by_calendar_year_eur_mwh[idx])
 
     def tariff_at_year(self, year: int) -> float:
         """Return indexed contract tariff for a 1-based operating year (legacy path).
