@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 import { BessStructureEditor } from "./BessStructureEditor";
+import { BessCostEditor } from "./BessCostEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import "./bess.css";
 
@@ -116,7 +117,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [paste, setPaste] = useState("");
   const [ack, setAck] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
-  const dirtyRef = useRef(false); dirtyRef.current = dirty;
+  const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
+  const dirtyRef = useRef(false); dirtyRef.current = dirty || costDirty;
   const lockedRef = useRef(false); lockedRef.current = locked;
   const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
   const sequence = useRef(0);
@@ -338,6 +340,12 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
       </div>
 
+      {data.costs && (
+        <BessCostEditor key={`${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
+          variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={dirty || locked || moved}
+          onDirtyChange={setCostDirty}
+          onSaved={(text) => { setCostDirty(false); setStatus({ tone: "ok", text }); onSaved(); void load(true); }} />
+      )}
       {data.run_inputs && (
         <section className="bess-run-inputs" aria-label="Storage financing structure and tax used by Run" data-bess-run-inputs="true"
                  data-bess-financing-mode={data.run_inputs.financing_mode}>
@@ -355,7 +363,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
             <dd data-bess-confirmation-saved={String(data.run_inputs.confirmation_saved)}>{data.run_inputs.confirmation_saved
               ? "saved; Run checks it against the exact current values" : "not yet confirmed: the first Run shows the values to confirm"}</dd>
           </dl>
-          {data.structure_save && !data.project.read_only && (dirty || locked
+          {data.structure_save && !data.project.read_only && (dirty || locked || costDirty
             ? <p className="rx-note" data-bess-structure-blocked="true">Save or discard the Storage input changes above before changing the financing structure.</p>
             : <BessStructureEditor key={`${project}|${data.identity.composite_hash}`} project={project} save={data.structure_save}
                 mode={data.run_inputs.financing_mode} gearing={data.run_inputs.gearing_pct ?? null}

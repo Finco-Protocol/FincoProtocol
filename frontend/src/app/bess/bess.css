@@ -22,3 +22,14 @@
 .bess-panel :is(button,input,textarea,summary):focus-visible { outline:2px solid var(--fo-brand-500,#3b6ff6); outline-offset:2px; }
 .bess-paste textarea { width:100%; box-sizing:border-box; font:inherit; }
 @media(max-width:480px){ .bess-grid { grid-template-columns:1fr; } }
+/* FINCO53D: compact Storage cost lines (tables scroll inside their container, never the page). */
+.bess-costs { margin-top:12px; border-top:1px solid var(--line,#dce3e9); padding-top:8px; }
+.bess-cost-totals { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:6px 0; font-size:.8125rem; }
+.bess-cost-totals dt { font-weight:600; }
+.bess-cost-totals dd { margin:0; }
+.bess-cost-table th[scope="row"] input { text-align:left; min-width:260px; }
+.bess-cost-table td:last-child input { text-align:left; min-width:180px; }
+.bess-cost-table select { font:inherit; max-width:190px; }
+.bess-cost-table thead small { display:block; font-weight:400; }
+.bess-cost-details > summary { cursor:pointer; margin:6px 0; }
+@media(max-width:640px){ .bess-cost-totals { grid-template-columns:1fr; } }

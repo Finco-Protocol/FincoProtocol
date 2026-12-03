@@ -252,6 +252,15 @@ _ps_bess = _section("bess", "Standalone Battery", _PS, order=2, fields=[
        description=("FINCO53C Storage-only candidate (release closed). {version:2, scopes:{base|scenario: digest}} of the exact effective hard CAPEX "
                     "lines, fixed OPEX items and CIT inputs the user reviewed. A Storage Run is refused unless it equals the "
                     "digest of the inputs that Run would use; any later change invalidates it. Not a cost or tax input.")),
+    _f("project_setup.bess.cost_items", "Storage itemized CAPEX / fixed OPEX", "bess_cost_items_json",
+       FieldType.TEXT, _PS, "bess", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="capex / opex",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True,
+       description=("FINCO53D Storage-only candidate (release closed). Versioned TOTAL_ONLY / ITEMIZED cost document: six proposed "
+                    "CAPEX labels (amount, depreciation treatment, asset class, book life, payment profile per construction "
+                    "period) and five fixed-OPEX labels (year-1 amount, annual indexation). ITEMIZED replaces the total CAPEX/OPEX "
+                    "inputs (one authority). Written only by POST /v2/workbook/bess/costs (conversion preview + acknowledgment).")),
 ])
 _ps_calendar = _section("calendar", "Operating & Debt Frequency", _PS, order=3, fields=[
     _f("project_setup.calendar.operating_frequency", "Operating / debt-service frequency", "operating_frequency_config_json",

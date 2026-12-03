@@ -3076,7 +3076,7 @@ async def v2_workbook_run(
             from app.v2.run_failure_explanation import explain_run_failure
             return (_htmx_error(_q_msg, ws, explain_run_failure(_build_exc, message=_q_msg, ws=ws, pis=pis_draft))
                     if is_htmx else _non_htmx_error(_q_msg))
-        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_")):
+        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_", "BESS_COST_")):
             # FINCO53C: a typed Storage financing-structure refusal before any calculation or commit; surface the code.
             _fm_msg = f"{_build_exc} The previous Last Run is unchanged."
             return _htmx_error(_fm_msg, ws) if is_htmx else _non_htmx_error(_fm_msg)
@@ -3240,10 +3240,20 @@ async def v2_workbook_run(
                                               cit_rate_source, confirmation_scope, offer_payload, offer_purpose,
                                               require_run_confirmation)
         _bess_scope = confirmation_scope(active_scenario_id, _scenario_overrides_for_fold is None)
+        # FINCO53D: ITEMIZED Storage cost lines must be the ONLY CAPEX/OPEX amount authority for this Run (no generic sub-lines,
+        # monthly profiles, contingency, OPEX exceptions/overrides or scenario cost overrides beside them). Typed refusal first.
+        from app.workbook.bess_costs import BessCostError, assert_single_authority, document_sha256 as _bess_cost_sha, mode_of
+        try:
+            assert_single_authority(pis_draft.snapshot_origin, project_record.project_id, _scenario_overrides_for_fold)
+            _bess_cost_mode = mode_of(pis_draft.snapshot_origin)
+            _bess_cost_doc_sha = _bess_cost_sha((pis_draft.snapshot_origin or {}).get("bess_cost_items_json"))
+        except BessCostError as exc:
+            msg = f"{exc} The previous Last Run is unchanged."
+            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
         try:
             _bess_run_confirmation = require_run_confirmation(
                 override, (ws.draft_snapshot or {}).get(_bess_rc_key), _bess_scope,
-                cit_rate_source(ws.draft_snapshot, _scenario_overrides_for_fold))
+                cit_rate_source(ws.draft_snapshot, _scenario_overrides_for_fold), _bess_cost_mode)
         except StorageRunConfirmationRequired as exc:
             v = exc.values
             msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
@@ -3389,6 +3399,16 @@ async def v2_workbook_run(
         _kpis_enriched.update(_structure)
         if _supported_bess:
             _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
+            from app.workbook.bess_costs import run_cost_record
+            # FINCO53D: the exact cost lines (class, life, payment weights, indexation) of THIS Run, read from the same inputs.
+            # A record that cannot be built never fails an otherwise committed Run: it is marked NOT_AVAILABLE (never invented).
+            try:
+                _kpis_enriched["bess_cost_authority"] = run_cost_record(override, _bess_cost_mode, _bess_cost_doc_sha)
+            except Exception as _cost_record_exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning("v2_workbook_run: bess cost record unavailable: %s",
+                                                    type(_cost_record_exc).__name__)
+                _kpis_enriched["bess_cost_authority"] = {"mode": _bess_cost_mode, "authority": "NOT_AVAILABLE",
+                                                         "document_sha256": _bess_cost_doc_sha}
         result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #
