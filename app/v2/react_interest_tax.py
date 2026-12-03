@@ -1,15 +1,15 @@
 """Scoped Solar/Wind interest-tax editor and committed financing evidence."""
 from __future__ import annotations
 
-from contextlib import closing
 import json
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.persistence._helpers import _now_utc, _to_json
-from app.persistence.db import get_connection
+from app.persistence.db import lifecycle_transaction
 from app.persistence.records import ProjectRecord, WorkspaceStateRecord
+from app.persistence.scenarios_repository import resolve_scenario_snapshot
 from app.services.financing_tax_reserve_evidence import read_evidence
 from app.ui.protected_reference_service import is_protected_reference
 from app.workbook.input_set import ProjectInputSet
@@ -19,7 +19,8 @@ from app.workbook.interest_tax_config import (
 )
 from app.workbook.mutation_csrf import mutation_token, validate_mutation_token
 from app.workbook.registry import WORKBOOK
-from app.workbook.scenario_revenue_authority import bind_scenario_tariff
+from app.workbook.runtime_authority import resolve_runtime_freshness
+from app.workbook.scenario_override_authority import Q4_ACTION
 from app.workbook.workbook_identity import assemble_transactional
 
 router = APIRouter()
@@ -81,27 +82,33 @@ def _override_state(scenario):
     return json.loads(scenario["overrides_json"] or "{}") if scenario and not scenario["is_base_case"] else {}
 
 
-def _effective_snapshot(draft, overrides):
-    return bind_scenario_tariff(draft, overrides)
-
-
 def _effective_tax(effective):
     return ProjectInputSet.from_snapshot(effective).to_projectinputs().tax
 
 
-def _read_projection(workspace, effective, overrides, *, record, content_hash, request, editable):
+def _scenario_lock(scenario):
+    if scenario is None or scenario["is_base_case"]:
+        return None
+    metadata = json.loads(scenario["replay_metadata_json"] or "{}")
+    if isinstance(metadata, dict) and metadata.get("action") == Q4_ACTION:
+        return "This reviewed sensitivity has fixed assumptions. Create a scenario to edit interest tax."
+    return None
+
+
+def _read_projection(workspace, effective, overrides, *, record, content_hash, request, editable, scenario):
     tax = _effective_tax(effective)
     draft = workspace.draft_snapshot
     scenario_id = workspace.active_scenario_id
     token = document_token(record.project_id, scenario_id, draft, overrides)
     run_id = workspace.last_runtime_snapshot_id
     run_hash = workspace.last_runtime_composite_hash
+    freshness = resolve_runtime_freshness(workspace, current_composite_hash=content_hash)
     run = read_evidence(
         workspace.last_runtime_summary or {}, snapshot_id=run_id, composite_hash=run_hash,
         scenario_id=workspace.last_runtime_scenario_id,
     )
     custom = tax.shl_interest_deductible_pct
-    lock = policy_lock(tax)
+    lock = _scenario_lock(scenario) or policy_lock(tax)
     return {
         "ok": True,
         "project": record.project_code,
@@ -120,7 +127,7 @@ def _read_projection(workspace, effective, overrides, *, record, content_hash, r
             "atad_ebitda_pct": tax.atad_ebitda_limit * 100 if tax.atad_enabled else None,
             "atad_annual_threshold_keur": tax.atad_min_interest_keur if tax.atad_enabled else None,
         },
-        "run": {"snapshot_id": run_id, "stale": run_hash != content_hash, "evidence": run} if run_id else None,
+        "run": {"snapshot_id": run_id, "stale": freshness.is_stale, "evidence": run} if run_id else None,
         "save": {
             "workbook_version": WORKBOOK.version,
             "content_hash": content_hash,
@@ -138,8 +145,7 @@ def get_interest_tax(request: Request, project: str):
     if failure is not None:
         return failure
     _assert_scope(record, user, owner)
-    with closing(get_connection()) as conn:
-        conn.execute("BEGIN")
+    with lifecycle_transaction(readonly=True) as conn:
         cursor = conn.cursor()
         workspace, scenario = _load(cursor, owner, record.project_id)
         draft = workspace.draft_snapshot
@@ -147,8 +153,9 @@ def get_interest_tax(request: Request, project: str):
         content_hash = _identity(cursor, draft, owner, record.project_id, workspace)
         try:
             projection = _read_projection(
-                workspace, _effective_snapshot(draft, overrides), overrides, record=record, request=request,
+                workspace, resolve_scenario_snapshot(draft, overrides), overrides, record=record, request=request,
                 content_hash=content_hash, editable=user.user_id == owner and not is_protected_reference(record),
+                scenario=scenario,
             )
         except ValueError:
             return _json({"ok": False, "detail": "Interest tax assumptions could not be read."}, 422)
@@ -214,8 +221,7 @@ async def save_interest_tax(request: Request):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
-    with closing(get_connection()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with lifecycle_transaction() as conn:
         cursor = conn.cursor()
         workspace, scenario = _load(cursor, owner, record.project_id, write=True)
         scenario_id = workspace.active_scenario_id
@@ -226,9 +232,19 @@ async def save_interest_tax(request: Request):
                 or body["base_token"] != document_token(record.project_id, scenario_id, draft, overrides)):
             raise HTTPException(409, "Saved inputs changed. Reload and review before saving.")
 
+        try:
+            current_source = resolve_scenario_snapshot(draft, overrides)
+            current_source.pop(SNAPSHOT_KEY, None)
+            lock = _scenario_lock(scenario) or policy_lock(_effective_tax(current_source))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if lock:
+            raise HTTPException(422, lock)
         scenario_edit = bool(scenario and not scenario["is_base_case"])
         if action == "inherit" and not scenario_edit:
             raise HTTPException(422, "Only a scenario can inherit the Base Case.")
+        if action == "clear" and scenario_edit:
+            raise HTTPException(422, "Select Inherit Base Case to remove this scenario override.")
         before = (dict(draft), dict(overrides))
         if scenario_edit:
             if action == "inherit":
@@ -240,7 +256,7 @@ async def save_interest_tax(request: Request):
         else:
             draft.pop(SNAPSHOT_KEY, None)
         try:
-            effective = _effective_snapshot(draft, overrides)
+            effective = resolve_scenario_snapshot(draft, overrides)
             _effective_tax(effective)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -259,5 +275,4 @@ async def save_interest_tax(request: Request):
                 "WHERE workspace_id=? AND user_id=?",
                 (_to_json(draft), content_hash, now, workspace.workspace_id, owner),
             )
-        conn.commit()
-        return _json({"ok": True, "content_hash": content_hash, "scenario_id": scenario_id})
+    return _json({"ok": True, "content_hash": content_hash, "scenario_id": scenario_id})

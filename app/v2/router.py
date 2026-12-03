@@ -3377,9 +3377,11 @@ async def v2_workbook_run(
     # RC-5 / S7-01: Run-bound proof (or explicit absence of proof) that the overrides saved for this Run were applied. Kept apart
     # from Run artifact integrity; a Run never claims more than the canonical binding evidence above.
     from app.workbook.effective_input_evidence import build_effective_input_evidence
+    from app.services.financing_tax_reserve_evidence import KEY as interest_tax_evidence_key
+    _interest_tax_input = (result.get("financing_evidence", {}).get(interest_tax_evidence_key) or {}).get("interest")
     _kpis_enriched["effective_input_evidence"] = build_effective_input_evidence(
         overrides=dict(_scenario_overrides_for_fold or {}), scenario_revenue_input=_scenario_revenue_input,
-        q4_effective_input=_q4_effective_binding)
+        q4_effective_input=_q4_effective_binding, interest_tax_input=_interest_tax_input)
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json
@@ -4452,6 +4454,9 @@ async def v2_scenario_update_overrides(
             bind_scenario_tariff({"project_type": project_record.project_type}, overrides)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
+    if interest_tax_key in overrides:
+        return JSONResponse({"error": "Use the Interest Tax editor to change these assumptions."}, status_code=422)
     updated = update_scenario_overrides(workspace_owner, scenario_id, overrides)
     if updated is None:
         return JSONResponse({"error": "Failed to update overrides."}, status_code=500)

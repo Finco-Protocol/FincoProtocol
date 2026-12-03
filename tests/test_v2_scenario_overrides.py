@@ -1047,38 +1047,38 @@ def test_remove_override_non_htmx_redirects():
 # ─── R8: genuine 0.0 preserved when a different key is removed ────────────────
 
 
-def test_remove_override_genuine_zero_preserved():
+def _persist_removal_scenario(tmp_path, monkeypatch, overrides):
+    """Use a real SQLite writer so the removal tests exercise the atomic merge."""
+    from app.persistence import db
+    from app.persistence.scenarios_repository import add_scenario, get_or_create_base_case_scenario
+    from tests.test_finco58_http_save_run_export import USER, _project
+
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "removal.db"))
+    db.init_db()
+    project = _project("wind")
+    full_base = {"project_type": "Wind"}
+    base = get_or_create_base_case_scenario(
+        user_id=USER, project_id=project.project_id, project_code=project.project_code,
+        project_name=project.project_name, project_type=project.project_type,
+        source_project_template="generic_wind_reference", base_input_set=full_base, governance_state={},
+    )
+    return add_scenario(
+        user_id=USER, project_id=project.project_id, project_code=project.project_code,
+        scenario_name="Downside", parent_scenario_id=base.scenario_id,
+        base_input_set=full_base, overrides=overrides,
+    )
+
+
+def test_remove_override_genuine_zero_preserved(tmp_path, monkeypatch):
     """R8: override key present with 0.0 is NOT removed when a different key is requested.
 
     Invariant: override key absent ≠ override key present with 0.0.
     A genuine 0.0 is a valid financial value and must survive removal of other keys.
     """
     from app.persistence.scenarios_repository import remove_scenario_overrides
-    from app.persistence._helpers import _from_json, _to_json
 
-    # Simulate the persistence layer directly (no DB) by patching get_scenario
-    # and get_cursor so we can inspect what is written.
-    written_overrides = {}
-
-    class _FakeCursor:
-        def __init__(self): self.rowcount = 1
-        def execute(self, sql, params): written_overrides['val'] = params
-
-    class _FakeCtx:
-        def __enter__(self): return _FakeCursor()
-        def __exit__(self, *a): return False
-
-    sc = _make_scenario(overrides={"tariff_eur_mwh": 0.0, "gearing_pct": 60.0})
-
-    with (
-        patch("app.persistence.scenarios_repository.get_scenario", return_value=sc),
-        patch("app.persistence.scenarios_repository.get_cursor", return_value=_FakeCtx()),
-        patch(
-            "app.persistence.scenarios_repository.resolve_scenario_snapshot",
-            return_value={},
-        ),
-    ):
-        result = remove_scenario_overrides("user-sc", "sc-1", ["gearing_pct"])
+    scenario = _persist_removal_scenario(tmp_path, monkeypatch, {"tariff_eur_mwh": 0.0, "gearing_pct": 60.0})
+    result = remove_scenario_overrides(scenario.user_id, scenario.scenario_id, ["gearing_pct"])
 
     assert result is not None
     remaining = result.overrides
@@ -1094,7 +1094,7 @@ def test_remove_override_genuine_zero_preserved():
 # ─── R9: removing only key leaves overrides empty dict (not zero dict) ────────
 
 
-def test_remove_override_last_key_leaves_empty_overrides():
+def test_remove_override_last_key_leaves_empty_overrides(tmp_path, monkeypatch):
     """R9: removing the sole override key results in an empty overrides dict.
 
     This verifies that 'no overrides' is represented as {} (key absent),
@@ -1102,25 +1102,8 @@ def test_remove_override_last_key_leaves_empty_overrides():
     """
     from app.persistence.scenarios_repository import remove_scenario_overrides
 
-    class _FakeCursor:
-        def __init__(self): self.rowcount = 1
-        def execute(self, sql, params): pass
-
-    class _FakeCtx:
-        def __enter__(self): return _FakeCursor()
-        def __exit__(self, *a): return False
-
-    sc = _make_scenario(overrides={"tariff_eur_mwh": 55.0})
-
-    with (
-        patch("app.persistence.scenarios_repository.get_scenario", return_value=sc),
-        patch("app.persistence.scenarios_repository.get_cursor", return_value=_FakeCtx()),
-        patch(
-            "app.persistence.scenarios_repository.resolve_scenario_snapshot",
-            return_value={},
-        ),
-    ):
-        result = remove_scenario_overrides("user-sc", "sc-1", ["tariff_eur_mwh"])
+    scenario = _persist_removal_scenario(tmp_path, monkeypatch, {"tariff_eur_mwh": 55.0})
+    result = remove_scenario_overrides(scenario.user_id, scenario.scenario_id, ["tariff_eur_mwh"])
 
     assert result is not None
     assert result.overrides == {}, (

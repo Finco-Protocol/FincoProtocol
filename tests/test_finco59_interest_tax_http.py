@@ -4,6 +4,8 @@ from __future__ import annotations
 from decimal import Decimal
 import io
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from openpyxl import load_workbook
@@ -107,6 +109,9 @@ def test_process_run_tax_evidence_and_cash_reconcile(env, vertical):
 
     export = env.get("/v2/workbook/run-history/export", params={"project": code, "history_id": history_id})
     assert export.status_code == 200 and export.content.startswith(b"PK"), export.text[:200]
+    evidence_dir = os.environ.get("FINCO59_EVIDENCE_DIR")
+    if evidence_dir:
+        (Path(evidence_dir) / f"synthetic-{vertical}-historical.xlsx").write_bytes(export.content)
     with io.BytesIO(export.content) as stream:
         workbook = load_workbook(stream, read_only=True, data_only=True)
         rows = [row for sheet in workbook.worksheets for row in sheet.values]
@@ -164,6 +169,15 @@ def test_interest_tax_scope_and_refusals(env):
     overridden = _get(env, code)
     assert overridden["scenario_override"] and overridden["effective"] == override
     assert get_workspace_state(USER, project.project_id).draft_snapshot[KEY] == base_draft[KEY]
+    reset_model_executor_for_tests(ModelExecutor(ModelExecutionConfig(mode="process")))
+    status, data = _run_model(env, code)
+    assert status == 200 and data["outcome"] == "COMMITTED", data
+    scenario_run = _get(env, code)["run"]["evidence"]["interest"]
+    assert scenario_run["shl_deductibility"] == "fully_non_deductible"
+    assert not scenario_run["atad_enabled"]
+    persisted = get_workspace_state(USER, project.project_id).last_runtime_summary["effective_input_evidence"]
+    assert persisted["status"] == "ESTABLISHED" and KEY in persisted["bound_fields"]
+    assert all(year["deduction_capacity_keur"] is None for year in scenario_run["tax_years"])
     assert env.post(URL, json=_body(overridden, None, "inherit")).status_code == 200
     assert _get(env, code)["effective"] == _config()
 
@@ -172,3 +186,58 @@ def test_interest_tax_scope_and_refusals(env):
         bad = {**body, "project": excluded_code,
                "csrf_token": mutation_token(request, excluded_code, "interest-tax-save")}
         assert env.post(URL, json=bad).status_code == 422
+
+
+def test_generic_scenario_edit_preserves_dedicated_document_and_reviewed_sensitivity_is_locked(env):
+    from app.persistence.db import get_cursor
+    from app.persistence.scenarios_repository import get_scenario, update_scenario_overrides
+    from app.workbook.scenario_override_authority import Q4_ACTION
+
+    rec = _project("wind")
+    code = rec.project_code
+    assert post_valid_mutation(env, "/v2/workbook/scenarios/create",
+                               data={"project": code, "scenario_name": "Tax review"}
+                               ).status_code == 200
+    scenario = next(s for s in list_scenarios(USER, rec.project_id) if not s.is_base_case)
+    assert post_valid_mutation(env, "/v2/workbook/scenarios/select",
+                               data={"project": code, "scenario_id": scenario.scenario_id}
+                               ).status_code in (200, 303)
+    assert env.post(URL, json=_body(_get(env, code), _config())).status_code == 200
+    stored = get_scenario(scenario.scenario_id, USER).overrides[KEY]
+    assert update_scenario_overrides(USER, scenario.scenario_id, {"tariff_eur_mwh": 99}).overrides[KEY] == stored
+    with pytest.raises(ValueError, match="Interest Tax editor"):
+        update_scenario_overrides(USER, scenario.scenario_id, {KEY: ""})
+    assert get_scenario(scenario.scenario_id, USER).overrides[KEY] == stored
+    assert env.post(URL, json=_body(_get(env, code), None, "inherit")).status_code == 200
+
+    with get_cursor() as cursor:
+        cursor.execute("UPDATE scenarios SET replay_metadata_json=? WHERE scenario_id=?",
+                       (json.dumps({"action": Q4_ACTION}), scenario.scenario_id))
+    settings = _get(env, code)
+    assert not settings["editable"] and "reviewed sensitivity" in settings["lock_reason"]
+    unchanged = get_scenario(scenario.scenario_id, USER)
+    result = env.post(URL, json=_body(settings, _config()))
+    assert result.status_code == 422, result.text
+    after = get_scenario(scenario.scenario_id, USER)
+    assert (after.overrides, after.snapshot, after.updated_at) == (
+        unchanged.overrides, unchanged.snapshot, unchanged.updated_at,
+    )
+    assert not get_run_history(USER, rec.project_id)
+
+
+def test_reference_and_foreign_interest_tax_writes_refused(env):
+    from app.auth import COOKIE_NAME, create_session_token
+    from app.persistence.projects_repository import get_reference_by_template_source
+    from app.services.project_library_service import ensure_reference_models
+
+    project = _project()
+    body = _body(_get(env, project.project_code), _config())
+    ensure_reference_models()
+    reference = get_reference_by_template_source("generic_solar_reference")
+    settings = _get(env, reference.project_code)
+    assert not settings["editable"]
+    assert env.post(URL, json=_body(settings, _config())).status_code == 403
+    env.cookies.set(COOKIE_NAME, create_session_token(user_id="synthetic-other-owner", username="admin"))
+    assert env.post(URL, json=body).status_code == 404
+    assert not get_run_history(USER, project.project_id)
+    assert KEY not in get_workspace_state(USER, project.project_id).draft_snapshot

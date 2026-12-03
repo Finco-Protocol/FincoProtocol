@@ -73,7 +73,8 @@ def _interest(pi, model, statements):
     return {
         "status": "CALCULATED",
         "shl_deductibility": tax.shl_interest_deductibility.value,
-        "shl_deductible_fraction": tax.shl_interest_deductible_pct,
+        "shl_deductible_fraction": (tax.shl_interest_deductible_pct
+                                    if tax.shl_interest_deductibility.value == "custom_deductible_percentage" else None),
         "atad_enabled": tax.atad_enabled,
         "atad_ebitda_fraction": tax.atad_ebitda_limit if tax.atad_enabled else None,
         "atad_annual_threshold_keur": tax.atad_min_interest_keur if tax.atad_enabled else None,

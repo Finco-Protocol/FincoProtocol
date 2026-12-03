@@ -27,6 +27,7 @@ type Evidence = {
     shl_deductibility: Mode;
     shl_deductible_fraction: number | null;
     atad_enabled: boolean;
+    interest_limit_basis: string;
     atad_ebitda_fraction: number | null;
     atad_annual_threshold_keur: number | null;
     tax_years?: Row[];
@@ -106,7 +107,7 @@ export function FinancingTaxEvidence({ evidence }: { evidence: Evidence | null }
       <dl className="rcm-facts">
         <div><dt>SHL tax deduction in this Run</dt><dd>{modes[interest.shl_deductibility]}</dd></div>
         {interest.shl_deductible_fraction !== null && <div><dt>Deductible share</dt><dd>{percentage(interest.shl_deductible_fraction)}</dd></div>}
-        <div><dt>Annual limit in this Run</dt><dd>{interest.atad_enabled ? `Higher of ${percentage(interest.atad_ebitda_fraction)} of tax EBITDA or ${display(interest.atad_annual_threshold_keur)} kEUR` : "Annual limit disabled"}</dd></div>
+        <div><dt>Annual limit in this Run</dt><dd>{interest.atad_enabled ? `Higher of ${percentage(interest.atad_ebitda_fraction)} of tax EBITDA or ${display(interest.atad_annual_threshold_keur)} kEUR` : interest.interest_limit_basis === "TYPED_SOURCE_POLICY" ? "Project source-model limitation" : "Annual limit disabled"}</dd></div>
       </dl>
       {Boolean(interest.tax_years?.length) && <details>
         <summary>Annual interest deduction and tax (kEUR)</summary>
@@ -301,27 +302,28 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
         payload.scenario_edit && payload.configured ? "Inherited from Base Case" : payload.configured ? "Saved assumptions" : "Model settings"}</p>
       {payload.lock_reason && <p>{payload.lock_reason}</p>}
       <form onSubmit={(event) => { event.preventDefault(); void submit("save"); }}>
-        <fieldset disabled={!payload.editable || saving || locked} style={{ border: 0, padding: 0, minWidth: 0 }}>
-          <div className="wf-fields">
-            <label>SHL tax deduction
+        <fieldset disabled={!payload.editable || saving || locked} className="rcm-fieldset">
+          <legend>Working assumptions</legend>
+          <div className="rcm-grid3">
+            <label className="rcm-field">SHL tax deduction
               <select value={draft.mode} onChange={(event) => edit({ ...draft, mode: event.target.value as Mode })}>
                 {Object.entries(modes).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
               </select>
             </label>
-            {draft.mode === "custom_deductible_percentage" && <label>Deductible share (%)
+            {draft.mode === "custom_deductible_percentage" && <label className="rcm-field">Deductible share (%)
               <input type="number" step="any" min="0" max="100" required value={draft.custom} onChange={(e) => edit({ ...draft, custom: e.target.value })} />
             </label>}
             <label><input type="checkbox" checked={draft.enabled} onChange={(e) => edit({ ...draft, enabled: e.target.checked })} /> Annual interest limit (ATAD-style)</label>
             {draft.enabled && <>
-              <label>Annual EBITDA share (%)<input type="number" step="any" min="0" max="100" required value={draft.ebitda} onChange={(e) => edit({ ...draft, ebitda: e.target.value })} /></label>
-              <label>Annual threshold (kEUR)<input type="number" step="any" min="0" max="1000000000" required value={draft.threshold} onChange={(e) => edit({ ...draft, threshold: e.target.value })} /></label>
+              <label className="rcm-field">Annual EBITDA share (%)<input type="number" step="any" min="0" max="100" required value={draft.ebitda} onChange={(e) => edit({ ...draft, ebitda: e.target.value })} /></label>
+              <label className="rcm-field">Annual threshold (kEUR)<input type="number" step="any" min="0" max="1000000000" required value={draft.threshold} onChange={(e) => edit({ ...draft, threshold: e.target.value })} /></label>
             </>}
           </div>
           {draft.enabled && <p className="rx-note">The annual capacity is the higher of the EBITDA-based amount and the annual threshold. Disallowed interest does not carry forward.</p>}
-          {payload.editable && <div className="wf-actions">
+          {payload.editable && <div className="rcm-actions-row">
             <button type="submit" className="rx-button" disabled={!dirty}>Save interest tax</button>
-            {payload.configured && !payload.scenario_edit && <button type="button" onClick={() => void submit("clear")}>Reset to model settings</button>}
-            {payload.scenario_override && <button type="button" onClick={() => void submit("inherit")}>Inherit Base Case</button>}
+            {payload.configured && !payload.scenario_edit && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("clear")}>Reset to model settings</button>}
+            {payload.scenario_override && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("inherit")}>Inherit Base Case</button>}
           </div>}
         </fieldset>
       </form>

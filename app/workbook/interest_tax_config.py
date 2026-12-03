@@ -125,7 +125,8 @@ def apply_config(project, raw, *, project_type):
 def bind_scenario(snapshot, overrides):
     if SNAPSHOT_KEY not in overrides:
         return snapshot
-    if str(snapshot.get("project_type") or "").lower() not in VERTICALS:
+    project_type = str(snapshot.get("project_type") or "").lower()
+    if project_type and project_type not in VERTICALS:
         raise ValueError("Interest tax editing applies to Solar and Wind projects.")
     value = parse_config(overrides[SNAPSHOT_KEY])
     return {**snapshot, SNAPSHOT_KEY: value.to_json() if value else ""}
@@ -135,3 +136,25 @@ def document_token(project_id, scenario_id, draft, overrides):
     payload = json.dumps([project_id, scenario_id, draft.get(SNAPSHOT_KEY),
                           overrides.get(SNAPSHOT_KEY)], ensure_ascii=True)
     return hashlib.sha256(b"finco-interest-tax-v1\0" + payload.encode("ascii")).hexdigest()
+
+
+def override_matches_run(raw, interest_evidence):
+    """Prove that a scenario's typed document appears in the canonical Run inputs."""
+    try:
+        config = parse_config(raw)
+    except ValueError:
+        return False
+    if config is None or interest_evidence.get("status") != "CALCULATED":
+        return False
+    if (interest_evidence.get("shl_deductibility") != config.shl_deductibility.value
+            or interest_evidence.get("atad_enabled") is not config.atad_enabled):
+        return False
+    expected_custom = (config.custom_deductible_pct / 100
+                       if config.custom_deductible_pct is not None else None)
+    if interest_evidence.get("shl_deductible_fraction") != expected_custom:
+        return False
+    if config.atad_enabled:
+        return (interest_evidence.get("interest_limit_basis") == "ANNUAL_AGGREGATE_V1"
+                and interest_evidence.get("atad_ebitda_fraction") == config.atad_ebitda_pct / 100
+                and interest_evidence.get("atad_annual_threshold_keur") == config.atad_annual_threshold_keur)
+    return interest_evidence.get("interest_limit_basis") == "DISABLED"
