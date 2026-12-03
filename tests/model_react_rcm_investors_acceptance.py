@@ -170,9 +170,16 @@ def test_save_reload_run_gives_run_bound_evidence_and_the_same_numbers_as_the_ad
         assert cells[6] == (f"{mine['dpi']:.3f}x" if mine["dpi"] is not None else "UNAVAILABLE")
     shot(page, "evidence-1440")
     text = page.inner_text("[data-investors-panel]")
-    for needle in ("Project IRR is not Pure Equity IRR", "No shareholder-loan control is editable", "Preferences and carry", "NAV / terminal valuation"):
+    for needle in ("Project IRR is not Pure Equity IRR", "Preferences and carry", "NAV / terminal valuation"):
         assert needle in text
+    assert page.locator("[data-equity-shl-editor='true']").is_visible()
+    assert page.locator("[data-eqshl-field='share_capital_keur']").is_enabled()
     assert page.locator("[data-sponsor-returns='true'] [data-sponsor-metric]").count() == 4
+    # Historical view stays strictly read-only without exposing editable Equity & SHL controls
+    page.locator("details[data-investor-history='true'] summary").click()
+    page.locator("[data-inv-history-id]").first.click()
+    page.wait_for_selector("[data-investors-readonly='true']", timeout=15000)
+    assert page.locator("[data-equity-shl-editor='true']").count() == 0
     assert unexpected(errors) == []
 
 

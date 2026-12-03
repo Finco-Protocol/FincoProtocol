@@ -228,15 +228,17 @@ def test_pure_equity_npv_vs_total_sponsor_npv_decimal_oracle_and_shl_coupling():
     assert abs(pure_res.npv_keur - tot_res.npv_keur) > 10.0
 
     # Verify build_financial_core_evidence publishes all FINCO58 coverage & NPV fields
+    from app.services.financial_core_evidence import build_equity_shl_credit_extension, build_financial_core_evidence
     core = build_financial_core_evidence(run_8, debt_evidence=isolated_debt_contract(run_8))
-    assert core["pure_equity_npv"]["npv_keur"] == pytest.approx(pure_res.npv_keur)
+    ext = build_equity_shl_credit_extension(run_8, debt_evidence=isolated_debt_contract(run_8))
+    assert ext["pure_equity_npv"]["npv_keur"] == pytest.approx(pure_res.npv_keur)
     assert core["sponsor_npv"]["npv_keur"] == pytest.approx(tot_res.npv_keur)
     llc = core["loan_life_coverage"]
     assert llc["status"] == "OK"
     assert llc["valid_llcr_observation_count"] == len(llc["rolling"]) > 0
     assert llc["valid_plcr_observation_count"] == len(llc["rolling_plcr"]) > 0
-    assert core["min_rolling_plcr"] == pytest.approx(min(p["ratio"] for p in llc["rolling_plcr"]))
-    assert core["coverage_measurement_basis"]["cfads_case"] == "BASE"
+    assert ext["min_rolling_plcr"] == pytest.approx(min(p["ratio"] for p in llc["rolling_plcr"]))
+    assert ext["coverage_measurement_basis"]["cfads_case"] == "BASE"
 
     # Also verify senior debt sizing itself did not depend on SHL coupon change (0% vs 8%):
     shl_cfg_0 = json.loads(json.dumps(shl_cfg))
@@ -248,8 +250,9 @@ def test_pure_equity_npv_vs_total_sponsor_npv_decimal_oracle_and_shl_coupling():
 
 
 def test_senior_residual_dust_display_preserves_raw_balance():
-    """Closing senior balance <= 1e-6 kEUR (e.g. 4.37e-7) shows REPAID maturity status without mutating raw value."""
+    """Closing senior balance <= 1e-6 kEUR (e.g. 4.37e-7) discloses dust diagnostics without reclassifying status to REPAID."""
     from app.api.project_runner import run_project
+    from app.v2.output_workspace_projection import _repayment
     from app.workbook.runtime_projection import thaw_runtime_payload
 
     rr = run_project("Solar", "Base")
@@ -276,7 +279,10 @@ def test_senior_residual_dust_display_preserves_raw_balance():
     view = build_debt_metrics(entry)
     dm_mat = view["kpis"]["debt_maturity"]
     assert dm_mat["available"] is True
-    assert dm_mat["status"] == "REPAID"
-    assert dm_mat["raw_status"] == "OUTSTANDING_AT_MATURITY"
+    assert dm_mat["status"] == "OUTSTANDING_AT_MATURITY"
     assert dm_mat["dust_within_tolerance"] is True
     assert dm_mat["residual_keur"] == pytest.approx(4.37e-7, abs=1e-12)
+    rep_dust = _repayment(4.37e-7, "persisted closing")
+    assert rep_dust["status"] == "OUTSTANDING_BELOW_DISPLAY"
+    assert rep_dust["balance"]["v"] == pytest.approx(4.37e-7, abs=1e-12)
+    assert _repayment(0.0, "persisted closing")["status"] == "REPAID"

@@ -185,22 +185,17 @@ REPAYMENT_LABELS = {
 def _repayment(closing: Optional[float], basis: str) -> dict[str, Any]:
     """Repayment status of the PERSISTED closing balance.  Display rounding never decides it: the balance is shown
     as persisted and a non-zero balance is never reported as repaid because it rounds to 0.00."""
-    dust_tol_keur = 1e-6
-    eff_basis = basis
     if closing is None:
         status = "UNAVAILABLE"
     elif closing == 0.0:
         status = "REPAID"
-    elif 0.0 < closing <= dust_tol_keur:
-        status = "REPAID"
-        eff_basis = f"{basis} (settled within 1e-6 kEUR numerical tolerance; raw {closing:.3e} kEUR)"
     elif closing < 0.0:
         status = "NEGATIVE_BALANCE"
     elif closing >= UNPAID_DISPLAY_FLOOR_KEUR:
         status = "OUTSTANDING"
     else:
         status = "OUTSTANDING_BELOW_DISPLAY"
-    return {"status": status, "label": REPAYMENT_LABELS[status], "balance": _cell(closing), "basis": eff_basis,
+    return {"status": status, "label": REPAYMENT_LABELS[status], "balance": _cell(closing), "basis": basis,
             "exact_text": None if closing is None else f"{closing:.6g}",
             "problem": status in ("OUTSTANDING", "OUTSTANDING_BELOW_DISPLAY", "NEGATIVE_BALANCE", "UNAVAILABLE")}
 

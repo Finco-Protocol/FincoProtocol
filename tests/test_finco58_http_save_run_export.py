@@ -190,7 +190,7 @@ def test_http_save_process_run_cross_surface_and_xlsx_agreement(env, monkeypatch
     assert lender["min_llcr"]["display"] == llcr_kpi["display"]
     assert lender["plcr"]["available"] is True
     assert lender["plcr"]["display"] == plcr_kpi["display"]
-    assert lender["equity_npv_keur"]["available"] is True
+    assert lender["pure_equity_npv_keur"]["available"] is True
     assert lender["sponsor_npv_keur"]["available"] is True
 
     debt_sheet = next(s for s in st_json["snapshot"]["sheets"] if s["id"] == "debt")
@@ -209,12 +209,14 @@ def test_http_save_process_run_cross_surface_and_xlsx_agreement(env, monkeypatch
     ov_kpis = {r["label"]: r for r in ov_resp.json().get("kpis", [])}
     inv_resp = env.get("/v2/model-react/investors/agreement", params={"project": rec.project_code})
     assert inv_resp.status_code == 200, inv_resp.text[:300]
-    inv_ret = {m["label"]: m for m in inv_resp.json()["sponsor"]["returns"]}
-    pure_npv = inv_ret["Pure Equity NPV"]["value"]
-    sponsor_npv = inv_ret["Total Sponsor NPV"]["value"]
+    inv_sponsor = inv_resp.json()["sponsor"]
+    assert len(inv_sponsor["returns"]) == 4
+    inv_val = {m["label"]: m for m in inv_sponsor["valuation"]}
+    pure_npv = inv_val["Pure Equity NPV"]["value"]
+    sponsor_npv = inv_val["Total Sponsor NPV"]["value"]
     assert isinstance(pure_npv, float) and isinstance(sponsor_npv, float)
     assert pure_npv != sponsor_npv
-    assert lender["equity_npv_keur"]["display"] is not None
+    assert lender["pure_equity_npv_keur"]["display"] is not None
     assert lender["sponsor_npv_keur"]["display"] is not None
 
     # 7. XLSX Institutional Export agrees with persisted Run values
@@ -262,8 +264,9 @@ def test_http_save_process_run_cross_surface_and_xlsx_agreement(env, monkeypatch
         params={"project": rec.project_code, "history_id": hist_id},
     )
     assert hist_inv.status_code == 200
-    hist_eq = {m["label"]: m for m in hist_inv.json()["sponsor"]["equity"]}
-    assert hist_eq["Share capital"]["value"] == pytest.approx(600.0)
+    hist_sponsor = hist_inv.json()["sponsor"]
+    assert hist_sponsor["inputs_available"] is False
+    assert hist_sponsor["persisted_terms"]["share_capital_keur"] == pytest.approx(600.0)
 
 
 def test_scenario_override_run_compare_and_inherit(env):

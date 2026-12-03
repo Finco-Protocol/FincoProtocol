@@ -221,8 +221,9 @@ def test_equity_shl_decimal_identities_and_reconciliation(label, doc_kwargs):
         assert abs(dec(g.total_shl_cash_contributed_keur) - shl_cash) < Decimal("1e-8")
 
     # 2. Validate ZERO SHL under EQUITY_ONLY and exact ZERO interest under 0% coupon
-    core = build_financial_core_evidence(res)
-    terms_ev = core["equity_shl_terms_evidence"]
+    from app.services.financial_core_evidence import build_equity_shl_credit_extension
+    ext = build_equity_shl_credit_extension(res)
+    terms_ev = ext["equity_shl_terms_evidence"]
     if doc["sponsor_funding_mode"] == "EQUITY_ONLY":
         assert abs(shl_cash) < Decimal("1e-9")
         assert abs(dec(terms_ev["derived_shl_cash_principal_keur"])) < Decimal("1e-9")
@@ -331,10 +332,12 @@ def test_delayed_shl_repayment_bullet_and_unpaid_residual_no_silent_writeoff():
     assert shl_term.balance_at_contractual_maturity_keur > 100.0
     # Final period SHL closing balance does not magically drop to zero via write-off without full repayment
     assert res_bullet.g2c_result.financing_result.project_model_result.shareholder_loan.shl_closing_keur[-1] >= 0.0
+    from app.services.financial_core_evidence import build_equity_shl_credit_extension
     core_bullet = build_financial_core_evidence(res_bullet)
+    ext_bullet = build_equity_shl_credit_extension(res_bullet)
     # Both Sponsor NPV and Pure Equity NPV suppress on unpaid SHL at maturity
     assert core_bullet["sponsor_npv"]["status"] == "UNPAID_SHL_AT_CONTRACTUAL_MATURITY"
-    assert core_bullet["pure_equity_npv"]["status"] == "UNPAID_SHL_AT_CONTRACTUAL_MATURITY"
+    assert ext_bullet["pure_equity_npv"]["status"] == "UNPAID_SHL_AT_CONTRACTUAL_MATURITY"
 
 
 def test_input_adapter_calendar_selection_and_roundtrip(tmp_path, monkeypatch):

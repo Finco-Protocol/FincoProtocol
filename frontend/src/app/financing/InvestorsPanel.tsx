@@ -544,6 +544,9 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
           : "Returns — Project IRR is not Pure Equity IRR is not Total Sponsor IRR"}
       </h4>
       <dl className="rcm-facts" data-sponsor-returns="true">{sponsor.returns.map((m) => <Metric key={m.label} m={m} />)}</dl>
+      {sponsor.valuation && sponsor.valuation.length > 0 && (
+        <dl className="rcm-facts" data-sponsor-valuation="true">{sponsor.valuation.map((m) => <Metric key={m.label} m={m} />)}</dl>
+      )}
       <h4 className="rcm-h4">Not released</h4>
       <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
     </section>

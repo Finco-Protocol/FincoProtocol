@@ -103,7 +103,7 @@ def test_finco58_responsive_equity_shl_save_run_debt_metrics_and_results(
             page.goto(f"{live_server}/v2/model-react/{record.project_code}#results")
             page.wait_for_selector("[data-lender-metrics='true']", timeout=30000)
             no_page_overflow(page)
-            expect(page.locator("[data-lender-metric='equity_npv_keur']")).to_have_attribute("data-lender-metric-available", "true")
+            expect(page.locator("[data-lender-metric='pure_equity_npv_keur']")).to_have_attribute("data-lender-metric-available", "true")
             expect(page.locator("[data-lender-metric='sponsor_npv_keur']")).to_have_attribute("data-lender-metric-available", "true")
             _shot(page, "results-1440")
 

@@ -224,6 +224,7 @@ export function EquityShlEditor({
   const ownCommitRef = useRef(false);
   const seenTokenRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   const projData = payload?.equity_shl ?? null;
   const baselineDraft = useMemo(() => draftFromProjection(projData), [projData]);
@@ -241,8 +242,10 @@ export function EquityShlEditor({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     const res = await fetchEquityShl(project, controller.signal);
+    if (seq !== loadSeqRef.current) return;
     if (!res.ok) {
       if (res.code === "ABORTED") return;
       setLoadError(friendlyMessage(res.code, res.message, "Equity & SHL settings are unavailable right now."));
@@ -255,6 +258,7 @@ export function EquityShlEditor({
   }, [project, historical]);
 
   useEffect(() => {
+    loadSeqRef.current += 1;
     seenTokenRef.current = null;
     ownCommitRef.current = false;
     userTouchedRef.current = false;
@@ -276,7 +280,7 @@ export function EquityShlEditor({
 
   useEffect(() => {
     if (!projData || !projData.applicable) return;
-    const token = `${projData.base_token ?? ""}:${projData.authority_state ?? ""}:${projData.raw_json ?? ""}`;
+    const token = `${projData.base_token ?? ""}:${projData.authority_state ?? ""}:${projData.raw_json ?? ""}:${JSON.stringify(baselineDraft)}`;
     if (ownCommitRef.current) {
       ownCommitRef.current = false;
       seenTokenRef.current = token;
@@ -678,9 +682,9 @@ export function EquityShlEditor({
                 </label>
               </>
             )}
-            <div className="rcm-metric">
-              <dt style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700 }}>Priority</dt>
-              <dd style={{ margin: "2px 0 0", fontWeight: 600 }}>Subordinated after senior debt &amp; reserves</dd>
+            <div className="rcm-metric" style={{ display: "flex", flexDirection: "column", justifyContent: "center" }}>
+              <span style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700, color: "var(--muted, #5d6470)" }}>Priority</span>
+              <strong style={{ margin: "2px 0 0", fontWeight: 600 }}>Subordinated after senior debt &amp; reserves</strong>
             </div>
           </div>
         )}

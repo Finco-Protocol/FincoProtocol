@@ -178,7 +178,7 @@ def _vertical_scope(record) -> dict[str, Any]:
             "pilot_tier": "UNCLASSIFIED", "limitations": [], "status_note": ""}
 
 
-_LENDER_METRICS = ("min_dscr", "avg_dscr", "min_llcr", "plcr", "project_npv_keur", "equity_npv_keur", "sponsor_npv_keur")
+_LENDER_METRICS = ("min_dscr", "avg_dscr", "min_llcr", "plcr", "project_npv_keur", "equity_npv_keur", "pure_equity_npv_keur", "sponsor_npv_keur")
 
 
 def _lender_metrics(runtime_result) -> list[dict[str, Any]]:
@@ -200,7 +200,12 @@ def _lender_metrics(runtime_result) -> list[dict[str, Any]]:
             raw = _safe_float(kpis.get(key))
             reason = ""
             if raw is None:
-                reason = "Coverage valuation rate not configured for this Run." if key in ("min_llcr", "plcr") else unavailable_reason
+                if key in ("min_llcr", "plcr"):
+                    reason = "Coverage valuation rate not configured for this Run."
+                elif key in ("pure_equity_npv_keur", "sponsor_npv_keur"):
+                    reason = "Sponsor valuation discount rate not configured for this Run."
+                else:
+                    reason = unavailable_reason
             rows.append({"key": key, "label": label, "unit": unit, "available": raw is not None,
                          "display": _apply_fmt(raw, fmt) if raw is not None else None,
                          "reason": reason})

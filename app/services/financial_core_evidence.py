@@ -228,8 +228,6 @@ def build_financial_core_evidence(clean_run, debt_evidence=None):
                                            g.return_summary.terminal.senior)
     sponsor = calculate_total_sponsor_npv(g.waterfall_periods, policy.sponsor,
         g.shl_bullet_unpaid_at_maturity, financial_close=pi.info.financial_close)
-    pure_equity = calculate_pure_equity_npv(g.waterfall_periods, policy.sponsor,
-        g.shl_bullet_unpaid_at_maturity, financial_close=pi.info.financial_close)
     c2 = json_value(g.valuation_summary)
     senior = model.senior_debt
     service = list(zip(senior.period_indices, senior.senior_debt_service_keur)) if senior else []
@@ -279,24 +277,9 @@ def build_financial_core_evidence(clean_run, debt_evidence=None):
         "min_rolling_llcr": coverage_value(extended.minimum),
         "rolling_loan_life": policy.coverage.rolling_loan_life.value if policy.coverage else None,
         "plcr": g.valuation_summary.lender_coverage.plcr.ratio,
-        "min_rolling_plcr": coverage_value(extended.minimum_plcr),
-        "valid_llcr_observation_count": extended.valid_llcr_observation_count,
-        "valid_plcr_observation_count": extended.valid_plcr_observation_count,
-        "coverage_measurement_basis": ({
-            "cfads_case": policy.coverage.cfads_case.value if policy.coverage.cfads_case else None,
-            "annual_discount_rate": policy.coverage.annual_discount_rate,
-            "discount_convention": policy.coverage.discount_convention.value if policy.coverage.discount_convention else None,
-            "rolling_loan_life": policy.coverage.rolling_loan_life.value if policy.coverage.rolling_loan_life else None,
-            "denominator_basis": policy.coverage.denominator_basis.value if policy.coverage.denominator_basis else None,
-            "calculation_date_policy": policy.coverage.calculation_date_policy.value if policy.coverage.calculation_date_policy else None,
-            "reserves_excluded": True,
-        } if policy.coverage else None),
         "sponsor_npv": json_value(sponsor),
         "sponsor_policy": json_value(policy.sponsor),
         "sponsor_npv_keur": sponsor.npv_keur,
-        "pure_equity_npv": json_value(pure_equity),
-        "pure_equity_npv_keur": pure_equity.npv_keur,
-        "equity_shl_terms_evidence": _equity_shl_terms_evidence(pi, g.financing_result, model),
         "shl_timing": timing_evidence(pi.financing, model.periods, g.return_summary.terminal.shareholder_loan),
         "sponsor_metric_policy": {
             "primary": "TOTAL_SPONSOR_XIRR", "secondary": "PURE_EQUITY_XIRR",
@@ -317,21 +300,65 @@ def build_financial_core_evidence(clean_run, debt_evidence=None):
     }
 
 
+EQUITY_SHL_CREDIT_KEY = "equity_shl_credit_v1"
+EQUITY_SHL_CREDIT_VERSION = "FINCO58_EQUITY_SHL_CREDIT_V1"
+
+
+def build_equity_shl_credit_extension(clean_run, debt_evidence=None):
+    """Additive FINCO58 Run-bound extension (preserves sealed financial_core_v1 key contract)."""
+    g = clean_run.g2c_result
+    pi = clean_run.project_inputs
+    model = g.financing_result.project_model_result
+    policy = pi.valuation
+    extended = calculate_loan_life_coverage(
+        model, policy.coverage, debt_evidence, g.return_summary.terminal.senior,
+    )
+    pure_equity = calculate_pure_equity_npv(
+        g.waterfall_periods,
+        policy.sponsor,
+        g.shl_bullet_unpaid_at_maturity,
+        financial_close=pi.info.financial_close,
+    )
+    return {
+        "schema_version": EQUITY_SHL_CREDIT_VERSION,
+        "status": "CALCULATED",
+        "authority": "CANONICAL_G2C_AND_C2_FINANCIAL_CORE",
+        "min_rolling_plcr": (extended.minimum_plcr.ratio if extended.minimum_plcr else None),
+        "valid_llcr_observation_count": extended.valid_llcr_observation_count,
+        "valid_plcr_observation_count": extended.valid_plcr_observation_count,
+        "coverage_measurement_basis": ({
+            "cfads_case": policy.coverage.cfads_case.value if policy.coverage.cfads_case else None,
+            "annual_discount_rate": policy.coverage.annual_discount_rate,
+            "discount_convention": policy.coverage.discount_convention.value if policy.coverage.discount_convention else None,
+            "rolling_loan_life": policy.coverage.rolling_loan_life.value if policy.coverage.rolling_loan_life else None,
+            "denominator_basis": policy.coverage.denominator_basis.value if policy.coverage.denominator_basis else None,
+            "calculation_date_policy": policy.coverage.calculation_date_policy.value if policy.coverage.calculation_date_policy else None,
+            "reserves_excluded": True,
+        } if policy.coverage else None),
+        "pure_equity_npv": json_value(pure_equity),
+        "pure_equity_npv_keur": pure_equity.npv_keur,
+        "equity_shl_terms_evidence": _equity_shl_terms_evidence(pi, g.financing_result, model),
+    }
+
+
 def attach_financial_core(payload, clean_run):
     finance = payload["financing_evidence"]
     # The FIN-V2-2 runner hunk should precede this call. On the isolated branch
     # the dependency is intentionally absent; extended debt metrics fail closed.
-    evidence = build_financial_core_evidence(clean_run, finance.get("senior_debt_evidence"))
+    debt_evidence = finance.get("senior_debt_evidence")
+    evidence = build_financial_core_evidence(clean_run, debt_evidence)
+    credit_ext = build_equity_shl_credit_extension(clean_run, debt_evidence)
     finance[EVIDENCE_KEY] = evidence
+    finance[EQUITY_SHL_CREDIT_KEY] = credit_ext
     if evidence["shl_timing"]["issues"]:
         payload["messages"] = list(payload.get("messages") or []) + [
             "SHL_MATURITY_NOT_AT_MODEL_END: the absolute SHL maturity differs from the current model end; review the explicit timing contract."]
     payload["valuation_summary"] = evidence["valuation_summary"]
     for key in ("llcr_contractual_maturity", "llcr_actual_repayment", "llcr_at_first_senior_opening",
-                "min_rolling_llcr", "plcr", "min_rolling_plcr", "sponsor_npv_keur", "pure_equity_npv_keur"):
+                "min_rolling_llcr", "plcr", "sponsor_npv_keur"):
         payload["kpis"][key] = evidence[key]
-    if payload["kpis"].get("equity_npv_keur") is None:
-        payload["kpis"]["equity_npv_keur"] = evidence["pure_equity_npv_keur"]
+    for key in ("min_rolling_plcr", "pure_equity_npv_keur"):
+        payload["kpis"][key] = credit_ext[key]
     if payload["kpis"].get("min_llcr") is None:
         payload["kpis"]["min_llcr"] = evidence["min_rolling_llcr"]
     ds = payload.get("debt_schedule")
@@ -342,11 +369,11 @@ def attach_financial_core(payload, clean_run):
                 summary["min_llcr"] = evidence["min_rolling_llcr"]
             summary["min_rolling_llcr"] = evidence["min_rolling_llcr"]
             summary["plcr"] = evidence["plcr"]
-            summary["min_rolling_plcr"] = evidence["min_rolling_plcr"]
+            summary["min_rolling_plcr"] = credit_ext["min_rolling_plcr"]
             summary["llcr_contractual_maturity"] = evidence["llcr_contractual_maturity"]
             summary["llcr_actual_repayment"] = evidence["llcr_actual_repayment"]
-            summary["valid_llcr_observation_count"] = evidence["valid_llcr_observation_count"]
-            summary["valid_plcr_observation_count"] = evidence["valid_plcr_observation_count"]
+            summary["valid_llcr_observation_count"] = credit_ext["valid_llcr_observation_count"]
+            summary["valid_plcr_observation_count"] = credit_ext["valid_plcr_observation_count"]
         llc = evidence.get("loan_life_coverage") or {}
         llcr_by_idx = {
             obs["period_index"]: obs.get("ratio")
@@ -363,6 +390,20 @@ def attach_financial_core(payload, clean_run):
                 p_idx = row.get("period")
                 row["llcr"] = llcr_by_idx.get(p_idx)
                 row["plcr"] = plcr_by_idx.get(p_idx)
+
+
+def equity_shl_credit_from_runtime_summary(runtime_summary, *, snapshot_id=None, composite_hash=None):
+    finance = runtime_summary.get("financing_evidence") or {}
+    ext = finance.get(EQUITY_SHL_CREDIT_KEY)
+    if not isinstance(ext, dict) or ext.get("schema_version") != EQUITY_SHL_CREDIT_VERSION:
+        return {"status": "NOT_PERSISTED", "reason": "Historical Run has no FINCO58 Equity/SHL credit extension"}
+    binding = finance.get("run_binding")
+    if not isinstance(binding, dict) or not binding.get("snapshot_id"):
+        return {"status": "NOT_PERSISTED", "reason": "No committed Run binding"}
+    if ((snapshot_id is not None and binding.get("snapshot_id") != snapshot_id)
+            or (composite_hash is not None and binding.get("composite_hash") != composite_hash)):
+        return {"status": "RUN_BINDING_MISMATCH", "reason": "Evidence belongs to another Run/input identity"}
+    return {**ext, "status": "PERSISTED"}
 
 
 def from_runtime_summary(runtime_summary, *, snapshot_id=None, composite_hash=None):

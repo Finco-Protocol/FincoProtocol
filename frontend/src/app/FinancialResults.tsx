@@ -10,7 +10,7 @@ import {
 } from "./units";
 import { reportCell as formatStatementCell, reportMetric as formatMetricDisplay } from "./reportFormatting";
 import { useReportPrecision } from "./ReportPrecision";
-import { plain } from "./productLanguage";
+import { dataSourceLabel, plain } from "./productLanguage";
 import { debtMetricsHref, prepareDebtMetrics } from "./debtmetrics/debtMetricsLink";
 
 // Canonical presentation of the persisted Run.  Every figure on this page is a
@@ -205,7 +205,15 @@ export function MetricCards({ payload, unit, precision }: { payload: StatementsP
                 <div className="rx-live-kpi-label">{metric.label}</div>
                 <div className="rx-live-kpi-value">{metric.available ? metricDisplay(metric.display, unit, precision) : "Not available"}</div>
                 <div className="rx-live-kpi-source">
-                  {metric.available ? meaningOf(metric.label) : `Not available in this Run: ${plain(metric.source).replace(/^Not saved by the (.*)$/i, "the $1 does not provide it")}`}
+                  {metric.available
+                    ? meaningOf(metric.label)
+                    : (() => {
+                        const raw = plain(metric.source).replace(/^Not saved by the (.*)$/i, "the $1 does not provide it");
+                        const safe = /RuntimeResult\.|_keur\b|_pct\b|\.[a-z0-9_]+\.[a-z0-9_]+/i.test(raw)
+                          ? dataSourceLabel(metric.source)
+                          : raw;
+                        return `Not available in this Run: ${safe}`;
+                      })()}
                 </div>
               </div>
             ))}

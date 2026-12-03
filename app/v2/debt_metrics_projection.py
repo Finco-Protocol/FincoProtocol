@@ -249,6 +249,15 @@ def _financial_core(entry: Any) -> Mapping[str, Any]:
     return core
 
 
+def _credit_ext(entry: Any) -> Mapping[str, Any]:
+    summary = _map(getattr(entry, "runtime_summary", None))
+    fe = _map(summary.get("financing_evidence"))
+    ext = _map(fe.get("equity_shl_credit_v1"))
+    if ext.get("schema_version") == "FINCO58_EQUITY_SHL_CREDIT_V1":
+        return ext
+    return {}
+
+
 def _coverage_points(core: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     llc = _map(core.get("loan_life_coverage"))
     if llc.get("status") != "OK":
@@ -480,8 +489,10 @@ def _kpis(ev: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], summary: Map
     terminal = _map(_map(_map(getattr(entry, "sponsor_schedule", None)).get("summary")).get("terminal_financial_state")).get("senior")
     senior = _map(terminal)
     core = _financial_core(entry)
+    ext = _credit_ext(entry)
+    merged_core = {**core, **ext}
     llc = _map(core.get("loan_life_coverage"))
-    basis_meta = _map(core.get("coverage_measurement_basis"))
+    basis_meta = _map(merged_core.get("coverage_measurement_basis"))
     llcr = _num(summary.get("min_llcr"))
     if llcr is None:
         llcr = _num(core.get("llcr_at_first_senior_opening"))
@@ -491,9 +502,9 @@ def _kpis(ev: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], summary: Map
     plcr = _num(core.get("plcr"))
     if plcr is None:
         plcr = _num(summary.get("plcr"))
-    min_plcr = _num(core.get("min_rolling_plcr"))
-    llcr_count = core.get("valid_llcr_observation_count")
-    plcr_count = core.get("valid_plcr_observation_count")
+    min_plcr = _num(merged_core.get("min_rolling_plcr"))
+    llcr_count = merged_core.get("valid_llcr_observation_count")
+    plcr_count = merged_core.get("valid_plcr_observation_count")
     basis_parts = []
     if basis_meta.get("cfads_case"):
         basis_parts.append(f"{basis_meta['cfads_case']} CFADS (reserves excluded)")
@@ -535,11 +546,10 @@ def _kpis(ev: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], summary: Map
                     "basis": "Persisted actual gearing (Senior ÷ Total Project Uses).", "reason": "" if gearing is not None else "Not persisted by this Run."},
         "debt_maturity": {"label": "Senior contractual maturity", "available": isinstance(senior.get("contractual_maturity_date"), str),
                           "value": senior.get("contractual_maturity_date"), "display": senior.get("contractual_maturity_date") or UNAVAILABLE,
-                          "status": "REPAID" if dust_settled and mat_status == "OUTSTANDING_AT_MATURITY" else mat_status,
-                          "raw_status": mat_status,
+                          "status": mat_status,
                           "dust_within_tolerance": dust_settled,
                           "residual_keur": mat_bal,
-                          "basis": ("Persisted terminal Senior state (settled within 1e-6 kEUR numerical tolerance)." if dust_settled and mat_bal and mat_bal > 0.0
+                          "basis": ("Persisted terminal Senior state (residual within 1e-6 kEUR diagnostic tolerance)." if dust_settled and mat_bal and mat_bal > 0.0
                                     else "Persisted terminal Senior state."),
                           "reason": "" if senior else "Not persisted by this Run."},
     }
@@ -557,7 +567,17 @@ def build_debt_metrics(entry: Any, *, integrity: Optional[Mapping[str, Any]] = N
     llc = _map(core.get("loan_life_coverage"))
     llcr_pts = _coverage_points(core, "rolling")
     plcr_pts = _coverage_points(core, "rolling_plcr")
-    cov_reason = str(llc.get("reason") or "") or "Coverage discount policy is not configured on this Run."
+    raw_llc_reason = str(llc.get("reason") or "").strip()
+    llcr_series_reason = (
+        "This Run has no per-period LLCR series (explicit coverage valuation rate and CFADS case are not configured)."
+        if not llc or llc.get("status") == "NOT_CONFIGURED" or not raw_llc_reason
+        else f"This Run has no per-period LLCR series: {raw_llc_reason}"
+    )
+    plcr_series_reason = (
+        "This Run has no per-period PLCR series (explicit coverage valuation rate and CFADS case are not configured)."
+        if not llc or llc.get("status") == "NOT_CONFIGURED" or not raw_llc_reason
+        else f"This Run has no per-period PLCR series: {raw_llc_reason}"
+    )
     return {
         "schema": SCHEMA, "available": available,
         "reason": "" if available else (problem or "No committed Senior-debt period evidence for this Run."),
@@ -577,9 +597,9 @@ def build_debt_metrics(entry: Any, *, integrity: Optional[Mapping[str, Any]] = N
         "periods": series,
         "series": {
             "llcr": {"available": bool(llcr_pts), "points": llcr_pts,
-                     "reason": "" if llcr_pts else cov_reason},
+                     "reason": "" if llcr_pts else llcr_series_reason},
             "plcr": {"available": bool(plcr_pts), "points": plcr_pts,
-                     "reason": "" if plcr_pts else cov_reason},
+                     "reason": "" if plcr_pts else plcr_series_reason},
             "thresholds": {"coverage_x": 1.0, "eod_x": terms.eod.value if (terms.recorded and terms.eod.status == T.CONFIGURED) else None,
                            "contractual_x": terms.contractual.value if (terms.recorded and terms.contractual.status == T.CONFIGURED) else None,
                            "sizing_target_note": "The sizing target varies by period and is plotted from each period's persisted value."},

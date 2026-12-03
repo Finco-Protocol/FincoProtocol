@@ -555,7 +555,12 @@ def _last_run_equity_shl_summary(ws: Any) -> dict[str, Any]:
     su = rs.get("sources_uses") if isinstance(rs.get("sources_uses"), Mapping) else {}
     fe = rs.get("financing_evidence") if isinstance(rs.get("financing_evidence"), Mapping) else {}
     fc = fe.get("financial_core_v1") if isinstance(fe.get("financial_core_v1"), Mapping) else {}
-    terms = fc.get("equity_shl_terms_evidence") if isinstance(fc.get("equity_shl_terms_evidence"), Mapping) else {}
+    ext = fe.get("equity_shl_credit_v1") if isinstance(fe.get("equity_shl_credit_v1"), Mapping) else {}
+    terms = (
+        ext.get("equity_shl_terms_evidence")
+        if isinstance(ext.get("equity_shl_terms_evidence"), Mapping)
+        else fc.get("equity_shl_terms_evidence") if isinstance(fc.get("equity_shl_terms_evidence"), Mapping) else {}
+    )
     ss = getattr(ws, "last_runtime_sponsor_schedule", None)
     ss_summary = ss.get("summary") if isinstance(ss, Mapping) and isinstance(ss.get("summary"), Mapping) else {}
     kpis = rs.get("kpis") if isinstance(rs.get("kpis"), Mapping) else {}
@@ -583,7 +588,7 @@ def _last_run_equity_shl_summary(ws: Any) -> dict[str, Any]:
         "sponsor_funding_mode": terms.get("sponsor_funding_mode"),
         "pure_equity_xirr": kpis.get("equity_irr"),
         "total_sponsor_xirr": ss_summary.get("total_sponsor_xirr", kpis.get("total_sponsor_xirr")),
-        "pure_equity_npv_keur": kpis.get("pure_equity_npv_keur", kpis.get("equity_npv_keur")),
+        "pure_equity_npv_keur": kpis.get("pure_equity_npv_keur"),
         "sponsor_npv_keur": kpis.get("sponsor_npv_keur"),
         "terms_persisted": bool(terms),
     }

@@ -117,7 +117,7 @@ def build_insights(entries: Sequence[Any], *, project_code: str, project_id: str
         for key, _label, _unit, _fmt, source in KPI_CATALOG:
             metric = asdict(projection.metrics[key])
             # Catalog provenance is refined to the actual same-row fallback.
-            if key in ("min_llcr", "target_dscr") and entry.runtime_summary.get(key) is not None:
+            if key in ("min_llcr", "plcr", "target_dscr") and entry.runtime_summary.get(key) is not None:
                 source = "runtime_summary"
             metric.update(source=source + "." + SPONSOR_SUMMARY_SOURCE_KEYS.get(key, key),
                           scenario_id=entry.last_runtime_scenario_id, history_id=entry.history_id,
@@ -125,11 +125,6 @@ def build_insights(entries: Sequence[Any], *, project_code: str, project_id: str
                           period="AGGREGATE", reason="" if metric["raw_value"] is not None else
                           "This metric is not persisted by the selected committed Run.")
             metrics.append(metric)
-        metrics.append({"key": "plcr", "label": "PLCR", "raw_value": None,
-                        "display_value": "—", "unit": "x", "availability": "not_available",
-                        "source": "No approved persisted PLCR projection", "reason": "PLCR authority unavailable.",
-                        "scenario_id": entry.last_runtime_scenario_id, "history_id": entry.history_id,
-                        "snapshot_id": entry.runtime_snapshot_id, "period": "AGGREGATE", "freshness": "committed"})
         sponsor = asdict(build_returns_projection(entry, entry, runtime_is_stale=False))
         sponsor.update(state=identity["state"], scenario_name=identity["scenario"], identity=identity)
         for metric in sponsor["metrics"]:
