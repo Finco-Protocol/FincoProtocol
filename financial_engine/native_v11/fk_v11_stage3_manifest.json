@@ -1,10 +1,10 @@
 {
  "abi_version": 30001,
- "approved_blobs_sha256": "7d0c8da1dae2e3b78062233be0a37a944df1791799dba25e24e1d19b7266eabf",
+ "approved_blobs_sha256": "11f738c1cbdf02af85f635ca855eff5710ffa622f3341b5f3248c76218becbe8",
  "artifact": "_fk_v11_stage3.so",
  "artifact_sha256": "eda33517ec07522e3985ccc02228b30289d4c471bbeb5745b51f8e7373817963",
  "build_id": "9b96a8312bd6cec7c66098370164149f0ef5f9f5265db2b9e91abce5773a7344",
- "built_with_python": "3.12.16",
+ "built_with_python": "3.13.18",
  "command": [
   "gcc",
   "-std=c11",
