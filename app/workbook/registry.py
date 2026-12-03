@@ -767,6 +767,17 @@ _rv_balancing = _section("balancing", "Balancing & CO2", _RV, order=1, fields=[
                    "applied as EUR/MWh to total production (Excel CF row 46). "
                    "Synthetic reference assumption.",
        excel_generic_solar_reference=None, order=3),
+
+    _f(f"{_RV}.balancing.co2_price_curve_json", "CO2 Certificate Price Curve (JSON)", "rev_co2_price_curve_json",
+       FieldType.TEXT, _RV, "balancing",
+       kind=FieldKind.INPUT, persisted=True, source_of_truth=SourceOfTruth.INPUT_SET,
+       engine_path="revenue.co2_prices_by_calendar_year_eur_mwh",
+       scenario_policy=ScenarioPolicy.OVERRIDE, binding_status=BindingStatus.BOUND,
+       editable=True,
+       description='Optional annual nominal CO2 certificate price curve (EUR/MWh on generation) as JSON array: '
+                   '[{"year": 2030, "price_eur_mwh": 4.0}, ...]. User-entered curve only; '
+                   'when present, supersedes the flat CO2 price.',
+       excel_generic_solar_reference=None, order=4),
 ])
 
 # Merchant price curve: calendar-year synthetic price schedule.

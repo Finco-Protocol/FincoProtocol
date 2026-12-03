@@ -55,6 +55,33 @@ def _field_bound(key: str, value: Any, revenue: Mapping[str, Any], q4: Mapping[s
         return (revenue.get("authority") == "materialized_project_inputs"
                 and bool(revenue.get("multistream_config_json"))
                 and revenue.get("multistream_config_json") == value)
+    if key == "rev_merchant_price_curve_json" and revenue.get("authority") == "materialized_project_inputs":
+        if str(value or "").strip() == "":
+            return revenue.get("merchant_curve_json") == ""
+        from app.workbook.revenue_curves import canonical_annual_curve_json
+        try:
+            return revenue.get("merchant_curve_json") == canonical_annual_curve_json(value, label="Merchant curve")
+        except ValueError:
+            return False
+    if key == "rev_co2_enabled" and revenue.get("authority") == "materialized_project_inputs":
+        s = str(value).strip().lower() if not isinstance(value, bool) else ("true" if value else "false")
+        if s in ("true", "1", "yes"):
+            return revenue.get("co2_enabled") is True
+        if s in ("false", "0", "no"):
+            return revenue.get("co2_enabled") is False
+        return False
+    if key == "rev_co2_price_eur_mwh" and revenue.get("authority") == "materialized_project_inputs":
+        if str(value or "").strip() == "":
+            return revenue.get("co2_mode") == "annual_schedule" or revenue.get("co2_scalar_eur_mwh") == 0.0 or revenue.get("co2_enabled") is False
+        return revenue.get("co2_mode") == "scalar" and _same(revenue.get("co2_scalar_eur_mwh"), value)
+    if key == "rev_co2_price_curve_json" and revenue.get("authority") == "materialized_project_inputs":
+        if str(value or "").strip() == "":
+            return revenue.get("co2_mode") == "scalar"
+        from app.workbook.revenue_curves import canonical_annual_curve_json
+        try:
+            return revenue.get("co2_mode") == "annual_schedule" and revenue.get("co2_curve_json") == canonical_annual_curve_json(value, label="CO2 certificate curve")
+        except ValueError:
+            return False
     if q4 and q4.get("authority") == "q4_canonical_reviewed_scenario_v1" and q4.get("snapshot_key") == key:
         return _same(q4.get("value"), value)
     return False

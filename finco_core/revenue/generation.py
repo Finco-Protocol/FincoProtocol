@@ -320,6 +320,102 @@ def _certificate_revenue_keur(*, generation_mwh: float, enabled: bool, price_eur
     return generation_mwh * price_eur_mwh / 1000
 
 
+def resolve_co2_semiannual_from_calendar_schedule(
+    inputs: ProjectInputs,
+    engine: PeriodEngine,
+) -> tuple[float, ...]:
+    """Resolve calendar-year CO2 prices (EUR/MWh) onto operating periods.
+
+    Fail-closed: every operating calendar year with positive generation must be
+    covered by ``inputs.revenue.co2_prices_by_calendar_year_eur_mwh``.
+    On OD-TIME-01/v1, year-crossing operating periods compute the exact
+    generation-weighted EUR/MWh across calendar-year subperiods so total period
+    CO2 revenue equals ``sum_sub(gen_sub * price_sub) / 1000``.
+    """
+    rev = inputs.revenue
+    cal_prices = tuple(getattr(rev, "co2_prices_by_calendar_year_eur_mwh", ()) or ())
+    if not cal_prices:
+        if getattr(rev, "co2_price_calendar_start_year", None) is not None:
+            raise ValueError(
+                "CO2_SCHEDULE_EMPTY: co2_price_calendar_start_year is set but "
+                "co2_prices_by_calendar_year_eur_mwh is empty"
+            )
+        return ()
+    start_yr = getattr(rev, "co2_price_calendar_start_year", None)
+    if start_yr is None:
+        raise ValueError(
+            "CO2_SCHEDULE_START_YEAR_MISSING: co2_prices_by_calendar_year_eur_mwh is set "
+            "but co2_price_calendar_start_year is None"
+        )
+    end_yr = start_yr + len(cal_prices) - 1
+    dated = getattr(engine, "dated_life_end_exclusive", None) is not None
+    op_periods = [p for p in engine.periods() if p.is_operation]
+    missing_years: set[int] = set()
+    resolved: list[float] = []
+
+    if dated:
+        from finco_core.engine.contractual_calendar import (
+            contractual_generation_for_interval,
+            operating_horizon_interval,
+        )
+        from finco_core.engine.date_authority import legacy_operating_intervals
+
+        cod = inputs.info.cod_date
+        horizon = operating_horizon_interval(cod, int(inputs.info.horizon_years))
+        intervals = legacy_operating_intervals(engine, cod)
+        deg = float(inputs.technical.pv_degradation)
+        for p in op_periods:
+            iv = intervals[p.index]
+            tot_w, subs = contractual_generation_for_interval(
+                iv,
+                cod=cod,
+                capacity_mw=1.0,
+                annual_hours=1.0,
+                combined_availability=1.0,
+                annual_degradation=deg,
+                horizon_end_exclusive=horizon.end_exclusive,
+            )
+            if not subs or tot_w <= 0.0:
+                yr = iv.start.year
+                if yr < start_yr or yr > end_yr:
+                    missing_years.add(yr)
+                    resolved.append(0.0)
+                else:
+                    resolved.append(float(cal_prices[yr - start_yr]))
+                continue
+            sub_missing = [s.calendar_year for s in subs if s.calendar_year < start_yr or s.calendar_year > end_yr]
+            if sub_missing:
+                missing_years.update(sub_missing)
+                resolved.append(0.0)
+                continue
+            unique_years = {s.calendar_year for s in subs}
+            if len(unique_years) == 1:
+                resolved.append(float(cal_prices[next(iter(unique_years)) - start_yr]))
+            else:
+                weighted = sum(
+                    s.generation_mwh * float(cal_prices[s.calendar_year - start_yr])
+                    for s in subs
+                ) / tot_w
+                resolved.append(weighted)
+    else:
+        for p in op_periods:
+            yr = p.end_date.year
+            if yr < start_yr or yr > end_yr:
+                missing_years.add(yr)
+                resolved.append(0.0)
+            else:
+                resolved.append(float(cal_prices[yr - start_yr]))
+
+    if missing_years:
+        years_str = ", ".join(str(y) for y in sorted(missing_years))
+        raise ValueError(
+            f"CO2_PRICE_COVERAGE_MISSING: operating calendar year(s) [{years_str}] "
+            f"are not covered by CO2 schedule ({start_yr}..{end_yr}). "
+            "Supply explicit prices for all operating years (0.0 is valid)."
+        )
+    return tuple(resolved)
+
+
 def revenue_decomposition_schedule(
     inputs: ProjectInputs,
     engine: PeriodEngine,
@@ -346,6 +442,14 @@ def revenue_decomposition_schedule(
     validate_balancing_cost_inputs(inputs.revenue, operating_periods=_op_periods)
     decompositions: dict[int, dict[str, float | bool]] = {}
     generation_schedule = full_generation_schedule(inputs, engine)
+    _co2_calendar_values: tuple[float, ...] = ()
+    if getattr(inputs.revenue, "co2_prices_by_calendar_year_eur_mwh", ()):
+        if inputs.revenue.co2_sales_schedule is not None:
+            raise ValueError(
+                "CO2_DUAL_SCHEDULE_CONFLICT: cannot supply both co2_sales_schedule and "
+                "co2_prices_by_calendar_year_eur_mwh"
+            )
+        _co2_calendar_values = resolve_co2_semiannual_from_calendar_schedule(inputs, engine)
     multistream = None
     if _dated:
         _hours = _selected_operating_hours(inputs.technical)
@@ -502,6 +606,8 @@ def revenue_decomposition_schedule(
                 operating_year_index=_sched_op_year,
                 period_in_year=period.period_in_year,
             )
+        elif _co2_calendar_values and period.operating_period_index < len(_co2_calendar_values):
+            co2_eur_mwh = _co2_calendar_values[period.operating_period_index]
         elif inputs.revenue.co2_certificate_price_eur_per_mwh != 0.0:
             co2_eur_mwh = inputs.revenue.co2_certificate_price_eur_per_mwh
         else:

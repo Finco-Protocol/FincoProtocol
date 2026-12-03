@@ -414,8 +414,15 @@ def _set_revenue_co2_enabled(proj: "ProjectInputs", value: bool) -> "ProjectInpu
 
 
 def _set_revenue_co2_price_eur_mwh(proj: "ProjectInputs", value: float) -> "ProjectInputs":
-    """Set canonical co2_certificate_price_eur_per_mwh (EUR/MWh applied to generation)."""
-    return dc_replace(proj, revenue=dc_replace(proj.revenue, co2_certificate_price_eur_per_mwh=value))
+    """Set canonical co2_certificate_price_eur_per_mwh and neutralize legacy fallback."""
+    return dc_replace(
+        proj,
+        revenue=dc_replace(
+            proj.revenue,
+            co2_certificate_price_eur_per_mwh=value,
+            co2_price_eur=0.0,
+        ),
+    )
 
 
 def validate_merchant_curve_json(curve_json: str) -> list:
@@ -425,78 +432,9 @@ def validate_merchant_curve_json(curve_json: str) -> list:
     Returns sorted list of dicts on success; raises ValueError with a descriptive
     message on any validation failure.
     """
-    import json as _json
-    import math as _math
+    from app.workbook.revenue_curves import validate_annual_price_curve_json
 
-    try:
-        items = _json.loads(curve_json)
-    except (_json.JSONDecodeError, TypeError) as exc:
-        raise ValueError(f"Invalid JSON: {exc}") from exc
-
-    if not isinstance(items, list):
-        raise ValueError("Merchant curve must be a JSON array")
-    if not items:
-        raise ValueError("Merchant curve must not be empty")
-
-    parsed = []
-    for i, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise ValueError(f"Item {i} is not an object")
-        if "year" not in item:
-            raise ValueError(f"Item {i} missing 'year'")
-        if "price_eur_mwh" not in item:
-            raise ValueError(f"Item {i} missing 'price_eur_mwh'")
-        raw_year = item["year"]
-        if isinstance(raw_year, bool):
-            raise ValueError(f"Item {i} 'year' must be an integer, got {raw_year!r}")
-        if isinstance(raw_year, float):
-            if raw_year != int(raw_year):
-                raise ValueError(
-                    f"Item {i} 'year' must be a whole-number calendar year, "
-                    f"got {raw_year!r} (fractional years are not supported)"
-                )
-            year = int(raw_year)
-        elif isinstance(raw_year, int):
-            year = raw_year
-        elif isinstance(raw_year, str):
-            stripped = raw_year.strip()
-            try:
-                as_float = float(stripped)
-            except (TypeError, ValueError):
-                raise ValueError(f"Item {i} 'year' must be an integer, got {raw_year!r}")
-            if as_float != int(as_float):
-                raise ValueError(
-                    f"Item {i} 'year' must be a whole-number calendar year, "
-                    f"got {raw_year!r} (fractional years are not supported)"
-                )
-            year = int(as_float)
-        else:
-            raise ValueError(f"Item {i} 'year' must be an integer, got {raw_year!r}")
-        try:
-            price = float(item["price_eur_mwh"])
-        except (TypeError, ValueError):
-            raise ValueError(f"Item {i} 'price_eur_mwh' must be numeric, got {item['price_eur_mwh']!r}")
-        if _math.isnan(price) or _math.isinf(price):
-            raise ValueError(f"Item {i} 'price_eur_mwh' must be finite, got {price}")
-        if price < 0:
-            raise ValueError(f"Item {i} 'price_eur_mwh' must be non-negative, got {price}")
-        parsed.append({"year": year, "price_eur_mwh": price})
-
-    sorted_items = sorted(parsed, key=lambda x: x["year"])
-
-    # Duplicate year check
-    years = [x["year"] for x in sorted_items]
-    if len(years) != len(set(years)):
-        raise ValueError("Merchant curve contains duplicate years")
-
-    # Contiguous year check — gaps would corrupt the calendar-year tuple index
-    for j in range(1, len(years)):
-        if years[j] != years[j - 1] + 1:
-            raise ValueError(
-                f"Merchant curve years must be contiguous; gap between {years[j-1]} and {years[j]}"
-            )
-
-    return sorted_items
+    return validate_annual_price_curve_json(curve_json, label="Merchant curve")
 
 
 def _set_revenue_merchant_price_curve_json(proj: "ProjectInputs", curve_json: str) -> "ProjectInputs":
@@ -514,6 +452,25 @@ def _set_revenue_merchant_price_curve_json(proj: "ProjectInputs", curve_json: st
             proj.revenue,
             market_price_calendar_start_year=start_year,
             market_prices_by_calendar_year_eur_mwh=prices,
+        ),
+    )
+
+
+def _set_revenue_co2_price_curve_json(proj: "ProjectInputs", curve_json: str) -> "ProjectInputs":
+    """Parse JSON annual CO2 curve and supersede flat CO2 defaults."""
+    from app.workbook.revenue_curves import validate_annual_price_curve_json
+
+    sorted_items = validate_annual_price_curve_json(curve_json, label="CO2 certificate curve")
+    start_year = sorted_items[0]["year"]
+    prices = tuple(x["price_eur_mwh"] for x in sorted_items)
+    return dc_replace(
+        proj,
+        revenue=dc_replace(
+            proj.revenue,
+            co2_price_calendar_start_year=start_year,
+            co2_prices_by_calendar_year_eur_mwh=prices,
+            co2_certificate_price_eur_per_mwh=0.0,
+            co2_price_eur=0.0,
         ),
     )
 
@@ -648,6 +605,7 @@ def _resolve_user_inputs(
     rev_balancing_cost_eur_per_mwh: float = None,
     rev_co2_enabled: bool = None,
     rev_co2_price_eur_mwh: float = None,
+    rev_co2_price_curve_json: str = None,
     rev_merchant_price_curve_json: str = None,
     p50_hours: float = None,
     operating_hours_p90_10y: float = None,
@@ -818,6 +776,8 @@ def _resolve_user_inputs(
         proj = _set_revenue_co2_enabled(proj, rev_co2_enabled)
     if rev_co2_price_eur_mwh is not None:
         proj = _set_revenue_co2_price_eur_mwh(proj, rev_co2_price_eur_mwh)
+    if rev_co2_price_curve_json is not None:
+        proj = _set_revenue_co2_price_curve_json(proj, rev_co2_price_curve_json)
     if rev_merchant_price_curve_json is not None:
         proj = _set_revenue_merchant_price_curve_json(proj, rev_merchant_price_curve_json)
 
@@ -1200,6 +1160,7 @@ def _snapshot_to_dict(snapshot: dict) -> dict:
         "rev_balancing_cost_eur_per_mwh": _snapshot_float_strict(snapshot, "rev_balancing_cost_eur_per_mwh", non_negative=True),
         "rev_co2_enabled": _snapshot_bool_strict(snapshot, "rev_co2_enabled"),
         "rev_co2_price_eur_mwh": _snapshot_float_strict(snapshot, "rev_co2_price_eur_mwh", non_negative=True),
+        "rev_co2_price_curve_json": _snapshot_str_opt(snapshot, "rev_co2_price_curve_json"),
         "rev_merchant_price_curve_json": _snapshot_str_opt(snapshot, "rev_merchant_price_curve_json"),
     }
 
@@ -1489,6 +1450,13 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     # non_negative, ISO date, whole-number int) for the
     # remaining fields.
     adapter_snapshot = snapshot
+    if project_type not in {"Solar", "Wind"} and (
+        str(snapshot.get("rev_co2_price_curve_json") or "").strip()
+        or str(snapshot.get("rev_merchant_price_curve_json") or "").strip()
+    ):
+        raise SnapshotInputError(
+            "REVENUE_CURVES_UNSUPPORTED_VERTICAL: annual merchant and CO2 price curves apply to Solar and Wind only."
+        )
     if project_type == "Storage":
         adapter_snapshot = dict(snapshot)
         for key in ("tariff_eur_mwh", "ppa_term_years", "p50_hours", "rev_ppa_base_tariff", "rev_ppa_term_years"):

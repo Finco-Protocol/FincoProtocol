@@ -445,6 +445,8 @@ def _resolve_canonical_last_run_path(project_record, user_id, ws) -> "ResolvedEx
                 raise ValueError("CANONICAL_LAST_RUN_UNAVAILABLE: revenue contracts do not match Run evidence.")
         elif project_inputs.revenue.ppa_base_tariff != revenue_evidence.get("effective_tariff_eur_mwh"):
             raise ValueError("CANONICAL_LAST_RUN_UNAVAILABLE: effective tariff does not match Run evidence.")
+        if "co2_enabled" in revenue_evidence and bool(project_inputs.revenue.co2_enabled) != bool(revenue_evidence["co2_enabled"]):
+            raise ValueError("CANONICAL_LAST_RUN_UNAVAILABLE: CO2 enabled state does not match Run evidence.")
     current_snapshot: dict[str, Any] = dict(ws.last_runtime_snapshot)
     # RC-7: a Run executed with a monthly CAPEX construction profile cannot be re-materialised by this export (its sub-line basis is the
     # persisted identity, the profile binder reads live rows). Refuse rather than export semester economics next to a monthly Run.
