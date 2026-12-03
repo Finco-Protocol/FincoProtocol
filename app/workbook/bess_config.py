@@ -53,6 +53,18 @@ def validate_proposed_storage_financing(snapshot) -> None:
                 raise FieldValidationError(
                     "ZERO_SENIOR_GEARING_NOT_SUPPORTED: a 0% gearing under the Senior debt structure is refused; choose the "
                     "all-equity structure explicitly to model a Storage project without Senior debt.", FieldErrorClass.INVALID)
+            # FINCO53E: the Senior facility must mature strictly inside the project horizon on Save All as well (the
+            # single-field and batch Saves already run this check; Run refused it before). Storage only; all equity has
+            # no Senior tenor constraint (returned above). Other verticals keep their existing Save All contract.
+            raw_h, raw_t = _text((snapshot or {}).get("horizon_years")), _text((snapshot or {}).get("tenor_years"))
+            try:
+                horizon_f, tenor_f = (float(raw_h), float(raw_t)) if raw_h and raw_t else (None, None)
+            except ValueError:
+                horizon_f = tenor_f = None
+            if horizon_f is not None and horizon_f <= tenor_f:
+                raise FieldValidationError(
+                    f"DEBT_TENOR_EXCEEDS_HORIZON: project horizon ({int(horizon_f)} years) must be strictly longer than "
+                    f"senior debt tenor ({int(tenor_f)} years).", FieldErrorClass.INVALID)
         return
     raw = _text((snapshot or {}).get("gearing_pct"))
     try:

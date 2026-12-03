@@ -598,6 +598,9 @@ class WorkbookUpdateService:
                     FieldErrorClass.INVALID,
                 )
 
+        # --- FINCO53E: no generic write to an inactive total-only Storage cost input while ITEMIZED is active ---
+        from app.workbook.bess_costs import refuse_inactive_cost_write
+        refuse_inactive_cost_write(ws.draft_snapshot, (validation.spec.snapshot_key,))
         if field_id == "debt.equity_shl.configuration":
             from app.workbook.equity_shl_config import validate_effective_financing_stack
             snap_eq = dict(ws.draft_snapshot or {})
@@ -802,6 +805,10 @@ class WorkbookUpdateService:
                     snap[spec_i.snapshot_key] = raw_v
             if (snap.get("rev_multistream_config_json") or "").strip():
                 _validate_ppa_book_against_proposed_snapshot(snap)
+
+        # FINCO53E: no generic batch / grid write to an inactive total-only Storage cost input while ITEMIZED is active
+        from app.workbook.bess_costs import refuse_inactive_cost_write
+        refuse_inactive_cost_write(ws.draft_snapshot, tuple(WORKBOOK.field(fid).snapshot_key for fid, _ in updates))
 
         # E2E-01 / C1F-A-5: validate complete proposed gearing and horizon > senior tenor atomically
         if seen_ids & {

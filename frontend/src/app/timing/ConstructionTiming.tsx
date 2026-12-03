@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { FriendlyError } from "../productLanguage";
+import { TIMING_FOCUS_EVENT, consumeTimingFocus } from "./timingFocus";
 import type { GridSaveOutcome } from "../CanonicalInputGrid";
 
 /** Inputs > Studios > Construction timing.  The saved inputs are the Commercial Operation Date and the construction duration; the construction START is
@@ -43,6 +44,19 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
   const [saving, setSaving] = useState(false);
   const [outcome, setOutcome] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const seq = useRef(0);
+  const startRef = useRef<HTMLInputElement | null>(null);
+  const editable = Boolean(base) && !protectedReference && Boolean(onSaveCells);
+
+  // FINCO53E-A: a delegated jump's focus intent is consumed once, only after the start input exists and the read is ready.
+  useEffect(() => {
+    if (!editable) return;
+    const focusIfRequested = () => {
+      if (startRef.current && consumeTimingFocus(project)) startRef.current.focus({ preventScroll: true });
+    };
+    focusIfRequested();
+    window.addEventListener(TIMING_FOCUS_EVENT, focusIfRequested);
+    return () => window.removeEventListener(TIMING_FOCUS_EVENT, focusIfRequested);
+  }, [editable, project]);
 
   useEffect(() => {
     let live = true;
@@ -107,7 +121,7 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
         <>
           <div className="rcm-controls" role="group" aria-label="Plan the construction timing">
             <label className="rcm-field">Construction start date
-              <input type="date" value={start} data-timing-start="true" onChange={(e) => { setStart(e.target.value); setOutcome(null); }} />
+              <input type="date" ref={startRef} value={start} data-timing-start="true" onChange={(e) => { setStart(e.target.value); setOutcome(null); }} />
             </label>
             <label className="rcm-field">Plan from
               <select value={mode} data-timing-mode="true" onChange={(e) => { setMode(e.target.value as "duration" | "end"); setOutcome(null); }}>

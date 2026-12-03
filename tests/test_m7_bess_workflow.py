@@ -154,16 +154,19 @@ def test_invalid_dispatch_run_preserves_last_run_and_history(env, storage):
 
 
 def test_protected_reference_clone_endpoint_has_csrf_and_leaves_source_immutable(env, storage):
+    """FINCO53E: the legacy clone path is closed even with the switch open (FINCO53A: the creator is the only Storage source)."""
     from app.persistence.projects_repository import get_reference_by_template_source, list_project_records
     from app.auth import generate_csrf_token
     reference = get_reference_by_template_source('generic_storage_reference')
     before = deepcopy(reference.baseline_snapshot)
+    projects_before = [p.project_code for p in list_project_records(user_id='decision-user')]
     data = {'project': reference.project_code, 'csrf_token': ''}
     response = env.client.post('/v2/workbook/bess/working-copy', data=data, follow_redirects=False)
     assert response.status_code == 403
     data['csrf_token'] = generate_csrf_token()
     response = env.client.post('/v2/workbook/bess/working-copy', data=data, follow_redirects=False)
-    assert response.status_code == 303
+    assert response.status_code == 409 and response.json()['error'] == 'STORAGE_CLONE_NOT_AVAILABLE'
+    assert [p.project_code for p in list_project_records(user_id='decision-user')] == projects_before   # nothing created
     assert get_reference_by_template_source('generic_storage_reference').baseline_snapshot == before
     data['project'] = storage.project_code
     assert env.client.post('/v2/workbook/bess/working-copy', data=data).status_code == 409
