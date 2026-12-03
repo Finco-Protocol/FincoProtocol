@@ -6,6 +6,7 @@ import { plain } from "./productLanguage";
 import { classifyAttempt, type ReconcileVerdict } from "./gridReconcile";
 import { useOptionalChanges } from "./editing/ChangesProvider";
 import { SCALAR_SECTIONS, sectionOfField } from "./editing/fieldSection";
+import { requestTimingFocus } from "./timing/timingFocus";
 import { useDensity } from "./uiDensity";
 
 export interface SavePlausibilityWarning {
@@ -59,17 +60,6 @@ function flattenRows(payload: InputsPayload): GridRowPayload[] {
 /** Explicit UI delegation map: Construction Duration is owned by the single canonical ConstructionTiming editor above. */
 const DELEGATED_GRID_TIMING = new Set(["project_setup.technical.construction_months"]);
 
-function focusConstructionTiming() {
-  const el = document.getElementById("wf-inputs-timing");
-  if (el instanceof HTMLDetailsElement) el.open = true;
-  el?.scrollIntoView({ block: "nearest" });
-  const focusTiming = (tries: number) => {
-    const target = document.querySelector<HTMLElement>("[data-timing-start]");
-    if (target) target.focus({ preventScroll: true });
-    else if (tries > 0) window.requestAnimationFrame(() => focusTiming(tries - 1));
-  };
-  focusTiming(15);
-}
 
 type RowState = "editable" | "derived" | "unavailable" | "delegated";
 
@@ -404,7 +394,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                         <td>{row.unit}</td>
                         <td className="rx-note rx-status-cell">
                           {delegatedTiming ? (
-                            <button type="button" className="ci-link" data-open-timing-from-grid="true" onClick={focusConstructionTiming}>
+                            <button type="button" className="ci-link" data-open-timing-from-grid="true" onClick={() => requestTimingFocus(payload.project.code)}>
                               Edit in Construction timing ↑
                             </button>
                           ) : editableRow ? (

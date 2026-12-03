@@ -15,6 +15,7 @@ import type { EditSection } from "../editing/pendingEdits";
 import type { SheetFieldPayload, SheetFieldsPayload } from "../types";
 import { isIsoDate, parseStrictDecimal } from "./ModelWorkflowValidation";
 import { BINDING_PLAIN, STRUCTURED_PLAIN, plainFieldHelp, plainOptionLabel } from "../plainCopy";
+import { requestTimingFocus } from "../timing/timingFocus";
 import {
   Field, LoadingNote, StatusNote, UnavailableNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight,
   useUnresolvedLock, type StatusMessage,
@@ -276,15 +277,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                     <p className="wf-hint" style={{ margin: "2px 0 0" }}>
                       <a className="ci-link" href="#wf-inputs-timing" data-open-timing-from-setup={field.field_id} onClick={(e) => {
                         e.preventDefault();
-                        const el = document.getElementById("wf-inputs-timing");
-                        if (el instanceof HTMLDetailsElement) el.open = true;
-                        el?.scrollIntoView({ block: "nearest" });
-                        const focusTiming = (tries: number) => {
-                          const target = document.querySelector<HTMLElement>("[data-timing-start]");
-                          if (target) target.focus({ preventScroll: true });
-                          else if (tries > 0) window.requestAnimationFrame(() => focusTiming(tries - 1));
-                        };
-                        focusTiming(15);
+                        requestTimingFocus(project);
                       }}>Edit in Construction timing ↓</a>
                     </p>
                   )}

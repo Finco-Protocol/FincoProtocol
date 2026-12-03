@@ -43,6 +43,7 @@ import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from ".
 import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
 import { fetchRevenueContracts } from "./api";
 import { changeLifecycle } from "./library/api";
+import { cancelTimingFocus } from "./timing/timingFocus";
 import type { LifecycleCapability } from "./library/types";
 
 type Section = WorkspaceSection;
@@ -166,6 +167,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [importOpen, setImportOpen] = useState(false);
   const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
+  // FINCO53E-A: a pending "focus the construction start" intent never survives a project or workspace-route change.
+  useEffect(() => () => cancelTimingFocus(), [project, section]);
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
   const [identityReads, setIdentityReads] = useState(0);
@@ -641,7 +644,11 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div id="wf-inputs-setup" tabIndex={-1}>
                       <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} />
                       <details className="rx-card" id="wf-inputs-timing" data-timing-section="true" open={timingOpen}
-                               onToggle={(event) => setTimingOpen((event.currentTarget as HTMLDetailsElement).open)}>
+                               onToggle={(event) => {
+                                 const open = (event.currentTarget as HTMLDetailsElement).open;
+                                 if (!open) cancelTimingFocus(project);          // closing the section drops a pending jump focus
+                                 setTimingOpen(open);
+                               }}>
                         <summary>Plan construction timing</summary>
                         {timingOpen && <ConstructionTiming project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaveCells={saveCells} onSaved={afterMutation} />}
                       </details>
