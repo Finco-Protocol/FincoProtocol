@@ -381,7 +381,9 @@ def _run_project_impl(project_type: str, scenario: str, period_view: str = "Semi
     try:
         _fs_result = getattr(result, "financial_statements_result", None)
         if _fs_result is not None:
-            financial_statements_payload = _serialize_financial_statements(_fs_result)
+            financial_statements_payload = _serialize_financial_statements(
+                _fs_result, clean_run=clean_run,
+            )
     except Exception:
         # FS serialization failure must never break the run path.
         financial_statements_payload = None
@@ -391,7 +393,7 @@ def _run_project_impl(project_type: str, scenario: str, period_view: str = "Semi
     # engine. No new financial calculations are performed here.
     debt_schedule_payload = None
     try:
-        debt_schedule_payload = _serialize_debt_schedule(result)
+        debt_schedule_payload = _serialize_debt_schedule(result, clean_run=clean_run)
     except Exception:
         # Debt schedule serialization failure must never break the run path.
         debt_schedule_payload = None
@@ -640,7 +642,77 @@ def _run_project_impl(project_type: str, scenario: str, period_view: str = "Semi
     return payload
 
 
-def _serialize_financial_statements(fs) -> dict:
+def _serialize_construction_bridge(clean_run, _fmt_date, _f) -> dict | None:
+    """Serialize authoritative construction uses/sources & COD funding from CleanProductionRun."""
+    fr = getattr(getattr(clean_run, "g2c_result", None), "financing_result", None)
+    cf = getattr(fr, "construction_financing", None)
+    cfu = getattr(fr, "construction_funding", None)
+    if cf is None:
+        return None
+    ends = getattr(cf, "period_end_dates", ()) or ()
+    starts = getattr(cf, "period_start_dates", ()) or ()
+
+    def _at(seq, idx):
+        return _f(seq[idx]) if isinstance(seq, (tuple, list)) and idx < len(seq) else None
+
+    periods = []
+    for idx in range(len(ends)):
+        periods.append({
+            "period_index": idx + 1,
+            "period_start": _fmt_date(starts[idx]) if idx < len(starts) else None,
+            "period_end": _fmt_date(ends[idx]),
+            "hard_capex_uses_keur": _at(getattr(cf, "hard_capex_uses_keur", None), idx),
+            "senior_idc_accrual_keur": _at(getattr(cf, "senior_idc_accrual_keur", None), idx),
+            "senior_idc_capitalized_uses_keur": _at(getattr(cf, "senior_idc_capitalized_uses_keur", None), idx),
+            "senior_commitment_fee_accrual_keur": _at(getattr(cf, "senior_commitment_fee_accrual_keur", None), idx),
+            "structuring_fee_keur": _at(getattr(cf, "structuring_fee_keur", None), idx),
+            "total_period_uses_keur": _at(getattr(cf, "total_period_uses_keur", None), idx),
+            "senior_draw_keur": _at(getattr(cf, "senior_draws_keur", None), idx),
+            "cumulative_senior_keur": _at(getattr(cf, "cumulative_senior_keur", None), idx),
+            "junior_draw_keur": _at(getattr(cf, "junior_draws_keur", None), idx),
+            "share_capital_draw_keur": _at(getattr(cf, "share_capital_draws_keur", None), idx),
+            "share_premium_draw_keur": _at(getattr(cf, "share_premium_draws_keur", None), idx),
+            "other_committed_equity_draw_keur": _at(getattr(cf, "other_committed_equity_draws_keur", None), idx),
+            "additional_equity_draw_keur": _at(getattr(cf, "additional_equity_draws_keur", None), idx),
+            "shl_cash_contribution_keur": _at(getattr(cf, "shl_cash_contribution_keur", None), idx),
+            "shl_construction_pik_keur": _at(getattr(cf, "shl_pik_accrual_keur", None), idx),
+            "period_sources_uses_residual_keur": _at(getattr(cf, "period_sources_uses_residual_keur", None), idx),
+        })
+
+    nc = getattr(cfu, "non_construction_fc_use", None)
+    non_construction_fc_use = None
+    if nc is not None:
+        non_construction_fc_use = {
+            "uses_keur": _f(getattr(nc, "uses_keur", None)),
+            "senior_draw_keur": _f(getattr(nc, "senior_draw_keur", None)),
+            "shl_draw_keur": _f(getattr(nc, "shl_draw_keur", None)),
+            "junior_draw_keur": _f(getattr(nc, "junior_draw_keur", None)),
+            "share_capital_draw_keur": _f(getattr(nc, "share_capital_draw_keur", None)),
+            "share_premium_draw_keur": _f(getattr(nc, "share_premium_draw_keur", None)),
+            "other_committed_equity_draw_keur": _f(getattr(nc, "other_committed_equity_draw_keur", None)),
+            "additional_equity_draw_keur": _f(getattr(nc, "additional_equity_draw_keur", None)),
+            "total_sources_keur": _f(getattr(nc, "total_sources_keur", None)),
+            "residual_keur": _f(getattr(nc, "residual_keur", None)),
+        }
+
+    return {
+        "axis": "CONSTRUCTION",
+        "periods": periods,
+        "non_construction_fc_use": non_construction_fc_use,
+        "summary": {
+            "total_capitalized_financing_keur": _f(getattr(cf, "total_capitalized_financing_keur", None)),
+            "senior_commitment_fee_capitalized_keur": _f(getattr(cf, "senior_commitment_fee_capitalized_keur", None)),
+            "shl_construction_pik_keur": _f(getattr(cf, "shl_construction_pik_keur", None)),
+            "final_senior_commitment_keur": _f(getattr(cf, "final_senior_commitment_keur", None)),
+            "opening_operating_shl_keur": _f(getattr(cf, "opening_operating_shl_keur", None)),
+            "final_total_project_uses_keur": _f(getattr(cf, "final_total_project_uses_keur", None)),
+            "sources_uses_residual_keur": _f(getattr(cf, "sources_uses_residual_keur", None)),
+        },
+        "source": "ConstructionFinancingResult + ConstructionFundingResult",
+    }
+
+
+def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
     """Serialize FinancialStatementsResult to a JSON-safe dict for sessionStorage.
 
     Phase D1: read-only serialization of already-assembled engine output.
@@ -694,9 +766,8 @@ def _serialize_financial_statements(fs) -> dict:
             pnl_periods[-1]["junior_interest_expense_keur"] = _f(p.junior_interest_expense_keur)
 
     # Balance sheet periods — FinancialStatementsResult.balance_sheet_periods
-    # BS fields: unrestricted_cash_keur (cash), senior_debt_balance_keur (senior),
-    # accumulated_book_depreciation_keur (not directly needed for row defs).
-    # net_fixed_assets_keur is not a direct field — derive from gross - accum_depr if available.
+    from app.export.clean_statements_adapter import _bs_complete_totals
+
     fa_by_idx = {
         fp.period_index: fp
         for fp in (getattr(fs, "fixed_asset_periods", None) or ())
@@ -708,18 +779,30 @@ def _serialize_financial_statements(fs) -> dict:
             net_fixed = _f(float(p.gross_fixed_assets_keur) - float(p.accumulated_book_depreciation_keur))
         else:
             net_fixed = _f(fa.net_fixed_assets_keur if fa else None)
+        ta, tle = _bs_complete_totals(p)
+        is_con = getattr(p, "is_construction", None)
+        if is_con is None:
+            is_con = p.balance_check_keur is None
         bs_periods.append({
             "period_index": p.period_index,
             "date": _fmt_date(p.period_end),
+            "is_construction": bool(is_con),
+            "gross_fixed_assets_keur": _f(p.gross_fixed_assets_keur),
+            "accumulated_book_depreciation_keur": _f(p.accumulated_book_depreciation_keur),
             "net_fixed_assets_keur": net_fixed,
             "dsra_balance_keur": _f(p.dsra_balance_keur),
+            "distribution_account_keur": _f(getattr(p, "distribution_account_balance_keur", None)),
             "cash_keur": _f(p.unrestricted_cash_keur),
-            "total_assets_keur": None,  # not directly on BalanceSheetPeriod
+            "total_assets_keur": _f(ta),
             "share_capital_keur": _f(p.share_capital_keur),
+            "share_premium_keur": _f(getattr(p, "share_premium_keur", None)),
+            "additional_equity_keur": _f(getattr(p, "additional_equity_keur", None)),
+            "legal_reserve_keur": _f(getattr(p, "legal_reserve_keur", None)),
             "retained_earnings_keur": _f(p.retained_earnings_keur),
             "shl_balance_keur": _f(p.shl_balance_keur),
             "senior_balance_keur": _f(p.senior_debt_balance_keur),
-            "total_liabilities_equity_keur": None,
+            "net_cit_payable_keur": _f(getattr(p, "net_cit_payable_keur", None)),
+            "total_liabilities_equity_keur": _f(tle),
             "balance_check_keur": _f(p.balance_check_keur),
         })
         if hasattr(p, "junior_debt_balance_keur"):
@@ -750,16 +833,29 @@ def _serialize_financial_statements(fs) -> dict:
         pf_periods.append({
             "period_index": p.period_index,
             "date": _fmt_date(p.cashflow_date),
+            "is_construction": bool(getattr(p, "is_construction", False)),
             "revenue_cash_keur": _f(p.revenue_cash_keur),
             "opex_cash_keur": _f(p.opex_cash_keur),
             "ebitda_cash_keur": _f(p.ebitda_keur),
             "cash_tax_keur": _f(p.cash_tax_keur),
             "fcf_banks_keur": _f(p.fcf_banks_keur),
+            "senior_cash_interest_keur": _f(getattr(p, "senior_cash_interest_keur", None)),
+            "senior_principal_keur": _f(getattr(p, "senior_principal_keur", None)),
             "senior_total_ds_keur": senior_ds,
+            "post_senior_cash_keur": _f(getattr(p, "post_senior_cash_keur", None)),
+            "dsra_top_up_keur": _f(getattr(p, "dsra_top_up_keur", None)),
+            "dsra_draw_keur": _f(getattr(p, "dsra_draw_keur", None)),
             "dsra_funding_keur": dsra_fund,
             "dsra_release_keur": _f(p.dsra_release_keur),
             "fcf_junior_keur": fcf_jr,
             "fcf_for_distribution_keur": fcf_dist,
+            "distribution_account_inflow_keur": _f(getattr(p, "distribution_account_inflow_keur", None)),
+            "distribution_account_release_keur": _f(getattr(p, "distribution_account_release_keur", None)),
+            "distribution_account_closing_keur": _f(getattr(p, "distribution_account_closing_keur", None)),
+            "shl_cash_interest_keur": _f(getattr(p, "shl_cash_interest_keur", None)),
+            "shl_pik_keur": _f(getattr(p, "shl_pik_keur", None)),
+            "shl_principal_paid_keur": _f(getattr(p, "shl_principal_paid_keur", None)),
+            "shl_unpaid_principal_keur": _f(getattr(p, "shl_unpaid_principal_keur", None)),
             "net_dividends_keur": net_div,
         })
         if hasattr(p, "junior_debt_service_keur"):
@@ -768,12 +864,16 @@ def _serialize_financial_statements(fs) -> dict:
                 "junior_debt_service_keur": _f(p.junior_debt_service_keur),
                 "post_junior_cash_keur": _f(p.post_junior_cash_keur)})
 
-    return {
+    out = {
         "pnl": {"periods": pnl_periods},
         "balance_sheet": {"periods": bs_periods},
         "pf_cash_waterfall": {"periods": pf_periods},
         "source": "assemble_financial_statements(WaterfallResult)",
     }
+    bridge = _serialize_construction_bridge(clean_run, _fmt_date, _f) if clean_run is not None else None
+    if bridge is not None:
+        out["construction_bridge"] = bridge
+    return out
 
 
 def _status_name(status) -> str | None:
@@ -783,7 +883,61 @@ def _status_name(status) -> str | None:
     return getattr(status, "value", None) or getattr(status, "name", None) or str(status)
 
 
-def _serialize_debt_schedule(result) -> dict:
+def _serialize_debt_construction(clean_run, sd, _fmt_date, _f) -> tuple[list[dict] | None, dict | None]:
+    """Serialize construction-phase senior debt bridge & COD FC DSRA funding."""
+    fr = getattr(getattr(clean_run, "g2c_result", None), "financing_result", None)
+    cf = getattr(fr, "construction_financing", None)
+    cfu = getattr(fr, "construction_funding", None)
+    if cf is None:
+        return None, None
+    ends = getattr(cf, "period_end_dates", ()) or ()
+    starts = getattr(cf, "period_start_dates", ()) or ()
+    draws = getattr(cf, "senior_draws_keur", ()) or ()
+    cums = getattr(cf, "cumulative_senior_keur", ()) or ()
+    idcs = getattr(cf, "senior_idc_accrual_keur", ()) or ()
+    idc_caps = getattr(cf, "senior_idc_capitalized_uses_keur", ()) or ()
+    fees = getattr(cf, "senior_commitment_fee_accrual_keur", ()) or ()
+    structs = getattr(cf, "structuring_fee_keur", ()) or ()
+
+    con_periods = []
+    prev_cum = 0.0
+    for idx in range(len(ends)):
+        closing = float(cums[idx]) if idx < len(cums) else prev_cum
+        con_periods.append({
+            "period_index": idx + 1,
+            "period_start": _fmt_date(starts[idx]) if idx < len(starts) else None,
+            "period_end": _fmt_date(ends[idx]),
+            "senior_opening_keur": _f(prev_cum),
+            "senior_draw_keur": _f(draws[idx]) if idx < len(draws) else None,
+            "senior_idc_accrual_keur": _f(idcs[idx]) if idx < len(idcs) else None,
+            "senior_idc_capitalized_keur": _f(idc_caps[idx]) if idx < len(idc_caps) else None,
+            "senior_commitment_fee_keur": _f(fees[idx]) if idx < len(fees) else None,
+            "structuring_fee_keur": _f(structs[idx]) if idx < len(structs) else None,
+            "senior_closing_keur": _f(closing),
+        })
+        prev_cum = closing
+
+    nc = getattr(cfu, "non_construction_fc_use", None)
+    cod_fc_funding = None
+    if nc is not None:
+        last_con_senior = float(cums[-1]) if cums else 0.0
+        cod_sr_draw = float(getattr(nc, "senior_draw_keur", 0.0) or 0.0)
+        sd_openings = getattr(sd, "senior_debt_opening_keur", ()) or () if sd is not None else ()
+        first_op_open = float(sd_openings[0]) if sd_openings else None
+        bridge_residual = (last_con_senior + cod_sr_draw - first_op_open) if first_op_open is not None else None
+        cod_fc_funding = {
+            "uses_keur": _f(getattr(nc, "uses_keur", None)),
+            "senior_draw_keur": _f(cod_sr_draw),
+            "total_sources_keur": _f(getattr(nc, "total_sources_keur", None)),
+            "residual_keur": _f(getattr(nc, "residual_keur", None)),
+            "last_construction_senior_closing_keur": _f(last_con_senior),
+            "first_operating_senior_opening_keur": _f(first_op_open),
+            "bridge_residual_keur": _f(bridge_residual),
+        }
+    return con_periods, cod_fc_funding
+
+
+def _serialize_debt_schedule(result, *, clean_run=None) -> dict:
     """Serialize the senior debt schedule from WaterfallResult to a JSON-safe dict.
 
     Phase E2/E5: read-only serialization of already-computed engine output.
@@ -831,14 +985,32 @@ def _serialize_debt_schedule(result) -> dict:
         except (TypeError, ValueError):
             return None
 
+    sd = None
+    senior_opening_map: dict[int, Any] = {}
+    if clean_run is not None:
+        fr = getattr(getattr(clean_run, "g2c_result", None), "financing_result", None)
+        sd = getattr(getattr(fr, "project_model_result", None), "senior_debt", None)
+        if sd is not None:
+            for idx, op in zip(getattr(sd, "period_indices", ()) or (), getattr(sd, "senior_debt_opening_keur", ()) or ()):
+                senior_opening_map[int(idx)] = op
+
     periods_out = []
     for p in getattr(result, "periods", []):
+        p_idx = getattr(p, "period", None)
+        is_op = bool(getattr(p, "is_operation", False))
+        sr_open = (
+            _f(senior_opening_map[int(p_idx)])
+            if (is_op and isinstance(p_idx, (int, float)) and not isinstance(p_idx, bool) and int(p_idx) in senior_opening_map)
+            else None
+        )
         periods_out.append({
-            "period": getattr(p, "period", None),
+            "period": p_idx,
             "date": _fmt_date(getattr(p, "date", None)),
             "year_index": getattr(p, "year_index", None),
             "period_in_year": getattr(p, "period_in_year", None),
-            "is_operation": bool(getattr(p, "is_operation", False)),
+            "is_operation": is_op,
+            "axis": "OPERATING" if is_op else "CONSTRUCTION",
+            "senior_opening_keur": sr_open,
             "senior_balance_keur": _f(getattr(p, "senior_balance_keur", None)),
             "senior_principal_keur": _f(getattr(p, "senior_principal_keur", None)),
             "senior_interest_keur": _f(getattr(p, "senior_interest_keur", None)),
@@ -848,7 +1020,7 @@ def _serialize_debt_schedule(result) -> dict:
             "dsra_contribution_keur": _f(getattr(p, "dsra_contribution_keur", None)),
         })
 
-    return {
+    out = {
         "periods": periods_out,
         "summary": {
             "total_senior_ds_keur": _f(getattr(result, "total_senior_ds_keur", None)),
@@ -860,6 +1032,13 @@ def _serialize_debt_schedule(result) -> dict:
         },
         "source": "WaterfallResult.periods (per-period engine output)",
     }
+    if clean_run is not None:
+        con_periods, cod_fc = _serialize_debt_construction(clean_run, sd, _fmt_date, _f)
+        if con_periods is not None:
+            out["construction_periods"] = con_periods
+        if cod_fc is not None:
+            out["cod_fc_funding"] = cod_fc
+    return out
 
 
 def _serialize_tax_schedule(result) -> dict:

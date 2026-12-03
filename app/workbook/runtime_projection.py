@@ -296,12 +296,17 @@ FS_PF_CF_ROW_DEFS: List[tuple] = [
 FS_BS_ROW_DEFS: List[tuple] = [
     ("net_fixed_assets_keur",          "Net Fixed Assets",           False, True),
     ("dsra_balance_keur",              "DSRA Balance",               False, True),
+    ("distribution_account_keur",      "Distribution Account",       False, True),
     ("cash_keur",                      "Cash",                       False, True),
     ("total_assets_keur",              "Total Assets",               True,  True),
     ("share_capital_keur",             "Share Capital ★",            False, True),
+    ("share_premium_keur",             "Share Premium",              False, True),
+    ("additional_equity_keur",         "Additional Equity",          False, True),
+    ("legal_reserve_keur",             "Legal Reserve",              False, True),
     ("retained_earnings_keur",         "Retained Earnings",          False, True),
     ("shl_balance_keur",               "SHL Balance",                False, True),
     ("senior_balance_keur",            "Senior Balance",             False, True),
+    ("net_cit_payable_keur",           "Net CIT Payable",            False, True),
     ("total_liabilities_equity_keur",  "Total Liabilities + Equity", True,  True),
     ("balance_check_keur",             "Balance Check",              False, True),
 ]

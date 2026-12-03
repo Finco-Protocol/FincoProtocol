@@ -123,10 +123,45 @@ def bind_inputs(pi, raw, *, project_id: str, scenario_overrides: Optional[Mappin
     spec_by_key = {s.item_key: s for s in specs}
     leaves = tuple(dataclasses.replace(leaf, spec=spec_by_key.get(leaf.item_key)) for leaf in leaves)
     from financial_engine.financing.generic_product_policy import GenericFinancingPolicyError, derive_construction_financing
+    from app.capex_profiles.binding import AMOUNT_TOLERANCE_KEUR
+
+    # Populated placeholders (empty y0_share and spending_profile) carry no approved default timing:
+    # allow execution ONLY when every positive leaf in the category carries an explicit monthly profile.
+    # Categories with non-empty invalid shares are never silently repaired here.
+    zero_timing_fields: dict[str, str] = {}
+    capex_updates: dict[str, Any] = {}
+    for code in pi.capex._CAPEX_ITEM_FIELDS:
+        if code in DERIVED_FIELDS:
+            continue
+        item = getattr(pi.capex, code)
+        if float(item.amount_keur) > 0.0 and float(item.y0_share) == 0.0 and len(item.spending_profile) == 0:
+            cat_leaves = [leaf for leaf in leaves if leaf.category_field == code]
+            leaf_sum = sum(leaf.amount_keur for leaf in cat_leaves)
+            total = float(item.amount_keur)
+            if (
+                not cat_leaves
+                or abs(leaf_sum - total) > max(AMOUNT_TOLERANCE_KEUR, 1e-9 * abs(total))
+                or any(leaf.amount_keur > 0.0 and leaf.spec is None for leaf in cat_leaves)
+            ):
+                raise CapexProfileBindingError(
+                    "CAPEX_PLACEHOLDER_EXPLICIT_TIMING_REQUIRED",
+                    f"{code} has no default construction timing; assign an explicit monthly payment profile to every positive line in {code}",
+                )
+            zero_timing_fields[code] = item.name
+            capex_updates[code] = dataclasses.replace(item, amount_keur=0.0)
+    pi_for_derive = dataclasses.replace(pi, capex=dataclasses.replace(pi.capex, **capex_updates)) if capex_updates else pi
     try:
-        construction = derive_construction_financing(pi)
+        construction = derive_construction_financing(pi_for_derive)
         category_amounts = {item.code: float(getattr(pi.capex, item.code).amount_keur) for item in construction.capex_items}
-        bound = bind(construction, construction_months=int(pi.info.construction_months), category_amounts_keur=category_amounts, leaves=leaves)
+        for code in zero_timing_fields:
+            category_amounts[code] = float(getattr(pi.capex, code).amount_keur)
+        bound = bind(
+            construction,
+            construction_months=int(pi.info.construction_months),
+            category_amounts_keur=category_amounts,
+            leaves=leaves,
+            explicit_only_items=zero_timing_fields,
+        )
     except GenericFinancingPolicyError as exc:
         raise CapexProfileBindingError("CAPEX_BINDING_CONSTRUCTION_DERIVATION_UNSUPPORTED", str(exc)) from exc
     except BindingUnsupported as exc:

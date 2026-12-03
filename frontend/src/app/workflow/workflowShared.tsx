@@ -188,6 +188,7 @@ export function useReportDirty(key: string, count: number) {
 export function useUnresolvedLock(key: string): [boolean, (locked: boolean) => void] {
   const { isUnresolved, setUnresolved } = useContext(DirtyContext);
   const [locked, setLocal] = useState(() => isUnresolved(key));
+  useEffect(() => { setLocal(isUnresolved(key)); }, [key, isUnresolved]);
   const set = useCallback((value: boolean) => { setUnresolved(key, value); setLocal(value); }, [key, setUnresolved]);
   return [locked, set];
 }
@@ -228,30 +229,60 @@ export function useCanonicalRead<T>(
   fetcher: () => Promise<T | Failure>,
   scope: unknown[],
   refresh: unknown[] = [],
-): ReadState<T> & { reload: () => void } {
+): ReadState<T> & { reload: () => void; refreshing: boolean; whenSettled: () => Promise<T | null> } {
   const [state, setState] = useState<ReadState<T>>({ state: "loading" });
   const [nonce, setNonce] = useState(0);
+  const [refreshing, setRefreshing] = useState(true);
   const lastScope = useRef("");
+  const seqRef = useRef(0);
+  const activePromiseRef = useRef<Promise<T | null> | null>(null);
+  const latestDataRef = useRef<T | null>(null);
   useEffect(() => {
     let live = true;
+    const mySeq = ++seqRef.current;
     const key = JSON.stringify(scope);
     const sameScope = lastScope.current === key;
     lastScope.current = key;
+    if (!sameScope) latestDataRef.current = null;
     setState((prev) => (sameScope && prev.state === "ready" ? prev : { state: "loading" }));
-    fetcher().then((result) => {
-      if (!live) return;
-      if (!result || (result as { ok?: unknown }).ok !== true) {
-        const failure = result as Failure;
-        setState({ state: "error", message: friendlyMessage(failure?.code, failure?.message, "This could not be loaded right now. Nothing was changed.") });
-      } else {
-        setState({ state: "ready", data: result as T });
+    setRefreshing(true);
+    const p: Promise<T | null> = fetcher().then((result) => {
+      const ok = Boolean(result && (result as { ok?: unknown }).ok === true);
+      if (live) {
+        if (!ok) {
+          const failure = result as Failure;
+          latestDataRef.current = null;
+          setState({ state: "error", message: friendlyMessage(failure?.code, failure?.message, "This could not be loaded right now. Nothing was changed.") });
+        } else {
+          latestDataRef.current = result as T;
+          setState({ state: "ready", data: result as T });
+        }
+        if (seqRef.current === mySeq) setRefreshing(false);
       }
+      return ok ? (result as T) : null;
+    }).catch(() => {
+      if (live) {
+        latestDataRef.current = null;
+        setState({ state: "error", message: "This could not be loaded right now. Nothing was changed." });
+        if (seqRef.current === mySeq) setRefreshing(false);
+      }
+      return null;
     });
+    activePromiseRef.current = p;
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...scope, ...refresh, nonce]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return Object.assign(state, { reload }) as ReadState<T> & { reload: () => void };
+  const whenSettled = useCallback(async (): Promise<T | null> => {
+    while (true) {
+      const p = activePromiseRef.current;
+      const mySeq = seqRef.current;
+      if (!p) return latestDataRef.current;
+      const resolved = await p;
+      if (seqRef.current === mySeq) return resolved;
+    }
+  }, []);
+  return Object.assign(state, { reload, refreshing, whenSettled }) as ReadState<T> & { reload: () => void; refreshing: boolean; whenSettled: () => Promise<T | null> };
 }
 
 export function UnavailableNote({ message, onRetry }: { message: string; onRetry?: () => void }) {

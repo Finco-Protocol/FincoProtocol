@@ -45,9 +45,11 @@ TREES: dict[str, tuple] = {
         _P("group:Non-cash and sponsor memo", _P("shl_pik_memo_keur"), _P("sponsor_net_cashflow_memo_keur")),
     ),
     "balance_sheet": (
-        _P("total_assets_keur", _P("net_fixed_assets_keur"), _P("dsra_balance_keur"), _P("cash_keur")),
-        _P("total_liabilities_equity_keur", _P("share_capital_keur"), _P("retained_earnings_keur"), _P("shl_balance_keur"),
-           _P("senior_balance_keur")),
+        _P("total_assets_keur", _P("net_fixed_assets_keur"), _P("dsra_balance_keur"),
+           _P("distribution_account_keur"), _P("cash_keur")),
+        _P("total_liabilities_equity_keur", _P("share_capital_keur"), _P("share_premium_keur"),
+           _P("additional_equity_keur"), _P("legal_reserve_keur"), _P("retained_earnings_keur"),
+           _P("shl_balance_keur"), _P("senior_balance_keur"), _P("net_cit_payable_keur")),
         _P("balance_check_keur"),
     ),
 }
@@ -60,7 +62,7 @@ _INPUT_DESTINATION = {
     "senior_interest_expense_keur": "tab-debt", "senior_interest_keur": "tab-debt",
     "senior_principal_keur": "tab-debt", "senior_total_ds_keur": "tab-debt", "senior_balance_keur": "tab-debt",
     "dsra_funding_keur": "tab-debt", "dsra_release_keur": "tab-debt", "dsra_balance_keur": "tab-debt",
-    "cit_accrual_keur": "tab-tax", "cash_tax_keur": "tab-tax",
+    "cit_accrual_keur": "tab-tax", "cash_tax_keur": "tab-tax", "net_cit_payable_keur": "tab-tax",
 }
 _EXPLANATION_DESTINATION = {
     "net_dividends_keur": "tab-returns",

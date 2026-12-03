@@ -564,6 +564,69 @@ def resolve_effective_sub_line_amount(
     return result
 
 
+_PLACEHOLDER_CAPEX_NAME = "Unused"
+_SCALAR_CAPEX_ITEM_NAMES: dict[str, str] = {
+    "epc_contract": "EPC Contract",
+    "production_units": "Production Units",
+    "epc_other": "EPC Other",
+    "grid_connection": "Grid Connection",
+    "ops_prep": "Operations Preparation",
+    "insurances": "Insurances",
+    "lease_tax": "Lease & Tax",
+    "construction_mgmt_a": "Construction Management A",
+    "commissioning": "Commissioning",
+    "taxes": "Import Taxes",
+    "project_acquisition": "Project Acquisition",
+    "project_rights": "Project Rights",
+    "audit_legal": "Audit & Legal",
+    "construction_mgmt_b": "Construction Management B",
+}
+_CONTINGENCIES_FIELD = "contingencies"
+
+
+def _unique_capex_item_label(capex: Any, field_name: str) -> Optional[str]:
+    label = _SCALAR_CAPEX_ITEM_NAMES.get(field_name)
+    if label is None and field_name == _CONTINGENCIES_FIELD:
+        label = "Contingencies"
+    if label is None:
+        return None
+    taken = {
+        getattr(getattr(capex, other, None), "name", None)
+        for other in (*_SCALAR_CAPEX_ITEM_NAMES, _CONTINGENCIES_FIELD)
+        if other != field_name and hasattr(capex, other)
+    }
+    return label if label not in taken else f"{label} [{field_name}]"
+
+
+def activate_placeholder_capex_item(
+    capex: Any,
+    field_name: str,
+    new_amount_keur: float,
+    *,
+    rename_zero: bool = False,
+) -> Any:
+    """Return a replacement ``CapexItem`` for ``field_name`` with ``new_amount_keur``.
+
+    Identifier-only helper: when a shared factory ``"Unused"`` placeholder is
+    populated (or explicitly renamed via ``rename_zero``), assign a deterministic
+    unique category name for ``BookDepreciableAssetBasis`` while preserving
+    ``asset_class``, ``y0_share``, ``spending_profile``, ``useful_life_override``,
+    and ``is_depreciable`` untouched.
+    """
+    import dataclasses
+
+    existing_item = getattr(capex, field_name)
+    updates: dict[str, Any] = {"amount_keur": float(new_amount_keur)}
+    is_nonzero = float(new_amount_keur) > 1e-12
+    if getattr(existing_item, "name", None) == _PLACEHOLDER_CAPEX_NAME and (
+        is_nonzero or rename_zero
+    ):
+        unique_name = _unique_capex_item_label(capex, field_name)
+        if unique_name:
+            updates["name"] = unique_name
+    return dataclasses.replace(existing_item, **updates)
+
+
 def fold_sub_lines_into_capex(
     capex: Any,
     user_sub_lines: Sequence[CapexSubLine],
@@ -636,18 +699,20 @@ def fold_sub_lines_into_capex(
 
     # Build a new CapexStructure. ``CapexStructure`` is a
     # frozen dataclass, so we use ``dataclasses.replace``.
+    # Process fields in deterministic sorted order; never mutate timing metadata.
     import dataclasses
-    import copy
-    updates: dict[str, Any] = {}
-    for field_name, delta in deltas.items():
+
+    current_capex = capex
+    for field_name in sorted(deltas):
+        delta = deltas[field_name]
         if abs(delta) < 1e-12:
             continue
-        existing_item = getattr(capex, field_name)
-        # CapexItem has a single amount field; we make a
-        # shallow copy with the new amount.
-        new_item = dataclasses.replace(existing_item, amount_keur=existing_item.amount_keur + delta)
-        updates[field_name] = new_item
-    return dataclasses.replace(capex, **updates)
+        existing_item = getattr(current_capex, field_name)
+        new_item = activate_placeholder_capex_item(
+            current_capex, field_name, existing_item.amount_keur + delta
+        )
+        current_capex = dataclasses.replace(current_capex, **{field_name: new_item})
+    return current_capex
 
 
 # ---------------------------------------------------------------------------
