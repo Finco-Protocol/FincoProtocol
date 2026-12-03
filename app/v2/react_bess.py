@@ -16,7 +16,7 @@ route answers a typed refusal, so the React panel can only ever show a lifecycle
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -269,7 +269,9 @@ def _costs(request, record, ws, tokens: dict, readonly: bool) -> dict:
             inputs = build_projectinputs_from_snapshot(dict(snap))
             periods = bess_costs.construction_periods(inputs)
             return bess_costs.effective_cost_lines(inputs), [
-                {"index": i + 1, "start": p.start_date.isoformat(), "end": p.end_date.isoformat()} for i, p in enumerate(periods)], None
+                # PeriodEngine end dates are exclusive; the UI shows the last calendar day of each construction period.
+                {"index": i + 1, "start": p.start_date.isoformat(), "end": (p.end_date - timedelta(days=1)).isoformat()}
+                for i, p in enumerate(periods)], None
         except Exception as exc:  # noqa: BLE001 - shown as unavailable with its reason, never estimated
             return None, [], str(exc)[:300]
 

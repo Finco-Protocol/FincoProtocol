@@ -18,6 +18,7 @@ export interface BessProjection {
   save: { url: string; method: string; csrf_token: string; content_hash: string; workbook_version: string; contracts_base_token: string };
   run_inputs?: BessRunInputs;
   structure_save?: StructureSave | null;
+  costs?: BessCosts;
 }
 
 /** FINCO53C-A: the Storage financing structure and its gearing are saved TOGETHER in one canonical all-or-none Save All. */
@@ -245,4 +246,97 @@ export function explainConfirmationRefusal(code: string): string {
   if (/OFFER_INVALID|CSRF/.test(code)) return "This confirmation offer is no longer valid for your session. Press Run to get a fresh one; nothing was saved.";
   if (/READ_ONLY/.test(code)) return "This project is read-only for you; nothing was saved.";
   return `The confirmation was refused and nothing was saved: ${code}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// FINCO53D (closed candidate): Storage itemized CAPEX / fixed OPEX cost lines. The server is the only validator; this adapter
+// sends the typed document to the gated writer and classifies the answer (saved / ack required / refused / unknown).
+
+export interface CostCapexRow {
+  id: string; label: string; amount_keur: number | null; treatment: "DEPRECIABLE" | "NON_DEPRECIABLE" | null;
+  asset_class: string | null; book_life_years: number | null; payment_profile_pct: number[] | null; note: string;
+}
+export interface CostOpexRow { id: string; label: string; y1_amount_keur: number | null; indexation_pct: number | null; note: string }
+export interface CostDocument { version: 1; mode: "TOTAL_ONLY" | "ITEMIZED"; capex: CostCapexRow[]; fixed_opex: CostOpexRow[] }
+export interface CostLines {
+  capex: Array<{ name: string; amount_keur: number; asset_class: string; book_life_years: number | null; is_depreciable: boolean; payment_weights_pct: number[] }>;
+  fixed_opex: Array<{ name: string; y1_amount_keur: number; indexation_pct: number }>;
+  hard_capex_total_keur: number; fixed_opex_y1_total_keur: number; construction_periods: number;
+}
+export interface CostRunRecord extends CostLines {
+  mode: string; authority: string; document_sha256: string | null; limitation: string | null;
+  tax_life_disclosure: string; timing_disclosure: string; excluded_dispatch_costs: string[];
+}
+export interface BessCosts {
+  mode: "TOTAL_ONLY" | "ITEMIZED"; explicit: boolean; readable: boolean; error: string | null;
+  document: CostDocument; document_sha256: string | null;
+  construction_periods: Array<{ index: number; start: string; end: string }>;
+  effective: CostLines | null; effective_error: string | null; total_only_reference: CostLines | null;
+  asset_classes: Array<{ value: string; label: string }>; treatments: string[]; life_years_max: number;
+  indexation_bounds_pct: [number, number]; excluded: Array<{ cost: string; where: string }>;
+  tax_life_disclosure: string; timing_disclosure: string; last_run: CostRunRecord | null;
+  save: { url: string; csrf_token: string; content_hash: string; workbook_version: string } | null;
+}
+export interface CostPreview {
+  from_mode: string; to_mode: string;
+  old: { hard_capex_total_keur: number | null; fixed_opex_y1_total_keur: number | null; lines: CostLines | null };
+  new: { hard_capex_total_keur: number | null; fixed_opex_y1_total_keur: number | null; lines: CostLines | null };
+  difference: { hard_capex_keur: number | null; fixed_opex_y1_keur: number | null }; notes: string[];
+}
+export type CostSave =
+  | { kind: "saved"; unchanged: boolean }
+  | { kind: "ack"; preview: CostPreview; acknowledge: string }
+  | { kind: "refused"; message: string }
+  | { kind: "unknown"; message: string };
+
+const UNKNOWN_COSTS = "The outcome of saving the cost lines is UNKNOWN (no verified answer arrived). It may or may not have been saved. Run and other Saves are blocked until you check the saved state.";
+
+export function explainCostRefusal(raw: string): string {
+  const code = raw.split(":", 1)[0].trim();
+  const detail = raw.includes(":") ? raw.slice(raw.indexOf(":") + 1).trim() : "";
+  const map: Record<string, string> = {
+    BESS_CSRF_INVALID: "Your editing session expired. Reload, review the cost lines and Save again. Nothing was saved.",
+    BESS_READ_ONLY: "This project is read-only for you; nothing was saved.",
+    BESS_COST_BASE_CASE_ONLY: "Cost lines are a base-case input. Select the base case to edit them; nothing was saved.",
+    BESS_COST_NON_DEPRECIABLE_UNSUPPORTED: "Non-depreciable hard CAPEX lines are not supported in this version (the generic tax template depreciates all hard CAPEX). Nothing was saved.",
+    BESS_COST_DUPLICATE_AUTHORITY: "Another CAPEX/OPEX authority is active beside the itemized lines. Remove it or stay total-only. Nothing was saved.",
+  };
+  if (map[code]) return `${map[code]}${detail && code === "BESS_COST_DUPLICATE_AUTHORITY" ? ` (${detail})` : ""}`;
+  if (/StaleContent|changed|reload/i.test(raw)) return "The project changed since these cost lines were read. Reload, review and Save again. Nothing was saved.";
+  return `Not saved (${code})${detail ? `: ${detail}` : ""}`;
+}
+
+export async function saveCosts(project: string, save: NonNullable<BessCosts["save"]>, doc: CostDocument, acknowledge?: string): Promise<CostSave> {
+  const body = new URLSearchParams({ project, csrf_token: save.csrf_token, content_hash: save.content_hash,
+    workbook_version: save.workbook_version, document: JSON.stringify(doc) });
+  if (acknowledge) body.set("acknowledge", acknowledge);
+  let response: Response;
+  try {
+    response = await fetch(save.url, { method: "POST", credentials: "same-origin", redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() });
+  } catch {
+    return { kind: "unknown", message: UNKNOWN_COSTS };
+  }
+  if (response.type === "opaqueredirect" || !(response.headers.get("content-type") || "").includes("application/json")) {
+    return { kind: "unknown", message: UNKNOWN_COSTS };
+  }
+  let payload: { ok?: unknown; saved?: unknown; unchanged?: unknown; error?: unknown; preview?: unknown; acknowledge?: unknown } | null = null;
+  try { payload = await response.json(); } catch { payload = null; }
+  if (response.status === 409 && payload?.error === "BESS_COST_CONVERSION_ACK_REQUIRED" && typeof payload.acknowledge === "string"
+      && /^[0-9a-f]{64}$/.test(payload.acknowledge) && payload.preview && typeof payload.preview === "object") {
+    return { kind: "ack", preview: payload.preview as CostPreview, acknowledge: payload.acknowledge };
+  }
+  if (response.status >= 400 && response.status < 500 && payload && typeof payload.error === "string" && payload.error) {
+    return { kind: "refused", message: explainCostRefusal(payload.error) };   // typed, single-field CAS write: nothing written
+  }
+  if (!(response.ok && payload?.ok === true && payload.saved === true)) return { kind: "unknown", message: UNKNOWN_COSTS };
+  return verifyCosts(project, doc, payload.unchanged === true);
+}
+
+/** Saved only if the committed document read back from the server equals the submitted one. */
+export async function verifyCosts(project: string, doc: CostDocument, unchanged = false): Promise<CostSave> {
+  const read = await fetchBess(project);
+  if (read.kind !== "ok" || !read.data.costs || !read.data.costs.readable) return { kind: "unknown", message: UNKNOWN_COSTS };
+  if (read.data.costs.explicit && sameContract(read.data.costs.document, doc)) return { kind: "saved", unchanged };
+  return { kind: "refused", message: "The server does not hold these cost lines, so they were not saved (or the project changed since). Reload and review." };
 }

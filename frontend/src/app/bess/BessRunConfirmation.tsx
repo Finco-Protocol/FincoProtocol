@@ -74,9 +74,19 @@ export function BessRunConfirmation({ project, offer, onSaved }: { project: stri
       </dl>
       <details>
         <summary>CAPEX lines</summary>
-        <ul>{offer.capex_lines.map((line, i) => <li key={i}>{line.name}: {fmt(line.amount_keur)} kEUR ({line.asset_class})</li>)}</ul>
+        <ul>{offer.capex_lines.map((line, i) => <li key={i}>{line.name}: {fmt(line.amount_keur)} kEUR ({line.asset_class}
+          {line.book_life_years ? `, book life ${line.book_life_years} years` : ", asset-class table life"}
+          {line.spending_profile && line.spending_profile.length
+            ? `, paid ${line.spending_profile.map((w, k) => fmt((k === 0 ? w + (line.y0_share ?? 0) : w) * 100, 6)).join(" / ")} % by construction period`
+            : ""})</li>)}</ul>
       </details>
-      <p>{v.tax_template} Storage cost categories are not approved in this version: these totals are used as entered. 0 % is a valid tax rate.</p>
+      <details>
+        <summary>Fixed OPEX lines</summary>
+        <ul>{offer.fixed_opex_lines.map((line, i) => <li key={i}>{line.name}: {fmt(line.y1_amount_keur ?? 0)} kEUR/year{line.indexation_pct !== undefined ? `, indexed ${fmt(line.indexation_pct, 6)} %/year` : ""}</li>)}</ul>
+      </details>
+      <p data-bess-confirm-cost-mode={offer.cost_mode ?? "TOTAL_ONLY"}>{v.tax_template} {offer.cost_mode === "ITEMIZED"
+        ? `Itemized Storage cost lines (proposed labels, not approved categories). ${offer.tax_depreciation_basis ?? ""}`
+        : "Total-only costs: Storage cost categories are not itemized for this Run; these totals are used as entered."} 0 % is a valid tax rate.</p>
       <label>
         <input type="checkbox" checked={checked} disabled={busy || locked} onChange={(e) => setChecked(e.target.checked)} data-bess-run-confirm-check="true" />
         {" "}I reviewed these exact values

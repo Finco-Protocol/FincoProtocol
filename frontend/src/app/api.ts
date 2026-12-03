@@ -226,8 +226,10 @@ export interface BessConfirmationOffer {
   scope: string; content_hash: string; workbook_version: string; digest: string; csrf_token: string; confirm_url: string;
   values: { effective_cit_rate_pct: number; cit_rate_pct: number; cit_rate_source: "ENTERED_BY_USER" | "TEMPLATE_DEFAULT_NOT_ENTERED"; variable_om_eur_per_dc_mwh: number; hard_capex_total_keur: number;
     fixed_opex_y1_total_keur: number; loss_carryforward_years: number; loss_carryforward_cap: number; tax_template: string };
-  capex_lines: Array<{ name: string; amount_keur: number; asset_class: string }>;
-  fixed_opex_lines: Array<{ name: string | null; y1_amount_keur: number | null }>;
+  capex_lines: Array<{ name: string; amount_keur: number; asset_class: string; book_life_years?: number | null; is_depreciable?: boolean;
+    y0_share?: number; spending_profile?: number[] }>;
+  fixed_opex_lines: Array<{ name: string | null; y1_amount_keur: number | null; indexation_pct?: number }>;
+  cost_mode?: "ITEMIZED" | "TOTAL_ONLY"; tax_depreciation_basis?: string | null;
 }
 
 /** Trust an offer only if every field the confirmation depends on is present and well-formed (never parsed from text). */
