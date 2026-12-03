@@ -30,10 +30,12 @@ async def working_copy(request: Request, _: None = Depends(require_v2_active)):
         user, record, owner = scope(request, str(form['project']))
         if not validate_csrf_token(str(form['csrf_token'])):
             return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
-        from app.services.project_library_service import create_working_copy
-        copy = create_working_copy(user.user_id, record.project_id)
-        from urllib.parse import quote
-        return RedirectResponse('/v2/workbook?project=' + quote(copy.project_code), status_code=303)
+        # FINCO53E: this FINCO42-era clone path stays closed whatever the release switch says. A user-owned Storage project
+        # comes ONLY from the canonical New Project creator (request-keyed, scaled), as on the library clone route
+        # (FINCO53A); a reference clone here would be an unkeyed, unscaled copy outside that authority. Nothing is created.
+        return JSONResponse({'error': 'STORAGE_CLONE_NOT_AVAILABLE',
+                             'message': 'Storage cloning is not available: Storage projects are created with the New Project '
+                                        'wizard. The reference model is still accessible for viewing.'}, status_code=409)
     except PermissionError as exc:
         return JSONResponse({'error': str(exc)}, status_code=401)
     except LookupError as exc:

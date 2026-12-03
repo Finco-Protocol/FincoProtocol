@@ -1,6 +1,6 @@
 <section class="m7-integrated" data-testid="bess-workspace">
 <h2>Standalone Battery</h2>
-{% if readonly and project.project_role == 'reference' %}<form method="post" action="/v2/workbook/bess/working-copy"><input type="hidden" name="project" value="{{ project.project_code }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Create Working Copy</button></form>{% endif %}
+{% if readonly and project.project_role == 'reference' %}<p data-bess-reference-note="true">Read-only reference. Storage projects are created with the New Project wizard.</p>{% endif %}
 {% if is_initial_example %}<p>Original synthetic assumptions below are not saved. Review physical inputs, merchant prices and project costs before Save and Run.</p>{% endif %}
 <form action="/v2/workbook/bess/save" method="post" data-m7-financial-form>
 <input type="hidden" name="project" value="{{ project.project_code }}">
