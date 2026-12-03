@@ -217,15 +217,18 @@ def _run_inputs(snapshot: dict, ws=None, owner=None) -> dict:
     raw_mode = "" if raw_mode is None else str(raw_mode).strip()
     cit = snapshot.get("tax_corporate_rate_pct")
     active = getattr(ws, "active_scenario_id", None) or None
-    is_base = True
+    is_base, scope_known = True, True
     if active:
         from app.persistence.scenarios_repository import get_scenario
         rec = get_scenario(active, owner)
-        is_base = bool(rec is None or rec.is_base_case)
+        # A missing / archived / foreign active scenario is NOT the base case (Run and the endpoint refuse it): unreadable.
+        scope_known = bool(rec is not None and not rec.archived
+                           and getattr(rec, "project_id", None) == getattr(ws, "project_id", None))
+        is_base = bool(scope_known and rec.is_base_case)
     scope = bess_config.confirmation_scope(active, is_base)
     try:
         scopes = bess_config.confirmation_map(snapshot.get(bess_config.RUN_CONFIRMATION_KEY))
-        readable = True
+        readable = scope_known
     except ValueError:
         scopes, readable = {}, False
     return {

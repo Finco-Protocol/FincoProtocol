@@ -193,9 +193,10 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
         except ValueError:
             scopes = {}                                  # an unreadable map is replaced, never merged into
         scopes[form['scope']] = form['digest']
-        WorkbookUpdateService.apply_draft_update(
-            ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=bess_config.confirmation_json(scopes),
-            content_hash=form['content_hash'], workbook_version=WORKBOOK.version, project_record=record)
+        with bess_config.confirmation_write_gate():      # the ONLY writer of this field
+            WorkbookUpdateService.apply_draft_update(
+                ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=bess_config.confirmation_json(scopes),
+                content_hash=form['content_hash'], workbook_version=WORKBOOK.version, project_record=record)
         return JSONResponse({'ok': True, 'saved': True, 'scope': form['scope'], 'digest': form['digest']},
                             headers={'Cache-Control': 'no-store'})
     except WorkbookUpdateError as exc:

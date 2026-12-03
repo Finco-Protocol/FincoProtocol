@@ -1,8 +1,8 @@
 """FINCO53C test helper: the Storage Run cost/tax confirmation gate (closed-release candidate).
 
 A Storage Run is refused (typed, nothing written) until the user confirms the exact effective hard CAPEX, fixed OPEX and CIT
-inputs. The helper performs that confirmation the way a user does: it reads the digest from the typed refusal, saves
-``project_setup.bess.run_confirmation`` through the canonical typed field service (CAS pinned), then Runs again. It never
+inputs. The helper performs that confirmation the way a user does: the typed JSON Run refusal carries a structured offer,
+which is POSTed to the gated confirmation endpoint (the only writer of ``project_setup.bess.run_confirmation``), then Run. It never
 bypasses the gate: a refusal is required whenever no valid confirmation is saved, and a Run after confirmation must commit.
 """
 import json
@@ -42,9 +42,25 @@ def save_confirmation(env, project_code: str, digest: str, user: str = "decision
         scopes[scope] = digest
         raw = json.dumps({"version": 2, "scopes": scopes})
     tokens = _workbook_tokens(env, project_code)
-    return WorkbookUpdateService.apply_draft_update(
-        ws=ws, field_id=FIELD, raw_value=raw,
-        content_hash=tokens["content_hash"], workbook_version=WORKBOOK.version, project_record=record)
+    with bess_config.confirmation_write_gate():     # the endpoint's own internal write (schema-level unit use only)
+        return WorkbookUpdateService.apply_draft_update(
+            ws=ws, field_id=FIELD, raw_value=raw,
+            content_hash=tokens["content_hash"], workbook_version=WORKBOOK.version, project_record=record)
+
+
+def confirm_through_offer(env, project_code: str):
+    """Confirm exactly as the UI does: typed JSON Run refusal -> structured offer -> POST the gated endpoint."""
+    from tests.run_clone_csrf import post_valid_csrf
+    from tests.test_model_financing_f2 import _workbook_tokens
+    refusal = post_valid_csrf(env.client, "/v2/workbook/run", headers={"Accept": "application/json"},
+                              data=dict(project=project_code, **_workbook_tokens(env, project_code)), follow_redirects=False)
+    assert refusal.status_code == 409, refusal.text[:800]
+    offer = refusal.json()["bess_run_confirmation"]
+    saved = env.client.post(offer["confirm_url"], headers={"Accept": "application/json"}, follow_redirects=False, data={
+        "project": project_code, "scope": offer["scope"], "content_hash": offer["content_hash"],
+        "csrf_token": offer["csrf_token"], "workbook_version": offer["workbook_version"], "digest": offer["digest"]})
+    assert saved.status_code == 200 and saved.json()["saved"] is True, saved.text[:800]
+    return offer
 
 
 def post_storage_run(env, project_code: str, user: str = "decision-user"):
@@ -61,7 +77,8 @@ def run_confirmed(env, project_code: str, user: str = "decision-user", post=None
     digest = refusal_digest(response.text)
     if digest is None:
         return response
-    save_confirmation(env, project_code, digest, user)
+    offer = confirm_through_offer(env, project_code)
+    assert offer["digest"] == digest, (offer["digest"], digest)
     response = post()
     assert refusal_digest(response.text) is None, response.text[:1500]
     return response

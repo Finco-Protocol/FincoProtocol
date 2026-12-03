@@ -6,6 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import { useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 import { saveStructure, verifyStructure, type StructureChoice, type StructureOutcome, type StructureSave } from "./bessApi";
 
+// The intended choice of an UNKNOWN save outlives a remount (the editor is keyed by the CAS identity) so "Check saved
+// state" can always reconcile the sticky lock; it is cleared on saved / refused.
+const pendingByProject = new Map<string, StructureChoice>();
+
 const newRequestId = () => `bess-structure-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export function BessStructureEditor({ project, save, mode, gearing, onSaved }: {
@@ -18,7 +22,7 @@ export function BessStructureEditor({ project, save, mode, gearing, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: "error" | "conflict"; text: string } | null>(null);
   const requestId = useRef(newRequestId());          // one id per intended change: a retry after UNKNOWN replays, never doubles
-  const pendingChoice = useRef<StructureChoice | null>(null);
+  const pendingChoice = useRef<StructureChoice | null>(pendingByProject.get(project) ?? null);
   const singleFlight = useSingleFlight();
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
@@ -28,10 +32,10 @@ export function BessStructureEditor({ project, save, mode, gearing, onSaved }: {
   function settle(result: StructureOutcome) {
     if (!live.current) return;
     if (result.kind === "saved") {
-      setLocked(false); requestId.current = newRequestId(); pendingChoice.current = null;
+      setLocked(false); requestId.current = newRequestId(); pendingChoice.current = null; pendingByProject.delete(project);
       onSaved("Financing structure saved and verified on the server (not run). Press Run to calculate with it.");
     } else if (result.kind === "refused") {
-      setLocked(false); requestId.current = newRequestId(); pendingChoice.current = null;
+      setLocked(false); requestId.current = newRequestId(); pendingChoice.current = null; pendingByProject.delete(project);
       setNote({ tone: "error", text: result.message });
     } else {
       setLocked(true);
@@ -43,7 +47,7 @@ export function BessStructureEditor({ project, save, mode, gearing, onSaved }: {
     if (locked || !changed) return;
     await singleFlight(async () => {
       setBusy(true); setNote(null);
-      pendingChoice.current = choice;
+      pendingChoice.current = choice; pendingByProject.set(project, choice);
       const result = await saveStructure(project, save, choice, requestId.current);
       if (live.current) setBusy(false);
       settle(result);
@@ -52,7 +56,7 @@ export function BessStructureEditor({ project, save, mode, gearing, onSaved }: {
 
   async function reconcile() {
     const intended = pendingChoice.current;
-    if (!intended) return;
+    if (!intended) { setLocked(false); setNote({ tone: "error", text: "The earlier change is no longer known here. Reload to see the saved structure." }); return; }
     await singleFlight(async () => {
       setBusy(true);
       const result = await verifyStructure(project, intended);

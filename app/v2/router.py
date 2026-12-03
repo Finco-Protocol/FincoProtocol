@@ -3374,14 +3374,23 @@ async def v2_workbook_run(
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json
-        from app.workbook.bess_config import run_financing_structure
-        _structure = run_financing_structure(override, _kpis_enriched)
+        from app.workbook.bess_config import apply_no_senior_evidence, run_financing_structure
+        try:
+            _structure = run_financing_structure(override, _kpis_enriched)
+            apply_no_senior_evidence(override, result)   # persisted Senior sizing/coverage evidence: N/A, never a fabricated 0
+        except (ValueError, TypeError, KeyError) as exc:
+            # FINCO53C-B: an engine result that contradicts the declared structure is a typed refusal; nothing is committed
+            # and the Run reservation is closed (never an untyped 500 with an open reservation).
+            msg = f"BESS_FINANCING_STRUCTURE_EVIDENCE_INVALID: {exc}. No Run was committed."
+            _ri.mark_failed(_ri_reservation, "FINANCIAL_REFUSED")
+            _ri_failure = _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+            if _ri_decision is not None:
+                return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
+            return _ri_failure
         _kpis_enriched.update(_structure)
         if _supported_bess:
             _kpis_enriched["bess_run_confirmation"] = _bess_run_confirmation   # the confirmed effective costs/tax of THIS Run
         result["kpis"].update(_structure)     # scenario Compare summaries carry the same explicit not-applicable statuses
-        from app.workbook.bess_config import apply_no_senior_evidence
-        apply_no_senior_evidence(override, result)   # persisted Senior sizing/coverage evidence: N/A, never a fabricated 0
 
     # ── Step 12: atomic commit (final CAS + promote + dirty=False) ────────── #
     runtime_snapshot_id = _utc_compact()

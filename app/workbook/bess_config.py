@@ -324,6 +324,28 @@ def parse_run_confirmation(raw: str) -> str:
 
 CONFIRMATION_OFFER_PURPOSE = "bess-run-confirmation-v2"
 
+import contextlib as _contextlib
+import contextvars as _contextvars
+
+_CONFIRMATION_WRITE_GATE = _contextvars.ContextVar("bess_run_confirmation_write_gate", default=False)
+
+
+@_contextlib.contextmanager
+def confirmation_write_gate():
+    """Open ONLY by ``POST /v2/workbook/bess/run-confirmation`` (bound offer: scope + CAS + digest + owner checks).
+
+    Every other writer (generic field update, batch, Save All, import) validates the field with the gate closed and is refused,
+    so a digest copied from a refusal text can never be saved around the offer."""
+    token = _CONFIRMATION_WRITE_GATE.set(True)
+    try:
+        yield
+    finally:
+        _CONFIRMATION_WRITE_GATE.reset(token)
+
+
+def confirmation_write_open() -> bool:
+    return bool(_CONFIRMATION_WRITE_GATE.get())
+
 
 def offer_purpose(scope: str, content_hash: str, digest: str) -> str:
     """Bound-CSRF purpose pinning one confirmation offer: scope + composite-hash CAS + digest the server computed."""

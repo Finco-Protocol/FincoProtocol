@@ -361,10 +361,13 @@ class WorkbookUpdateService:
             except ValueError as exc:
                 return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
         if field_id == "project_setup.bess.run_confirmation":
-            from app.workbook.bess_config import parse_run_confirmation, ACTIVATION_ENABLED
+            from app.workbook.bess_config import parse_run_confirmation, ACTIVATION_ENABLED, confirmation_write_open
             try:
                 if not ACTIVATION_ENABLED:
                     raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
+                if not confirmation_write_open():
+                    raise ValueError("BESS_RUN_CONFIRMATION_GATED_WRITE_ONLY: confirm the Storage costs and tax from the Run "
+                                     "refusal (Save confirmation); this field is not written by generic edits, Save All or import.")
                 typed = parse_run_confirmation(str(typed or "").strip())
             except ValueError as exc:
                 return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)

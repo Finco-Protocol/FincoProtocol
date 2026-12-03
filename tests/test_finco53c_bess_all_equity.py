@@ -364,8 +364,36 @@ def test_all_equity_not_applicable_on_every_downstream_surface_and_history_is_im
     lender = {str(r[0].value): r[1].value for r in book["Lender_Overview"].iter_rows() if r[0].value}
     assert lender["DSCR debt capacity"] == "n/a" and lender["Target DSCR (sizing)"] == "n/a"
     assert lender["Minimum DSCR"] == "n/a"
+    # Model Quality: Senior checks are NOT_APPLICABLE with the reason (review finding: they read PASS / DSCR missing).
+    from app.model_quality.projection import evaluate_workspace
+    checks = {c.check_id: c for c in evaluate_workspace(ws, current_composite_hash=None).checks}
+    for cid in ("QM-SD-005", "QM-SD-006", "QM-SD-007"):
+        assert checks[cid].status.value == "NOT_APPLICABLE" and checks[cid].reason_code == NA, (cid, checks[cid])
+    lev_checks = {c.check_id: c for c in evaluate_workspace(lev_ws, current_composite_hash=None).checks}
+    assert lev_checks["QM-SD-005"].status.value == "PASS"                               # the leveraged twin is unaffected
     # History readback is immutable: a later draft change does not alter the committed Run.
     history = get_run_history(USER, record.project_id)
     frozen = json.dumps(history[0].runtime_summary, sort_keys=True, default=str)
     _batch(env, record, [(MODE, "SENIOR_DEBT"), (GEARING, "60")])
     assert json.dumps(get_run_history(USER, record.project_id)[0].runtime_summary, sort_keys=True, default=str) == frozen
+
+
+def test_contradictory_engine_structure_evidence_is_a_typed_refusal_and_closes_the_reservation(released, monkeypatch):
+    """Review finding (FINCO53C-B): the post-engine structure checks raised outside any handler (untyped 500, open
+    reservation). Now: typed refusal, nothing committed, and the next Run is not blocked by a dangling reservation."""
+    env = released
+    record = _prepare(env, "Anomaly equity")
+    _all_equity(env, record)
+    from tests.bess_run_confirmation import confirm_through_offer, post_storage_run
+    confirm_through_offer(env, record.project_code)
+    from app.workbook import bess_config
+    real = bess_config.run_financing_structure
+    def anomaly(project, kpis):
+        raise ValueError("NO_SENIOR_FACILITY_SENIOR_RESULT_NOT_ZERO:senior_debt_keur")
+    monkeypatch.setattr(bess_config, "run_financing_structure", anomaly)
+    refused = post_storage_run(env, record.project_code)
+    assert "BESS_FINANCING_STRUCTURE_EVIDENCE_INVALID" in refused.text and refused.status_code < 500
+    assert _history(record) == 0
+    monkeypatch.setattr(bess_config, "run_financing_structure", real)
+    ws, _ = run(env, record)
+    assert ws.last_runtime_summary["bess_financing_structure"]["mode"] == "ALL_EQUITY" and _history(record) == 1

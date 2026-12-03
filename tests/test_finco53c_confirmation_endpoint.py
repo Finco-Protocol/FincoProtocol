@@ -190,3 +190,27 @@ def test_cit_source_template_default_vs_entered_is_part_of_the_reviewed_offer(re
     assert save_any(env, record, "0", field="tax.assumptions.cit_rate_pct").status_code == 200
     zero = _offer(env, record)
     assert zero["values"]["effective_cit_rate_pct"] == 0 and zero["values"]["cit_rate_source"] == "ENTERED_BY_USER"
+
+
+def test_generic_writers_cannot_save_the_confirmation_around_the_offer(released):
+    """Independent review finding (reproduced 200 before): the digest printed in a refusal could be saved through the
+    generic field update or Save All, skipping the bound offer. Only the gated endpoint writes the field now."""
+    env = released
+    record = _prepare(env, "Gate battery")
+    offer = _offer(env, record)
+    from tests.test_model_financing_f2 import save as save_any
+    raw = json.dumps({"version": 2, "scopes": {"base": offer["digest"]}})
+    generic = save_any(env, record, raw, field="project_setup.bess.run_confirmation")
+    assert generic.status_code != 200 and "BESS_RUN_CONFIRMATION_GATED_WRITE_ONLY" in generic.text
+    from app.v2.save_all_commands import SaveAllInput, save_all
+    from app.workbook.update_service import FieldValidationError
+    from tests.test_model_financing_f2 import _workbook_tokens
+    tokens = _workbook_tokens(env, record.project_code)
+    with pytest.raises(FieldValidationError, match="GATED_WRITE_ONLY"):
+        save_all(project_record=record, user_id=USER, data=SaveAllInput(
+            request_id="gate-test-0001", workbook_version=tokens["workbook_version"], content_hash=tokens["content_hash"],
+            scenario_id=None, cells=(("project_setup.bess.run_confirmation", raw),), contracts_json=None,
+            contracts_base_token=None, profile_json=None, profile_base_token=None, opex_annual_exceptions_json=None,
+            opex_annual_exceptions_base_token=None, cost_lines=()))
+    assert _saved_scopes(record) == {} and _history(record) == 0
+    assert _confirm(env, record, offer).status_code == 200 and _saved_scopes(record) == {"base": offer["digest"]}
