@@ -2672,7 +2672,7 @@ _ENGINE_FAIL_CLOSED_GENERIC = (
 )
 
 
-def _engine_failure_message(exc: BaseException) -> str:
+def _engine_failure_message(exc: BaseException, *, storage: bool = False) -> str:
     """Safe user message for an engine failure (never raw internals).
 
     Reads only the TYPED reason the engine already produced (process mode:
@@ -2742,8 +2742,8 @@ def _engine_failure_message(exc: BaseException) -> str:
                 "Increase project horizon or shorten debt tenor and run again. No Run was saved; the previous Last Run is "
                 "unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"
             )
-    if "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in evidence:
-        # FINCO53E: the canonical funding stack found fixed sources (Senior commitment + share capital/premium + other
+    if storage and "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in evidence:
+        # FINCO53E (Storage only; other verticals keep their existing message): the canonical funding stack found fixed sources (Senior commitment + share capital/premium + other
         # committed equity) larger than total project Uses. Nothing is reduced, plugged or re-sized automatically.
         import re as _re
         m = _re.search(r"funding excess=([0-9]+(?:\.[0-9]+)?) kEUR", evidence)
@@ -3367,7 +3367,7 @@ async def v2_workbook_run(
     except Exception as exc:
         import logging
         logging.getLogger(__name__).exception("v2_workbook_run: engine failure")
-        msg = _engine_failure_message(exc)
+        msg = _engine_failure_message(exc, storage=_run_type_lower == "storage")
         _ri.mark_failed(_ri_reservation, "ENGINE_FAILED")
         from app.v2.run_failure_explanation import explain_run_failure
         _ri_failure = (_htmx_error(msg, ws, explain_run_failure(exc, message=msg, ws=ws, pis=pis_draft))

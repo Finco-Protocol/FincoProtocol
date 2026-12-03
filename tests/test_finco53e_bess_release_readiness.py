@@ -142,12 +142,16 @@ def test_the_boundary_is_share_capital_against_uses_without_senior_debt(released
     assert _history(low) == 0
 
 
-def test_engine_failure_message_is_typed_for_the_fixed_sources_case_only():
+def test_engine_failure_message_is_typed_for_the_storage_fixed_sources_case_only():
     from app.v2.router import _engine_failure_message
-    text = _engine_failure_message(ValueError(
-        "PR8_CLEAN_ENGINE_FAIL_CLOSED: ValueError: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES: funding excess=160.000000000 kEUR"))
+    err = ValueError(
+        "PR8_CLEAN_ENGINE_FAIL_CLOSED: ValueError: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES: funding excess=160.000000000 kEUR")
+    text = _engine_failure_message(err, storage=True)
     assert "by 160.00 kEUR" in text and "(Reference: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES)" in text
     assert "share capital is a fixed template amount" in text
+    # Other verticals keep their existing (generic fail-closed) presentation; the Storage wording never leaks to them.
+    assert _engine_failure_message(err) == _engine_failure_message(ValueError("PR8_CLEAN_ENGINE_FAIL_CLOSED: other"))
+    assert "template amount" not in _engine_failure_message(err)
     assert _engine_failure_message(ValueError("PR8_CLEAN_ENGINE_FAIL_CLOSED: other")).startswith("The model's integrity checks")
 
 
@@ -175,10 +179,17 @@ def test_itemized_marks_the_generic_cost_grid_inactive_and_refuses_total_only_wr
     _itemized(env, record, 5000)
     grid = _grid(env, record)
     for sid in ("capex", "opex"):
-        rows = _rows(grid[sid])
-        assert rows and all(not r["editable"] and r["value"] == "" and r["field_id"] == "" for r in rows), rows[:3]
-        assert all(r["reason"].startswith("Inactive: itemized Storage cost lines") for r in rows)
-        assert all(c["total_display"] == "Inactive" for c in grid[sid]["categories"])
+        cats = grid[sid]["categories"]
+        inactive = [c for c in cats if c["total_display"] == "Inactive"]
+        model = [c for c in cats if c["total_display"] != "Inactive"]
+        assert inactive, cats[:3]
+        for c in inactive:                       # input-owned slots the itemized lines replace: no amount, no editor, explicit reason
+            assert all(not r["editable"] and r["value"] == "" and r["field_id"] == "" for r in c["rows"]), c
+            assert all(r["reason"].startswith("Inactive: itemized Storage cost lines") for r in c["rows"])
+        for c in model:                          # engine-calculated rows (IDC, fees, reserves) are still used by the Run
+            assert all(r["reason"] == "Calculated by the model" and not r["editable"] for r in c["rows"]), c
+    capex_model = [c for c in grid["capex"]["categories"] if c["total_display"] != "Inactive"]
+    assert capex_model, "financing / reserve rows must stay visible as model-calculated values"
     before = dict(_ws(record).draft_snapshot)
     single = save_any(env, record, "999", field="capex.C.production_units")
     assert "BESS_COST_TOTAL_ONLY_INACTIVE" in single.text, single.text[:600]

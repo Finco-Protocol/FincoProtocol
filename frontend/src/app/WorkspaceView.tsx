@@ -662,7 +662,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     {isStorageProject && bessActive
                       // FINCO53E: Storage CAPEX/OPEX are owned by the Storage cost authority (total-only or itemized lines) shown in the Storage
                       // panel below; the generic line-item cards would show a non-authoritative figure ("Unavailable" / template OPEX lines).
-                      ? <p className="rx-card" role="note" data-storage-cost-pointer="true">Storage CAPEX and fixed OPEX: see <a href="#bess-costs">Hard CAPEX and fixed OPEX</a> in the Storage panel below (the active cost authority used by the Run).</p>
+                      ? <p className="rx-card" role="note" data-storage-cost-pointer="true">Storage CAPEX and fixed OPEX: see <a href="#bess-costs" onClick={(e) => { e.preventDefault(); const panel = document.getElementById("bess-costs"); panel?.scrollIntoView({ block: "start" }); panel?.focus({ preventScroll: true }); }}>Hard CAPEX and fixed OPEX</a> in the Storage panel below (the active cost authority used by the Run).</p>
                       : <InputsCostCards project={project} workspace={workspace} reloadKey={dataVersion} onOpen={(sheet) => navigateTo(`inputs/${sheet}` as WorkspaceDestination)} />}
                     <div id="wf-inputs-grid" tabIndex={-1}>
                       {route.input === "tax" && !gridPayload.grid.sections.some((item) => item.section_id === "tax-assumptions") &&

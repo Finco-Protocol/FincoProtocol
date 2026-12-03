@@ -193,6 +193,7 @@ def build_input_grid_projection(
     g2f = capex_ctx.get("capex_group_to_field") or {}
     aliases = capex_ctx.get("capex_alias_groups") or {}
     cx_cats: list[GridCategory] = []
+    model_codes: set[str] = set()          # engine-calculated rows (financing, reserves, engine OPEX): never an input authority
     for group in getattr(capex_vm, "groups", ()) or ():
         gf = g2f.get(group.code)
         has_custom = any(getattr(ln, "is_custom", False) for ln in group.lines)
@@ -201,6 +202,7 @@ def build_input_grid_projection(
         elif getattr(group, "is_readonly", False) or getattr(group, "is_financing", False) \
                 or getattr(group, "is_reserve", False):
             row = _readonly(group.code, group.name, group.subtotal_keur, "Calculated by the model")
+            model_codes.add(group.code)
         elif getattr(group, "is_contingency", False):
             row = _readonly(group.code, group.name, group.subtotal_keur, "Calculated contingency")
         elif gf and gf.get("binding_label") == "bound" and has_custom:
@@ -227,6 +229,7 @@ def build_input_grid_projection(
             row = _readonly(sg.code, name, total, "Calculated contingency")
         elif sg.is_engine or not sg.has_vm_data:
             row = _readonly(sg.code, name, total, "Calculated by the model")
+            model_codes.add(sg.code)
         elif sg.is_bound and (sg.custom_lines or inactive.get(sg.code)):
             row = _readonly(sg.code, name, total, "Sum of line items — edit on the OPEX sheet")
         elif sg.is_bound and (opex_authority_notes or {}).get(sg.code):
@@ -245,10 +248,12 @@ def build_input_grid_projection(
             rows=(row,), editable_count=int(row.editable), modified_count=int(row.modified_since_run)))
 
     if inactive_cost_reason:
-        # FINCO53E (Storage ITEMIZED): another authority owns CAPEX / fixed OPEX. Every generic cost row is read-only, shows no
-        # amount and states why; nothing here is summed, hidden-as-zero or offered as a second editor.
+        # FINCO53E (Storage ITEMIZED): the itemized lines replace the input-owned CAPEX slots and fixed OPEX. Those generic rows are
+        # read-only, show no amount and state why. Engine-calculated rows (IDC, fees, reserves, engine OPEX) are still used by the
+        # Run, so they keep their value and "Calculated by the model". Nothing is summed, hidden-as-zero or offered as a second editor.
         def _inactive(cats: list[GridCategory]) -> list[GridCategory]:
-            return [GridCategory(code=c.code, label=c.label, total_display="Inactive",
+            return [c if c.code in model_codes else
+                    GridCategory(code=c.code, label=c.label, total_display="Inactive",
                                  rows=tuple(GridRow(code=r.code, label=r.label, unit=r.unit, field_id="", value="",
                                                     editable=False, reason=inactive_cost_reason) for r in c.rows),
                                  editable_count=0, modified_count=0) for c in cats]
