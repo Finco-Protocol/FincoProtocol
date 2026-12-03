@@ -177,8 +177,10 @@ def test_run_refuses_an_all_equity_snapshot_with_positive_gearing(released):
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
                          saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     from tests.run_clone_csrf import post_valid_csrf
-    post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
-                    data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))
+    response = post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
+                               data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))
+    assert "BESS_ALL_EQUITY_REQUIRES_ZERO_GEARING" in response.text          # this refusal, not the confirmation gate
+    assert "BESS_RUN_CONFIRMATION_" not in response.text
     assert not get_workspace_state(USER, record.project_id).last_runtime_summary
 
 
@@ -234,7 +236,8 @@ def test_storage_run_refused_until_exact_costs_and_tax_are_confirmed(released):
     from app.persistence.workspace_repository import get_workspace_state
     assert not get_workspace_state(USER, record.project_id).last_runtime_summary and _history(record) == 0
     # A malformed or wrong confirmation is never accepted.
-    with pytest.raises(Exception):
+    from app.workbook.update_service import FieldValidationError
+    with pytest.raises(FieldValidationError, match="BESS_RUN_CONFIRMATION_SCHEMA"):
         save_confirmation(env, record.project_code, "not-a-digest")
     save_confirmation(env, record.project_code, "0" * 64)
     stale = _post(env, record)
@@ -273,13 +276,24 @@ def test_capex_change_invalidates_the_confirmation(released):
     from tests.test_model_financing_f2 import save as save_any
     assert save_any(env, record, "123", field="capex.C.grid_connection").status_code == 200
     changed = _post(env, record)
-    if "BESS_RUN_CONFIRMATION_STALE" not in changed.text:
-        # The Storage cost authority ignored the change: then the Run inputs did not change, and neither may the digest.
-        from app.persistence.workspace_repository import get_workspace_state
-        assert get_workspace_state(USER, record.project_id).last_runtime_summary["bess_run_confirmation"]["digest"] == \
-            first.last_runtime_summary["bess_run_confirmation"]["digest"]
-    else:
-        assert _history(record) == 1
+    assert "BESS_RUN_CONFIRMATION_STALE" in changed.text and _history(record) == 1
+    assert refusal_digest(changed.text) != first.last_runtime_summary["bess_run_confirmation"]["digest"]
+
+
+def test_variable_om_change_invalidates_the_confirmation(released):
+    env = released
+    record = _prepare(env, "Variable O&M battery")
+    first, _ = run(env, record)
+    assert first.last_runtime_summary["bess_run_confirmation"]["variable_om_eur_per_dc_mwh"] == pytest.approx(0.25)
+    p = _projection(env, record)
+    p["contract"]["variable_om_eur_per_dc_mwh"] = 40.0
+    assert _save(env, record, p["contract"], p).status_code == 303
+    changed = _post(env, record)
+    import html
+    assert "BESS_RUN_CONFIRMATION_STALE" in changed.text and "variable O&M 40 EUR/DC-MWh" in html.unescape(changed.text)
+    assert _history(record) == 1
+    ws, _ = run(env, record)
+    assert ws.last_runtime_summary["bess_run_confirmation"]["variable_om_eur_per_dc_mwh"] == pytest.approx(40.0)
 
 
 def test_run_confirmation_field_is_closed_with_the_release_switch():

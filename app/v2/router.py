@@ -3076,6 +3076,10 @@ async def v2_workbook_run(
             from app.v2.run_failure_explanation import explain_run_failure
             return (_htmx_error(_q_msg, ws, explain_run_failure(_build_exc, message=_q_msg, ws=ws, pis=pis_draft))
                     if is_htmx else _non_htmx_error(_q_msg))
+        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_")):
+            # FINCO53C: a typed Storage financing-structure refusal before any calculation or commit; surface the code.
+            _fm_msg = f"{_build_exc} The previous Last Run is unchanged."
+            return _htmx_error(_fm_msg, ws) if is_htmx else _non_htmx_error(_fm_msg)
         if "DUAL_BALANCING_COST_BASIS_FORBIDDEN" in str(_build_exc):
             _bal_msg = _engine_failure_message(_build_exc)
             from app.v2.run_failure_explanation import explain_run_failure
@@ -3241,7 +3245,7 @@ async def v2_workbook_run(
         except StorageRunConfirmationRequired as exc:
             v = exc.values
             msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
-                   f"CIT {v['cit_rate_pct']:g} %; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
+                   f"CIT {v['effective_cit_rate_pct']:g} %; variable O&M {v['variable_om_eur_per_dc_mwh']:g} EUR/DC-MWh; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
                    f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
                    f"({len(v['fixed_opex_items'])} items); tax losses carried forward {v['loss_carryforward_years']} y. "
                    f"{v['tax_template']}")

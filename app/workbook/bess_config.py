@@ -173,8 +173,17 @@ def run_confirmation_values(project_inputs) -> dict:
               "y0_share": i.y0_share, "spending_profile": list(i.spending_profile)}
              for i in project_inputs.capex.capex_items()]
     opex = [dataclasses.asdict(i) for i in (project_inputs.opex or ())]
+    try:
+        contract = json.loads(getattr(project_inputs.technical, "bess_native_config_json", "") or "{}")
+    except ValueError:
+        contract = {}
+    variable_om = contract.get("variable_om_eur_per_dc_mwh") if isinstance(contract, dict) else None
+    override_rate = getattr(tax, "corporate_rate_override", None)
+    effective_rate = float(tax.corporate_rate if override_rate is None else override_rate)
     return {
         "cit_rate_pct": round(float(tax.corporate_rate) * 100.0, 12),
+        "effective_cit_rate_pct": round(effective_rate * 100.0, 12),
+        "variable_om_eur_per_dc_mwh": float(variable_om) if variable_om is not None else 0.0,
         "cit_rate_override_pct": (None if getattr(tax, "corporate_rate_override", None) is None
                                   else round(float(tax.corporate_rate_override) * 100.0, 12)),
         "country_tax_policy_id": getattr(tax, "country_tax_policy_id", None),
@@ -220,7 +229,7 @@ def require_run_confirmation(project_inputs, confirmation_raw) -> dict:
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_INVALID", values, digest) from None
     if not isinstance(confirmed, dict) or confirmed.get("digest") != digest:
         raise StorageRunConfirmationRequired("BESS_RUN_CONFIRMATION_STALE", values, digest)
-    return {"digest": digest, **{k: values[k] for k in ("cit_rate_pct", "hard_capex_total_keur", "fixed_opex_y1_total_keur",
+    return {"digest": digest, **{k: values[k] for k in ("cit_rate_pct", "effective_cit_rate_pct", "variable_om_eur_per_dc_mwh", "hard_capex_total_keur", "fixed_opex_y1_total_keur",
                                                         "loss_carryforward_years", "loss_carryforward_cap", "tax_template")}}
 
 

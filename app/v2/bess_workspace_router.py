@@ -145,6 +145,10 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
     """
     if not bess_config.ACTIVATION_ENABLED:
         return JSONResponse({'error': 'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED'}, status_code=404)
+    if request.headers.get('content-type', '').split(';')[0] != 'application/x-www-form-urlencoded':
+        return JSONResponse({'error': 'BESS_FORM_ENCODING'}, status_code=409)
+    if int(request.headers.get('content-length') or 0) > 4096:
+        return JSONResponse({'error': 'BESS_REQUEST_TOO_LARGE'}, status_code=413)
     try:
         form = await request.form()
         required = {'project', 'content_hash', 'csrf_token', 'workbook_version', 'digest'}
@@ -158,6 +162,8 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
         if str(form['workbook_version']) != WORKBOOK.version:
             raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
         ws = get_workspace_state(owner, record.project_id)
+        if ws is None:
+            raise LookupError('BESS_WORKSPACE_NOT_FOUND')
         raw = json.dumps({'version': 1, 'digest': str(form['digest'])})
         WorkbookUpdateService.apply_draft_update(
             ws=ws, field_id=bess_config.RUN_CONFIRMATION_FIELD_ID, raw_value=raw,
