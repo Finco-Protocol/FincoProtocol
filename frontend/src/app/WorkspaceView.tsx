@@ -340,9 +340,14 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     if (isCostWorkbench(route)) setLastBench((prev) => (prev && prev.sheet === route.input && prev.view === route.view ? prev : { sheet: route.input, view: route.view }));
   }, [destination]);
 
+  // FINCO53E-A: an #inputs/<group> navigation moves focus to its group ONCE.  A later refresh of the Inputs projection (after any
+  // Save) re-renders with the same destination and must never pull focus out of the field the user is typing in.
+  const routeFocusApplied = useRef<string | null>(null);
+  useEffect(() => { routeFocusApplied.current = null; }, [destination, section]);
   useEffect(() => {
     const route = workspaceRoute(destination);
     if (!route.input || section !== "inputs" || !inputs) return;
+    if (routeFocusApplied.current === destination) return;
     const target = isCostWorkbench(route)
       ? document.getElementById("wf-inputs-costs")
       : route.input === "tax"
@@ -351,6 +356,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
         ? document.querySelector<HTMLElement>('[data-grid-section="project_setup-technical"]') ?? document.getElementById(INPUT_DESTINATIONS[route.input].target)
         : document.getElementById(INPUT_DESTINATIONS[route.input].target);
     if (target) {
+      routeFocusApplied.current = destination;
       if (target instanceof HTMLDetailsElement) target.open = true;
       target.tabIndex = -1;
       target.scrollIntoView({ block: "start" });

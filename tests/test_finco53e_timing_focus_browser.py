@@ -99,3 +99,32 @@ def test_user_focus_elsewhere_or_navigation_cancels_a_pending_timing_focus(live_
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_a_background_inputs_refresh_never_moves_focus_back_to_the_routed_group(live_server, browser):  # noqa: F811
+    """FINCO53E-A: the #inputs/<group> deep link focuses its group once per navigation, not again on every Inputs refresh
+    (a refresh after any Save used to pull focus out of the field the user was typing in - FINCO53D keyboard flake)."""
+    context, page, record, errors = session(browser, live_server, "finco53e-route-focus", "wind")
+    try:
+        page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/technical")
+        page.wait_for_selector("[data-timing='ready']", timeout=30000)
+        page.wait_for_selector("[data-grid-section='project_setup-technical']", timeout=30000)
+        page.evaluate("""() => { window.__inputsReads = 0; const f = window.fetch.bind(window);
+            window.fetch = async (u, o) => { const r = await f(u, o);
+                if (String(typeof u === 'string' ? u : u.url).includes('/v2/model-react/inputs?')) window.__inputsReads += 1; return r; }; }""")
+        page.locator("[data-timing-start]").fill("2029-07-01")
+        page.locator("[data-timing-months='true']").fill("24")
+        page.locator("[data-timing-unit='true']").select_option("months")
+        page.wait_for_selector("[data-timing-plan='valid']", timeout=15000)
+        page.locator("[data-timing-save='true']").click()
+        page.wait_for_selector("[data-timing-outcome='ok']", timeout=30000)
+        page.locator("[data-ci-search='true']").focus()                          # the user carries on elsewhere
+        page.keyboard.type("Constr")
+        page.wait_for_function("() => window.__inputsReads >= 1", timeout=30000)  # the post-Save Inputs refresh has landed
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert page.evaluate("document.activeElement?.matches('[data-ci-search=\"true\"]') === true"), page.evaluate(
+            "document.activeElement?.outerHTML.slice(0, 160)")
+        assert page.locator("[data-ci-search='true']").input_value() == "Constr"
+        assert not errors, errors
+    finally:
+        context.close()
