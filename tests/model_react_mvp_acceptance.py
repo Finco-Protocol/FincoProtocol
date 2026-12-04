@@ -9,6 +9,7 @@ Every number asserted comes from the canonical API of the SAME committed Run
 """
 from __future__ import annotations
 
+from tests.finco61_support import editable_debt_field, save_via_review, sheet_numeric_fields
 from tests.model_react_u1_helpers import input_jump
 
 import json
@@ -169,7 +170,7 @@ def check_internal_mvp_path_with_financial_intelligence(browser, react_enabled, 
         assert history_count(context, base, record) == 0
 
         # 3. Project Setup
-        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "verified", "[data-sheet-editor='project_setup']")
@@ -221,15 +222,17 @@ def check_internal_mvp_path_with_financial_intelligence(browser, react_enabled, 
 
         # 7. Financing
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        debt = numeric_bound_field(context, base, record, "debt")
-        page.locator(f"#{field_input_id('debt', debt['field_id'])}").fill(bumped(debt))
-        page.get_by_role("button", name=f"Save {debt['label']}").click()
-        wait_status(page, "ok", "verified", "[data-sheet-editor='debt']")
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']")
+        # FINCO61: the debt terms are edited by the one Financing page (staged in the single pending-change store, saved by the one review).
+        debt, debt_input = editable_debt_field(page, context, base, record)
+        debt_input.fill(bumped(debt))
+        save_via_review(page)
+        assert history_count(context, base, record) == 0, "Save did not run the model"
 
         # 8. persistence survives a reload (server-authoritative values)
         page.reload()
-        page.wait_for_selector("[data-sheet-editor='debt']")
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']")
+        assert float(page.locator(f"[data-financing-editing] input[data-field-id='{debt['field_id']}']").input_value()) == float(bumped(debt)), "the saved debt value is read back from the server"
         assert history_count(context, base, record) == 0, "no Save ran the model"
 
         # 9-10. explicit Run, committed identity

@@ -15,6 +15,8 @@ committed Run History untouched; only the explicit Run action adds a Run.
 """
 from __future__ import annotations
 
+from tests.finco61_support import open_review, sheet_numeric_fields
+
 from tests.model_react_u1_helpers import input_jump
 
 import json
@@ -144,8 +146,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         assert bar(page).get_attribute("data-bar-freshness") == "NOT_RUN"
 
         # ── Configure project / edit inputs: dirty state is shown and blocks Run ──
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         input_id = field_input_id("project_setup", row["field_id"])
         new_value = bumped(row)
         page.locator(f"#{input_id}").fill(new_value)
@@ -216,16 +217,15 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
 
         # ── Financing ──
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        # structured JSON configuration is never offered as a free-text box
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']")
+        # structured JSON configuration is never offered as a free-text box (FINCO61: nor repeated as a second row on the Financing page)
         for structured in ("debt-financing-instruments", "debt-bankability-configuration"):
             assert page.locator(f"input#wf-debt-{structured}, textarea#wf-debt-{structured}, select#wf-debt-{structured}").count() == 0
-            assert page.locator(f"#wf-debt-{structured}").count() == 1
-        debt = numeric_bound_field(context, base, record, "debt")
-        debt_id = field_input_id("debt", debt["field_id"])
-        page.locator(f"#{debt_id}").fill(bumped(debt))
-        page.get_by_role("button", name=f"Save {debt['label']}").click()
-        wait_status(page, "ok", "verified", "[data-sheet-editor='debt']")
+            assert page.locator(f"[data-financing-editing] [data-field-id='debt.{structured.split('debt-', 1)[1].replace('-', '.', 1)}']").count() == 0
+        from tests.finco61_support import editable_debt_field, save_via_review
+        debt, debt_input = editable_debt_field(page, context, base, record)
+        debt_input.fill(bumped(debt))
+        save_via_review(page)
         assert history_count(context, base, record) == 0
 
         # ── Scenario: create, select, override, rename, archive — none runs the model ──
@@ -291,8 +291,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         # ── a Save after the Run leaves it STALE, never re-runs ──
         goto_section(page, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "STALE", "[data-sheet-editor='project_setup']")
@@ -432,9 +431,13 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
     context, page, record, errors = make_session(browser, react_enabled, "wf2-stale-user")
     base = react_enabled
     try:
-        first, second = two_numeric_fields(context, base, record)
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
+        # FINCO61: `first` is edited in its compact sheet row (its own Save); `second` is a canonical grid assumption saved by the one review.
+        first = sheet_numeric_fields(page, context, base, record)[0]
+        second = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        cell = page.locator(f"[data-grid-cell='{second['field_id']}']")
+        assert cell.count() == 1, "the grid is the one editable authority of this assumption"
         # a second tab commits a different field first
         other = context.new_page()
         open_workspace(other, base, record, "inputs")
@@ -444,11 +447,14 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
         wait_status(other, "ok", "verified", "[data-sheet-editor='project_setup']")
         # this tab still holds the old composite identity
         mine = bumped(second)
-        page.locator(f"#{field_input_id('project_setup', second['field_id'])}").fill(mine)
-        page.get_by_role("button", name=f"Save {second['label']}").click()
-        text = wait_status(page, "error", None, "[data-sheet-editor='project_setup']")
-        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower(), text
-        assert page.locator(f"#{field_input_id('project_setup', second['field_id'])}").input_value() == mine, "the typed draft survives"
+        cell.fill(mine)
+        modal = open_review(page)
+        modal.locator("[data-review-confirm='true']").click()
+        page.wait_for_selector("[data-review-issue='true']", timeout=30000)
+        text = page.locator("[data-review-issue='true']").inner_text()
+        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower() or "nothing was saved" in text.lower(), text
+        page.locator("[data-review-cancel='true']").click()
+        assert cell.input_value() == mine, "the typed draft survives"
         persisted = next(f for f in fields(context, base, record, "project_setup") if f["field_id"] == second["field_id"])
         assert float(persisted["value"]) == float(second["value"]), "the stale Save did not overwrite anything"
         assert history_count(context, base, record) == 0
@@ -557,8 +563,8 @@ def check_protected_reference_workspace_is_read_only_in_every_editor(browser, re
         page.wait_for_selector("[data-scenario-workspace='true']")
         assert page.get_by_role("button", name="Create scenario").count() == 0
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        assert page.locator("[data-sheet-editor='debt'] input.fm-input").count() == 0
+        page.wait_for_selector("[data-financing-editing]")
+        assert page.locator("[data-financing-editing] [data-financing-block] input, [data-financing-editing] [data-financing-block] select").count() == 0
         assert history_count(context, base, record) == 0
     finally:
         context.close()
@@ -616,7 +622,7 @@ def check_editable_sections_fit_desktop_tablet_and_mobile(browser, react_enabled
     try:
         page.set_viewport_size({"width": width, "height": height})
         open_workspace(page, base, record, "inputs")
-        for section, anchor in (("inputs", "[data-sheet-editor='project_setup']"), ("financing", "[data-sheet-editor='debt']"),
+        for section, anchor in (("inputs", "[data-sheet-editor='project_setup']"), ("financing", "[data-financing-editing]"),
                                 ("scenarios", "[data-scenario-workspace='true']"), ("results", "[data-export-view='true']")):
             goto_section(page, section)
             page.wait_for_selector(anchor, timeout=20000)

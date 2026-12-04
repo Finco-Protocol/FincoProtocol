@@ -168,9 +168,9 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
       <div className="wf-bar-actions">
         <button type="button" className="fm-btn" onClick={() => confirmIfDirty(onReload, { draftsOnly: true })} data-wf-reload="true">Reload</button>
         <button type="button" className="fm-btn ci-save-all" disabled={saveAllDisabled} data-bar-save-all="true" data-bar-save-all-total={total}
-                title={saveAllDisabled && total > 0 ? saveAll.reason : "Saves every staged assumption, contract and cost-line change in one step. The model is not run. Financing collections are saved separately."}
-                onClick={() => saveAll.run?.()}>
-          {saveAll.saving ? "Saving…" : "Save changes"}
+                title={saveAllDisabled && total > 0 ? saveAll.reason : "Review your unsaved changes, then save them together in one step. Saving does not run the model."}
+                aria-haspopup="dialog" onClick={() => saveAll.run?.()}>
+          {saveAll.saving ? "Saving…" : total > 0 ? `Save changes (${total})` : "Save changes"}
         </button>
         <button type="button" className="fm-btn fm-btn-primary" disabled={running || Boolean(blockedReason)}
                 aria-describedby="wf-run-hint" data-wf-run="true" onClick={() => void run()}>

@@ -1,5 +1,6 @@
 """FINCO51 / FINCO51A Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import pytest
 
@@ -61,17 +62,18 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert proj_editor.locator("[data-field-id='project_setup.technical.cod_date']").evaluate("el => el.tagName") == "OUTPUT"
         assert proj_editor.locator("[data-field-id='project_setup.technical.construction_months']").evaluate("el => el.tagName") == "OUTPUT"
         assert page.locator("[data-grid-cell='project_setup.technical.construction_months']").count() == 0
-        assert page.locator("[data-grid-row='project_setup.technical.construction_months'][data-delegated-to='construction-timing']").count() == 1
+        # FINCO61: the assumptions grid does not repeat the timing scalars at all (one authority = the timing group, one link from the compact row).
+        assert page.locator("[data-grid-row='project_setup.technical.construction_months']").count() == 0
+        assert page.locator("[data-grid-row='project_setup.technical.cod_date']").count() == 0
+        assert page.locator("[data-open-timing-from-grid='true']").count() == 0
+        assert proj_editor.locator("[data-open-timing-from-setup]").count() == 1
 
-        # Searching Assumptions still finds Construction Duration and delegation links open & focus ConstructionTiming.
+        # Searching Assumptions never resurrects a second editable timing scalar; the single link opens & focuses ConstructionTiming.
         page.locator("[data-ci-search='true']").fill("Construction")
-        assert page.locator("[data-grid-row='project_setup.technical.construction_months']").is_visible()
+        assert page.locator("[data-grid-row='project_setup.technical.construction_months']").count() == 0
         page.locator("[data-ci-search='true']").fill("")
         page.locator("[data-timing-section] > summary").click()
         assert page.locator("[data-timing-section]").get_attribute("open") is None
-        page.locator("[data-open-timing-from-grid='true']").click()
-        page.wait_for_function("() => document.activeElement?.matches('[data-timing-start]')", timeout=15000)
-        assert page.locator("[data-timing-section]").get_attribute("open") is not None
 
         page.locator("[data-timing-section] > summary").click()
         proj_editor.locator("[data-open-timing-from-setup='project_setup.technical.construction_months']").click()
@@ -106,8 +108,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "Valuation and SHL timing policy" not in proj_text
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        inv_btn = page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first
-        inv_btn.click()
+        fin_group(page, "equity")   # FINCO61: a section of the one Financing page, not a tab
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert "Not configured" in page.locator("[data-shl-policy-panel='unconfigured']").inner_text()
         assert page.locator("[data-shl-policy-panel='unconfigured'] input").count() == 0
@@ -124,7 +125,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "7.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
 
@@ -133,7 +134,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-investor-history='true']", timeout=30000)
         page.locator("[data-investor-history='true'] > summary").click()
         page.locator("[data-inv-history-id]").first.click()
@@ -161,12 +162,10 @@ def test_finco51_assumptions_single_column_hidden_readonly_and_keyboard(live_ser
 
         # Read-only-only groups hidden by default and toggleable.
         assert page.locator("[data-grid-section='project_setup-identity']").count() == 0
-        toggle = page.locator("[data-grid-show-all-sections='true']")
-        assert toggle.count() == 1
-        toggle.click()
-        assert page.locator("[data-grid-section='project_setup-identity']").count() == 1
-        toggle.click()
-        assert page.locator("[data-grid-section='project_setup-identity']").count() == 0
+        # FINCO61: read-only rows are not repeated in the editable grid at all (they show as read-only compact rows in their sheet), so there is no
+        # "show all sections" switch to reveal a second copy.
+        assert page.locator("[data-grid-show-all-sections='true']").count() == 0
+        assert page.locator("[data-input-grid='canonical'] [data-grid-readonly='true'], [data-input-grid='canonical'] output").count() == 0
 
         # Keyboard staging works cleanly without losing focus or changing missing!=zero semantics.
         first_input = page.locator("[data-input-grid='canonical'] input.rx-grid-input").first

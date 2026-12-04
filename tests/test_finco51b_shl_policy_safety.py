@@ -1,5 +1,6 @@
 """FINCO51B — SHL/Valuation policy commit-verification, preservation, and workflow-guard tests."""
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import json
 import sqlite3
@@ -90,7 +91,7 @@ def _api_read_policy(context, base: str, project_code: str) -> str:
 def _open_investors(page, live_server: str, project_code: str, expected_panel: str) -> None:
     page.goto(f"{live_server}/v2/model-react/{project_code}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+    fin_group(page, "equity")
     page.wait_for_selector(f"[data-shl-policy-panel='{expected_panel}']", timeout=30000)
 
 
@@ -194,13 +195,13 @@ def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser
             assert page.locator("[data-shl-sponsor-rate='true']").input_value() == "12.1"
 
         # Lock survives switching Financing tabs and returning; only explicit reload clears it.
-        page.locator("[data-financing-tab-button='debt-bankability']").click()
+        fin_group(page, "senior")
         # Leave-guard modal must guard navigation when dirty/unresolved!
         confirm_btn = page.locator("button:has-text('Discard document and continue'), button:has-text('Leave anyway')")
         if confirm_btn.count() > 0:
             confirm_btn.first.click()
         page.wait_for_selector("[data-financing-editing='true']", timeout=15000)
-        page.locator("[data-financing-tab-button='equity-shl']").click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-locked='true']", timeout=15000)
         assert page.locator("[data-shl-policy-save='true']").is_disabled()
 
@@ -210,7 +211,7 @@ def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser
             page.unroute("**/v2/model-react/fields/project_setup*")
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert page.locator("[data-shl-policy-locked='true']").count() == 0
         assert not [e for e in errors if "Failed to load resource" not in e and "ERR_FAILED" not in e], errors
@@ -260,14 +261,16 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
 
         # 2. Save All in top bar and Changes drawer is disabled and states SHL policy reason.
-        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
-        page.locator("[data-changes-toggle='true']").click()
+        # FINCO61: the header button only opens the one review; the single confirmation stays disabled and the SHL policy editor is
+        # listed there as saved separately (action required).
+        page.locator("[data-bar-save-all='true']").click()
         expect(page.locator("[data-save-all='true']")).to_be_disabled()
         assert "policy" in page.locator("[data-save-all-reason='true']").inner_text().lower()
-        page.locator("[data-changes-toggle='true']").click()
+        assert page.locator("[data-review-separate='true'] [data-separate-key='sheet-debt-shl-policy']").count() == 1
+        page.locator("[data-review-cancel='true']").click()
 
-        # 3. Switching Financing tab prompts leave confirmation instead of silently dropping edit.
-        page.locator("[data-financing-tab-button='debt-bankability']").click()
+        # 3. FINCO61: leaving the Financing page for the read-only Debt overview prompts leave confirmation instead of silently dropping the edit.
+        page.evaluate("() => { location.hash = '#debt-metrics'; }")
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
@@ -361,7 +364,7 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         # 4. Reload & verify persistence + still 0 Runs.
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "13.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         assert len(context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]) == 0
@@ -505,16 +508,17 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
             el.dispatchEvent(new Event('input', { bubbles: true }));
             document.querySelector("[data-bar-save-all='true']").click();
         }""")
-        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
+        expect(page.locator("[data-save-all='true']")).to_be_disabled()           # the review that the click opened cannot confirm while the policy draft is open
+        page.locator("[data-review-cancel='true']").click()
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.3")
         assert forbidden_posts == []
 
-        # 3. Same-turn immediate Financing tab switch opens leave dialog instead of dropping draft.
+        # 3. FINCO61: same-turn immediate move from the Financing page to the read-only Debt overview opens the leave dialog instead of dropping the draft.
         page.evaluate("""() => {
             const el = document.querySelector("[data-shl-project-rate='true']");
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.4");
             el.dispatchEvent(new Event('input', { bubbles: true }));
-            document.querySelector("[data-financing-tab-button='debt-bankability']").click();
+            document.querySelector("[data-fin-open-debt-overview='true']").click();
         }""")
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         page.locator("button:has-text('Stay and keep editing')").click()

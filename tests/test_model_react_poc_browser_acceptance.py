@@ -118,8 +118,18 @@ def test_library_workspace_navigation_and_grid_save(browser, react_enabled):
         page.wait_for_selector("[data-input-grid='canonical']")
         cell = page.locator(CIT_CELL)
         assert cell.count() == 1 and cell.is_editable()
+        # FINCO61: the compact Field/Value rows mount once their saved values are read, so wait for the read-only rows (state-based, not a sleep).
+        page.wait_for_selector("[data-locked-value]", timeout=30000)
         read_only_rows = page.locator("[data-locked-value]")
         assert read_only_rows.count() >= 1, "calculated/locked rows render read-only"
+        # FINCO61: the read-only values are the compact `output` rows (no duplicate grid rows). Each is a non-editable element carrying
+        # its canonical field id, and that field has no editable control anywhere on the page.
+        locked = read_only_rows.evaluate_all("els => els.map(e => [e.tagName, e.getAttribute('data-locked-value')])")
+        assert locked and all(tag in ("OUTPUT", "SPAN") for tag, _ in locked)
+        for tag, field_id in locked:
+            if tag == "OUTPUT":
+                assert page.locator(f"input[data-field-id='{field_id}'], select[data-field-id='{field_id}'], textarea[data-field-id='{field_id}']").count() == 0, field_id
+        assert not any(read_only_rows.evaluate_all("els => els.map(e => e.isContentEditable || e.hasAttribute('contenteditable'))"))
 
         # ── keyboard: focus the cell, type, Save ────────────────────────────
         cell.focus()

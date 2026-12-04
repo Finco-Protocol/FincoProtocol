@@ -6,6 +6,7 @@ real server has (or has not) committed, so the server state is the authority the
 import json
 
 import pytest
+from tests.finco61_support import assert_review_cannot_save
 
 pytest.importorskip("playwright", reason="playwright not installed in this workflow")
 from playwright.sync_api import expect, sync_playwright
@@ -76,7 +77,7 @@ def test_lost_response_before_commit_stays_locked_cannot_claim_not_committed_and
         expect(page.locator(CELL)).to_have_value("112")                       # attempted value preserved
         # Run and Save All are blocked while the outcome is unresolved.
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
-        expect(page.locator("[data-bar-save-all]")).to_be_disabled()           # the top-bar Save All cannot commit the other sections around it
+        assert_review_cannot_save(page, "bess-contract")           # the one Save review cannot commit the other sections around it
         page.locator("[data-bess-recheck]").click()                            # still unchanged: still locked
         expect(status).to_contain_text("No change has been observed")
         page.unroute(SAVE_URL)

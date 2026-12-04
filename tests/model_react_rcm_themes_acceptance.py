@@ -86,7 +86,7 @@ def test_new_surfaces_are_legible_in_every_theme(live_server, browser, rcm_react
                                 ("facilities", "[data-capital-stack='true']"), ("sources-uses", "[data-sources-uses='true']"),
                                 ("investors", "[data-investors-panel='true']")):
                 page.goto(f"{live_server}/v2/model-react/{record.project_code}?financing={tab}#financing")
-                page.wait_for_selector("[data-financing-studio='true']")
+                page.wait_for_selector("[data-financing-studio='true'], [data-debt-metrics='true'], [data-dm-empty]")      # FINCO61: input aliases = the page, output aliases = Debt overview
                 select_theme(theme)
                 page.wait_for_selector(marker, timeout=30000)
                 check(page, f"{theme} / financing {tab}")

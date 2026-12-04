@@ -122,3 +122,14 @@
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line, #dce3e9);
 }
+
+/* FINCO61 — Financing is one vertically grouped Inputs page (no tab strip, no evidence pane). */
+.fin-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+.fin-group, .fin-group fieldset { min-width: 0; }
+.fin-head h2 { margin: 0 0 2px; font-size: 1.15rem; }
+.fin-head .rx-note { margin: 0; }
+.fin-group { scroll-margin-top: 84px; outline: none; }
+.fin-group:focus-visible { outline: 2px solid var(--accent, #1f5f8b); outline-offset: 2px; }
+.dm-evidence { display: grid; gap: 10px; margin-top: 12px; }
+.dm-evidence > details > summary { cursor: pointer; font-weight: 600; }
+.dm-head .dm-link { margin-left: auto; }

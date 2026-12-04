@@ -36,7 +36,7 @@ def _open_inputs(page, live_server, code):
     page.goto(f"{live_server}/v2/model-react/{code}#inputs")
     page.wait_for_selector("[data-sheet-editor='project_setup']", timeout=30000)
     page.wait_for_selector("[data-timing='ready']", timeout=30000)
-    page.wait_for_selector("[data-open-timing-from-grid='true']", state="attached", timeout=30000)
+    page.wait_for_selector("[data-open-timing-from-setup='project_setup.technical.construction_months']", state="attached", timeout=30000)
 
 
 def _close_timing(page):
@@ -50,9 +50,9 @@ def test_grid_and_setup_jumps_focus_the_start_after_a_slow_timing_read_every_tim
     try:
         _open_inputs(page, live_server, record.project_code)
         _slow_timing(page, 1200)                                                  # far beyond the old 15-frame budget
-        for round_ in range(3):                                                  # repeated open/close through both links
-            for link in ("[data-open-timing-from-grid='true']",
-                         "[data-open-timing-from-setup='project_setup.technical.construction_months']"):
+        for round_ in range(3):                                                  # repeated open/close through the one link
+            # FINCO61: ONE link to the one construction-timing group (the grid no longer repeats the timing scalar).
+            for link in ("[data-open-timing-from-setup='project_setup.technical.construction_months']",):
                 _close_timing(page)
                 page.locator(link).click()
                 page.wait_for_selector("[data-timing='loading']", timeout=5000)  # the slow read is really in flight
@@ -60,7 +60,7 @@ def test_grid_and_setup_jumps_focus_the_start_after_a_slow_timing_read_every_tim
                 assert page.locator("[data-timing-section]").get_attribute("open") is not None
                 assert page.locator("[data-timing-start]").count() == 1          # one timing editor, never a duplicate
                 assert page.locator("[data-timing='ready']").count() == 1
-        assert page.evaluate("window.__timingReads") == 6
+        assert page.evaluate("window.__timingReads") == 3
         # Keyboard: the focused start input is a real, editable control and Tab continues inside the same editor.
         page.keyboard.press("Tab")
         assert page.evaluate("document.activeElement?.closest('[data-timing=\"ready\"]') !== null")
@@ -76,7 +76,7 @@ def test_user_focus_elsewhere_or_navigation_cancels_a_pending_timing_focus(live_
         _slow_timing(page, 1500)
         # 1. The user moves on (focuses the Assumptions search) while the read is pending: focus is not stolen afterwards.
         _close_timing(page)
-        page.locator("[data-open-timing-from-grid='true']").click()
+        page.locator("[data-open-timing-from-setup='project_setup.technical.construction_months']").click()
         page.wait_for_selector("[data-timing='loading']", timeout=5000)
         page.locator("[data-ci-search='true']").focus()
         page.wait_for_selector("[data-timing='ready']", timeout=15000)
@@ -84,7 +84,7 @@ def test_user_focus_elsewhere_or_navigation_cancels_a_pending_timing_focus(live_
         assert page.evaluate("document.activeElement?.matches('[data-ci-search=\"true\"]') === true")
         # 2. Navigating to another workspace route while the read is pending cancels the intent.
         _close_timing(page)
-        page.locator("[data-open-timing-from-grid='true']").click()
+        page.locator("[data-open-timing-from-setup='project_setup.technical.construction_months']").click()
         page.wait_for_selector("[data-timing='loading']", timeout=5000)
         page.evaluate("() => { window.location.hash = 'overview'; }")
         page.wait_for_function("() => !document.querySelector('[data-timing-section]')", timeout=15000)

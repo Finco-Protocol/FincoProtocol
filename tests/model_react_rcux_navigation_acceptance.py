@@ -90,16 +90,16 @@ def _click_every_tab(page, label, seen):
     """Visit every tab of every tablist currently rendered (one nesting level at a time) and audit after each."""
     if label == "financing":
         page.wait_for_selector("[data-financing-studio='true']")
+        # FINCO61: no tabs; the two editor groups are sections of the page, the read-only evidence is on Debt overview.
         destinations = (
-            ("debt-bankability", '[data-financing-editing]'),
-            ("equity-shl", '[data-investors-panel]'),
-            ("sources-uses", '[data-sources-uses]'),
-            ("term-sheet", '[data-financing-read-layer]'),
+            ("senior", '[data-fin-group="senior"] [data-financing-editing]'),
+            ("equity", '[data-fin-group="equity"] [data-investors-panel]'),
         )
         for view, marker in destinations:
-            page.locator('[data-financing-tab-button="' + view + '"]').click()
+            page.locator('[data-fin-group="' + view + '"]').scroll_into_view_if_needed()
             page.wait_for_selector(marker, timeout=60000)
             audit(page, f"{label} > {view}", seen)
+        assert page.locator("[role=tablist]").count() == 0
         return len(destinations)
     total = 0
     for list_index in range(page.locator("[role=tablist]").count()):
@@ -125,7 +125,7 @@ def test_rcux_nav_every_section_and_subtab_has_only_react_targets(live_server, a
         _section(page, live_server, record.project_code, section)
         audit(page, section, seen)
         visited[section] = _click_every_tab(page, section, seen)
-    assert visited["financing"] == 4 and visited["analysis"] >= 5, visited      # 4 consolidated Financing tabs + analysis tools (legacy URLs checked below)
+    assert visited["financing"] == 2 and visited["analysis"] >= 5, visited      # FINCO61: the two Financing groups (senior, equity) + analysis tools (legacy URLs checked below)
     for destination in ("inputs/capex", "inputs/capex/monthly", "inputs/opex", "inputs/opex/years"):        # the two workbenches and their views only link inside React
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#{destination}")
         page.reload()

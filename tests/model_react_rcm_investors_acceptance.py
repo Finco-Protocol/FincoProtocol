@@ -8,6 +8,7 @@ Not collected by pytest: ``tests/test_model_workspace_consolidation_browser.py``
 tests and fixtures below and supplies ``live_server`` / ``browser`` / ``rcm_react_flag``.  No module-level skip lives here.
 """
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import json
 import os
@@ -67,7 +68,7 @@ def unexpected(errors, allow=(), net=()):
 def open_panel(page, base, code):
     page.goto(f"{base}/v2/model-react/{code}?financing=equity-shl#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.locator("[data-financing-tab-button='equity-shl']").click()
+    fin_group(page, "equity")
     page.wait_for_selector("[data-investors-panel='true'], [data-investors-state]", timeout=30000)
 
 

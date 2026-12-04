@@ -341,10 +341,11 @@ def check_inputs_save_scope_language_is_accurate_and_free_of_engineering_copy(br
         # editor this check is about via the one-screen entry, then keep the exact-uniqueness assertion.
         studio = page.locator("[data-financing-studio]")
         studio.wait_for(timeout=30000)
-        assert studio.get_attribute("data-financing-tab") == "debt-bankability", "Financing opens Debt & Bankability by default"
+        assert studio.get_attribute("data-financing-page") == "single", "Financing is one normal Inputs page (FINCO61)"
         page.goto(f"{base}/v2/model-react/{record.project_code}?financing=terms#financing")
-        page.locator("[data-sheet-editor='debt']").wait_for(timeout=30000)
-        assert page.locator("[data-save-scope='debt']").count() == 1
+        page.locator("[data-financing-block='terms']").wait_for(timeout=30000)
+        assert page.locator("[data-financing-block='terms']").count() == 1, "one terms block"
+        assert page.locator("[data-sheet-editor='debt']").count() == 0 and page.locator("[data-save-scope='debt']").count() == 0, "no second (legacy) writer of the debt fields"
         open_section(page, base, record.project_code, "scenarios")
         assert errors == [], errors
     finally:
@@ -401,9 +402,9 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
         assert set(editable) <= present and len(present) == len(editable), (sorted(set(editable) - present), sorted(present - set(editable)))
         for cell_id in editable[:5]:
             assert page.locator(f"[data-grid-cell='{cell_id}']").is_enabled()
-        for fid in sorted(set(raw_editable) & grid_delegated_timing):
-            row_loc = page.locator(f"[data-grid-row='{fid}'][data-delegated-to='construction-timing']")
-            assert row_loc.count() == 1 and row_loc.locator("[data-open-timing-from-grid='true']").is_enabled(), fid
+        # FINCO61: the grid does not repeat the timing scalars at all; their one authority is the inline construction-timing group.
+        for fid in sorted(grid_delegated_timing | {"project_setup.technical.cod_date"}):
+            assert page.locator(f"[data-grid-row='{fid}']").count() == 0, fid
         page.wait_for_selector("[data-timing='ready'] [data-timing-start]", timeout=30000)
         assert page.locator("[data-timing='ready'] [data-timing-start]").is_enabled()
         setup_fields = api(context, base, "fields/project_setup", record.project_code)["fields"]
@@ -416,16 +417,22 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
             if fid in setup_delegated_timing:
                 reflected = setup_editor.locator(f"[data-timeline-reflected='true'] [data-field-id='{fid}']")
                 assert reflected.count() == 1, fid
-                assert setup_editor.locator(f"[data-open-timing-from-setup='{fid}']").count() == 1, fid
+                # one link to the one timing group (on the construction duration row), not one per reflected value
+                assert setup_editor.locator(f"[data-open-timing-from-setup='{fid}']").count() == (1 if fid.endswith("construction_months") else 0), fid
             elif fid in setup_delegated_investor:
                 # Explicitly delegated to Financing -> Investors & sponsor typed Valuation & SHL policy editor (tested in test_finco51_excel_first_ui.py)
                 continue
             else:
+                # FINCO61: one editable authority per assumption: the compact sheet row OR the canonical grid cell, never both.
                 ctrl = setup_editor.locator(f"input[data-field-id='{fid}'], select[data-field-id='{fid}']")
-                assert ctrl.count() == 1 and ctrl.is_enabled(), fid
+                cell = page.locator(f"[data-grid-cell='{fid}']")
+                assert ctrl.count() + cell.count() == 1, (fid, ctrl.count(), cell.count())
+                assert (ctrl if ctrl.count() else cell).is_enabled(), fid
         # derived rows are separate from editable ones and still show their authority label
-        derived = page.locator("[data-row-state='derived']")
-        assert derived.count() > 0 and all(derived.nth(i).locator(".rx-state-reason").count() == 1
+        # FINCO61: calculated / locked values are read-only compact rows (never repeated in the editable grid) and each states why it is read-only.
+        assert page.locator("[data-row-state='derived']").count() == 0
+        derived = page.locator(".wfx-row:has(output)")
+        assert derived.count() > 0 and all(derived.nth(i).locator(".wfx-status").inner_text().strip() != ""
                                            for i in range(min(derived.count(), 6)))
         assert page.locator("[data-row-state='editable'] input").count() == len(editable)
         # keyboard: a section summary toggles with Space/Enter and an editable cell is reachable by Tab from it

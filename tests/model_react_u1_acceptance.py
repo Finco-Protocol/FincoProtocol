@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 
+from tests.finco61_support import open_review, save_via_review
 from tests.model_react_mvp_acceptance import session as vertical_session
 from tests.model_react_overnight_b_acceptance import horizontal_overflow, settle_inputs
 from tests.model_react_wf1_browser_acceptance import open_section, run_canonical
@@ -142,7 +143,7 @@ def check_A14_opex_base_plus_line_is_one_group_one_save_and_reconciles(browser, 
 
         def save_base(text):
             page.locator("[data-base-input='opex.lines.security']").fill(text)
-            page.locator("[data-bar-save-all]").click()                                              # the ONE save (waits while the identity is re-read)
+            save_via_review(page)                                              # the ONE save (waits while the identity is re-read)
             page.wait_for_function("() => document.querySelector('[data-bar-save-all]')?.disabled", timeout=30000)
             page.wait_for_function("(v) => (document.querySelector(\"[data-base-input='opex.lines.security']\")?.dataset.exact || '') === v", arg=text, timeout=30000)
             saved = next(b for b in _costlines(context, base, record.project_code, "opex")["projection"]["bases"] if b["group"] == group)
@@ -164,7 +165,7 @@ def check_A14_opex_base_plus_line_is_one_group_one_save_and_reconciles(browser, 
         line = next(l for l in _costlines(context, base, record.project_code, "opex")["lines"] if l["label"] == "U1 synthetic security line")
         assert float(line["amount_keur"]) == 10.0 and float(line["inflation_pct"]) == 2.5          # the user's exact values are saved
         runs_before = context.request.get(f"{base}/v2/model-react/runs?project={record.project_code}").json()["runs"]
-        page.locator("[data-bar-save-all]").click()
+        save_via_review(page)
         page.wait_for_function("() => document.querySelector('[data-bar-save-all]')?.disabled", timeout=30000)
         page.wait_for_function("() => (document.querySelector(\"[data-base-input='opex.lines.security']\")?.dataset.exact || '') === '20'", timeout=30000)
         assert context.request.get(f"{base}/v2/model-react/runs?project={record.project_code}").json()["runs"] == runs_before        # saving never runs the model

@@ -65,12 +65,12 @@ export function SaveScopeGuide() {
           ))}
           <tr data-save-all-row="true"><th scope="row">Save All (when offered)</th>
             <td>Every staged change below in one all-or-none step, or nothing at all.</td>
-            <td>Save All, in the Changes panel</td></tr>
+            <td>Save changes, in the bar above (opens one review)</td></tr>
           <tr data-run-scope-row="true"><th scope="row">Run</th><td>{RUN_SCOPE_TEXT}</td><td>Run model, in the bar above</td></tr>
         </tbody>
       </table>
       </div>
-      <p className="rx-note" data-save-all-scope="true">Save All appears in the Changes panel only when the server enables it for this project; it is not available
+      <p className="rx-note" data-save-all-scope="true">Save changes in the bar above opens one review of every staged change, and its single confirmation saves them only when the server enables Save All for this project; it is not available
         on a read-only project. When offered, it can save: {SAVE_ALL_INCLUDES}. Not included: {SAVE_ALL_EXCLUDES}; they keep their own Save.
         If any staged change cannot be carried, Save All is refused as a whole and nothing is partly saved.</p>
       <p className="rx-note">Each editor still has its own Save and you can use it at any time. Nothing saves automatically, no Save runs the model,

@@ -29,9 +29,10 @@ def _stream_panel(page):
 
 
 def _open_changes(page):
-    if page.locator("[data-changes-drawer='open']").count() == 0:
-        page.locator("[data-changes-toggle='true']").click()
-        page.wait_for_selector("[data-changes-drawer='open']")
+    """FINCO61: the one Save review (opened by the header Save changes; it issues no request)."""
+    if page.locator("[data-review-modal='true']").count() == 0:
+        page.locator("[data-bar-save-all]").click()
+        page.wait_for_selector("[data-review-modal='true']")
 
 
 def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react_enabled):
@@ -72,7 +73,7 @@ def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react
         open_workspace(page_b, base, record, "inputs")
         page_b.wait_for_selector("[data-ppa-editor='guided']")
         _stream_panel(page_a).get_by_label("Tariff").fill("60")
-        expect(page_a.locator("[data-changes-count]").first).to_have_attribute("data-changes-count", "1")
+        expect(page_a.locator("[data-workflow-bar='true']")).to_have_attribute("data-unsaved", "1")
 
         # Tab B saves a DIFFERENT term (indexation 3 %): H2
         _stream_panel(page_b).get_by_label("Indexation rate").fill("3")
@@ -85,9 +86,10 @@ def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react
         # Tab A Save All under H1: the legitimate stale refusal, nothing written
         _open_changes(page_a)
         page_a.locator("[data-save-all='true']").click()
-        page_a.wait_for_selector("[data-save-all-message='error']", timeout=30000)
+        page_a.wait_for_selector("[data-review-issue='true']", timeout=30000)
         assert [s["status"] for s in saves] == [409] and saves[0]["reply"].get("reload") is True, saves
         assert page_a.locator("[data-save-all-message='ok']").count() == 0
+        page_a.locator("[data-review-cancel='true']").click()          # the staged edit is kept; the review simply closes
         still, _ = _saved_stream(context, base, record)
         assert (still["price_eur_mwh"], still["indexation_rate"]) == (55, 0.03)
 
@@ -96,11 +98,14 @@ def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react
         assert _stream_panel(page_a).get_by_label("Tariff").input_value() == "60"          # the unsaved intent is still on screen
         _open_changes(page_a)
         page_a.wait_for_selector("[data-change-id] [data-conflict-code], [data-change-id][data-conflict]", timeout=10000)
-        assert page_a.locator("[data-changes-count]").first.get_attribute("data-changes-count") == "1"
+        bar_a = page_a.locator("[data-workflow-bar='true']")
+        assert "revenue-ppa" in (bar_a.get_attribute("data-dirty-keys") or ""), bar_a.get_attribute("data-dirty-keys")       # the unsaved PPA intent still counts as pending
+        assert int(bar_a.get_attribute("data-unsaved")) >= 1
         save_all = page_a.locator("[data-save-all='true']")
         if save_all.is_enabled():
             save_all.click()                                  # even when pressed, the builder fails closed locally
         page_a.wait_for_timeout(1500)
+        page_a.locator("[data-review-cancel='true']").click()
         assert [s["status"] for s in saves] == [409], f"no second Save All request may be sent: {saves}"
         assert page_a.locator("[data-save-all-message='ok']").count() == 0
         assert "All changes were saved together" not in page_a.locator("body").inner_text()
@@ -113,11 +118,11 @@ def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react
         page_a.wait_for_selector("[data-ppa-stale='true']", state="detached", timeout=10000)
         expect(_stream_panel(page_a).get_by_label("Tariff")).to_have_value("55", timeout=20000)
         expect(_stream_panel(page_a).get_by_label("Indexation rate")).to_have_value("3", timeout=20000)
-        expect(page_a.locator("[data-changes-count]").first).to_have_attribute("data-changes-count", "0")
+        expect(page_a.locator("[data-workflow-bar='true']")).to_have_attribute("data-unsaved", "0")
 
         # an explicit fresh edit against H2 saves exactly that term, keeping Tab B's
         _stream_panel(page_a).get_by_label("Tariff").fill("61")
-        expect(page_a.locator("[data-changes-count]").first).to_have_attribute("data-changes-count", "1")
+        expect(page_a.locator("[data-workflow-bar='true']")).to_have_attribute("data-unsaved", "1")
         _open_changes(page_a)
         page_a.locator("[data-save-all='true']").click()
         page_a.wait_for_selector("[data-save-all-message='ok']", timeout=30000)

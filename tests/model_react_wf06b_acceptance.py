@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 
+from tests.finco61_support import open_review, save_via_review
 from tests.model_react_mvp_acceptance import session as vertical_session
 from tests.model_react_overnight_b_acceptance import horizontal_overflow, settle_inputs
 from tests.model_react_wf1_browser_acceptance import api, open_section
@@ -175,7 +176,10 @@ def check_compact_inputs_overview_is_server_owned_and_two_column(browser, base, 
         setup_box = page.locator("#wf-inputs-setup").bounding_box()
         assert setup_box["y"] < c0["y"], (setup_box, c0)
         assert page.locator(".rx-input-table .rx-state-editable").count() > 0       # status chips as in the reviewed mockup
-        assert page.locator(".rx-input-table .rx-state-derived, .rx-input-table .rx-state-unavailable").count() > 0
+        page.wait_for_selector(".wfx-row", timeout=30000)
+        # FINCO61: derived/read-only values (e.g. capacity factor) are shown ONCE, read-only, in the compact Project rows; the grid keeps only what it edits
+        assert page.locator(".rx-input-table .rx-state-derived, .rx-input-table .rx-state-unavailable, .wfx-row[data-field-binding='display-only']").count() > 0
+        assert page.locator(".wfx-row[data-field-binding='display-only'] input, .wfx-row[data-field-binding='display-only'] select").count() == 0   # derived stays read-only
         # details panel on wide screens only; opens cleanly on toggle and can be hidden
         if page.locator("[data-ci-rail]").count() == 0:
             page.locator("[data-ci-rail-toggle]").click()
@@ -267,7 +271,7 @@ def check_top_bar_save_all_is_the_real_save_and_never_runs(browser, base):
         assert bar.get_attribute("data-unsaved") != "0"
         # Run stays blocked while edits are unsaved, with the reason shown in plain words
         assert bar.locator("[data-wf-run]").is_disabled() and "unsaved" in bar.locator("#wf-run-hint").inner_text()
-        bar.locator("[data-bar-save-all]").click()
+        save_via_review(page)
         page.wait_for_function("() => document.querySelector('[data-saved-indicator]')", timeout=30000)
         rows = [r for sec in context.request.get(f"{base}/v2/model-react/inputs?project={record.project_code}").json()["grid"]["sections"]
                 for c in sec["categories"] for r in c["rows"] if (r["field_id"] or r["code"]) == field]
@@ -592,7 +596,7 @@ def check_add_line_waits_for_the_fresh_identity_after_a_save_and_never_sends_a_s
             route.continue_()
         # Save changes writes the staged input (the identity changes) while the cost read is held back
         page.route("**/v2/model-react/costlines*", slow)
-        page.locator("[data-bar-save-all]").click()
+        save_via_review(page)
         page.wait_for_selector("[data-cost-refreshing='true']", timeout=30000)
         assert manager.locator("[data-cost-add='capex']").is_disabled() and grid.locator("[data-cost-addline]").is_disabled()
         manager.get_by_label("Line label").fill("fresh identity probe")                      # typing stays possible; only the command waits

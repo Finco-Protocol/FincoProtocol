@@ -122,6 +122,8 @@ interface WorkspaceViewProps {
 
 /** The unsaved-change registry wraps the whole workspace so navigation, Reload and
  *  Run all consult the same state the editors report into. */
+const GRID_DELEGATED_FIELDS: ReadonlySet<string> = new Set(["project_setup.technical.construction_months", "project_setup.technical.cod_date"]);
+
 export function WorkspaceView(props: WorkspaceViewProps) {
   return <DirtyProvider><CapexProfileDraftProvider project={props.project}><WorkspaceViewInner {...props} /></CapexProfileDraftProvider></DirtyProvider>;
 }
@@ -299,7 +301,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     return () => window.removeEventListener("hashchange", onHash);
   }, [confirmIfDirty]);
 
-  function navigateTo(next: WorkspaceDestination, financingView?: "terms") {
+  function navigateTo(next: WorkspaceDestination, financingView?: "terms" | "equity-shl") {
     if (next === destinationRef.current) return;
     const target = workspaceRoute(next);
     const adopt = () => {
@@ -644,8 +646,20 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               // Assumptions grid, which stays their one editor, so no base amount ever loses its editor.
               const isStorageProject = (workspace.project.project_type ?? "").trim().toLowerCase() === "storage";
               const ledgerTechnology = ["solar", "wind"].includes((workspace.project.project_type ?? "").trim().toLowerCase());
-              const gridPayload: InputsPayload = ledgerTechnology ? { ...displayedInputs, grid: { ...displayedInputs.grid,
+              const costFiltered: InputsPayload = ledgerTechnology ? { ...displayedInputs, grid: { ...displayedInputs.grid,
                 sections: displayedInputs.grid.sections.filter((sec) => sec.section_id !== "capex" && sec.section_id !== "opex") } } : displayedInputs;
+              // FINCO61: the typed Project / Revenue sheet editors own identity, capacity, dates, choices and the delegated timing rows; the assumption grid keeps
+              // only the scalar fields it edits, so no assumption is shown twice. Read-only grid rows of those sections are the sheet editors' rows.
+              const gridPayload: InputsPayload = { ...costFiltered, grid: { ...costFiltered.grid, sections: costFiltered.grid.sections.map((sec) => {
+                if (!/^(project_setup|revenue)-/.test(sec.section_id)) return sec;
+                const categories = sec.categories
+                  .map((cat) => ({ ...cat, rows: cat.rows.filter((row) => row.editable && !GRID_DELEGATED_FIELDS.has(row.field_id)) }))
+                  .filter((cat) => cat.rows.length > 0);
+                return { ...sec, categories };
+              }).filter((sec) => sec.categories.length > 0) } };
+              // One editable authority per assumption: scalar fields the canonical grid below already edits are not repeated in the typed sheet editors.
+              const coveredByGrid = new Map<string, boolean>(gridPayload.grid.sections.flatMap((sec) => sec.categories.flatMap((cat) => cat.rows))
+                .map((row) => [row.field_id || row.code, row.editable] as [string, boolean]));
               return <>
                 {bench && (
                   <div hidden={!onBench} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
@@ -660,7 +674,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <InputsOverview project={project} workspace={workspace} reloadKey={dataVersion} query={inputQuery} onQuery={setInputQuery} railOpen={railOpen} onRail={() => setRailOpen((v) => !v)}
                       tools={<details className="ux-input-tools"><summary>Input shortcuts and import</summary><InputsJumpNav onJump={jumpWithinInputs} /></details>} />
                     <div id="wf-inputs-setup" tabIndex={-1}>
-                      <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} />
+                      <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid} />
                       <details className="rx-card" id="wf-inputs-timing" data-timing-section="true" open={timingOpen}
                                onToggle={(event) => {
                                  const open = (event.currentTarget as HTMLDetailsElement).open;
@@ -698,7 +712,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     {isStorageProject && workspace.vertical?.runnable === true && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
                     {!(isStorageProject && bessActive) && <div id="wf-inputs-revenue" tabIndex={-1}>
                       <div data-revenue-assumptions="true">
-                        <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} />
+                        <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid} />
                       </div>
                       <RevenueCurvesEditor
                         project={project}
@@ -729,9 +743,10 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             })()
             : <p className="rx-boot-loading" role="status">Loading the project assumptions…</p>
         )}
-        {section === "debt-metrics" && <DebtMetricsWorkspace project={project} reloadKey={dataVersion} onEditTerms={() => navigateTo("financing", "terms")} />}
+        {section === "debt-metrics" && <DebtMetricsWorkspace project={project} reloadKey={dataVersion} scenarioId={workspace.workbook.scenario_id} onEditTerms={() => navigateTo("financing", "terms")}
+          onEditFinancing={(group) => navigateTo("financing", group === "equity" ? "equity-shl" : "terms")} />}
         {section === "financing" && (
-          <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} />
+          <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />
         )}
         {section === "scenarios" && (
           <ScenarioWorkspace project={project} freshness={workspace.freshness.state}

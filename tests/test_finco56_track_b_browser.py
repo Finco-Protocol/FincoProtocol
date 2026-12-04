@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.finco61_support import assert_review_cannot_save
 from playwright.sync_api import expect
 
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow  # noqa: F401
@@ -119,7 +120,7 @@ def test_finco56_contingency_fault_injection_and_mixed_guards(live_server, fin_s
         expect(page.locator("[data-contingency-reconcile='opex']")).to_be_visible()
         expect(page.locator("[data-contingency-save='opex']")).to_be_disabled()
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
-        expect(page.locator("[data-bar-save-all]")).to_be_disabled()
+        assert_review_cannot_save(page)
         assert inp.input_value() == "8.0"
         assert _saved_contingency_pct(record.project_id, "opex") == pytest.approx(7.25)
         page.locator("[data-contingency-recheck='opex']").click()

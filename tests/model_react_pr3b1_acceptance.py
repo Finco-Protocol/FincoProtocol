@@ -1,5 +1,6 @@
 """PR3b-1 mounted Financing acceptance. Synthetic projects only; no read-layer writes."""
 import pytest
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow
 
 __all__ = ('test_pr3b1_mounted_workspace_links_and_responsive','test_pr3b1_read_layer_get_failures_and_race','test_pr3b1_actual_solar_wind_last_run','test_pr3b1_identity_mismatch_and_abort','test_pr3b1_late_aborted_read_cannot_replace_remounted_scope','test_pr3b1_protected_reference_keeps_existing_read_only_views','test_pr3b1_wrong_scope_never_renders_working_terms','fin_session')
@@ -11,8 +12,8 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
     base=f'{live_server}/v2/model-react/{record.project_code}'
     page.goto(base+'?financing=term-sheet#financing')
     page.wait_for_selector('[data-run-state="NOT_RUN"]',timeout=60000)
-    assert page.locator('[role="tablist"][aria-label="Financing sections"]').count()==1
-    assert page.locator('[aria-label="Financing workspace sections"]').count()==1
+    assert page.locator('[role="tablist"][aria-label="Financing sections"]').count()==0   # FINCO61: no tab strip; the read-only evidence is a Debt overview section
+    assert page.locator('[data-financing-editing]').count()==0
     no_page_overflow(page)
     import os
     from pathlib import Path
@@ -21,17 +22,18 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
         Path(shots).mkdir(parents=True,exist_ok=True)
         page.screenshot(path=str(Path(shots)/f'financing-mounted-{width}.png'),full_page=True)
     page.evaluate("window.__pr3b1_document = true")
-    page.locator('[data-financing-tab-button="sources-uses"]').click()
+    fin_output(page, "sources-uses")
     page.wait_for_selector('[data-sources-uses]')
-    assert 'financing=sources-uses' in page.url
+    assert page.locator("[data-dm-section='sources-uses'][open]").count()==1 and '#debt-metrics' in page.url
     assert page.evaluate('window.__pr3b1_document === true')
     page.reload();page.wait_for_selector('[data-sources-uses]')
-    for view,marker in [('terms','[data-sheet-editor="debt"]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('equity-shl','[data-investors-panel]'),('sources-uses','[data-sources-uses]'),('debt-metrics','[data-debt-metrics], [data-dm-empty]'),('overview','[data-financing-overview]')]:
+    for view,marker in [('terms','[data-financing-block="terms"]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('equity-shl','[data-investors-panel]'),('sources-uses','[data-sources-uses]'),('debt-metrics','[data-debt-metrics], [data-dm-empty]'),('overview','[data-debt-metrics], [data-dm-empty]')]:
         page.goto(base+f'?financing={view}#financing');page.wait_for_selector(marker,timeout=60000)
         no_page_overflow(page)
-    page.get_by_role('button',name='Back to Debt & Bankability').click()
-    page.wait_for_selector('[data-fin-rail-freshness="NOT_RUN"]')
-    page.locator('[data-financing-tab-button="term-sheet"]').click()
+    page.locator('[data-dm-edit-financing]').click()          # FINCO61: the way back to the editors
+    page.wait_for_selector('[data-financing-studio][data-financing-page="single"]')
+    page.wait_for_selector('[data-bar-freshness="NOT_RUN"]')
+    fin_output(page, "term-sheet")
     page.wait_for_selector('[data-run-state="NOT_RUN"]')
     page.locator('[href="#results"]').filter(has_text='Returns and valuation').click()
     page.wait_for_function("() => location.hash === '#results'")
@@ -43,7 +45,7 @@ def test_pr3b1_read_layer_get_failures_and_race(live_server,fin_session,status):
     context,page,record,errors=fin_session('pr3b1-status-'+str(status))
     page.route('**/v2/model-react/financing/studio?*',lambda route:route.fulfill(status=status,content_type='application/json',body='{"ok":false,"code":"SYNTHETIC_REFUSAL"}'))
     page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
-    page.get_by_role('alert').filter(has_text=str(status)).wait_for(timeout=60000)
+    page.get_by_role('alert').filter(has_text=str(status)).first.wait_for(timeout=60000)      # FINCO61: Debt overview evidence panels each report the refusal
     assert page.locator('[data-run-zones="visible"]').count()==0
     assert page.get_by_role('button',name='Reload evidence').count()==1
 
@@ -75,7 +77,7 @@ def test_pr3b1_actual_solar_wind_last_run(live_server,fin_session,kind):
     page.evaluate("window.__pr3b1_terms_document = true; location.hash='#debt-metrics'")
     page.wait_for_selector('[data-dm-edit-terms="true"]',timeout=60000)
     page.locator('[data-dm-edit-terms="true"]').click()
-    page.wait_for_selector('[data-sheet-editor="debt"]',timeout=60000)
+    page.wait_for_selector('[data-financing-block="terms"]',timeout=60000)      # FINCO61: Edit terms lands on the in-page Financing terms block
     assert 'financing=terms' in page.url
     assert page.evaluate('window.__pr3b1_terms_document === true')
     assert not writes
@@ -96,7 +98,7 @@ def test_pr3b1_identity_mismatch_and_abort(live_server,fin_session,mode):
         assert page.locator('[data-run-zones="hidden"]').count()==1
         assert 'Last Run changed' in page.locator('.pr3b1').inner_text()
     else:
-        page.locator('[data-financing-studio] [role="alert"]').wait_for(timeout=60000)
+        page.locator('[data-dm-section="term-sheet"] [role="alert"]').wait_for(timeout=60000)
     assert page.locator('[data-run-zones="visible"]').count()==0
 
 
@@ -109,19 +111,19 @@ def test_pr3b1_late_aborted_read_cannot_replace_remounted_scope(live_server,fin_
         else: route.continue_()
     page.route('**/v2/model-react/financing/studio?*',hold_first)
     page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
-    page.wait_for_selector('[data-financing-studio]')
+    page.wait_for_selector('[data-financing-studio], [data-dm-evidence]')
     for _ in range(100):
         if waiting: break
         page.wait_for_timeout(50)
     assert len(waiting)==1
     page.evaluate("location.hash='#overview'")
-    page.wait_for_selector('[data-financing-studio]',state='detached')
+    page.wait_for_selector('[data-financing-studio], [data-dm-evidence]',state='detached')
     page.evaluate("history.pushState(null, '', location.pathname + '?financing=term-sheet#financing'); window.dispatchEvent(new HashChangeEvent('hashchange'))")
     page.wait_for_selector('[data-run-state="NOT_RUN"]',timeout=60000)
     try: waiting[0].fulfill(status=200,content_type='application/json',body='{"ok":false,"code":"LATE_OLD_READ"}')
     except Error: pass  # the previous reader's AbortController already cancelled the route
     assert page.locator('[data-run-state="NOT_RUN"]').count()==1
-    assert page.locator('[data-financing-studio] [role="alert"]').count()==0
+    assert page.locator('[data-dm-section="term-sheet"] [role="alert"]').count()==0
 
 
 def test_pr3b1_protected_reference_keeps_existing_read_only_views(live_server,fin_session):
@@ -130,11 +132,11 @@ def test_pr3b1_protected_reference_keeps_existing_read_only_views(live_server,fi
     context,page,record,errors=fin_session('pr3b1-reference')
     ensure_reference_models();reference=get_reference_by_template_source('generic_solar_reference')
     page.goto(f'{live_server}/v2/model-react/{reference.project_code}?financing=term-sheet#financing')
-    page.locator('[data-financing-studio] [role="alert"]').filter(has_text='409').wait_for(timeout=60000)
+    page.locator('[data-dm-section="term-sheet"] [role="alert"]').filter(has_text='409').wait_for(timeout=60000)
     page.get_by_text('Existing Financing views',exact=True).click()
     page.get_by_role('navigation',name='Available existing Financing views').get_by_role('button',name='Debt terms',exact=True).click()
-    page.wait_for_selector('[data-sheet-editor="debt"]')
-    assert page.locator('[data-sheet-editor="debt"] input.fm-input').count()==0
+    page.wait_for_selector('[data-financing-editing]')     # FINCO61: the protected reference shows the in-page terms read-only
+    assert page.locator('[data-financing-editing] [data-financing-block] input, [data-financing-editing] [data-financing-block] select').count()==0
     page.goto(f'{live_server}/v2/model-react/{reference.project_code}?financing=bankability#financing')
     page.wait_for_selector('[data-bank-readonly="true"]')
     assert page.locator('[data-bank-save]').is_disabled()
@@ -152,7 +154,7 @@ def test_pr3b1_wrong_scope_never_renders_working_terms(live_server,fin_session,k
         route.fulfill(response=response,json=body)
     page.route('**/v2/model-react/financing/studio?*',wrong_scope)
     page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
-    page.wait_for_selector('[data-run-state], [data-financing-studio] [role="alert"]',timeout=60000)
+    page.wait_for_selector('[data-run-state], [data-dm-section="term-sheet"] [role="alert"]',timeout=60000)
     assert marker not in page.locator('body').inner_text()
-    page.locator('[data-financing-studio] [role="alert"]').filter(has_text='scope changed').wait_for()
+    page.locator('[data-dm-section="term-sheet"] [role="alert"]').filter(has_text='scope changed').wait_for()
     assert page.locator('[data-run-zones="visible"]').count()==0

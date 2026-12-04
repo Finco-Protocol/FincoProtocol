@@ -3,7 +3,7 @@ export type WorkspaceSection = "overview" | "inputs" | "statements" | "results" 
   | "financing" | "debt-metrics" | "scenarios" | "diagnostics" | "trust";
 export const SECTION_LABELS: Record<WorkspaceSection, string> = {
   overview: "Overview", inputs: "Inputs", statements: "Statements", results: "Results", analysis: "Analysis",
-  financing: "Financing", "debt-metrics": "Debt metrics", scenarios: "Scenarios", diagnostics: "Model checks", trust: "Trust",
+  financing: "Financing", "debt-metrics": "Debt overview", scenarios: "Scenarios", diagnostics: "Model checks", trust: "Trust",
 };
 export const WORKSPACE_SECTIONS = (["inputs", "statements", "financing", "results", "scenarios", "analysis", "diagnostics", "trust", "debt-metrics"] as WorkspaceSection[])
   .map((id, index) => ({ id, label: SECTION_LABELS[id], number: String(index + 1).padStart(2, "0") }));

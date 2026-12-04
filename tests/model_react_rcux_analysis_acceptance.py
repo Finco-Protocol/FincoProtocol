@@ -406,7 +406,7 @@ def test_rcux_construction_timing_templates_are_read_only(live_server, an_sessio
 
 def _open_financing_overview(page, base, code):
     page.goto(f"{base}/v2/model-react/{code}?financing=overview#financing")
-    page.wait_for_selector("[data-financing-studio='true']", timeout=60000)
+    page.wait_for_selector("[data-dm-section='facilities'][open]", timeout=60000)      # FINCO61: the read-only financing overview is a Debt overview section
     page.wait_for_selector("[data-financing-reserve-returns='true']", timeout=60000)
 
 
@@ -535,7 +535,7 @@ def test_rcux_revenue_studio_edits_the_escalation_base_year_policy_and_indexatio
     page.wait_for_selector("[data-revenue-assumptions='true'] [data-sheet-editor='revenue']", timeout=60000)
     editor = page.locator("[data-revenue-assumptions='true']")
     policy = editor.get_by_label("Escalation Base Year Policy")
-    assert policy.count() == 1 and editor.get_by_label("Indexation Start Date").count() == 1
+    assert policy.count() == 1 and editor.get_by_label("Indexation Start Date").count() == 1, (policy.count(), editor.get_by_label("Indexation Start Date").count(), editor.get_by_label("Indexation Start Date").evaluate_all("els => els.map(e => e.outerHTML.slice(0, 160))"))
     labels = [o.inner_text() for o in policy.locator("option").all()]
     assert "AFTER_FIRST_FULL_OPERATING_YEAR" not in " ".join(labels) and any("Contract anniversary" in label for label in labels)     # plain labels, stored values unchanged
     current = policy.input_value()
