@@ -260,11 +260,13 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
 
         # 2. Save All in top bar and Changes drawer is disabled and states SHL policy reason.
-        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
-        page.locator("[data-changes-toggle='true']").click()
+        # FINCO61: the header button only opens the one review; the single confirmation stays disabled and the SHL policy editor is
+        # listed there as saved separately (action required).
+        page.locator("[data-bar-save-all='true']").click()
         expect(page.locator("[data-save-all='true']")).to_be_disabled()
         assert "policy" in page.locator("[data-save-all-reason='true']").inner_text().lower()
-        page.locator("[data-changes-toggle='true']").click()
+        assert page.locator("[data-review-separate='true'] [data-separate-key='sheet-debt-shl-policy']").count() == 1
+        page.locator("[data-review-cancel='true']").click()
 
         # 3. Switching Financing tab prompts leave confirmation instead of silently dropping edit.
         page.locator("[data-financing-tab-button='debt-bankability']").click()
@@ -505,7 +507,8 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
             el.dispatchEvent(new Event('input', { bubbles: true }));
             document.querySelector("[data-bar-save-all='true']").click();
         }""")
-        expect(page.locator("[data-bar-save-all='true']")).to_be_disabled()
+        expect(page.locator("[data-save-all='true']")).to_be_disabled()           # the review that the click opened cannot confirm while the policy draft is open
+        page.locator("[data-review-cancel='true']").click()
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.3")
         assert forbidden_posts == []
 

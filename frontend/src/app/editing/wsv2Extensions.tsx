@@ -8,11 +8,16 @@
 //  * Save All is offered only when the server publishes the capability, sends ONE request, reconciles an
 //    UNKNOWN outcome by re-sending the identical request (idempotent), and never runs the model.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { fetchWorkspace } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { fetchInputs, fetchWorkspace } from "../api";
+import type { InputsPayload } from "../types";
+import { publishSaveAll } from "../saveAllBridge";
 import type { WorkspaceExtensionContext, WorkspaceExtensions } from "../workspaceExtensions";
-import { useDirtyTotal, useRegisterDiscard, useReportPending } from "../workflow/workflowShared";
-import { ChangesDrawer } from "./ChangesDrawer";
+import { describeDirtyKey, useDirtyTotal, useRegisterDiscard, useReportPending } from "../workflow/workflowShared";
+import { ReviewChangesModal, type ReviewIssue, type SeparateEditor } from "./ReviewChangesModal";
+import {
+  BALANCING_CHOOSE_ONE, BALANCING_PCT_FIELD, balancingResolutions, isDualBasisMessage, readBalancing, type BalancingResolution, type SavedLookup,
+} from "./balancingBasis";
 import { ChangesProvider, useChanges } from "./ChangesProvider";
 import type { EditIdentity, EditSection } from "./pendingEdits";
 import { buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
@@ -65,71 +70,165 @@ function useSaveAllCapability(project: string, contentHash: string): SaveAllCapa
   return capability;
 }
 
+/** Editors whose staged documents are written by their OWN typed writers.  They are never part of the one atomic Save All request. */
+const STORE_COVERED_KEYS_EXCLUDED = new Set(["sheet-debt-shl-policy"]);
+const isStoreCovered = (key: string) => sectionsOfDirtyKey(key).length > 0 && !STORE_COVERED_KEYS_EXCLUDED.has(key);
+const isBlockingSeparate = (key: string) => key === "sheet-debt-shl-policy" || key === "bess-contract" || key.startsWith("cost-contingency-");
+const NOT_AN_EDITOR = new Set(["run", "changes-store-conflict"]);
+const SEPARATE_HINT = "Open this editor on its page and use its own Save or Cancel. It is not saved by this review.";
+
+function separateEditors(breakdown: Record<string, number>, pendingKeys: readonly string[]): SeparateEditor[] {
+  const keys = new Set<string>([...Object.keys(breakdown), ...pendingKeys]);
+  return Array.from(keys)
+    .filter((key) => !NOT_AN_EDITOR.has(key) && !isStoreCovered(key) && ((breakdown[key] ?? 0) > 0 || pendingKeys.includes(key)))
+    .map((key) => ({ key, name: describeDirtyKey(key), count: breakdown[key] ?? 0, blocking: isBlockingSeparate(key) || pendingKeys.includes(key), hint: SEPARATE_HINT }));
+}
+
+function savedLookupFrom(payload: InputsPayload | null): SavedLookup | null {
+  if (!payload) return null;
+  const values = new Map<string, string>();
+  for (const section of payload.grid.sections) for (const category of section.categories) for (const row of category.rows) values.set(row.field_id || row.code, row.value ?? "");
+  return (fieldId) => values.get(fieldId);
+}
+
+function focusField(fieldId: string, goTo: () => void) {
+  const find = () => document.querySelector<HTMLElement>(`[data-field-id="${fieldId}"]`);
+  const hit = find();
+  if (hit) { hit.scrollIntoView({ block: "center" }); hit.focus(); return; }
+  goTo();
+  let tries = 0;
+  const timer = window.setInterval(() => {
+    const el = find();
+    tries += 1;
+    if (el) { window.clearInterval(timer); el.scrollIntoView({ block: "center" }); el.focus(); }
+    else if (tries > 40) window.clearInterval(timer);
+  }, 100);
+}
+
 function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const changes = useChanges();
   const dirtyTotal = useDirtyTotal();
   const capability = useSaveAllCapability(context.projectId, context.contentHash);
   const session = useRef(createSaveAllSession());
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ tone: "ok" | "error" | "unknown"; text: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [issue, setIssue] = useState<ReviewIssue | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [savedInputs, setSavedInputs] = useState<InputsPayload | null>(null);
+  const [serverDual, setServerDual] = useState(false);
   const inFlight = useRef(false);
+  const availability = saveAllAvailability(capability);
+
+  // The review never outlives the scope it was opened on: another scenario is another saved version.
+  const scopeKey = `${context.projectId}|${context.activeScenario}`;
+  const scopeRef = useRef(scopeKey);
+  useEffect(() => { if (scopeRef.current !== scopeKey) { scopeRef.current = scopeKey; setOpen(false); setIssue(null); setServerDual(false); } }, [scopeKey]);
+
+  // Read-only canonical read of the saved scalar values (used only to show the staged balancing combination before the request).
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true;
+    void fetchInputs(context.projectId).then((result) => { if (live && "ok" in result && result.ok === true) setSavedInputs(result); });
+    return () => { live = false; };
+  }, [open, context.projectId, context.contentHash]);
+
+  const openReview = useCallback(() => { setIssue(null); setOpen(true); }, []);
+  const close = useCallback(() => { if (!inFlight.current) setOpen(false); }, []);
+
+  const separate = useMemo(() => separateEditors(dirtyTotal.breakdown, dirtyTotal.pendingKeys), [dirtyTotal.breakdown, dirtyTotal.pendingKeys]);
+  const balancing = useMemo(() => readBalancing(changes.edits, savedLookupFrom(savedInputs), serverDual), [changes.edits, savedInputs, serverDual]);
+  // A server refusal about the balancing basis is only "current" while one of its two inputs is still in the staged set or still conflicting.
+  useEffect(() => { if (serverDual && balancing.state === "server" && !balancing.pct.staged && !balancing.perMwh.staged) setServerDual(false); }, [serverDual, balancing]);
+  const resolutions = useMemo(() => balancingResolutions(balancing), [balancing]);
+
+  const blockingSeparate = separate.find((e) => e.blocking);
+  const blockedReason: string | null =
+    context.refreshing === true ? "Updating to the latest saved version… Save is available again in a moment; your edits are kept."
+    : blockingSeparate ? (blockingSeparate.key === "bess-contract"
+        ? "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel first."
+        : blockingSeparate.key.startsWith("cost-contingency-")
+          ? "Cost contingency percentage has unsaved or unresolved changes. Save, discard, or reconcile it first."
+          : blockingSeparate.key === "sheet-debt-shl-policy"
+            ? "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it first."
+            : `${blockingSeparate.name} has an unsaved or unresolved change in its own editor. Save or discard it first.`)
+    : availability.state === "blocked" ? availability.reason
+    : changes.blocking
+    ?? (balancing.state === "proven" ? BALANCING_CHOOSE_ONE : null);
 
   const save = useCallback(async () => {
-    const availability = saveAllAvailability(capability);
-    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing) return;
-    const live = dirtyTotal.getLiveState();
-    if (
-      (dirtyTotal.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
-      || dirtyTotal.pendingKeys.includes("sheet-debt-shl-policy")
-      || (live.breakdown["sheet-debt-shl-policy"] ?? 0) > 0
-      || live.pendingKeys.includes("sheet-debt-shl-policy")
-    ) {
-      setMessage({ tone: "error", text: "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it before Save All." });
+    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) return;
+    const id = changes.identity;
+    if (id.projectId !== context.projectId || id.contentHash !== context.contentHash || id.activeScenario !== context.activeScenario) {
+      setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
       return;
     }
-    if ((dirtyTotal.breakdown["bess-contract"] ?? 0) > 0 || dirtyTotal.pendingKeys.includes("bess-contract")
-      || (live.breakdown["bess-contract"] ?? 0) > 0 || live.pendingKeys.includes("bess-contract")) {
-      setMessage({ tone: "error", text: "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel before Save All." });
-      return;
-    }
-    if (
-      dirtyTotal.pendingKeys.some((k) => k.startsWith("cost-contingency-"))
-      || live.pendingKeys.some((k) => k.startsWith("cost-contingency-"))
-      || Object.entries(dirtyTotal.breakdown).some(([k, v]) => k.startsWith("cost-contingency-") && (v ?? 0) > 0)
-      || Object.entries(live.breakdown).some(([k, v]) => k.startsWith("cost-contingency-") && (v ?? 0) > 0)
-    ) {
-      setMessage({ tone: "error", text: "Cost contingency percentage has unsaved or unresolved changes. Save, discard, or reconcile it before Save All." });
-      return;
-    }
-    const built = buildSaveAllRequest(changes.state, changes.identity, availability.csrfToken, "pending");
-    if (!built.ok) { setMessage({ tone: "error", text: built.reason }); return; }
+    const built = buildSaveAllRequest(changes.state, id, availability.csrfToken, "pending");
+    if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return; }
     const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
-    inFlight.current = true; setSaving(true); setMessage(null);
+    inFlight.current = true; setSaving(true); setIssue(null);
     const ids = changes.edits.map((e) => e.id);
     let outcome: SaveAllOutcome;
     try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
     if (outcome.kind === "saved") {
       session.current.settle();
-      changes.committed(ids, { ...changes.identity, contentHash: outcome.contentHash || changes.identity.contentHash });
-      setMessage({ tone: "ok", text: "All changes were saved together. The model was not run; the last Run is now outdated." });
+      changes.committed(ids, { ...id, contentHash: outcome.contentHash || id.contentHash });
+      setServerDual(false);
+      setOpen(false);
+      setToast("Saved. Run model to update results.");
       context.onCommitted();
     } else if (outcome.kind === "stale") {
       session.current.settle();
-      setMessage({ tone: "error", text: `${outcome.message} Your changes are kept; reload the saved version and review them.` });
+      setIssue({ kind: "stale", message: `${outcome.message} Your changes are kept; reload the saved version and review them.` });
       void context.onRefetch();
     } else if (outcome.kind === "rejected") {
       session.current.settle();
-      changes.markRejected(Object.fromEntries(Object.entries(outcome.conflicts).map(([id, c]) => [id, { code: "SERVER_REJECTED" as const, message: c.message }])));
-      setMessage({ tone: "error", text: `${outcome.message} Nothing was saved.` });
+      changes.markRejected(Object.fromEntries(Object.entries(outcome.conflicts).map(([rowId, c]) => [rowId, { code: "SERVER_REJECTED" as const, message: c.message }])));
+      const dual = isDualBasisMessage(outcome.message) || isDualBasisMessage(outcome.code);
+      setServerDual(dual);
+      setIssue({ kind: dual ? "balancing" : "rejected", message: outcome.message, code: outcome.code });
     } else {
-      setMessage({ tone: "unknown", text: outcome.message });     // the attempt is kept: pressing Save All again re-sends the identical request
+      setIssue({ kind: "unknown", message: outcome.message });     // the attempt is kept: confirming again re-sends the identical request
     }
-  }, [capability, changes, context, dirtyTotal]);
+  }, [availability, changes, context, blockedReason]);
 
+  const resolve = useCallback((r: BalancingResolution) => {
+    const staged = changes.edits.find((e) => e.key === r.zeroField);
+    const savedText = savedLookupFrom(savedInputs)?.(r.zeroField);
+    const side = r.zeroField === BALANCING_PCT_FIELD ? balancing.pct : balancing.perMwh;
+    changes.stage({ section: "inputs", key: r.zeroField, label: side.label, unit: side.unit, baseline: staged ? staged.baseline : savedText ?? "", value: "0" });
+    setIssue(null);
+  }, [changes, savedInputs, balancing]);
+
+  const goToField = useCallback((fieldId: string) => {
+    setOpen(false);
+    focusField(fieldId, () => { window.location.hash = "inputs/revenue"; });
+  }, []);
+
+  // One Save entry: the header button opens this review; nothing is requested until the single confirmation.
+  useEffect(() => {
+    publishSaveAll({ total: changes.total, disabled: saving, reason: blockedReason ?? "", saving, run: openReview });
+  }, [changes.total, saving, blockedReason, openReview]);
+  useEffect(() => () => publishSaveAll(null), []);
+
+  // Nothing left to review (for example after Undo / Discard of the last edit): the review closes.
+  useEffect(() => { if (open && changes.total === 0 && separate.length === 0 && !issue && !saving) setOpen(false); }, [open, changes.total, separate.length, issue, saving]);
+
+  const confirmLabel = issue?.kind === "unknown" ? `Retry save (${changes.total})` : `Save ${changes.total} change${changes.total === 1 ? "" : "s"}`;
   return (
     <>
-      <ChangesDrawer capability={capability} onSaveAll={() => void save()} saving={saving} waiting={context.refreshing === true} />
-      {message && <p className="rx-note" role={message.tone === "ok" ? "status" : "alert"} data-save-all-message={message.tone}>{message.text}</p>}
+      {open && (
+        <ReviewChangesModal edits={changes.edits} total={changes.total} canUndo={changes.canUndo} canRedo={changes.canRedo} saving={saving}
+          blockedReason={blockedReason} separate={separate} issue={issue} balancing={balancing} resolutions={resolutions} confirmLabel={confirmLabel}
+          onConfirm={() => void save()} onCancel={close} onRevert={changes.revert} onRevertSection={changes.revertSection}
+          onUndo={changes.undo} onRedo={changes.redo} onDiscardAll={() => { changes.discardAll(); setIssue(null); setServerDual(false); }}
+          onResolve={resolve} onFocusField={goToField} />
+      )}
+      {toast && (
+        <div className="ws2-toast" role="status" data-save-all-message="ok">
+          <span>{toast}</span>
+          <button type="button" className="fm-btn" onClick={() => setToast(null)} aria-label="Dismiss">×</button>
+        </div>
+      )}
     </>
   );
 }

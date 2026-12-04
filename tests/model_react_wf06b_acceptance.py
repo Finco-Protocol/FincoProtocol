@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 
+from tests.finco61_support import open_review, save_via_review
 from tests.model_react_mvp_acceptance import session as vertical_session
 from tests.model_react_overnight_b_acceptance import horizontal_overflow, settle_inputs
 from tests.model_react_wf1_browser_acceptance import api, open_section
@@ -267,7 +268,7 @@ def check_top_bar_save_all_is_the_real_save_and_never_runs(browser, base):
         assert bar.get_attribute("data-unsaved") != "0"
         # Run stays blocked while edits are unsaved, with the reason shown in plain words
         assert bar.locator("[data-wf-run]").is_disabled() and "unsaved" in bar.locator("#wf-run-hint").inner_text()
-        bar.locator("[data-bar-save-all]").click()
+        save_via_review(page)
         page.wait_for_function("() => document.querySelector('[data-saved-indicator]')", timeout=30000)
         rows = [r for sec in context.request.get(f"{base}/v2/model-react/inputs?project={record.project_code}").json()["grid"]["sections"]
                 for c in sec["categories"] for r in c["rows"] if (r["field_id"] or r["code"]) == field]
@@ -592,7 +593,7 @@ def check_add_line_waits_for_the_fresh_identity_after_a_save_and_never_sends_a_s
             route.continue_()
         # Save changes writes the staged input (the identity changes) while the cost read is held back
         page.route("**/v2/model-react/costlines*", slow)
-        page.locator("[data-bar-save-all]").click()
+        save_via_review(page)
         page.wait_for_selector("[data-cost-refreshing='true']", timeout=30000)
         assert manager.locator("[data-cost-add='capex']").is_disabled() and grid.locator("[data-cost-addline]").is_disabled()
         manager.get_by_label("Line label").fill("fresh identity probe")                      # typing stays possible; only the command waits

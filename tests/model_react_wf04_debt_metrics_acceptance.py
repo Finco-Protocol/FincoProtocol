@@ -336,30 +336,30 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
                 return cur.fetchone()["n"]
 
         def pending():
-            return page.locator("[data-changes-count]").first.get_attribute("data-changes-count")
+            return page.locator("[data-workflow-bar='true']").get_attribute("data-unsaved")
 
         before = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
         page.locator("#wf-debt-debt-contract-min-dscr-eod").fill("1.15")
         page.locator("#wf-debt-debt-contract-contractual-dscr").fill("abc")             # malformed: the server refuses the WHOLE request
         page.locator("#wf-debt-debt-senior-gearing-pct").fill("70")
-        page.locator("[data-changes-toggle='true']").click()
-        page.wait_for_selector("[data-changes-drawer='open']")
+        page.locator("[data-bar-save-all]").click()
+        page.wait_for_selector("[data-review-modal='true']")
         assert pending() == "3"
         page.locator("[data-save-all='true']").click()
-        page.wait_for_selector("[data-save-all-message='error']", timeout=30000)
-        assert "Nothing was saved" in page.locator("[data-save-all-message='error']").inner_text()
+        page.wait_for_selector("[data-review-issue='true']", timeout=30000)
+        assert "Nothing was saved" in page.locator("[data-review-issue='true']").inner_text()
         # the refusal is the server's own verdict on the malformed term, on the single request the UI sent
         assert [s["status"] for s in saves] == [422] and saves[0]["reply"]["ok"] is False, saves
         assert saves[0]["cells"] == {"debt.contract.min_dscr_eod": "1.15", "debt.contract.contractual_dscr": "abc", "debt.senior.gearing_pct": "70"}
         # a rejected Save All neither persists anything nor clears the staged edits nor reports success
         assert dict(get_workspace_state(USER, record.project_id).draft_snapshot) == before and ledger_rows() == 0
         assert pending() == "3" and page.locator("[data-save-all-message='ok']").count() == 0
-        assert page.get_by_role("region", name="Pending changes").locator("[data-change-id]").count() == 3
-        page.locator("[data-changes-toggle='true']").click()                                    # close the panel to edit the field ...
+        assert page.locator("[data-review-modal='true'] [data-change-id]").count() == 3
+        page.locator("[data-review-cancel='true']").click()                                     # close the review to edit the field ...
         page.locator("#wf-debt-debt-contract-contractual-dscr").fill("1.25")
-        page.locator("[data-changes-toggle='true']").click()                                    # ... and open it again to review and save
-        page.wait_for_selector("[data-changes-drawer='open']")
-        panel = page.get_by_role("region", name="Pending changes")
+        page.locator("[data-bar-save-all]").click()                                             # ... and open it again to review and save
+        page.wait_for_selector("[data-review-modal='true']")
+        panel = page.locator("[data-review-modal='true']")
         assert pending() == "3"
         text = panel.inner_text()
         assert "Minimum DSCR" in text and "Contractual DSCR" in text
@@ -376,8 +376,8 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         assert draft["dscr_min_eod_x"] == "1.15" and draft["dscr_contractual_x"] == "1.25" and float(draft["gearing_pct"]) == 70.0     # exact, as entered
         assert ledger_rows() == 1                                                                # ONE successful request, ONE ledger row
         assert len(history_rows(record)) == runs_before                                          # Save All never runs the model
-        page.wait_for_function("() => document.querySelector('[data-changes-count]').getAttribute('data-changes-count') === '0'", timeout=15000)
-        assert page.get_by_role("region", name="Pending changes").locator("[data-change-id]").count() == 0
+        page.wait_for_function("() => document.querySelector('[data-workflow-bar]').getAttribute('data-unsaved') === '0'", timeout=15000)
+        assert page.locator("[data-review-modal='true']").count() == 0          # the review closes after the committed save
         page.locator("[data-financing-tab-button='term-sheet']").click()
         page.locator("[data-fin-debt-metrics-link='true']").click()
         page.wait_for_selector("[data-debt-metrics='true']")

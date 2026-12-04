@@ -63,3 +63,37 @@
 [data-cost-grid][data-density="compact"] .ws2-grid td { padding-top: 1px; padding-bottom: 1px; }
 .ws2-grid .ws2-cell:focus-visible, [data-density-toggle]:focus-visible { outline: 2px solid var(--accent, #1f5f8b); outline-offset: 1px; }
 @media (max-width: 480px) { .ws2-grid .ws2-label-wrap { flex-direction: column; align-items: stretch; gap: 0; } .ws2-grid .ws2-label-wrap .ws2-cell-text { flex: none; width: 0; min-width: 100%; } .ws2-grid .ws2-code { min-width: 0; } }
+
+/* FINCO61 — the one Save review (replaces the inline Changes panel). */
+.ws2-review-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(24, 43, 67, .5); }
+.ws2-review { width: min(680px, 100%); max-height: min(86vh, 760px); display: flex; flex-direction: column; background: var(--surface, #fff); color: var(--text, #1d2b36);
+  border: 1px solid var(--line, #dce3e9); border-radius: 6px; box-shadow: 0 12px 40px rgba(24, 43, 67, .3); outline: none; }
+.ws2-review-head { padding: 14px 18px 8px; border-bottom: 1px solid var(--line, #dce3e9); }
+.ws2-review-head h2 { margin: 0; font-size: 1.1rem; }
+.ws2-review-note { margin: .2rem 0 0; color: var(--muted, #5b6b78); font-size: .88rem; }
+.ws2-review-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 18px 12px; }
+.ws2-review-group { margin: 10px 0 0; }
+.ws2-review-group h3 { display: flex; align-items: center; gap: .5rem; font-size: .98rem; margin: .2rem 0; }
+.ws2-review-group h3 .fm-btn { margin-left: auto; }
+.ws2-review-group ul { list-style: none; margin: 0; padding: 0; }
+.ws2-review-issue { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--fo-red-700, #b91c1c); background: rgba(185, 28, 28, .06); border-radius: 4px; }
+.ws2-review-issue p { margin: .3rem 0 0; }
+.ws2-review-diag code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+.ws2-review-resolve { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line, #dce3e9); border-radius: 4px; background: var(--surface-2, #f4f7f9); }
+.ws2-review-resolve-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.ws2-change[data-review-conflict="true"] { background: rgba(185, 28, 28, .06); }
+.ws2-review-separate { border-top: 1px dashed var(--line, #dce3e9); padding-top: 6px; }
+.ws2-review-foot { flex: 0 0 auto; padding: 10px 18px 14px; border-top: 1px solid var(--line, #dce3e9); background: var(--surface, #fff); }
+.ws2-review-blocked { margin: 0 0 8px; font-size: .88rem; color: var(--fo-amber-700, #92400e); }
+.ws2-review-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+.ws2-review-tools, .ws2-review-primary, .ws2-review-discard { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ws2-review-primary { margin-left: auto; }
+.ws2-toast { position: fixed; right: 16px; bottom: 16px; z-index: 55; display: flex; gap: 10px; align-items: center; padding: 10px 14px; background: var(--surface, #fff);
+  border: 1px solid var(--line, #dce3e9); border-left: 4px solid var(--accent, #1f5f8b); box-shadow: 0 6px 20px rgba(24, 43, 67, .2); max-width: min(420px, calc(100vw - 32px)); }
+@media (max-width: 640px) {
+  .ws2-review-backdrop { padding: 0; place-items: stretch; }
+  .ws2-review { width: 100%; max-height: none; height: 100dvh; border-radius: 0; border: 0; }
+  .ws2-review-actions { flex-direction: column-reverse; align-items: stretch; }
+  .ws2-review-primary { margin-left: 0; justify-content: stretch; } .ws2-review-primary .fm-btn { flex: 1 1 0; min-height: 44px; }
+  .ws2-review-tools .fm-btn { min-height: 44px; }
+}
