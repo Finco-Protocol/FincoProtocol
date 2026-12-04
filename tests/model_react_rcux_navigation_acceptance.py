@@ -90,16 +90,16 @@ def _click_every_tab(page, label, seen):
     """Visit every tab of every tablist currently rendered (one nesting level at a time) and audit after each."""
     if label == "financing":
         page.wait_for_selector("[data-financing-studio='true']")
+        # FINCO61: no tabs; the two editor groups are sections of the page, the read-only evidence is on Debt overview.
         destinations = (
-            ("debt-bankability", '[data-financing-editing]'),
-            ("equity-shl", '[data-investors-panel]'),
-            ("sources-uses", '[data-sources-uses]'),
-            ("term-sheet", '[data-financing-read-layer]'),
+            ("senior", '[data-fin-group="senior"] [data-financing-editing]'),
+            ("equity", '[data-fin-group="equity"] [data-investors-panel]'),
         )
         for view, marker in destinations:
-            page.locator('[data-financing-tab-button="' + view + '"]').click()
+            page.locator('[data-fin-group="' + view + '"]').scroll_into_view_if_needed()
             page.wait_for_selector(marker, timeout=60000)
             audit(page, f"{label} > {view}", seen)
+        assert page.locator("[role=tablist]").count() == 0
         return len(destinations)
     total = 0
     for list_index in range(page.locator("[role=tablist]").count()):

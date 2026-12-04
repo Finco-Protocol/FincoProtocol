@@ -67,11 +67,22 @@ def shot(page, name):
         page.screenshot(path=str(Path(SHOTS) / f"rcm-financing-{name}.png"), full_page=True)
 
 
+OUTPUT_TABS = {"overview": ("term-sheet", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
+
+
 def open_tab(page, base, code, tab):
+    """FINCO61: editors (terms / bankability / facilities) are sections of the one Financing page; the overview and Sources & Uses are
+    read-only Debt overview sections that a legacy ?financing= alias opens."""
+    if tab in OUTPUT_TABS:
+        alias, marker = OUTPUT_TABS[tab]
+        page.goto(f"{base}/v2/model-react/{code}?financing={alias}#financing")
+        page.wait_for_selector(f"[data-dm-section='{alias}'][open]", timeout=30000)
+        page.wait_for_selector(marker, timeout=30000)
+        return
     page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.wait_for_selector({"overview": "[data-financing-overview='true']", "terms": "[data-sheet-editor], .rx-card", "bankability": "[data-bankability-editor='true'], [data-bankability-state]",
-                            "facilities": "[data-capital-stack='true']", "sources-uses": "[data-sources-uses='true']"}[tab], timeout=30000)
+    page.wait_for_selector({"terms": "[data-sheet-editor], .rx-card", "bankability": "[data-bankability-editor='true'], [data-bankability-state]",
+                            "facilities": "[data-capital-stack='true']"}[tab], timeout=30000)
 
 
 def studio(context, base, code):
@@ -126,7 +137,9 @@ def captured_value(body: str) -> str:
 def test_financing_workspace_has_the_six_sections_with_authority_and_closed_structures_stated(live_server, fin_session):
     context, page, record, errors = fin_session("rcm-fin-struct")
     open_tab(page, live_server, record.project_code, "overview")
-    assert [t.inner_text() for t in page.locator("[role='tablist'][aria-label='Financing sections'] [data-financing-tab-button]").all()] == ["Debt & Bankability", "Equity & SHL", "Sources & Uses", "Term Sheet & Run Compare"]
+    # FINCO61: no tab strip anywhere; the read-only overview is a Debt overview section.
+    assert page.locator("[role='tablist'][aria-label='Financing sections'], [data-financing-tab-button]").count() == 0
+    assert page.locator("[data-financing-editing='true']").count() == 0
     assert page.locator("[data-senior-pricing='FLAT']").count() == 1 and page.locator("[data-senior-dscr='FLAT_SCALAR']").count() == 1
     closed = page.locator("[data-financing-closed='true']").inner_text()
     for needle in ("Junior / subordinated", "Mezzanine / PIK", "Third or further senior", "Floating-rate"):

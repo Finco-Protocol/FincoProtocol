@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from tests.finco61_support import fin_group
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow, unexpected  # noqa: F401
 from tests.model_react_rcm_support import rcm_react_flag  # noqa: F401
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
@@ -25,9 +26,7 @@ def _shot(page, name: str) -> None:
 def _open_equity_shl(page, live_server: str, code: str) -> None:
     page.goto(f"{live_server}/v2/model-react/{code}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.locator(
-        "[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']"
-    ).first.click()
+    fin_group(page, "equity")   # FINCO61: one Financing page; Equity & SHL is a section, not a tab
     page.wait_for_selector("[data-equity-shl-editor='true']", timeout=30000)
 
 

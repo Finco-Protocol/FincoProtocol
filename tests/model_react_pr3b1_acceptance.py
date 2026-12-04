@@ -12,8 +12,8 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
     base=f'{live_server}/v2/model-react/{record.project_code}'
     page.goto(base+'?financing=term-sheet#financing')
     page.wait_for_selector('[data-run-state="NOT_RUN"]',timeout=60000)
-    assert page.locator('[role="tablist"][aria-label="Financing sections"]').count()==1
-    assert page.locator('[aria-label="Financing workspace sections"]').count()==1
+    assert page.locator('[role="tablist"][aria-label="Financing sections"]').count()==0   # FINCO61: no tab strip; the read-only evidence is a Debt overview section
+    assert page.locator('[data-financing-editing]').count()==0
     no_page_overflow(page)
     import os
     from pathlib import Path
@@ -24,14 +24,15 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
     page.evaluate("window.__pr3b1_document = true")
     fin_output(page, "sources-uses")
     page.wait_for_selector('[data-sources-uses]')
-    assert 'financing=sources-uses' in page.url
+    assert page.locator("[data-dm-section='sources-uses'][open]").count()==1 and '#debt-metrics' in page.url
     assert page.evaluate('window.__pr3b1_document === true')
     page.reload();page.wait_for_selector('[data-sources-uses]')
-    for view,marker in [('terms','[data-sheet-editor="debt"]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('equity-shl','[data-investors-panel]'),('sources-uses','[data-sources-uses]'),('debt-metrics','[data-debt-metrics], [data-dm-empty]'),('overview','[data-financing-overview]')]:
+    for view,marker in [('terms','[data-sheet-editor="debt"]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('equity-shl','[data-investors-panel]'),('sources-uses','[data-sources-uses]'),('debt-metrics','[data-debt-metrics], [data-dm-empty]'),('overview','[data-debt-metrics], [data-dm-empty]')]:
         page.goto(base+f'?financing={view}#financing');page.wait_for_selector(marker,timeout=60000)
         no_page_overflow(page)
-    page.get_by_role('button',name='Back to Debt & Bankability').click()
-    page.wait_for_selector('[data-fin-rail-freshness="NOT_RUN"]')
+    page.locator('[data-dm-edit-financing]').click()          # FINCO61: the way back to the editors
+    page.wait_for_selector('[data-financing-studio][data-financing-page="single"]')
+    page.wait_for_selector('[data-bar-freshness="NOT_RUN"]')
     fin_output(page, "term-sheet")
     page.wait_for_selector('[data-run-state="NOT_RUN"]')
     page.locator('[href="#results"]').filter(has_text='Returns and valuation').click()

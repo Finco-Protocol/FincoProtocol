@@ -269,8 +269,8 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         assert page.locator("[data-review-separate='true'] [data-separate-key='sheet-debt-shl-policy']").count() == 1
         page.locator("[data-review-cancel='true']").click()
 
-        # 3. Switching Financing tab prompts leave confirmation instead of silently dropping edit.
-        fin_group(page, "senior")
+        # 3. FINCO61: leaving the Financing page for the read-only Debt overview prompts leave confirmation instead of silently dropping the edit.
+        page.evaluate("() => { location.hash = '#debt-metrics'; }")
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
@@ -513,12 +513,12 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.3")
         assert forbidden_posts == []
 
-        # 3. Same-turn immediate Financing tab switch opens leave dialog instead of dropping draft.
+        # 3. FINCO61: same-turn immediate move from the Financing page to the read-only Debt overview opens the leave dialog instead of dropping the draft.
         page.evaluate("""() => {
             const el = document.querySelector("[data-shl-project-rate='true']");
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, "8.4");
             el.dispatchEvent(new Event('input', { bubbles: true }));
-            document.querySelector("[data-financing-tab-button='debt-bankability']").click();
+            document.querySelector("[data-fin-open-debt-overview='true']").click();
         }""")
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         page.locator("button:has-text('Stay and keep editing')").click()

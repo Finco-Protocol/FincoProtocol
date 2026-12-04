@@ -213,7 +213,7 @@ def test_integrated_statements_kpis_trace_navigation_and_freshness(make):
     s.nav_to("overview")
     p.wait_for_selector(f'[data-financial-overview="true"][data-overview-snapshot="{ws.last_runtime_snapshot_id}"]', timeout=20000)
     p.locator('[data-overview-debt-metrics="true"] a').click()
-    p.wait_for_function("() => document.querySelector('#wsv2-navigation [aria-current=\"page\"]')?.getAttribute('data-workspace-destination') === 'financing'")
+    p.wait_for_function("() => document.querySelector('#wsv2-navigation [aria-current=\"page\"]')?.getAttribute('data-workspace-destination') === 'debt-metrics'")
     assert p.url.endswith("#debt-metrics") or "#debt-metrics" in p.url
     s.nav_to("statements")
     s.nav_to("results")
@@ -375,7 +375,7 @@ def test_overview_tiles_drill_down_to_their_authoritative_sheet(make):
     s.nav_to("overview")
     p.wait_for_selector('[data-financial-overview="true"] [data-overview-debt-metrics="true"] a', timeout=20000)
     p.locator('[data-overview-debt-metrics="true"] a').click()
-    p.wait_for_function("() => document.querySelector('#wsv2-navigation [aria-current=\"page\"]')?.getAttribute('data-workspace-destination') === 'financing'")
+    p.wait_for_function("() => document.querySelector('#wsv2-navigation [aria-current=\"page\"]')?.getAttribute('data-workspace-destination') === 'debt-metrics'")
     assert p.url.endswith("#debt-metrics") or "#debt-metrics" in p.url
     s.nav_to("overview")
     results_link = p.locator('[data-financial-overview="true"] a[href="#results"]')
