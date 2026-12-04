@@ -39,6 +39,8 @@ const STRUCTURED_PAYLOAD_FIELDS = new Set([
   "revenue.merchant.price_curve_json",
   "revenue.balancing.co2_price_curve_json",
 ]);
+/** ONE link to the single Construction timing editor (on the duration row); COD is a read-only reflection with no second link. */
+const TIMING_LINK_FIELD = "project_setup.technical.construction_months";
 const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "project_setup.technical.construction_months"]);
 /** Delegated to the typed Valuation & SHL timing policy editor in Financing -> Investors & sponsor. */
 const INVESTOR_POLICY_DELEGATED_FIELDS = new Set(["debt.valuation.configuration"]);
@@ -282,17 +284,18 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveField(field); } }} />
                       )
                     ) : (
-                      <output {...p} data-field-id={field.field_id} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
+                      <output {...p} data-field-id={field.field_id} data-locked-value={field.field_id} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
                     )}
                   </td>
                   <td className="wfx-unit">{shown.unit}</td>
                   <td className="wfx-status">
-                    {delegated && field.field_id === "project_setup.technical.construction_months" && (
+                    {delegated && field.field_id === TIMING_LINK_FIELD && (
                       <a className="ci-link" href="#wf-inputs-timing" data-open-timing-from-setup={field.field_id} onClick={(e) => {
                         e.preventDefault();
                         requestTimingFocus(project);
-                      }}>Edit in Construction timing ↓</a>
+                      }}>Edit COD &amp; duration in Construction timing ↓</a>
                     )}
+                    {delegated && field.field_id !== TIMING_LINK_FIELD && <span className="wfx-note">Set in Construction timing</span>}
                     {canEdit && dirty && (
                       <span className="wfx-actions">
                         <button type="button" className="fm-btn fm-btn-primary" disabled={locked || inFlight !== null}

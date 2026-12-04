@@ -1,28 +1,31 @@
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { useEffect, useState } from "react";
 import { selectedRunFromUrl } from "../debtmetrics/debtMetricsLink";
 import { LoadingNote, UnavailableNote } from "../workflow/workflowShared";
 import { fetchFinancingStudio } from "./financingApi";
-import { CapitalStackView, OverviewView, SourcesUsesPanel } from "./FinancingViews";
+import { OverviewView, SourcesUsesPanel } from "./FinancingViews";
+import { DM_SECTION_PARAM } from "./FinancingStudio";
 import { FinancingReadLayer } from "./pr3b1/FinancingReadLayer";
 import type { FinancingStudioPayload } from "./types";
 
 // FINCO61 — read-only financing evidence on Debt overview: Sources & Uses with the DSRA policy, and the term sheet / Run compare.
 // Presentation of existing saved-Run evidence only: nothing here edits, saves or recomputes; the editors live on Inputs > Financing.
+/** Opening or closing a section records it in the URL (replaceState: no history entry, no navigation) so a reload or a shared link keeps it. */
+function rememberSection(id: string, isOpen: boolean) {
+  const url = new URL(window.location.href);
+  const current = url.searchParams.get(DM_SECTION_PARAM);
+  if (isOpen) url.searchParams.set(DM_SECTION_PARAM, id); else if (current === id) url.searchParams.delete(DM_SECTION_PARAM); else return;
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+/** Recorded on the user's own click/keypress of a summary (not on the `toggle` event, which also fires for programmatic opens and would race). */
+const onSummary = (id: string) => (e: { currentTarget: HTMLElement }) => rememberSection(id, !(e.currentTarget.parentElement as HTMLDetailsElement).open);
+
 export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onEditFinancing }: {
   project: string; scenarioId: string | null; reloadKey: number; open: string | null; onEditFinancing: (group: "senior" | "equity") => void;
 }) {
   const [studio, setStudio] = useState<FinancingStudioPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-  // Which evidence section is open is kept in the URL (dm_section) so a reload or a shared link lands on the same view; presentation state only.
-  const [openSection, setOpenSection] = useState<string | null>(open);
-  const toggle = (id: string) => (event: SyntheticEvent<HTMLDetailsElement>) => {
-    const isOpen = event.currentTarget.open;
-    setOpenSection((current) => (isOpen ? id : current === id ? null : current));
-    const url = new URL(window.location.href);
-    if (isOpen) url.searchParams.set("dm_section", id); else if (url.searchParams.get("dm_section") === id) url.searchParams.delete("dm_section");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  };
   useEffect(() => {
     let live = true;
     setStudio(null);
@@ -34,13 +37,13 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
   }, [project, reloadKey, nonce]);
   return (
     <div className="dm-evidence" data-dm-evidence="true">
-      <details className="dm-card" data-dm-section="facilities" open={openSection === "facilities"} onToggle={toggle("facilities")}>
-        <summary>Senior terms, facilities and closed structures</summary>
+      <details className="dm-card" data-dm-section="facilities" open={open === "facilities"}>
+        <summary onClick={onSummary("facilities")}>Senior terms and closed structures (Last Run)</summary>
         {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading senior terms…" />)}
-        {studio && <><OverviewView studio={studio} /><CapitalStackView studio={studio} /></>}
+        {studio && <OverviewView studio={studio} />}
       </details>
-      <details className="dm-card" data-dm-section="sources-uses" open={openSection === "sources-uses"} onToggle={toggle("sources-uses")}>
-        <summary>Sources &amp; Uses and DSRA (Last Run)</summary>
+      <details className="dm-card" data-dm-section="sources-uses" open={open === "sources-uses"}>
+        <summary onClick={onSummary("sources-uses")}>Sources &amp; Uses and DSRA (Last Run)</summary>
         {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading Sources & Uses…" />)}
         {studio && <>
           <SourcesUsesPanel studio={studio} />
@@ -52,8 +55,8 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
           <p className="rx-note">{studio.reserve_view.last_run_target_status || "Initial funded cash and target reserve requirement are distinct."}</p>
         </>}
       </details>
-      <details className="dm-card" data-dm-section="term-sheet" open={openSection === "term-sheet"} onToggle={toggle("term-sheet")}>
-        <summary>Term sheet and Run compare</summary>
+      <details className="dm-card" data-dm-section="term-sheet" open={open === "term-sheet"}>
+        <summary onClick={onSummary("term-sheet")}>Term sheet and Run compare</summary>
         <FinancingReadLayer scope={{ project, scenarioId, historyId: selectedRunFromUrl() ?? undefined }} reloadKey={reloadKey}
           onOpenExisting={(view) => onEditFinancing(view === "investors" ? "equity" : "senior")} />
       </details>

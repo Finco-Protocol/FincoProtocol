@@ -54,7 +54,12 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
   }, []);
 
   if (!state) return <LoadingNote label="Loading the Debt Metrics…" />;
-  if ("failure" in state) return <UnavailableNote message={state.failure.message || "Debt Metrics are unavailable right now. Nothing was changed."} onRetry={() => setNonce((n) => n + 1)} />;
+  // A refused read (e.g. a protected reference template) keeps the read-only financing evidence reachable: it reports its own refusal and
+  // offers the existing read-only views; nothing here edits or recomputes.
+  if ("failure" in state) return <div className="dm-root" data-debt-overview-unavailable="true">
+    <UnavailableNote message={state.failure.message || "Debt Metrics are unavailable right now. Nothing was changed."} onRetry={() => setNonce((n) => n + 1)} />
+    {onEditFinancing && <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)} onEditFinancing={onEditFinancing} />}
+  </div>;
   const { payload } = state;
   const run = payload.run;
   if (!run) {

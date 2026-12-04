@@ -8,6 +8,7 @@ import { useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } 
 import { BankabilityEditor } from '../BankabilityEditor';
 import { fetchFinancingStudio } from '../financingApi';
 import type { FinancingStudioPayload } from '../types';
+import { CapitalStackView } from '../FinancingViews';
 import { BLOCKS, blockOf, buildBlockRequest, canEdit, structured, type Block, type EditingWorkspace } from './blockContract';
 import './financingEditing.css';
 import { validateSheetField } from '../../workflow/SheetFieldsEditor';
@@ -121,7 +122,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
               : <input disabled={foreign} data-field-id={f.field_id} aria-label={f.label} aria-describedby={`pr3b2-unit-${f.field_id}`} aria-invalid={!!e?.error} autoComplete="off" value={value} onChange={ev => stage(f, ev.target.value)} />}
             {e?.conflict && <small role="alert">{e.conflict.message}</small>}
             {e?.error && <small role="alert">{e.error}</small>}
-          </> : <output data-field-id={f.field_id}>{f.display_value ?? persisted}<small>Read-only · {w.save_all?.reason || f.binding_label}. Existing editor retains its authority.</small></output>}</label>;
+          </> : <output data-field-id={f.field_id} data-locked-value={f.field_id}>{f.display_value ?? persisted}<small>Read-only · {w.save_all?.reason || f.binding_label}. Existing editor retains its authority.</small></output>}</label>;
         })}</div>
         {fs.some(f => canEdit(f, w, fields)) && <div className="pr3b2-actions"><button type="button" disabled={!pending.length || pending.some(e => e.conflict) || disabled} onClick={() => save(block.id)}>Save {block.label}</button>
           <button type="button" disabled={!pending.length || disabled} onClick={() => { pending.forEach(e => store?.revert(e.id));setPhase(p => ({ ...p, [block.id]: 'clean' })); }}>Reset {block.label}</button>
@@ -134,8 +135,11 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
         <p>Facility terms, rates, fees, repayment, and maturity own pricing and sizing. View facility tranches in <strong>Term Sheet &amp; Run Compare</strong>.</p>
       </div>
     )}
+    <details className="pr3b2-facilities" data-fin-target="facilities"><summary>Senior facilities (saved structure, read-only)</summary>
+      <CapitalStackView studio={read.studio} />
+    </details>
     {!read.studio.multisenior?.active && (
-      <details className="pr3b2-bank"><summary>Bankability sizing, period rates/targets, fees &amp; reserves</summary>
+      <details className="pr3b2-bank" data-fin-target="bankability"><summary>Bankability sizing, period rates/targets, fees &amp; reserves</summary>
         <p>One configuration document, one Save. These settings cannot be saved independently without changing their existing contract.</p>
         <BankabilityEditor project={project} view={read.studio.bankability} editable={bankEditable && !disabled} identityHash={read.studio.identity.content_hash}
           onSaved={() => { void load();onSaved(); }} onChanged={() => { setNotice('Saved inputs changed. Reload saved values; your bankability draft stays visible.'); }} />
