@@ -339,3 +339,37 @@ tr[data-base-row] td { background: var(--accent-soft, #f7fafd); }
 /* PR-U2b — OPEX lines by year */
 .u2-opex-group > th, .u2-opex-group > td { background: var(--surface-2, #f3f6f8); }
 .u2-opex-line { padding-left: 18px; font-weight: normal; }
+
+/* FINCO61 — compact Excel-style rows for the typed sheet editors (Field / Value / Unit / Status), same density as the assumption grid. */
+.wfx-group { margin: 0 0 6px; }
+.wfx-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13.5px; }
+.wfx-table thead th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted, #5b6b78); padding: 2px 8px; border-bottom: 1px solid var(--line, #dce3e9); }
+.wfx-table thead th:nth-child(2) { text-align: right; }
+.wfx-table col, .wfx-table th:nth-child(1) { width: 34%; }
+.wfx-table th:nth-child(2) { width: 170px; }
+.wfx-table th:nth-child(3) { width: 90px; }
+.wfx-row th, .wfx-row td { padding: 2px 8px; border-bottom: 1px solid var(--line-soft, #eef2f5); vertical-align: middle; min-height: 30px; }
+.wfx-row .wfx-label { text-align: left; font-weight: 500; }
+.wfx-row .wfx-label label { font-weight: 500; }
+.wfx-row .wfx-value .fm-input, .wfx-row .wfx-value .fm-field-value { width: 100%; min-height: 28px; height: 28px; padding: 0 6px; box-sizing: border-box; }
+.wfx-row .wfx-value[data-numeric] .fm-input, .wfx-row .wfx-value[data-numeric] .fm-field-value { text-align: right; font-variant-numeric: tabular-nums; }
+.wfx-row .wfx-value .fm-field-value { display: block; line-height: 28px; }
+.wfx-row .wfx-unit { color: var(--muted, #5b6b78); white-space: nowrap; }
+.wfx-row .wfx-status { font-size: 12.5px; }
+.wfx-row .wfx-status small { display: block; }
+.wfx-actions { display: inline-flex; gap: 6px; margin-right: 6px; }
+.wfx-actions .fm-btn { min-height: 26px; padding: 0 10px; }
+.wfx-help { display: inline-block; margin-left: 4px; }
+.wfx-help summary { cursor: pointer; color: var(--accent, #1f5f8b); font-size: 12px; }
+.wfx-help p { margin: 2px 0 0; }
+.wfx-row[data-dirty] th, .wfx-row[data-dirty] td { background: rgba(31, 95, 139, .06); }
+.wfx-row[data-invalid] th, .wfx-row[data-invalid] td { background: rgba(185, 28, 28, .05); }
+@media (max-width: 640px) {
+  .wfx-table, .wfx-table tbody, .wfx-row { display: block; }
+  .wfx-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .wfx-row { display: grid; grid-template-columns: minmax(0, 1fr) 7rem; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--line-soft, #eef2f5); }
+  .wfx-row th, .wfx-row td { display: block; border: 0; padding: 0 4px; background: transparent !important; }
+  .wfx-row .wfx-label { grid-column: 1 / -1; }
+  .wfx-row .wfx-value .fm-input, .wfx-row .wfx-value .fm-field-value { min-height: 40px; height: 40px; font-size: 16px; }
+  .wfx-row .wfx-status { grid-column: 1 / -1; }
+}

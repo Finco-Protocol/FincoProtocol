@@ -3,6 +3,7 @@
 Synthetic Wind & Solar fixtures only; serves real committed bundles without route mocks for assets.
 """
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import pytest
 
@@ -98,7 +99,7 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         page.wait_for_selector("[data-financing-summary-rail='true'] [data-fin-rail-freshness='NOT_RUN']", timeout=30000)
 
         # Navigate to Equity & SHL: SHL policy editor is directly visible (NOT collapsed <details>)
-        page.locator("[data-financing-tab-button='equity-shl']").click()
+        fin_group(page, "equity")
         _wait_fin_ready(page, "equity-shl")
         editor = page.locator("[data-shl-policy-editor='true']")
         editor.wait_for(timeout=15000)
@@ -126,7 +127,7 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         assert len(runs1) == 1
 
         # Save scalar debt rate without Running -> Last Run rail marks STALE visibly, still 1 Run
-        page.locator("[data-financing-tab-button='debt-bankability']").click()
+        fin_group(page, "senior")
         _wait_fin_ready(page, "debt-bankability")
         page.wait_for_selector("[data-fin-rail-freshness='CURRENT']", timeout=30000)
         page.get_by_label("All-in Interest Rate", exact=True).fill("4.85")
@@ -137,13 +138,13 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         assert len(runs_after_save) == 1
 
         # Dirty SHL policy leave-guard blocks silent tab discard
-        page.locator("[data-financing-tab-button='equity-shl']").click()
+        fin_group(page, "equity")
         _wait_fin_ready(page, "equity-shl")
         page.locator("[data-shl-project-rate='true']").fill("9.5")
-        page.locator("[data-financing-tab-button='sources-uses']").click()
+        fin_output(page, "sources-uses")
         page.get_by_role("button", name="Stay and keep editing", exact=True).click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "9.5"
-        page.locator("[data-financing-tab-button='sources-uses']").click()
+        fin_output(page, "sources-uses")
         page.get_by_role("button", name="Discard document and continue", exact=True).click()
         _wait_fin_ready(page, "sources-uses")
 

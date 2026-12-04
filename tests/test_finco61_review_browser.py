@@ -57,6 +57,7 @@ def test_one_review_balancing_conflict_is_pointed_at_and_resolved_then_one_save_
         expect(bar).to_have_attribute("data-unsaved", "3")
         expect(page.locator("[data-bar-save-all]")).to_contain_text("Save changes (3)")
         assert page.locator("[data-changes-toggle], [data-changes-drawer='closed']").count() == 0       # no second inline panel or toggle
+        expect(page.locator("[data-input-grid='canonical'] [data-balancing-conflict='true']")).to_have_count(2)   # both rows say so in Revenue itself
 
         # opening the review is not a Save
         modal = open_review(page)

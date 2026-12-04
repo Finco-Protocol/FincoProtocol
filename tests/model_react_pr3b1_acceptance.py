@@ -1,5 +1,6 @@
 """PR3b-1 mounted Financing acceptance. Synthetic projects only; no read-layer writes."""
 import pytest
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow
 
 __all__ = ('test_pr3b1_mounted_workspace_links_and_responsive','test_pr3b1_read_layer_get_failures_and_race','test_pr3b1_actual_solar_wind_last_run','test_pr3b1_identity_mismatch_and_abort','test_pr3b1_late_aborted_read_cannot_replace_remounted_scope','test_pr3b1_protected_reference_keeps_existing_read_only_views','test_pr3b1_wrong_scope_never_renders_working_terms','fin_session')
@@ -21,7 +22,7 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
         Path(shots).mkdir(parents=True,exist_ok=True)
         page.screenshot(path=str(Path(shots)/f'financing-mounted-{width}.png'),full_page=True)
     page.evaluate("window.__pr3b1_document = true")
-    page.locator('[data-financing-tab-button="sources-uses"]').click()
+    fin_output(page, "sources-uses")
     page.wait_for_selector('[data-sources-uses]')
     assert 'financing=sources-uses' in page.url
     assert page.evaluate('window.__pr3b1_document === true')
@@ -31,7 +32,7 @@ def test_pr3b1_mounted_workspace_links_and_responsive(live_server,fin_session,wi
         no_page_overflow(page)
     page.get_by_role('button',name='Back to Debt & Bankability').click()
     page.wait_for_selector('[data-fin-rail-freshness="NOT_RUN"]')
-    page.locator('[data-financing-tab-button="term-sheet"]').click()
+    fin_output(page, "term-sheet")
     page.wait_for_selector('[data-run-state="NOT_RUN"]')
     page.locator('[href="#results"]').filter(has_text='Returns and valuation').click()
     page.wait_for_function("() => location.hash === '#results'")

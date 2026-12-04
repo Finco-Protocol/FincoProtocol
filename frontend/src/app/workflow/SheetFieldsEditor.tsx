@@ -16,8 +16,9 @@ import type { SheetFieldPayload, SheetFieldsPayload } from "../types";
 import { isIsoDate, parseStrictDecimal } from "./ModelWorkflowValidation";
 import { BINDING_PLAIN, STRUCTURED_PLAIN, plainFieldHelp, plainOptionLabel } from "../plainCopy";
 import { requestTimingFocus } from "../timing/timingFocus";
+import { splitLabelUnit } from "../fieldLabel";
 import {
-  Field, LoadingNote, StatusNote, UnavailableNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight,
+  LoadingNote, StatusNote, UnavailableNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight,
   useUnresolvedLock, type StatusMessage,
 } from "./workflowShared";
 
@@ -69,9 +70,11 @@ interface Props {
   onSaved?: () => void;
   /** Bumped when ANY editor committed a change: re-read the CAS tokens and values. */
   reloadKey?: number;
+  /** Canonical assumption grid rows on the same page (field id -> grid row editable). A field the grid already shows is not rendered a second time here, unless only this editor can edit it (typed dates/selects, identity, capacity). */
+  coveredByGrid?: ReadonlyMap<string, boolean>;
 }
 
-export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0 }: Props) {
+export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0, coveredByGrid }: Props) {
   const fetcher = useCallback(() => fetchSheetFields(project, sheet), [project, sheet]);
   const read = useCanonicalRead<SheetFieldsPayload>(fetcher, [project, sheet], [reloadKey]);
   const store = useOptionalChanges();
@@ -124,13 +127,14 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
     const map = new Map<string, { label: string; fields: SheetFieldPayload[] }>();
     for (const field of data?.fields ?? []) {
       if (sheet === "project_setup" && INVESTOR_POLICY_DELEGATED_FIELDS.has(field.field_id)) continue;
+      if (coveredByGrid?.get(field.field_id) === true && !(sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(field.field_id))) continue;
       const id = field.section_id ?? "other";
       const entry = map.get(id) ?? { label: field.section_label ?? "Other", fields: [] };
       entry.fields.push(field);
       map.set(id, entry);
     }
     return Array.from(map.values());
-  }, [data, sheet]);
+  }, [data, sheet, coveredByGrid]);
 
   const setDraft = (field: SheetFieldPayload, value: string, persisted: string) => {
     const fieldId = field.field_id;
@@ -236,9 +240,11 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       {locked && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last save outcome is unknown. Reload the workspace before saving again.</span></div>}
       <StatusNote status={status} />
       {sections.map((section) => (
-        <div key={section.label}>
+        <div key={section.label} className="wfx-group">
           <p className="wf-group-head">{section.label}</p>
-          <div className="wf-grid">
+          <table className="wfx-table" aria-label={section.label}>
+            <thead><tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Unit</th><th scope="col">Status</th></tr></thead>
+            <tbody>
             {section.fields.map((field) => {
               const persisted = String(field.value ?? "");   // the registry projection may carry a JSON number
               const current = drafts[field.field_id] ?? persisted;
@@ -247,15 +253,21 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
               const canEdit = editable(field);
               const dirty = drafts[field.field_id] !== undefined;
               const help = plainFieldHelp(field.field_id, field.help_text);
+              const shown = splitLabelUnit(field.label, field.unit ?? undefined);
+              const error = errors[field.field_id];
+              const reason = delegated ? "" : canEdit ? "" : STRUCTURED_PAYLOAD_FIELDS.has(field.field_id) ? STRUCTURED_REASON : BINDING_REASON[field.binding_label] ?? help.hint ?? "";
+              const detail = [canEdit ? help.hint : "", help.technical].filter(Boolean).join(" ");
+              const errorId = `${id}-error`;
+              const reasonId = `${id}-hint`;
+              const describedBy = [error ? errorId : "", reason ? reasonId : ""].filter(Boolean).join(" ") || undefined;
+              const p = { id, "aria-describedby": describedBy, "aria-invalid": error ? (true as const) : undefined };
+              const numeric = NUMERIC.has(field.field_type ?? "");
               return (
-                <div key={field.field_id} data-field-binding={field.binding_label} data-dirty={dirty || undefined} data-timeline-reflected={delegated || undefined}>
-                  <Field id={id} label={field.label} unit={field.unit ?? undefined} error={errors[field.field_id]}
-                         hint={delegated
-                           ? "Managed in Construction timing below."
-                           : canEdit ? help.hint
-                           : STRUCTURED_PAYLOAD_FIELDS.has(field.field_id) ? STRUCTURED_REASON
-                             : BINDING_REASON[field.binding_label] ?? help.hint}>
-                    {(p) => canEdit ? (
+                <tr key={field.field_id} className="wfx-row" data-field-binding={field.binding_label} data-dirty={dirty || undefined}
+                    data-timeline-reflected={delegated || undefined} data-invalid={error ? "true" : undefined} data-sheet-row={field.field_id}>
+                  <th scope="row" className="wfx-label"><label htmlFor={id}>{shown.label}</label></th>
+                  <td className="wfx-value" data-numeric={numeric || undefined}>
+                    {canEdit ? (
                       field.field_type === "select" && field.options?.length ? (
                         <select {...p} data-field-id={field.field_id} className="fm-input" value={current} disabled={locked || inFlight !== null}
                                 onChange={(e) => setDraft(field, e.target.value, persisted)}>
@@ -264,7 +276,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                         </select>
                       ) : (
                         <input {...p} data-field-id={field.field_id} className="fm-input" type="text" autoComplete="off"
-                               inputMode={NUMERIC.has(field.field_type ?? "") ? "decimal" : undefined}
+                               inputMode={numeric ? "decimal" : undefined}
                                value={current} disabled={locked || inFlight !== null}
                                onChange={(e) => setDraft(field, e.target.value, persisted)}
                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveField(field); } }} />
@@ -272,32 +284,34 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                     ) : (
                       <output {...p} data-field-id={field.field_id} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
                     )}
-                  </Field>
-                  {delegated && (
-                    <p className="wf-hint" style={{ margin: "2px 0 0" }}>
+                  </td>
+                  <td className="wfx-unit">{shown.unit}</td>
+                  <td className="wfx-status">
+                    {delegated && (
                       <a className="ci-link" href="#wf-inputs-timing" data-open-timing-from-setup={field.field_id} onClick={(e) => {
                         e.preventDefault();
                         requestTimingFocus(project);
                       }}>Edit in Construction timing ↓</a>
-                    </p>
-                  )}
-                  {help.technical && (
-                    <details className="rx-tech"><summary>Technical note</summary><p className="wf-hint">{help.technical}</p></details>
-                  )}
-                  {canEdit && dirty && (
-                    <div className="fm-toolbar">
-                      <button type="button" className="fm-btn fm-btn-primary" disabled={locked || inFlight !== null}
-                              aria-label={`Save ${field.label}`} onClick={() => void saveField(field)}>
-                        {inFlight === field.field_id ? "Saving…" : "Save"}
-                      </button>
-                      <button type="button" className="fm-btn" disabled={inFlight !== null} aria-label={`Cancel edit of ${field.label}`}
-                              onClick={() => setDraft(field, persisted, persisted)}>Cancel</button>
-                    </div>
-                  )}
-                </div>
+                    )}
+                    {canEdit && dirty && (
+                      <span className="wfx-actions">
+                        <button type="button" className="fm-btn fm-btn-primary" disabled={locked || inFlight !== null}
+                                aria-label={`Save ${field.label}`} onClick={() => void saveField(field)}>
+                          {inFlight === field.field_id ? "Saving…" : "Save"}
+                        </button>
+                        <button type="button" className="fm-btn" disabled={inFlight !== null} aria-label={`Cancel edit of ${field.label}`}
+                                onClick={() => setDraft(field, persisted, persisted)}>Cancel</button>
+                      </span>
+                    )}
+                    {error && <small id={errorId} className="wf-error" role="alert">{error}</small>}
+                    {reason && <small id={reasonId} className="wf-hint">{reason}</small>}
+                    {detail && <details className="wfx-help rx-tech"><summary aria-label={`About ${shown.label}`}>Info</summary><p className="wf-hint">{detail}</p></details>}
+                  </td>
+                </tr>
               );
             })}
-          </div>
+            </tbody>
+          </table>
         </div>
       ))}
       <p className="fm-info-note" data-save-scope-note={sheet}>Single-field save (never runs the model). Calculated, fixed, and delegated timing fields are read-only here.</p>

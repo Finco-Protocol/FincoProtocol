@@ -12,6 +12,7 @@ def save_via_review(page):
     """Open the review and press its single confirmation (the one atomic Save All request)."""
     modal = open_review(page)
     modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)      # a committed Save closes the review
     return modal
 
 
@@ -23,3 +24,17 @@ def assert_review_cannot_save(page, separate_key=None):
     if separate_key:
         assert modal.locator(f"[data-review-separate='true'] [data-separate-key='{separate_key}']").count() == 1
     modal.locator("[data-review-cancel='true']").click()
+
+
+def fin_group(page, group):
+    """FINCO61: Financing is ONE Inputs page; its groups (senior / equity) are sections, not tabs. This replaces a tab click: it only brings the group into view."""
+    page.wait_for_selector(f"[data-fin-group='{group}']", timeout=30000)
+    page.locator(f"[data-fin-group='{group}']").scroll_into_view_if_needed()
+
+
+def fin_output(page, section="overview"):
+    """FINCO61: Sources & Uses / term sheet / Run compare are read-only Debt overview sections (opened here)."""
+    page.evaluate("() => { location.hash = '#debt-metrics'; }")
+    page.wait_for_selector("[data-debt-metrics='true'], [data-dm-empty]", timeout=30000)
+    if section != "overview":
+        page.locator(f"[data-dm-section='{section}'] > summary").click()

@@ -1,5 +1,6 @@
 """FINCO51 / FINCO51A Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import pytest
 
@@ -124,7 +125,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "7.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
 
@@ -133,7 +134,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-investor-history='true']", timeout=30000)
         page.locator("[data-investor-history='true'] > summary").click()
         page.locator("[data-inv-history-id]").first.click()

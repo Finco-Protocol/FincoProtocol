@@ -34,8 +34,8 @@ export interface BalancingReading {
   perMwh: BalancingSide;
 }
 
-const positive = (text: string | null): boolean => {
-  if (text === null) return false;
+export const isPositiveDecimal = (text: string | null | undefined): boolean => {
+  if (text === null || text === undefined) return false;
   const trimmed = text.trim().replace(",", ".");
   if (trimmed === "") return false;
   const n = Number(trimmed);
@@ -60,7 +60,7 @@ export function readBalancing(edits: readonly PendingEdit[], saved: SavedLookup 
   const pct = side(BALANCING_PCT_FIELD, "Merchant balancing", "% of spot sales");
   const perMwh = side(BALANCING_PER_MWH_FIELD, "Balancing cost", "EUR/MWh");
   const anyStaged = pct.staged || perMwh.staged;
-  const proven = anyStaged && positive(pct.value) && positive(perMwh.value);
+  const proven = anyStaged && isPositiveDecimal(pct.value) && isPositiveDecimal(perMwh.value);
   return { state: proven ? "proven" : serverReported ? "server" : "none", pct, perMwh };
 }
 

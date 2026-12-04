@@ -1,0 +1,48 @@
+import { useEffect, useState } from "react";
+import { selectedRunFromUrl } from "../debtmetrics/debtMetricsLink";
+import { LoadingNote, UnavailableNote } from "../workflow/workflowShared";
+import { fetchFinancingStudio } from "./financingApi";
+import { SourcesUsesPanel } from "./FinancingViews";
+import { FinancingReadLayer } from "./pr3b1/FinancingReadLayer";
+import type { FinancingStudioPayload } from "./types";
+
+// FINCO61 — read-only financing evidence on Debt overview: Sources & Uses with the DSRA policy, and the term sheet / Run compare.
+// Presentation of existing saved-Run evidence only: nothing here edits, saves or recomputes; the editors live on Inputs > Financing.
+export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onEditFinancing }: {
+  project: string; scenarioId: string | null; reloadKey: number; open: string | null; onEditFinancing: (group: "senior" | "equity") => void;
+}) {
+  const [studio, setStudio] = useState<FinancingStudioPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setStudio(null);
+    void fetchFinancingStudio(project).then((result) => {
+      if (!live) return;
+      if (result.ok) { setStudio(result); setError(null); } else setError(result.message || "The funding view is unavailable right now. Nothing was changed.");
+    });
+    return () => { live = false; };
+  }, [project, reloadKey, nonce]);
+  return (
+    <div className="dm-evidence" data-dm-evidence="true">
+      <details className="dm-card" data-dm-section="sources-uses" open={open === "sources-uses"}>
+        <summary>Sources &amp; Uses and DSRA (Last Run)</summary>
+        {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading Sources & Uses…" />)}
+        {studio && <>
+          <SourcesUsesPanel studio={studio} />
+          <dl className="rcm-facts" data-reserve-policy="true">
+            <div><dt>DSRA effective support</dt><dd>{studio.reserve_view.support}</dd></div>
+            <div><dt>DSRA target policy</dt><dd>{studio.reserve_view.target}</dd></div>
+            <div><dt>DSRA coverage</dt><dd>{studio.reserve_view.months === null ? "Not available" : `${studio.reserve_view.months} months`}</dd></div>
+          </dl>
+          <p className="rx-note">{studio.reserve_view.last_run_target_status || "Initial funded cash and target reserve requirement are distinct."}</p>
+        </>}
+      </details>
+      <details className="dm-card" data-dm-section="term-sheet" open={open === "term-sheet"}>
+        <summary>Term sheet and Run compare</summary>
+        <FinancingReadLayer scope={{ project, scenarioId, historyId: selectedRunFromUrl() ?? undefined }} reloadKey={reloadKey}
+          onOpenExisting={(view) => onEditFinancing(view === "investors" ? "equity" : "senior")} />
+      </details>
+    </div>
+  );
+}

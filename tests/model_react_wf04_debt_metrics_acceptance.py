@@ -8,6 +8,7 @@ Not collected by pytest on its own: the bodies are imported by ``tests/test_mode
 mandatory Chromium role - so no collection-time skip lives in this module (CI V3 collection governance), exactly like the WS1/RC-M bodies.
 """
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import os
 from types import SimpleNamespace
@@ -291,7 +292,7 @@ def test_editing_terms_in_debt_terms_saves_without_running_and_never_rewrites_th
         page.get_by_role("button", name="Save Minimum DSCR").click()
         page.wait_for_selector("[data-wf-status='ok']", timeout=20000)
         assert len(history_rows(record)) == before                                               # Save is not Run
-        page.locator("[data-financing-tab-button='term-sheet']").click()
+        fin_output(page, "term-sheet")
         page.locator("[data-fin-debt-metrics-link='true']").click()
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1
@@ -378,7 +379,7 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         assert len(history_rows(record)) == runs_before                                          # Save All never runs the model
         page.wait_for_function("() => document.querySelector('[data-workflow-bar]').getAttribute('data-unsaved') === '0'", timeout=15000)
         assert page.locator("[data-review-modal='true']").count() == 0          # the review closes after the committed save
-        page.locator("[data-financing-tab-button='term-sheet']").click()
+        fin_output(page, "term-sheet")
         page.locator("[data-fin-debt-metrics-link='true']").click()
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1                                # the committed Run is now outdated, not rewritten

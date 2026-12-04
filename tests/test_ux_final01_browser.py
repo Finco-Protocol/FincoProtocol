@@ -10,6 +10,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 from tests.test_workflow_c_browser_v1 import live_server, browser  # noqa: F401
 from tests.model_react_rcm_support import rcm_react_flag  # noqa: F401
@@ -43,14 +44,15 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
     writes = []
     page.on("request", lambda r: writes.append(r.url) if r.method not in ("GET", "HEAD") else None)
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
-    page.wait_for_selector('[data-fin-rail-freshness="NOT_RUN"]', timeout=30000)
+    page.wait_for_selector("[data-financing-page='single']", timeout=30000)
+    assert page.locator("[role='tablist']").count() == 0                       # FINCO61: no tab strip, no nested tabs
     page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
     # Check plain NOT_RUN banner on Term Sheet & Run Compare too
-    page.locator('[data-financing-tab-button="term-sheet"]').click()
-    page.wait_for_selector('[data-run-state="NOT_RUN"]', timeout=30000)
-    banner = page.locator(".pr3b1-state").first.inner_text()
-    assert "No committed Run for this project yet." in banner and "NOT_RUN — " not in banner
-    page.locator('[data-financing-tab-button="debt-bankability"]').click()
+    fin_output(page)                                                           # Debt overview is the read-only output; before a Run it says so plainly
+    assert "No committed Run yet" in page.locator("[data-dm-empty]").inner_text()
+    page.evaluate("() => { location.hash = '#financing'; }")
+    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
+    fin_group(page, "senior")
     page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
     # every Financing input shows its unit on the same line as its label (the caption is one flex row of at most a wrapped pair, never a stacked row)
     caps = page.locator("[data-financing-editing='true'] .pr3b2-cap")
@@ -79,29 +81,20 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
 
 
 @pytest.mark.parametrize("width", [1440, 768])
-def test_financing_inspector_is_read_only_laid_out_by_width_and_follows_focus(live_server, fin_session, ux_build, width):  # noqa: F811
-    """The evidence inspector adds no writer: it holds only the existing read-only evidence, sits beside the editors on wide screens and below them on narrow ones,
-    and the editor block that has focus is recorded for highlighting."""
-    context, page, record, errors = fin_session(f"ux-final01-inspector-{width}", width=width, height=900)
+def test_financing_is_one_stacked_input_page_without_a_side_evidence_pane(live_server, fin_session, ux_build, width):  # noqa: F811
+    """FINCO61: Financing is ONE vertically grouped Inputs page: no tab strip, no split-screen evidence pane, groups stacked in reading order, and no writer is added."""
+    context, page, record, errors = fin_session(f"ux-final01-single-{width}", width=width, height=900)
     _assets(context, ux_build)
     writes = []
     page.on("request", lambda r: writes.append(r.url) if r.method not in ("GET", "HEAD") else None)
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
-    page.wait_for_selector('[data-financing-inspector="true"] .ux-fin-evidence [data-financing-summary-rail="true"]', timeout=30000)
-    editors, aside = page.locator(".ux-fin-editors").bounding_box(), page.locator(".ux-fin-evidence").bounding_box()
-    if width >= 1360:                      # two panes side by side
-        assert aside["x"] >= editors["x"] + editors["width"] - 1 and abs(aside["y"] - editors["y"]) < 60, (editors, aside)
-    else:                                  # stacked: evidence after the editors
-        assert aside["y"] >= editors["y"] + editors["height"] - 1, (editors, aside)
-    inspector = page.locator(".ux-fin-evidence")
-    assert inspector.locator("textarea, input[type=text], input:not([type])").count() == 0       # no text editor in the read-only pane
-    assert inspector.get_by_role("button", name=re.compile(r"^(Save|Reset)")).count() == 0       # no Save / Reset writer controls
-    root = page.locator('[data-financing-inspector="true"]')
-    page.locator('[data-financing-block="repayment"] input').first.focus()
-    assert root.get_attribute("data-focus-block") == "repayment"
-    page.locator('[data-financing-block="terms"] input').first.focus()
-    assert root.get_attribute("data-focus-block") == "terms"
+    page.wait_for_selector("[data-financing-page='single'] [data-fin-group='equity']", timeout=30000)
+    assert page.locator("[role='tablist'], [data-financing-tab-button], .ux-fin-evidence, [data-financing-inspector]").count() == 0
+    senior, equity = page.locator("[data-fin-group='senior']").bounding_box(), page.locator("[data-fin-group='equity']").bounding_box()
+    assert equity["y"] >= senior["y"] + senior["height"] - 1, (senior, equity)      # stacked, one column
+    assert abs(equity["x"] - senior["x"]) < 4
+    assert page.locator("[data-fin-open-debt-overview='true']").count() == 1
     no_page_overflow(page)
-    _shot(page, f"financing-inspector-{width}")
+    _shot(page, f"financing-single-{width}")
     assert not writes
     assert not unexpected(errors, allow=(404,))

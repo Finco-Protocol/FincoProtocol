@@ -1,5 +1,6 @@
 """FINCO51B — SHL/Valuation policy commit-verification, preservation, and workflow-guard tests."""
 from __future__ import annotations
+from tests.finco61_support import fin_group, fin_output  # noqa: F401
 
 import json
 import sqlite3
@@ -90,7 +91,7 @@ def _api_read_policy(context, base: str, project_code: str) -> str:
 def _open_investors(page, live_server: str, project_code: str, expected_panel: str) -> None:
     page.goto(f"{live_server}/v2/model-react/{project_code}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+    fin_group(page, "equity")
     page.wait_for_selector(f"[data-shl-policy-panel='{expected_panel}']", timeout=30000)
 
 
@@ -194,13 +195,13 @@ def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser
             assert page.locator("[data-shl-sponsor-rate='true']").input_value() == "12.1"
 
         # Lock survives switching Financing tabs and returning; only explicit reload clears it.
-        page.locator("[data-financing-tab-button='debt-bankability']").click()
+        fin_group(page, "senior")
         # Leave-guard modal must guard navigation when dirty/unresolved!
         confirm_btn = page.locator("button:has-text('Discard document and continue'), button:has-text('Leave anyway')")
         if confirm_btn.count() > 0:
             confirm_btn.first.click()
         page.wait_for_selector("[data-financing-editing='true']", timeout=15000)
-        page.locator("[data-financing-tab-button='equity-shl']").click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-locked='true']", timeout=15000)
         assert page.locator("[data-shl-policy-save='true']").is_disabled()
 
@@ -210,7 +211,7 @@ def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser
             page.unroute("**/v2/model-react/fields/project_setup*")
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert page.locator("[data-shl-policy-locked='true']").count() == 0
         assert not [e for e in errors if "Failed to load resource" not in e and "ERR_FAILED" not in e], errors
@@ -269,7 +270,7 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         page.locator("[data-review-cancel='true']").click()
 
         # 3. Switching Financing tab prompts leave confirmation instead of silently dropping edit.
-        page.locator("[data-financing-tab-button='debt-bankability']").click()
+        fin_group(page, "senior")
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
@@ -363,7 +364,7 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         # 4. Reload & verify persistence + still 0 Runs.
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        page.locator("[data-financing-tab-button='equity-shl'], [data-financing-nav='investors'], [data-financing-tab-button='investors']").first.click()
+        fin_group(page, "equity")
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "13.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         assert len(context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]) == 0

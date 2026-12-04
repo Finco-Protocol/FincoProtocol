@@ -176,7 +176,10 @@ def check_compact_inputs_overview_is_server_owned_and_two_column(browser, base, 
         setup_box = page.locator("#wf-inputs-setup").bounding_box()
         assert setup_box["y"] < c0["y"], (setup_box, c0)
         assert page.locator(".rx-input-table .rx-state-editable").count() > 0       # status chips as in the reviewed mockup
-        assert page.locator(".rx-input-table .rx-state-derived, .rx-input-table .rx-state-unavailable").count() > 0
+        page.wait_for_selector(".wfx-row", timeout=30000)
+        # FINCO61: derived/read-only values (e.g. capacity factor) are shown ONCE, read-only, in the compact Project rows; the grid keeps only what it edits
+        assert page.locator(".rx-input-table .rx-state-derived, .rx-input-table .rx-state-unavailable, .wfx-row[data-field-binding='display-only']").count() > 0
+        assert page.locator(".wfx-row[data-field-binding='display-only'] input, .wfx-row[data-field-binding='display-only'] select").count() == 0   # derived stays read-only
         # details panel on wide screens only; opens cleanly on toggle and can be hidden
         if page.locator("[data-ci-rail]").count() == 0:
             page.locator("[data-ci-rail-toggle]").click()

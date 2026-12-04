@@ -1,3 +1,4 @@
+import { BALANCING_FIELDS, BALANCING_PCT_FIELD, BALANCING_PER_MWH_FIELD, isPositiveDecimal } from "./editing/balancingBasis";
 import { useMemo, useRef, useState } from "react";
 import { labelWithUnit } from "./fieldLabel";
 import type { GridCategoryPayload, GridRowPayload, GridSectionPayload, InputsPayload } from "./types";
@@ -118,6 +119,11 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
       }, { coalesce: true });
     }
   };
+  // FINCO61: the two balancing methods are mutually exclusive on the server; point at both rows as soon as the staged combination shows both nonzero.
+  const balancingConflict = useMemo(() => {
+    const effective = (id: string) => (drafts[id] !== undefined ? drafts[id] : rowByCode.get(id)?.value);
+    return BALANCING_FIELDS.some((id) => drafts[id] !== undefined) && isPositiveDecimal(effective(BALANCING_PCT_FIELD)) && isPositiveDecimal(effective(BALANCING_PER_MWH_FIELD));
+  }, [drafts, rowByCode]);
   const { isUnresolved, setUnresolved } = useDirtyTotal();
   // An UNKNOWN / conflicting Save survives this grid unmounting (navigation): a remount starts locked.
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "rejected" | "unknown" | "reconciling">(
@@ -403,6 +409,9 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                           ) : editableRow ? (
                             <>
                               <span className="rx-state rx-state-editable rx-state-editable-sr">{STATE_TEXT[state]}</span>
+                              {balancingConflict && BALANCING_FIELDS.includes(rowKey) && (
+                                <span className="rx-state-reason ci-balancing-conflict" role="note" data-balancing-conflict="true">Choose one balancing cost method: set the unused one to 0.</span>
+                              )}
                               {row.modified_since_run
                                 ? <span className="rx-state-reason">Changed since Last Run (was {row.baseline || "—"})</span>
                                 : staged !== undefined && staged !== row.value
