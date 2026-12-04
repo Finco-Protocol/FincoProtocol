@@ -19,7 +19,7 @@
 .bess-table td input { min-width:84px; }
 .bess-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:8px 0 14px; }
 .bess-actions button { min-height:44px; }
-.bess-panel :is(button,input,textarea,summary):focus-visible { outline:2px solid var(--fo-brand-500,#3b6ff6); outline-offset:2px; }
+.bess-panel :is(button,input,textarea,summary,.bess-table-scroll[tabindex]):focus-visible { outline:2px solid var(--fo-brand-500,#3b6ff6); outline-offset:2px; }
 .bess-paste textarea { width:100%; box-sizing:border-box; font:inherit; }
 @media(max-width:480px){ .bess-grid { grid-template-columns:1fr; } }
 /* FINCO53D: compact Storage cost lines (tables scroll inside their container, never the page). */

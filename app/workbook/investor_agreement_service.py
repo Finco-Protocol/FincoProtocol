@@ -36,6 +36,9 @@ def save_agreement(*, owner, project_id, expected_hash, raw, remove=False):
         from app.ui.protected_reference_service import is_protected_reference
         if project is None or is_protected_reference(ProjectRecord.from_row(project)):
             raise InvestorAgreementConflict("Project is unavailable or read-only")
+        from app.workbook import bess_config
+        if bess_config.storage_v1_edits_closed(ProjectRecord.from_row(project)):
+            raise InvestorAgreementConflict(f"{bess_config.RELEASE_CLOSED}: {bess_config.RELEASE_CLOSED_MESSAGE}")
         cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?", (owner, project_id))
         ws = cur.fetchone()
         if ws is None:

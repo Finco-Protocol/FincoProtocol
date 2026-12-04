@@ -525,6 +525,7 @@ class WorkbookUpdateService:
         """
         from app.ui.protected_reference_service import is_protected_reference
         from app.persistence.workspace_repository import v2_atomic_draft_update
+        from app.workbook import bess_config
 
         # --- Protected reference guard (before any DB work) -------------
         if is_protected_reference(project_record):
@@ -532,6 +533,9 @@ class WorkbookUpdateService:
                 f"Project {getattr(project_record, 'project_code', '?')!r} is a protected "
                 "reference (Generic Wind Reference/Generic Solar Reference). Create a working copy before editing."
             )
+        if bess_config.storage_v1_edits_closed(project_record):
+            raise FieldValidationError(f"{bess_config.RELEASE_CLOSED}: {bess_config.RELEASE_CLOSED_MESSAGE}",
+                                       FieldErrorClass.INVALID)
 
         # --- Workbook version check -------------------------------------
         current_version = WORKBOOK.version
@@ -738,6 +742,7 @@ class WorkbookUpdateService:
         """
         from app.persistence.workspace_repository import v2_atomic_batch_draft_update
         from app.services.project_library_service import is_protected_reference
+        from app.workbook import bess_config
 
         if workbook_version != WORKBOOK.version:
             raise VersionMismatchError("BATCH_WORKBOOK_VERSION_MISMATCH")
@@ -747,6 +752,8 @@ class WorkbookUpdateService:
             raise BatchApplyError("BATCH_OWNER_MISMATCH")
         if project_record.project_id != ws.project_id:
             raise BatchApplyError("BATCH_OWNER_MISMATCH")
+        if bess_config.storage_v1_edits_closed(project_record):
+            raise BatchApplyError(bess_config.RELEASE_CLOSED, bess_config.RELEASE_CLOSED_MESSAGE)
         if ws.active_scenario_id != expected_scenario_id:
             raise StaleContentError("BATCH_SCENARIO_MISMATCH")
         if not isinstance(updates, list) or not 1 <= len(updates) <= 50:

@@ -95,7 +95,10 @@ def test_full_native_save_run_stale_reopen_scenario_history(env, storage):
     assert restored.last_runtime_snapshot_id == second.last_runtime_snapshot_id
 
 
-@pytest.mark.parametrize('fault', ['missing', 'forged', 'expired', 'owner', 'protected', 'cas', 'version', 'augmentation', 'unknown'])
+@pytest.mark.parametrize('fault', [
+    'missing', 'forged', 'expired', 'plain-signed', 'other-project', 'other-operation',
+    'other-session', 'owner', 'protected', 'cas', 'version', 'augmentation', 'unknown',
+])
 def test_save_adversaries_are_atomic_and_have_no_engine_calls(env, storage, monkeypatch, fault):
     from app.persistence.workspace_repository import get_workspace_state
     from app.persistence.db import get_connection
@@ -105,11 +108,39 @@ def test_save_adversaries_are_atomic_and_have_no_engine_calls(env, storage, monk
     if fault == 'missing': data['csrf_token'] = ''; expected = 403
     elif fault == 'forged': data['csrf_token'] += 'forged'; expected = 403
     elif fault == 'expired':
-        from itsdangerous import URLSafeTimedSerializer, TimestampSigner
-        from app.auth import CSRF_SECRET
-        class Old(TimestampSigner):
-            def get_timestamp(self): return super().get_timestamp() - 86401
-        data['csrf_token'] = URLSafeTimedSerializer(CSRF_SECRET, signer=Old).dumps('a' * 48)
+        from itsdangerous import TimestampSigner
+        from app.auth import generate_csrf_token
+        from app.workbook import bess_config, financing_csrf
+        from types import SimpleNamespace
+
+        get_timestamp = TimestampSigner.get_timestamp
+        def old_timestamp(self):
+            return get_timestamp(self) - 86401
+
+        with monkeypatch.context() as time_override:
+            time_override.setattr(TimestampSigner, "get_timestamp", old_timestamp)
+            expired = generate_csrf_token()
+        request = SimpleNamespace(cookies=dict(env.client.cookies), state=SimpleNamespace())
+        with monkeypatch.context() as token_override:
+            token_override.setattr(financing_csrf.auth, "generate_csrf_token", lambda: expired)
+            data['csrf_token'] = financing_csrf.issue_token(
+                request, storage.project_code, purpose=bess_config.CONTRACT_SAVE_CSRF_PURPOSE)
+        expected = 403
+    elif fault == 'plain-signed':
+        from app.auth import generate_csrf_token
+        data['csrf_token'] = generate_csrf_token()
+        expected = 403
+    elif fault == 'other-project':
+        from app.persistence.projects_repository import get_reference_by_template_source
+        reference = get_reference_by_template_source('generic_storage_reference')
+        data['csrf_token'] = form(env, reference)['csrf_token']
+        expected = 403
+    elif fault == 'other-operation':
+        projection = env.client.get('/v2/model-react/bess', params={'project': storage.project_code}).json()
+        data['csrf_token'] = projection['costs']['save']['csrf_token']
+        expected = 403
+    elif fault == 'other-session':
+        env.client.cookies.set(COOKIE_NAME, create_session_token(user_id='decision-user', username='second session'))
         expected = 403
     elif fault == 'owner': env.client.cookies.set(COOKIE_NAME, create_session_token(user_id='battery-other', username='other')); expected = 404
     elif fault == 'protected':

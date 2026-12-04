@@ -4,13 +4,14 @@ import json
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from app.auth import resolve_request_session, generate_csrf_token, validate_csrf_token
+from app.auth import resolve_request_session, validate_csrf_token
 from app.persistence.projects_repository import resolve_accessible_project
 from app.persistence.workspace_repository import get_workspace_state
 from app.persistence.scenarios_repository import get_scenario
 from app.ui.protected_reference_service import is_protected_reference
 from app.utils.workbook_flag import require_v2_active
 from app.workbook import bess_config
+from app.workbook.financing_csrf import extract_bound_token, issue_token
 from app.workbook.registry import WORKBOOK
 from app.workbook.update_service import WorkbookUpdateError, WorkbookUpdateService
 from app.workbook.workbook_identity import assemble_consistent_for_get
@@ -86,7 +87,9 @@ async def inputs(request: Request, project: str, _: None = Depends(require_v2_ac
         return templates.TemplateResponse(request=request, name='v2/partials/bess_workspace.html', context={
             'configuration': contract['configuration'], 'variable_om': contract['variable_om_eur_per_dc_mwh'],
             'native_contract': contract, 'project': record, 'readonly': is_protected_reference(record) or owner != user.user_id,
-            'content_hash': identity.composite_hash, 'contracts_base_token': read_document_token(owner, record.project_id, bess_config.FIELD_ID), 'csrf_token': generate_csrf_token(), 'workbook_version': WORKBOOK.version,
+            'content_hash': identity.composite_hash, 'contracts_base_token': read_document_token(owner, record.project_id, bess_config.FIELD_ID),
+            'csrf_token': issue_token(request, record.project_code, purpose=bess_config.CONTRACT_SAVE_CSRF_PURPOSE),
+            'workbook_version': WORKBOOK.version,
             'is_initial_example': not raw, 'audit': (ws.last_runtime_summary or {}).get('bess_operating_audit', []),
         }, headers={'Cache-Control': 'no-store'})
     except PermissionError as exc:
@@ -116,7 +119,9 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
             raise ValueError('BESS_FORM_SCHEMA')
         form = {k: v[0] for k, v in form.items()}
         user, record, owner = scope(request, form['project'])
-        if not validate_csrf_token(form['csrf_token']):
+        token = extract_bound_token(request, record.project_code, form['csrf_token'],
+                                    purpose=bess_config.CONTRACT_SAVE_CSRF_PURPOSE)
+        if not validate_csrf_token(token):
             return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):
             return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
@@ -167,7 +172,6 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
         if not re.fullmatch(r'[0-9a-f]{64}', form['digest']):
             raise ValueError('BESS_RUN_CONFIRMATION_SCHEMA')
         user, record, owner = scope(request, form['project'])
-        from app.workbook.financing_csrf import extract_bound_token
         token = extract_bound_token(request, record.project_code, form['csrf_token'], purpose=bess_config.offer_purpose(
             form['scope'], form['content_hash'], form['digest']))
         if not validate_csrf_token(token):
@@ -251,7 +255,6 @@ async def save_cost_items(request: Request, _: None = Depends(require_v2_active)
             raise ValueError('BESS_FORM_SCHEMA')
         form = {k: v[0] for k, v in form.items()}
         user, record, owner = scope(request, form['project'])
-        from app.workbook.financing_csrf import extract_bound_token
         if not validate_csrf_token(extract_bound_token(request, record.project_code, form['csrf_token'], purpose=COST_ITEMS_PURPOSE)):
             return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):

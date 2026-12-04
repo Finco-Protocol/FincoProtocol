@@ -251,6 +251,9 @@ async def execute_draft_route(
     """
     snapshot = deps.collect_form_snapshot(form)
     project_record, existing = deps.project_workspace_from_snapshot(user, snapshot)
+    from app.workbook import bess_config
+    if bess_config.storage_v1_edits_closed(project_record):
+        raise bess_config.StorageV1ClosedError()
     project_code = project_record.project_code
     saved_snapshot = (
         existing.saved_snapshot
@@ -324,6 +327,9 @@ async def execute_discard_route(
     """
     snapshot = deps.collect_form_snapshot(form)
     project_record, _ = deps.project_workspace_from_snapshot(user, snapshot)
+    from app.workbook import bess_config
+    if bess_config.storage_v1_edits_closed(project_record):
+        raise bess_config.StorageV1ClosedError()
     project_code = project_record.project_code
     workspace_state = deps.discard_workspace_draft(
         user.user_id, project_record.project_id

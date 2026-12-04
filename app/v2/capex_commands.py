@@ -155,6 +155,10 @@ def _parse_new_line_amount_keur(raw: Any) -> float:
 
 
 def _check_project_allows(project_record: Any) -> None:
+    from app.workbook import bess_config
+
+    if bess_config.storage_v1_edits_closed(project_record):
+        raise CapexProtectedReferenceError(f"{bess_config.RELEASE_CLOSED}: {bess_config.RELEASE_CLOSED_MESSAGE}")
     try:
         assert_project_allows_capex_sub_lines(project_record)
     except PermissionError as exc:

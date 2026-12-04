@@ -294,6 +294,10 @@ async def grid_cost_lines_save(
         return resolved
     user, record, owner, ws = resolved
 
+    from app.workbook import bess_config
+    if bess_config.storage_v1_edits_closed(record):
+        return _json({"ok": False, "code": bess_config.RELEASE_CLOSED,
+                      "message": bess_config.RELEASE_CLOSED_MESSAGE}, 409)
 
     try:
         lines = _COST_LINES.validate_json(payload)

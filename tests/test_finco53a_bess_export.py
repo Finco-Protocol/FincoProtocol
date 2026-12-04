@@ -4,6 +4,7 @@ The workbook is built ONLY from the committed Run (its persisted evidence and it
 draft. Technology, assumptions and the per-period operating audit are the Storage ones; no Wind / PPA / P50 / generation placeholders.
 """
 from copy import deepcopy
+from dataclasses import replace
 from io import BytesIO
 import json
 
@@ -60,6 +61,196 @@ def _audit_table(sheet):
             break
         body.append(dict(zip(header, r)))
     return header, body
+
+
+def test_closing_storage_preserves_committed_history_and_blocks_new_writes(released, monkeypatch):
+    """Rehearse release closure against an owned project with a committed Run."""
+    from app import product_capability as capabilities
+    from app.v2.grid_router import router as grid_router
+    from app.workbook import bess_config
+    from tests.bess_run_confirmation import post_storage_run
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    released.client.app.include_router(grid_router, prefix="/v2")
+
+    record = _project(released, name="Storage rollback")
+    projection = _projection(released, record)
+    contract = projection["contract"]
+    assert _save(released, record, contract, projection).status_code == 303
+    committed, _ = run(released, record)
+    projection = _projection(released, record)
+    project = {"project": record.project_code}
+    open_workspace = released.client.get("/v2/model-react/workspace", params=project).json()
+    workbook = open_workspace["workbook"]
+    workbook_cas = {
+        "content_hash": workbook["composite_hash"], "workbook_version": workbook["version"],
+    }
+    scenarios_url = "/v2/model-react/scenarios"
+    open_scenarios = released.client.get(scenarios_url, params=project).json()
+    open_costs = released.client.get("/v2/model-react/costlines", params=project).json()
+
+    def history():
+        response = released.client.get("/v2/model-react/runs", params=project)
+        assert response.status_code == 200
+        return response.json()["runs"]
+
+    entries = history()
+    assert len(entries) == 1
+    export_params = {**project, "history_id": entries[0]["history_id"]}
+    export_url = "/v2/workbook/run-history/export"
+    original_book = _book(released.client.get(export_url, params=export_params))
+
+    # Undo the released fixture's Storage row and runtime switch together.
+    monkeypatch.setattr(capabilities, "PRODUCT_CAPABILITIES", tuple(
+        replace(capability, status=capabilities.ProductStatus.PREVIEW, runnable=False,
+                working_copy_editable=False, canonical_last_run=False, export_available=False)
+        if capability.key == "storage" else capability
+        for capability in capabilities.PRODUCT_CAPABILITIES
+    ))
+    monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", False)
+
+    workspace = released.client.get("/v2/model-react/workspace", params=project)
+    assert workspace.status_code == 200
+    assert workspace.json()["vertical"]["runnable"] is False
+    assert workspace.json()["save_all"]["available"] is False
+    inputs = released.client.get("/v2/model-react/inputs", params=project)
+    assert inputs.status_code == 409 and inputs.json()["code"] == bess_config.RELEASE_CLOSED
+    options = released.client.get(f"{BASE}/options").json()
+    create = released.client.post(f"{BASE}/create", json={
+        "request_id": options["request_id"], "csrf_token": options["csrf_token"],
+        "name": "Storage after rollback", "technology": "storage", "country": "XC",
+        "capacity_mw": 10, "acknowledge_preview": True,
+    })
+    assert create.status_code == 422 and create.json()["code"] == "VALIDATION_FAILED"
+
+    # Replay a still-valid token issued before closure through every scalar writer.
+    tax = {"field_id": "tax.assumptions.cit_rate_pct", "value": "27"}
+    batch = {**project, **workbook_cas, "scenario_id": workbook["scenario_id"], "cells": [tax]}
+    save_all = released.client.post("/v2/workbook/save-all", json={
+        **batch, "request_id": "rollback-save-all", "csrf_token": open_workspace["save_all"]["csrf_token"],
+    })
+    assert save_all.status_code == 422 and save_all.json()["code"] == bess_config.RELEASE_CLOSED
+    grid = post_valid_mutation(released.client, "/v2/workbook/grid/save", json=batch)
+    assert grid.status_code == 422 and grid.json()["code"] == bess_config.RELEASE_CLOSED
+    single = post_valid_mutation(released.client, "/v2/workbook/update",
+                                 data={**project, **workbook_cas, **tax}, follow_redirects=False)
+    assert single.status_code == 303 and bess_config.RELEASE_CLOSED in single.headers["location"]
+
+    scenario = open_scenarios["mutations"]["create"]
+    create_scenario = released.client.post(scenario["url"], data={
+        **project, "scenario_name": "Scenario after rollback", "csrf_token": scenario["csrf_token"],
+    })
+    assert create_scenario.status_code == 409 and create_scenario.json()["code"] == bess_config.RELEASE_CLOSED
+    closed_scenarios = released.client.get(scenarios_url, params=project).json()
+    assert closed_scenarios["scenarios"] == open_scenarios["scenarios"]
+    assert closed_scenarios["mutations"]["create"]["csrf_token"] == ""
+
+    cost_save = open_costs["save"]
+    save_cost = released.client.post(cost_save["url"], data={
+        **project, **workbook_cas, "csrf_token": cost_save["csrf_token"], "payload": "[]",
+    })
+    assert save_cost.status_code == 409 and save_cost.json()["code"] == bess_config.RELEASE_CLOSED
+    closed_costs = released.client.get("/v2/model-react/costlines", params=project).json()
+    assert closed_costs["lines"] == open_costs["lines"]
+    assert closed_costs["save"]["csrf_token"] == ""
+
+    refused = _save(released, record, contract, projection)
+    assert refused.status_code == 404
+    assert refused.json()["error"] == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"
+    assert post_storage_run(released, record.project_code).status_code == 409
+
+    from app.persistence.workspace_repository import get_workspace_state
+    after = get_workspace_state(USER, record.project_id)
+    assert after.draft_snapshot == committed.draft_snapshot
+    assert after.last_runtime_summary == committed.last_runtime_summary
+    assert history() == entries
+    restored_book = _book(released.client.get(export_url, params=export_params))
+    assert restored_book.sheetnames == original_book.sheetnames
+    for sheet in original_book.sheetnames:
+        assert _cells(restored_book[sheet]) == _cells(original_book[sheet]), sheet
+
+
+def test_closing_storage_blocks_legacy_scenario_state_and_investor_writers(released, monkeypatch):
+    """Every writer found reachable on a released Storage project refuses after closure; open state proves the route is real."""
+    import re
+    from app import product_capability as capabilities
+    from app.auth import COOKIE_NAME, create_session_token, generate_csrf_token
+    from app.persistence.db import get_cursor
+    from app.persistence.scenarios_repository import list_scenarios
+    from app.workbook import bess_config
+    from starlette.testclient import TestClient
+    from tests.test_investor_f4_workspace import document
+
+    monkeypatch.setenv("FINCO_APP_MODE", "development")
+    import main_web
+
+    record = _project(released, name="Storage legacy rollback")
+    projection = _projection(released, record)
+    assert _save(released, record, projection["contract"], projection).status_code == 303
+    run(released, record)
+    code = record.project_code
+    legacy = TestClient(main_web.app, base_url="https://legacy-rollback.local", raise_server_exceptions=False)
+    legacy.cookies.set(COOKIE_NAME, create_session_token(user_id=USER, username="admin"))
+    token = generate_csrf_token()
+
+    def fingerprint():
+        with get_cursor() as cur:
+            cur.execute("SELECT * FROM workspace_states WHERE project_id=?", (record.project_id,))
+            workspace = [tuple(row) for row in cur.fetchall()]
+            cur.execute("SELECT * FROM scenarios WHERE project_id=? ORDER BY scenario_id", (record.project_id,))
+            scenarios = [tuple(row) for row in cur.fetchall()]
+            cur.execute("SELECT COUNT(*) FROM projects")
+            projects = cur.fetchone()[0]
+        return workspace, scenarios, projects
+
+    def agreement_form(version):
+        page = legacy.get("/v2/workbook/investor/agreement", params={"project": code})
+        assert page.status_code == 200
+        doc = document()
+        doc["version"] = version
+        return dict(
+            project=code, action="save", agreement=json.dumps(doc),
+            content_hash=re.search('name="content_hash" value="([^"]*)"', page.text).group(1),
+            csrf_token=re.search('name="csrf_token" value="([^"]*)"', page.text).group(1))
+
+    # Open: the same routes really write, so a closed refusal below is the closure and not a fallback.
+    assert legacy.post("/v2/workbook/investor/agreement", data=agreement_form(1),
+                       headers={"HX-Request": "true"}).status_code == 200
+    created = legacy.post("/scenarios/add", data={"project_code": code, "scenario_name": "Legacy", "csrf_token": token})
+    assert created.status_code == 200
+    target = next(s for s in list_scenarios(USER, record.project_id) if not s.is_base_case).scenario_id
+    state_form = {"active_project": code, "csrf_token": token, "capacity_mw": "7"}
+    assert legacy.post("/scenarios/state/draft", data=state_form).status_code == 200
+    stale_investor = agreement_form(2)  # valid CAS at closure: only the release closure can refuse it
+
+    monkeypatch.setattr(capabilities, "PRODUCT_CAPABILITIES", tuple(
+        replace(capability, status=capabilities.ProductStatus.PREVIEW, runnable=False,
+                working_copy_editable=False, canonical_last_run=False, export_available=False)
+        if capability.key == "storage" else capability for capability in capabilities.PRODUCT_CAPABILITIES))
+    monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", False)
+
+    before = fingerprint()
+    attempts = {
+        "investor agreement": lambda: legacy.post("/v2/workbook/investor/agreement", data=stale_investor,
+                                                  headers={"HX-Request": "true"}),
+        "legacy scenario add": lambda: legacy.post("/scenarios/add", data={
+            "project_code": code, "scenario_name": "After", "csrf_token": token}),
+        "legacy scenario save": lambda: legacy.post("/scenarios/save", data={**state_form, "scenario_name": "After"}),
+        "legacy scenario duplicate": lambda: legacy.post(f"/scenarios/{target}/duplicate",
+                                                         data={"csrf_token": token, "project_code": code}),
+        "legacy scenario select": lambda: legacy.post(f"/scenarios/{target}/select",
+                                                      data={"csrf_token": token, "project_code": code}),
+        "legacy scenario rename": lambda: legacy.post(f"/scenarios/{target}/rename", data={
+            "csrf_token": token, "project_code": code, "scenario_name": "Renamed"}),
+        "legacy scenario archive": lambda: legacy.post(f"/scenarios/{target}/archive",
+                                                       data={"csrf_token": token, "project_code": code}),
+        "legacy draft": lambda: legacy.post("/scenarios/state/draft", data={**state_form, "capacity_mw": "9"}),
+    }
+    for name, attempt in attempts.items():
+        response = attempt()
+        assert response.status_code == 409, (name, response.status_code, response.text[:200])
+        assert bess_config.RELEASE_CLOSED in response.text, name
+        assert fingerprint() == before, name
 
 
 def test_last_run_export_is_the_storage_workbook_of_the_committed_run(released):

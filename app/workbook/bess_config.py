@@ -9,6 +9,40 @@ from finco_core.inputs._models import TechnicalParams
 FIELD_ID = "project_setup.bess.configuration"
 SNAPSHOT_KEY = "bess_native_config_json"
 ACTIVATION_ENABLED = False
+CONTRACT_SAVE_CSRF_PURPOSE = "bess-contract-save-v1"
+RELEASE_CLOSED = "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"
+RELEASE_CLOSED_MESSAGE = "Storage V1 is closed. This project is available to read and cannot be edited."
+
+
+def storage_v1_edits_closed(project_record) -> bool:
+    """Keep projects created by the Storage wizard read-only during rollback."""
+    if ACTIVATION_ENABLED or str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return False
+    from app.persistence.projects_repository import CREATE_COMPLETE, CREATE_REQUEST_KEY
+
+    creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
+    return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
+
+
+class StorageV1ClosedError(PermissionError):
+    """A write reached a Storage project whose release is closed; nothing was written."""
+
+    code = RELEASE_CLOSED
+
+    def __init__(self) -> None:
+        super().__init__(f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE}")
+
+
+def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
+    """Refuse a persistence write to a Storage project that is closed (rollback). Call before the first write."""
+    if ACTIVATION_ENABLED or not project_id:
+        return
+    from app.persistence.records import ProjectRecord
+
+    cursor.execute("SELECT * FROM projects WHERE project_id=?", (project_id,))
+    row = cursor.fetchone()
+    if row is not None and storage_v1_edits_closed(ProjectRecord.from_row(row)):
+        raise StorageV1ClosedError()
 
 # FINCO53C candidate: explicit Storage financing structure (closed with the switch above).
 FINANCING_MODE_FIELD_ID = "project_setup.bess.financing_mode"

@@ -123,7 +123,8 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
   if (read.state === "error") return <UnavailableNote message={read.message} onRetry={read.reload} />;
   const data = read.data;
   const protectedRef = data.project.protected_reference;
-  const disabled = protectedRef || busy || locked;
+  const readOnlyReason = data.project.read_only_reason;
+  const disabled = protectedRef || Boolean(readOnlyReason) || busy || locked;
   const nameTaken = (name: string) => data.scenarios.some((s) => !s.archived && s.name.trim().toLowerCase() === name.trim().toLowerCase());
 
   const create = async () => {
@@ -144,6 +145,7 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
     <section className="fm-card fm-section wf-section" aria-label="Scenario management" data-scenario-workspace="true">
       <div className="fm-card-title"><h2>Scenarios</h2><span>selecting or editing a scenario never runs the model</span></div>
       {protectedRef && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">References have a single immutable case. Start a project from this template to manage scenarios.</span></div>}
+      {readOnlyReason && <p className="fm-info-note">{readOnlyReason}</p>}
       {locked && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last scenario action could not be confirmed. Reload the workspace before changing scenarios again.</span></div>}
       <StatusNote status={status} />
       <p className="fm-info-note" data-active-scenario-banner="true">
