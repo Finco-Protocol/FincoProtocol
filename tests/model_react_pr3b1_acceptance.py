@@ -45,7 +45,7 @@ def test_pr3b1_read_layer_get_failures_and_race(live_server,fin_session,status):
     context,page,record,errors=fin_session('pr3b1-status-'+str(status))
     page.route('**/v2/model-react/financing/studio?*',lambda route:route.fulfill(status=status,content_type='application/json',body='{"ok":false,"code":"SYNTHETIC_REFUSAL"}'))
     page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
-    page.get_by_role('alert').filter(has_text=str(status)).wait_for(timeout=60000)
+    page.get_by_role('alert').filter(has_text=str(status)).first.wait_for(timeout=60000)      # FINCO61: Debt overview evidence panels each report the refusal
     assert page.locator('[data-run-zones="visible"]').count()==0
     assert page.get_by_role('button',name='Reload evidence').count()==1
 
@@ -98,7 +98,41 @@ def test_pr3b1_identity_mismatch_and_abort(live_server,fin_session,mode):
         assert page.locator('[data-run-zones="hidden"]').count()==1
         assert 'Last Run changed' in page.locator('.pr3b1').inner_text()
     else:
-        page.locator('[data-dm-section="term-sheet"] [role="alert"]').filter(has_text='409').wait_for(timeout=60000)
+        page.locator('[data-dm-section="term-sheet"] [role="alert"]').wait_for(timeout=60000)
+    assert page.locator('[data-run-zones="visible"]').count()==0
+
+
+def test_pr3b1_late_aborted_read_cannot_replace_remounted_scope(live_server,fin_session):
+    from playwright.sync_api import Error
+    context,page,record,errors=fin_session('pr3b1-reordered')
+    waiting=[]
+    def hold_first(route):
+        if not waiting: waiting.append(route)
+        else: route.continue_()
+    page.route('**/v2/model-react/financing/studio?*',hold_first)
+    page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
+    page.wait_for_selector('[data-financing-studio], [data-dm-evidence]')
+    for _ in range(100):
+        if waiting: break
+        page.wait_for_timeout(50)
+    assert len(waiting)==1
+    page.evaluate("location.hash='#overview'")
+    page.wait_for_selector('[data-financing-studio], [data-dm-evidence]',state='detached')
+    page.evaluate("history.pushState(null, '', location.pathname + '?financing=term-sheet#financing'); window.dispatchEvent(new HashChangeEvent('hashchange'))")
+    page.wait_for_selector('[data-run-state="NOT_RUN"]',timeout=60000)
+    try: waiting[0].fulfill(status=200,content_type='application/json',body='{"ok":false,"code":"LATE_OLD_READ"}')
+    except Error: pass  # the previous reader's AbortController already cancelled the route
+    assert page.locator('[data-run-state="NOT_RUN"]').count()==1
+    assert page.locator('[data-dm-section="term-sheet"] [role="alert"]').count()==0
+
+
+def test_pr3b1_protected_reference_keeps_existing_read_only_views(live_server,fin_session):
+    from app.persistence.projects_repository import get_reference_by_template_source
+    from app.services.project_library_service import ensure_reference_models
+    context,page,record,errors=fin_session('pr3b1-reference')
+    ensure_reference_models();reference=get_reference_by_template_source('generic_solar_reference')
+    page.goto(f'{live_server}/v2/model-react/{reference.project_code}?financing=term-sheet#financing')
+    page.locator('[data-dm-section="term-sheet"] [role="alert"]').filter(has_text='409').wait_for(timeout=60000)
     page.get_by_text('Existing Financing views',exact=True).click()
     page.get_by_role('navigation',name='Available existing Financing views').get_by_role('button',name='Debt terms',exact=True).click()
     page.wait_for_selector('[data-financing-editing]')     # FINCO61: the protected reference shows the in-page terms read-only
@@ -120,7 +154,7 @@ def test_pr3b1_wrong_scope_never_renders_working_terms(live_server,fin_session,k
         route.fulfill(response=response,json=body)
     page.route('**/v2/model-react/financing/studio?*',wrong_scope)
     page.goto(f'{live_server}/v2/model-react/{record.project_code}?financing=term-sheet#financing')
-    page.wait_for_selector('[data-run-state], [data-financing-studio] [role="alert"]',timeout=60000)
+    page.wait_for_selector('[data-run-state], [data-dm-section="term-sheet"] [role="alert"]',timeout=60000)
     assert marker not in page.locator('body').inner_text()
-    page.locator('[data-financing-studio] [role="alert"]').filter(has_text='scope changed').wait_for()
+    page.locator('[data-dm-section="term-sheet"] [role="alert"]').filter(has_text='scope changed').wait_for()
     assert page.locator('[data-run-zones="visible"]').count()==0
