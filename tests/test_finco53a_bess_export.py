@@ -85,6 +85,9 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     workbook_cas = {
         "content_hash": workbook["composite_hash"], "workbook_version": workbook["version"],
     }
+    scenarios_url = "/v2/model-react/scenarios"
+    open_scenarios = released.client.get(scenarios_url, params=project).json()
+    open_costs = released.client.get("/v2/model-react/costlines", params=project).json()
 
     def history():
         response = released.client.get("/v2/model-react/runs", params=project)
@@ -110,6 +113,8 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     assert workspace.status_code == 200
     assert workspace.json()["vertical"]["runnable"] is False
     assert workspace.json()["save_all"]["available"] is False
+    inputs = released.client.get("/v2/model-react/inputs", params=project)
+    assert inputs.status_code == 409 and inputs.json()["code"] == bess_config.RELEASE_CLOSED
     options = released.client.get(f"{BASE}/options").json()
     create = released.client.post(f"{BASE}/create", json={
         "request_id": options["request_id"], "csrf_token": options["csrf_token"],
@@ -130,6 +135,24 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     single = post_valid_mutation(released.client, "/v2/workbook/update",
                                  data={**project, **workbook_cas, **tax}, follow_redirects=False)
     assert single.status_code == 303 and bess_config.RELEASE_CLOSED in single.headers["location"]
+
+    scenario = open_scenarios["mutations"]["create"]
+    create_scenario = released.client.post(scenario["url"], data={
+        **project, "scenario_name": "Scenario after rollback", "csrf_token": scenario["csrf_token"],
+    })
+    assert create_scenario.status_code == 409 and create_scenario.json()["code"] == bess_config.RELEASE_CLOSED
+    closed_scenarios = released.client.get(scenarios_url, params=project).json()
+    assert closed_scenarios["scenarios"] == open_scenarios["scenarios"]
+    assert closed_scenarios["mutations"]["create"]["csrf_token"] == ""
+
+    cost_save = open_costs["save"]
+    save_cost = released.client.post(cost_save["url"], data={
+        **project, **workbook_cas, "csrf_token": cost_save["csrf_token"], "payload": "[]",
+    })
+    assert save_cost.status_code == 409 and save_cost.json()["code"] == bess_config.RELEASE_CLOSED
+    closed_costs = released.client.get("/v2/model-react/costlines", params=project).json()
+    assert closed_costs["lines"] == open_costs["lines"]
+    assert closed_costs["save"]["csrf_token"] == ""
 
     refused = _save(released, record, contract, projection)
     assert refused.status_code == 404

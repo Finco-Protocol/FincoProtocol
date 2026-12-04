@@ -441,7 +441,7 @@ export interface CostLineContingencyInfo {
 export interface CostLinesPayload {
   ok: true;
   sheet: "capex" | "opex";
-  project: { code: string; protected_reference: boolean };
+  project: { code: string; protected_reference: boolean; read_only_reason?: string };
   lines: CostLinePayload[];
   /** WF-06B additive ledger classification and saved group subtotals; `null` when unavailable (never fabricated). */
   projection?: CostLinesProjection | null;
@@ -582,7 +582,7 @@ export interface ScenarioRecordPayload {
 
 export interface ScenariosPayload {
   ok: true;
-  project: { code: string; protected_reference: boolean };
+  project: { code: string; protected_reference: boolean; read_only_reason?: string };
   active_scenario_id: string | null;
   active_scenario_name: string | null;
   scenarios: ScenarioRecordPayload[];

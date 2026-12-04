@@ -4102,6 +4102,17 @@ def _scenario_authority_oob(
     return html
 
 
+def _scenario_write_refusal(project_record, protected_message: str) -> JSONResponse | None:
+    from app.workbook import bess_config
+
+    if is_protected_reference(project_record):
+        return JSONResponse({"error": protected_message}, status_code=409)
+    if bess_config.storage_v1_edits_closed(project_record):
+        return JSONResponse({"error": bess_config.RELEASE_CLOSED_MESSAGE,
+                             "code": bess_config.RELEASE_CLOSED}, status_code=409)
+    return None
+
+
 @router.post("/workbook/scenarios/create")
 async def v2_scenario_create(
     request: Request,
@@ -4132,8 +4143,8 @@ async def v2_scenario_create(
     if project_record is None:
         return JSONResponse({"error": f"Project {project!r} not found."}, status_code=404)
 
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot create scenarios."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot create scenarios.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-create"):
@@ -4250,8 +4261,8 @@ async def v2_scenario_select(
     if project_record is None:
         return JSONResponse({"error": "Project not found."}, status_code=404)
 
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot modify scenarios."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot modify scenarios.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-select"):
@@ -4304,8 +4315,8 @@ async def v2_scenario_rename(
     if project_record is None:
         return JSONResponse({"error": "Project not found."}, status_code=404)
 
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot modify scenarios."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot modify scenarios.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-rename"):
@@ -4358,8 +4369,8 @@ async def v2_scenario_archive(
     if project_record is None:
         return JSONResponse({"error": "Project not found."}, status_code=404)
 
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot modify scenarios."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot modify scenarios.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-archive"):
@@ -4453,8 +4464,8 @@ async def v2_scenario_update_overrides(
     project_record, workspace_owner = resolve_accessible_project(user.user_id, project)
     if project_record is None:
         return JSONResponse({"error": "Project not found."}, status_code=404)
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot edit overrides."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot edit overrides.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-update-overrides"):
@@ -4564,8 +4575,8 @@ async def v2_scenario_remove_override(
     project_record, workspace_owner = resolve_accessible_project(user.user_id, project)
     if project_record is None:
         return JSONResponse({"error": "Project not found."}, status_code=404)
-    if is_protected_reference(project_record):
-        return JSONResponse({"error": "Protected reference — cannot edit overrides."}, status_code=409)
+    if (refusal := _scenario_write_refusal(project_record, "Protected reference — cannot edit overrides.")) is not None:
+        return refusal
 
     from app.workbook.mutation_csrf import validate_mutation_token
     if not validate_mutation_token(request, project, (await request.form()).get("csrf_token"), "scenario-remove-override"):

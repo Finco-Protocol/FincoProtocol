@@ -125,6 +125,10 @@ def _parse_new_line_opex_numerics(raw_amount: Any, raw_inflation: Any) -> tuple[
 
 
 def _check_project_allows(project_record: Any) -> None:
+    from app.workbook import bess_config
+
+    if bess_config.storage_v1_edits_closed(project_record):
+        raise OpexProtectedReferenceError(f"{bess_config.RELEASE_CLOSED}: {bess_config.RELEASE_CLOSED_MESSAGE}")
     try:
         assert_project_allows_opex_sub_lines(project_record)
     except PermissionError as exc:

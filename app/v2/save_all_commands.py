@@ -174,8 +174,10 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
     from app.workbook import bess_config
     from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
 
-    _capex_project_allows(project_record)
-    _opex_project_allows(project_record)
+    storage_closed = bess_config.storage_v1_edits_closed(project_record)
+    if not storage_closed:
+        _capex_project_allows(project_record)
+        _opex_project_allows(project_record)
     _check_workbook_version(data.workbook_version)
     parsed_lines = _validate_shape(data)
 
@@ -202,7 +204,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             conn.execute("ROLLBACK")          # read-only replay: nothing to commit
             return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True)
 
-        if bess_config.storage_v1_edits_closed(project_record):
+        if storage_closed:
             raise SaveAllInvalid(bess_config.RELEASE_CLOSED_MESSAGE, bess_config.RELEASE_CLOSED)
 
         ws_row = check_identity_in_tx(cur, user_id, project_id, data.content_hash)      # the ONE composite CAS

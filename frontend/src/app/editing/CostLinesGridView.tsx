@@ -516,7 +516,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     return true;
   });
   const lines = filtered.filter((l) => !collapsed.has(l.category));
-  const readOnlyProject = data?.project.protected_reference ?? true;
+  const readOnlyReason = data?.project.read_only_reason;
+  const readOnlyProject = Boolean(readOnlyReason) || (data?.project.protected_reference ?? true);
   // The grid is "refreshing" from the moment the workspace announces newer saved data until the read for it has landed: the composite
   // identity held in `data` belongs to the older state, so no line command may use it (a stale token would only be refused).
   const refreshing = loadedKey !== reloadKey;
@@ -910,7 +911,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         <div className="fm-info-note" role="status" data-cost-refreshing="true">
           {loadError ? <>{loadError} <button type="button" className="fm-btn" onClick={() => void load()}>Retry</button></> : "Updating to the latest saved state… adding or retiring lines is available again in a moment."}
         </div>)}
-      {readOnlyProject && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Line items of a reference are immutable.</span></div>}
+      {readOnlyReason && <p className="fm-info-note">{readOnlyReason}</p>}
+      {data.project.protected_reference && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Line items of a reference are immutable.</span></div>}
       {sheet === "opex" && data?.projection && !data.projection.bases && (
         <div className="fm-info-note" role="status" data-opex-bases-unavailable="true">The six group base amounts could not be loaded, so they are not listed here. Reload to try again; saved base amounts are not changed.</div>)}
       {status && <div className="fm-info-note" role={status.tone === "ok" ? "status" : "alert"} data-tone={status.tone}>{status.text}</div>}
