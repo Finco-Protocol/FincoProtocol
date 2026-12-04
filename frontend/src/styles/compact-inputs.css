@@ -373,3 +373,4 @@ tr[data-base-row] td { background: var(--accent-soft, #f7fafd); }
   .wfx-row .wfx-value .fm-input, .wfx-row .wfx-value .fm-field-value { min-height: 40px; height: 40px; font-size: 16px; }
   .wfx-row .wfx-status { grid-column: 1 / -1; }
 }
+.wfx-note { font-size: 0.8rem; color: var(--fm-muted, #5b6b7c); }

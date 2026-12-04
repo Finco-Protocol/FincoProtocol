@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import pytest
+from playwright.sync_api import expect
 from tests.test_workflow_c_browser_v1 import live_server, browser
 
 @pytest.mark.parametrize('kind',['solar','wind','data_center','ev_charging'])
@@ -21,12 +22,24 @@ def test_low_and_standard_percent_are_distinct_after_save_and_reload(live_server
         page=context.new_page();page.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing=terms#financing')
         rows=[]
         for human,text in [(.056,'0.056'),(5.6,'5.60')]:
-            field=page.get_by_label('All-in Interest Rate (%)',exact=True)
+            # FINCO61: the legacy `?financing=terms` alias lands on the single Financing page, where the canonical
+            # editor is the Financing block editor. The unit is exposed as the field's accessible description and the
+            # block Save posts the existing atomic Save All with exactly this field.
+            root=page.locator('[data-financing-editing]')
+            field=root.get_by_label('All-in Interest Rate',exact=True)
+            field.wait_for(timeout=60000)
+            assert page.locator('[data-field-id="debt.senior.interest_rate_pct"]').count()==1  # no duplicate editor
+            expect(field).to_have_accessible_description('%')
             field.fill(text)
-            page.get_by_role('button',name='Save All-in Interest Rate',exact=True).click()
-            page.wait_for_function("() => document.body.innerText.includes('saved and verified')")
+            with page.expect_request(lambda r:r.method=='POST' and r.url.endswith('/v2/workbook/save-all')) as sent:
+                root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
+            body=json.loads(sent.value.post_data)
+            assert body['cells']==[{'field_id':'debt.senior.interest_rate_pct','value':text}]
+            assert body['cost_lines']==[] and body['contracts_json'] is None
+            page.wait_for_function("() => document.body.innerText.includes('Saved and read back: All-in Interest Rate. The model was not run.')")
             page.reload()
-            field=page.get_by_label('All-in Interest Rate (%)',exact=True)
+            field=page.locator('[data-financing-editing]').get_by_label('All-in Interest Rate',exact=True)
+            field.wait_for(timeout=60000)
             assert float(field.input_value())==human
             api=context.request.get(f'{live_server}/v2/model-react/fields/debt?project={rec.project_code}').json()
             row=next(x for x in api['fields'] if x['field_id']=='debt.senior.interest_rate_pct')
