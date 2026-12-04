@@ -145,7 +145,7 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   const capexTotalDraft = useMemo(() => draft.capex.reduce((s, r) => s + (Number(r.amount) || 0), 0), [draft]);
 
   return (
-    <section className="bess-costs" aria-labelledby="bess-costs-title" data-bess-costs={costs.mode}
+    <section className="bess-costs" id="bess-costs" tabIndex={-1} aria-labelledby="bess-costs-title" data-bess-costs={costs.mode}
              data-bess-costs-state={locked ? "unknown" : busy ? "saving" : dirty ? "dirty" : "clean"}>
       <h4 id="bess-costs-title">Hard CAPEX and fixed OPEX <span className="bess-badge" data-bess-costs-mode={costs.mode}>
         {savedItemized ? "Itemized lines (saved)" : "Total-only (saved)"}</span></h4>

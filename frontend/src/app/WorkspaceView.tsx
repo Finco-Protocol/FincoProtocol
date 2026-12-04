@@ -44,6 +44,7 @@ import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from ".
 import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
 import { fetchRevenueContracts } from "./api";
 import { changeLifecycle } from "./library/api";
+import { cancelTimingFocus } from "./timing/timingFocus";
 import type { LifecycleCapability } from "./library/types";
 
 type Section = WorkspaceSection;
@@ -168,6 +169,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [importOpen, setImportOpen] = useState(false);
   const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
+  // FINCO53E-A: a pending "focus the construction start" intent never survives a project or workspace-route change.
+  useEffect(() => () => cancelTimingFocus(), [project, section]);
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
   const [identityReads, setIdentityReads] = useState(0);
@@ -340,9 +343,23 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     if (isCostWorkbench(route)) setLastBench((prev) => (prev && prev.sheet === route.input && prev.view === route.view ? prev : { sheet: route.input, view: route.view }));
   }, [destination]);
 
+  // FINCO53E-A: an #inputs/<group> navigation moves focus to its group ONCE.  A later refresh of the Inputs projection (after any
+  // Save) re-renders with the same destination and must never pull focus out of the field the user is typing in.
+  // The group is only rendered once the Inputs read lands, so the move can happen well after the navigation: if the user has
+  // meanwhile moved into an editable control (anything but what was focused when they navigated), the jump never takes it away.
+  const routeFocusApplied = useRef<string | null>(null);
+  const routeFocusOrigin = useRef<Element | null>(null);
+  useEffect(() => { routeFocusApplied.current = null; routeFocusOrigin.current = document.activeElement; }, [destination, section]);
   useEffect(() => {
     const route = workspaceRoute(destination);
     if (!route.input || section !== "inputs" || !inputs) return;
+    if (routeFocusApplied.current === destination) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== routeFocusOrigin.current && active.isConnected
+        && active.matches("input, select, textarea, [contenteditable='true']")) {
+      routeFocusApplied.current = destination;
+      return;
+    }
     const target = isCostWorkbench(route)
       ? document.getElementById("wf-inputs-costs")
       : route.input === "tax"
@@ -351,6 +368,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
         ? document.querySelector<HTMLElement>('[data-grid-section="project_setup-technical"]') ?? document.getElementById(INPUT_DESTINATIONS[route.input].target)
         : document.getElementById(INPUT_DESTINATIONS[route.input].target);
     if (target) {
+      routeFocusApplied.current = destination;
       if (target instanceof HTMLDetailsElement) target.open = true;
       target.tabIndex = -1;
       target.scrollIntoView({ block: "start" });
@@ -644,12 +662,20 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div id="wf-inputs-setup" tabIndex={-1}>
                       <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} />
                       <details className="rx-card" id="wf-inputs-timing" data-timing-section="true" open={timingOpen}
-                               onToggle={(event) => setTimingOpen((event.currentTarget as HTMLDetailsElement).open)}>
+                               onToggle={(event) => {
+                                 const open = (event.currentTarget as HTMLDetailsElement).open;
+                                 if (!open) cancelTimingFocus(project);          // closing the section drops a pending jump focus
+                                 setTimingOpen(open);
+                               }}>
                         <summary>Plan construction timing</summary>
                         {timingOpen && <ConstructionTiming project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaveCells={saveCells} onSaved={afterMutation} />}
                       </details>
                     </div>
-                    <InputsCostCards project={project} workspace={workspace} reloadKey={dataVersion} onOpen={(sheet) => navigateTo(`inputs/${sheet}` as WorkspaceDestination)} />
+                    {isStorageProject && bessActive
+                      // FINCO53E: Storage CAPEX/OPEX are owned by the Storage cost authority (total-only or itemized lines) shown in the Storage
+                      // panel below; the generic line-item cards would show a non-authoritative figure ("Unavailable" / template OPEX lines).
+                      ? <p className="rx-card" role="note" data-storage-cost-pointer="true">Storage CAPEX and fixed OPEX: see <a href="#bess-costs" onClick={(e) => { e.preventDefault(); const panel = document.getElementById("bess-costs"); panel?.scrollIntoView({ block: "start" }); panel?.focus({ preventScroll: true }); }}>Hard CAPEX and fixed OPEX</a> in the Storage panel below (the active cost authority used by the Run).</p>
+                      : <InputsCostCards project={project} workspace={workspace} reloadKey={dataVersion} onOpen={(sheet) => navigateTo(`inputs/${sheet}` as WorkspaceDestination)} />}
                     <div id="wf-inputs-grid" tabIndex={-1}>
                       {route.input === "tax" && !gridPayload.grid.sections.some((item) => item.section_id === "tax-assumptions") &&
                         <p role="status" data-tax-navigation-fallback="true">Tax assumptions are not available in this project's input grid. Showing available assumptions.</p>}

@@ -1577,7 +1577,13 @@ def v2_apply_batch_draft_update_in_tx(
             except ValueError as exc:
                 raise FieldValidationError(str(exc)) from exc
 
-    if seen_ids & {"project_setup.bess.financing_mode", "debt.senior.gearing_pct"}:
+    # FINCO53E: Save All never writes an inactive total-only Storage cost input while ITEMIZED is active.
+    from app.workbook.bess_costs import refuse_inactive_cost_write
+    from app.workbook.registry import WORKBOOK as _WB_COST
+    refuse_inactive_cost_write(candidate.to_snapshot(), tuple(_WB_COST.field(fid).snapshot_key for fid in seen_ids))
+
+    if seen_ids & {"project_setup.bess.financing_mode", "debt.senior.gearing_pct", "debt.senior.tenor_years",
+                   "project_setup.technical.horizon_years"}:
         # FINCO53C: the Storage financing structure and its explicit 0 % gearing are validated together.
         from app.workbook.bess_config import validate_proposed_storage_financing
         validate_proposed_storage_financing(candidate.to_snapshot())

@@ -188,3 +188,50 @@ Otherwise use concurrency 1 (≥ 1.6 GB headroom), or cap the Storage horizon lo
    This is not a code defect.
 
 Activation and rollback recipe: evidence pack (`FINCO53D_ACTIVATION_AND_ROLLBACK_RECIPE.md`, `FINCO53D_ACTIVATION_RECIPE.patch`), not committed.
+
+## 12. FINCO53E / FINCO53E-A — enabled rehearsal, activation inventory, UI focus fixes (closed flag; nothing approved here)
+
+### Enabled scratch rehearsal (outside Git)
+
+Tree: PR head plus the activation overlay (literal `ACTIVATION_ENABLED = True`; Storage registry row LIVE, runnable, working copy,
+canonical Last Run, export; `cloneable=False`, `api_available=False`; `_PILOT_TIER` PREVIEW; flags test moves `bess_config` to RELEASED).
+Server: `uvicorn main_web:app` as a separate process, `FINCO_APP_MODE=pilot` with random secrets and admin password (pilot refused to start
+without one), isolated SQLite DB, `FINCO_MODEL_EXECUTION_MODE=process`, concurrency 2, built React assets, Chromium, real signed session
+and CSRF. Synthetic data only. 15/15 passed:
+
+* Senior/all-equity × total-only/itemized: create → contract Save → confirm → Run CURRENT → edit STALE → re-run; historical XLSX of the
+  first Run identical except its live "Run state" label (CURRENT → HISTORICAL).
+* Refusals: negative price (nothing written); fixed sources > Uses in the browser with the exact excess (all-equity 400 kEUR vs 500 kEUR
+  share capital → 100.00 kEUR), no Run; foreign user cannot read; legacy clone route refused, nothing created.
+* Layout 1440/768/390: no horizontal overflow; axe-core 4.10.2 (wcag2a/aa) on the Storage panel: 0 violations.
+* Busy at limit + 1 (three concurrent Runs, limit 2): React Run with an intent key → `409 FAILED / ADMISSION_REFUSED` (existing typed
+  ledger contract, `tests/test_pr394_f4_run_failure_reason_v1.py`); Run without an intent key → `429 MODEL_EXECUTION_BUSY`,
+  `Retry-After: 5`. The refused Run commits nothing; the other two commit.
+
+| Horizon (process executor, one Run, real HTTP) | Wall | Peak worker RSS | Peak process tree RSS |
+|---|---|---|---|
+| 2 y | 1.5 s | 169 MB | 273 MB |
+| 10 y | 5.5 s | 469 MB | 605 MB |
+| 25 y | 14.1 s | 1 049 MB | 1 287 MB |
+| 34 y | 21.1 s | 1 387 MB | 1 840 MB |
+
+Three concurrent 25-year Runs (limit 2): peak process tree ≈ 2.1 GB. This container is **not** the production host:
+**`D7_HOST_EVIDENCE_MISSING`** (operator commands in §11).
+
+### Activation commit inventory (not applied)
+
+On the enabled tree, 43 tests fail that pass with the switch closed. They must be converted together with the activation commit: closed-switch
+and PREVIEW-posture assertions (Storage creator/projection/all-equity/run-confirmation closure, `_PILOT_TIER`, registry PREVIEW flags,
+library card counts, FINCO56 flag-closure sub-assertions), plus three that need more than a flip:
+
+1. `test_product_capability_consistency.py::test_live_keys_match_between_registry_and_api` — LIVE vs `api_available=False` (decision packet §9, D6).
+2. `test_p0_4_capability_contract.py` template-source map — Storage's `generic_storage_reference` is already canonical; the test map needs it.
+3. `test_trust_readiness_registry.py::test_generated_documents_are_up_to_date` — regenerate `docs/readiness/*` with
+   `python tools/render_readiness_docs.py`.
+
+### UI focus fixes (FINCO53E-A; all verticals; no financial effect)
+
+* Delegated "Edit in Construction timing" links now record one focus intent that ConstructionTiming consumes once its start input is
+  mounted and ready (previously a 15-frame poll that gave up on a slow read — the hosted FINCO51 failure).
+* An `#inputs/<group>` route focuses its group once per navigation, not again on every Inputs refresh after a Save (previously stole focus
+  mid-typing — the intermittent FINCO53D keyboard failure, also present on main).
