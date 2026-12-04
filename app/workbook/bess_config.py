@@ -23,6 +23,27 @@ def storage_v1_edits_closed(project_record) -> bool:
     creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
     return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
 
+
+class StorageV1ClosedError(PermissionError):
+    """A write reached a Storage project whose release is closed; nothing was written."""
+
+    code = RELEASE_CLOSED
+
+    def __init__(self) -> None:
+        super().__init__(f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE}")
+
+
+def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
+    """Refuse a persistence write to a Storage project that is closed (rollback). Call before the first write."""
+    if ACTIVATION_ENABLED or not project_id:
+        return
+    from app.persistence.records import ProjectRecord
+
+    cursor.execute("SELECT * FROM projects WHERE project_id=?", (project_id,))
+    row = cursor.fetchone()
+    if row is not None and storage_v1_edits_closed(ProjectRecord.from_row(row)):
+        raise StorageV1ClosedError()
+
 # FINCO53C candidate: explicit Storage financing structure (closed with the switch above).
 FINANCING_MODE_FIELD_ID = "project_setup.bess.financing_mode"
 FINANCING_MODE_KEY = "bess_financing_mode"

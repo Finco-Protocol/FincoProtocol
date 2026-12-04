@@ -73,6 +73,19 @@ if TYPE_CHECKING:
 class DuplicateScenarioName(ValueError):
     """A non-archived scenario with this name already exists in the project."""
 
+def _refuse_closed_storage(cur, project_id) -> None:
+    from app.workbook import bess_config
+
+    bess_config.assert_storage_v1_open_in_tx(cur, project_id)
+
+
+def _refuse_closed_storage_for_scenario(cur, user_id: str, scenario_id: str) -> None:
+    cur.execute("SELECT project_id FROM scenarios WHERE scenario_id=? AND user_id=?", (scenario_id, user_id))
+    row = cur.fetchone()
+    if row is not None:
+        _refuse_closed_storage(cur, row[0])
+
+
 
 def resolve_scenario_snapshot(
     base_input_set: dict[str, Any],
@@ -197,6 +210,7 @@ def rename_scenario(user_id: str, scenario_id: str, new_name: str, *, reject_dup
     case-only rename of its own name still works.  Raises :class:`DuplicateScenarioName`; off by default for existing callers.
     """
     with get_cursor() as cur:
+        _refuse_closed_storage_for_scenario(cur, user_id, scenario_id)
         if reject_duplicate_name:
             cur.execute(
                 "SELECT 1 FROM scenarios t JOIN scenarios o ON o.project_id=t.project_id AND o.user_id=t.user_id "
@@ -214,6 +228,7 @@ def rename_scenario(user_id: str, scenario_id: str, new_name: str, *, reject_dup
 
 def archive_scenario(user_id: str, scenario_id: str) -> bool:
     with get_cursor() as cur:
+        _refuse_closed_storage_for_scenario(cur, user_id, scenario_id)
         cur.execute(
             "UPDATE scenarios SET archived=1, updated_at=? WHERE scenario_id=? AND user_id=?",
             (_now_utc().isoformat(), scenario_id, user_id),
@@ -239,6 +254,7 @@ def promote_scenario_to_base_case(user_id: str, scenario_id: str) -> "Optional[S
         target = cur.fetchone()
         if target is None:
             return None
+        _refuse_closed_storage(cur, target[0])
         now = _now_utc().isoformat()
         cur.execute(
             "UPDATE scenarios SET is_base_case=0, updated_at=? "
@@ -277,6 +293,7 @@ def duplicate_scenario(user_id: str, scenario_id: str, new_name: Optional[str] =
     overrides = copy.deepcopy(record.overrides or {})
 
     with get_cursor() as cur:
+        _refuse_closed_storage(cur, record.project_id)
         cur.execute(
             """
             INSERT INTO scenarios (
@@ -374,6 +391,7 @@ def select_scenario(
         if record is None or record.project_id != project_id or record.archived:
             conn.execute("ROLLBACK")
             return False
+        _refuse_closed_storage(cur, project_id)
         cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?",
                     (user_id, project_id))
         wrow = cur.fetchone()
@@ -591,6 +609,7 @@ def save_scenario(
     replay_metadata.setdefault("scenario_id", scenario_id)
 
     with get_cursor() as cur:
+        _refuse_closed_storage(cur, project_id)
         cur.execute(
             """
             INSERT INTO scenarios (
@@ -676,6 +695,7 @@ def add_scenario(
     replay_metadata["action"] = "add_scenario"
 
     with get_cursor() as cur:
+        _refuse_closed_storage(cur, project_id)
         if reject_duplicate_name:
             cur.execute(
                 "SELECT 1 FROM scenarios WHERE user_id=? AND project_id=? AND archived=0 AND is_base_case=0 "
@@ -759,6 +779,7 @@ def _store_scenario_override_edit(record, mutate):
         if row is None:
             return None
         current = ScenarioRecord.from_row(row)
+        _refuse_closed_storage(cur, current.project_id)
         overrides = dict(current.overrides)
         mutate(overrides)
         resolved = resolve_scenario_snapshot(current.base_input_set, overrides)

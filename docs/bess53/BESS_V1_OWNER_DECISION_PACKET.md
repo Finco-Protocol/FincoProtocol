@@ -174,3 +174,80 @@ Unchanged and disclosed: tax life = book life; the Storage creator is not atomic
 | D6 | Recommended: LIVE semantics, runnable, working copy, canonical Last Run, export; `cloneable=False`, `api_available=False`. **Conflict found:** the registry invariant "every LIVE model key has a public API reference key" (`tests/test_product_capability_consistency.py::test_live_keys_match_between_registry_and_api`) contradicts `api_available=False`. Owner to choose: (a) narrow that invariant to `api_available` capabilities, or (b) keep `status=PREVIEW` with the runnable capabilities | **PENDING — D6 invariant choice** |
 | D7 | Container re-profile on a literally enabled tree (release proposal §12). Production host evidence still missing | **`D7_HOST_EVIDENCE_MISSING`** |
 | D8 | Recommended: existing point-to-point calendar, disclosed | **PENDING** |
+
+## 10. FINCO53F continuation — one approval request, D7 host request, rollback-guard findings (closed flag; nothing approved here)
+
+`ACTIVATION_ENABLED` stays literal `False` and the Storage registry row stays PREVIEW / non-runnable. Merging #503/#505, a green Model CI or a request
+for a fix is **not** an approval. No row below is recorded as approved; the approval columns are filled by the owner, with source and date, and no
+credential or private communication is copied here.
+
+### 10.1 Approval request (answer once; the activation commit follows in the same PR)
+
+| ID | Choice requested (exact) | Approved? / source / date |
+|---|---|---|
+| D1 | Limited standalone grid-merchant Storage V1, released only after every gate in the FINCO53F acceptance list | PENDING |
+| D2 / D2-M | Generic tax template. An explicit effective CIT rate is **mandatory**: 0 % is valid; a blank or `TEMPLATE_DEFAULT_NOT_ENTERED` rate is refused before Run even if the confirmation is ticked. No statutory country claim. Existing FIFO loss rules; tax depreciation = book life | PENDING |
+| D3 | Senior debt + ordinary sponsor equity, **or** explicit all-equity with 0 % gearing. No SHL. A failed Senior sizing stays a refusal | PENDING |
+| D4 | D4-A: editable six CAPEX / five fixed-OPEX labels with explicit class, life, payment weights, indexation; total-only stays the default. No duplicate authority, no automatic allocation, no separate tax life or non-depreciable hard costs | PENDING |
+| D5 | Every exclusion in §7 stays closed | PENDING |
+| D6 | LIVE, runnable, editable, canonical Last Run, export enabled; `cloneable=False`, `api_available=False`. `test_live_keys_match_between_registry_and_api` becomes capability-aware (every LIVE key outside the explicit "no public API" set is on the API; Storage is LIVE but not exposed; other keys unchanged). The #503 legacy clone refusal (303 → 409) is confirmed | PENDING |
+| D7 | The Run/horizon/concurrency envelope in §10.2, **only after** the operator supplies the §10.2 numbers | **PENDING — `D7_HOST_EVIDENCE_MISSING`** |
+| D8 | Existing point-to-point windows `[previous cash date, cash date)`, ACT/360 interest, inclusive-day fixed OPEX; the final-day dispatch exclusion is disclosed. No calendar redesign | PENDING |
+
+### 10.2 D7 — read-only host report requested from the operator
+
+Nothing is changed, restarted, stressed or deployed. Do not send environment dumps or command lines (they can hold secrets). Run on each production web host, once at
+normal load, and send the output:
+
+```bash
+date -u; nproc; free -m
+cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events 2>/dev/null
+cat /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/memory/memory.max_usage_in_bytes 2>/dev/null
+cat /sys/fs/cgroup/cpu.max 2>/dev/null
+systemctl show <web-unit> -p MemoryMax -p MemoryHigh -p TasksMax -p CPUQuotaPerSecUSec -p NRestarts
+printenv FINCO_MODEL_EXECUTION_MODE FINCO_MODEL_EXECUTION_CONCURRENCY FINCO_MODEL_EXECUTION_TIMEOUT_SECONDS
+ps -eo pid,ppid,rss,comm --sort=-rss | head -20
+df -h / <database-dir> <backup-dir>
+```
+
+Required in the reply (units, and per host / per instance / shared): CPU count and quota; RAM total and available; effective cgroup memory limit, current, peak and OOM events;
+service `MemoryMax` and `TasksMax`; number of web instances **and worker processes per instance** (the admission gate is process-local, so concurrency multiplies by workers);
+executor mode, concurrency and timeout; baseline and peak RSS of the web process; other services sharing the memory budget and their RSS; free disk for the database and
+backups. Mark each figure observed or estimated.
+
+Budget rule (conservative; container figures are not production evidence). Documented single-Run process-tree peaks: 34 y ≈ 1.84 GB, 25 y ≈ 1.29 GB.
+
+| Horizon | Concurrency | Peak tree (documented × concurrency) | Plus 25 % margin | Must be free **in addition to** OS, web RSS and other services |
+|---|---|---|---|---|
+| 34 y | 1 | 1.84 GB | 2.30 GB | yes |
+| 34 y | 2 | 3.68 GB | 4.60 GB | yes |
+| 25 y | 1 | 1.29 GB | 1.61 GB | yes |
+| 25 y | 2 | 2.58 GB | 3.23 GB | yes |
+
+Outcome rule: if the free budget per web instance covers the row, that row is the candidate envelope. If it does not, the options are a lower Storage horizon, a Storage-specific
+admission cap enforced in every writer and in Run (tested at limit and limit + 1), or an operator-approved global concurrency change with its impact on other verticals. An unlimited
+cgroup is not unlimited host RAM. Without this report the verdict stays `D7_HOST_EVIDENCE_MISSING`; with a budget below the smallest row it is `D7_CAPACITY_INSUFFICIENT`.
+
+### 10.3 Rollback-guard review (FINCO53F, reproduced on the pushed head, then fixed)
+
+The #506 guards covered the V2 writers. Driving a Storage project through its committed Run, closing the registry row and the switch in-process, and then replaying still-valid
+requests against the real routes found three more paths that still **wrote** (each proven red before the fix and green after, `tests/test_finco53a_bess_export.py::test_closing_storage_blocks_legacy_scenario_state_and_investor_writers`):
+
+* `POST /v2/workbook/investor/agreement` — saved an agreement into the closed project.
+* Legacy `POST /scenarios/add|save`, `/scenarios/{id}/duplicate|select|rename|archive|update-overrides` — created, duplicated, selected or archived scenarios; Select also changed the active scenario.
+* Legacy `POST /scenarios/state/draft` and `/discard` — rewrote the draft.
+
+They now refuse with `409 BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` and leave workspace, scenario and project rows byte-identical (full-row fingerprint). Scenario writers are guarded at the
+repository transaction, so any other caller is covered. Writers that go through `WorkbookUpdateService`, `save_all` or the snapshot adapter were already refused (developer economics,
+CAPEX profiles, annual exceptions, goal-seek apply, calendar frequency, import apply). Solar/Wind-only writers (interest tax, revenue curves, equity SHL, what-if) and acquisition
+(needs acquisition evidence a Storage Run does not carry) are not reachable from a Storage project.
+
+Not proven, stated as such: legacy `POST /run` and `/save-run` were refused by their own "unsaved edits" gate in this fixture and were not driven past it; the closed snapshot adapter
+also refuses them, but that was not exercised end to end. The CAPEX spending-profile Save fails closed through the adapter as an unhandled 500 rather than a typed 409 (state unchanged).
+The COMPLETE-marker predicate covers wizard-created Storage projects; it was not proven for any other Storage project type, and no such project can exist while the creator has been closed.
+
+### 10.4 What remains after the approvals (same PR, no further phase)
+
+D2-M implementation with tests; literal switch + registry/tier/library/docs/roadmap/readiness alignment and `python tools/render_readiness_docs.py`; capability-aware API/LIVE test; the
+flag test moved to RELEASED with its tamper fixture and the enumerated old closure assertions converted to active boundary/rollback assertions; the real-process enabled rehearsal and
+rollback/restart rehearsal; exact enabled-head FULL Model CI 23/23; fresh independent review; formal CODEOWNERS approval (human).

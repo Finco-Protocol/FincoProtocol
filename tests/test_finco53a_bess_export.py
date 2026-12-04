@@ -170,6 +170,89 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
         assert _cells(restored_book[sheet]) == _cells(original_book[sheet]), sheet
 
 
+def test_closing_storage_blocks_legacy_scenario_state_and_investor_writers(released, monkeypatch):
+    """Every writer found reachable on a released Storage project refuses after closure; open state proves the route is real."""
+    import re
+    from app import product_capability as capabilities
+    from app.auth import COOKIE_NAME, create_session_token, generate_csrf_token
+    from app.persistence.db import get_cursor
+    from app.persistence.scenarios_repository import list_scenarios
+    from app.workbook import bess_config
+    from starlette.testclient import TestClient
+    from tests.test_investor_f4_workspace import document
+
+    monkeypatch.setenv("FINCO_APP_MODE", "development")
+    import main_web
+
+    record = _project(released, name="Storage legacy rollback")
+    projection = _projection(released, record)
+    assert _save(released, record, projection["contract"], projection).status_code == 303
+    run(released, record)
+    code = record.project_code
+    legacy = TestClient(main_web.app, base_url="https://legacy-rollback.local", raise_server_exceptions=False)
+    legacy.cookies.set(COOKIE_NAME, create_session_token(user_id=USER, username="admin"))
+    token = generate_csrf_token()
+
+    def fingerprint():
+        with get_cursor() as cur:
+            cur.execute("SELECT * FROM workspace_states WHERE project_id=?", (record.project_id,))
+            workspace = [tuple(row) for row in cur.fetchall()]
+            cur.execute("SELECT * FROM scenarios WHERE project_id=? ORDER BY scenario_id", (record.project_id,))
+            scenarios = [tuple(row) for row in cur.fetchall()]
+            cur.execute("SELECT COUNT(*) FROM projects")
+            projects = cur.fetchone()[0]
+        return workspace, scenarios, projects
+
+    def agreement_form(version):
+        page = legacy.get("/v2/workbook/investor/agreement", params={"project": code})
+        assert page.status_code == 200
+        doc = document()
+        doc["version"] = version
+        return dict(
+            project=code, action="save", agreement=json.dumps(doc),
+            content_hash=re.search('name="content_hash" value="([^"]*)"', page.text).group(1),
+            csrf_token=re.search('name="csrf_token" value="([^"]*)"', page.text).group(1))
+
+    # Open: the same routes really write, so a closed refusal below is the closure and not a fallback.
+    assert legacy.post("/v2/workbook/investor/agreement", data=agreement_form(1),
+                       headers={"HX-Request": "true"}).status_code == 200
+    created = legacy.post("/scenarios/add", data={"project_code": code, "scenario_name": "Legacy", "csrf_token": token})
+    assert created.status_code == 200
+    target = next(s for s in list_scenarios(USER, record.project_id) if not s.is_base_case).scenario_id
+    state_form = {"active_project": code, "csrf_token": token, "capacity_mw": "7"}
+    assert legacy.post("/scenarios/state/draft", data=state_form).status_code == 200
+    stale_investor = agreement_form(2)  # valid CAS at closure: only the release closure can refuse it
+
+    monkeypatch.setattr(capabilities, "PRODUCT_CAPABILITIES", tuple(
+        replace(capability, status=capabilities.ProductStatus.PREVIEW, runnable=False,
+                working_copy_editable=False, canonical_last_run=False, export_available=False)
+        if capability.key == "storage" else capability for capability in capabilities.PRODUCT_CAPABILITIES))
+    monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", False)
+
+    before = fingerprint()
+    attempts = {
+        "investor agreement": lambda: legacy.post("/v2/workbook/investor/agreement", data=stale_investor,
+                                                  headers={"HX-Request": "true"}),
+        "legacy scenario add": lambda: legacy.post("/scenarios/add", data={
+            "project_code": code, "scenario_name": "After", "csrf_token": token}),
+        "legacy scenario save": lambda: legacy.post("/scenarios/save", data={**state_form, "scenario_name": "After"}),
+        "legacy scenario duplicate": lambda: legacy.post(f"/scenarios/{target}/duplicate",
+                                                         data={"csrf_token": token, "project_code": code}),
+        "legacy scenario select": lambda: legacy.post(f"/scenarios/{target}/select",
+                                                      data={"csrf_token": token, "project_code": code}),
+        "legacy scenario rename": lambda: legacy.post(f"/scenarios/{target}/rename", data={
+            "csrf_token": token, "project_code": code, "scenario_name": "Renamed"}),
+        "legacy scenario archive": lambda: legacy.post(f"/scenarios/{target}/archive",
+                                                       data={"csrf_token": token, "project_code": code}),
+        "legacy draft": lambda: legacy.post("/scenarios/state/draft", data={**state_form, "capacity_mw": "9"}),
+    }
+    for name, attempt in attempts.items():
+        response = attempt()
+        assert response.status_code == 409, (name, response.status_code, response.text[:200])
+        assert bess_config.RELEASE_CLOSED in response.text, name
+        assert fingerprint() == before, name
+
+
 def test_last_run_export_is_the_storage_workbook_of_the_committed_run(released):
     env = released
     record = _project(env)

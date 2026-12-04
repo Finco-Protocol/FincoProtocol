@@ -225,6 +225,14 @@ async def _model_execution_busy_handler(request: Request, exc: _ModelBusy):
     return JSONResponse({"state": _MODEL_BUSY_CODE, "message": _MODEL_BUSY_MESSAGE}, status_code=429, headers=headers)
 
 
+from app.workbook.bess_config import StorageV1ClosedError as _StorageV1Closed  # noqa: E402
+
+
+@app.exception_handler(_StorageV1Closed)
+async def _storage_v1_closed_handler(request: Request, exc: _StorageV1Closed):
+    return JSONResponse({"error": str(exc), "code": exc.code}, status_code=409)
+
+
 @app.exception_handler(_ModelFailed)
 @app.exception_handler(_ModelTimeout)
 async def _model_execution_failure_handler(request: Request, exc: Exception):
