@@ -8,16 +8,16 @@ import { FinancingEditing } from "./pr3b2/FinancingEditing";
 // Every editor below is the single existing typed writer for its inputs (this component adds no writer and no store).
 
 export type FinancingGroup = "senior" | "equity";
-export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet";
+export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet" | "facilities";
 
 /** Legacy `?financing=` aliases that mean an input group. Unknown values land on the first group. */
 const INPUT_ALIAS: Readonly<Record<string, FinancingGroup>> = {
-  workspace: "senior", "debt-bankability": "senior", terms: "senior", bankability: "senior", facilities: "senior",
+  workspace: "senior", "debt-bankability": "senior", terms: "senior", bankability: "senior",
   "equity-shl": "equity", investors: "equity",
 };
 /** Legacy aliases that meant a read-only output; they land on the matching Debt overview section. */
 const OUTPUT_ALIAS: Readonly<Record<string, DebtOverviewSection>> = {
-  overview: "overview", "debt-metrics": "overview", "term-sheet": "term-sheet", "sources-uses": "sources-uses",
+  overview: "facilities", facilities: "facilities", "debt-metrics": "overview", "term-sheet": "term-sheet", "sources-uses": "sources-uses",
 };
 export const DM_SECTION_PARAM = "dm_section";
 
@@ -55,7 +55,15 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved, onOpe
       const timer = window.setInterval(() => {
         const el = document.getElementById(GROUP_ID[alias.group as FinancingGroup]);
         tries += 1;
-        if (el) { window.clearInterval(timer); el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); }
+        if (el) {
+          window.clearInterval(timer);
+          // The bankability configuration is a section of the Senior debt group; its legacy alias opens it (it is collapsed otherwise).
+          if (new URLSearchParams(window.location.search).get("financing") === "bankability") {
+            const bank = el.querySelector<HTMLDetailsElement>("details.pr3b2-bank");
+            if (bank) bank.open = true;
+          }
+          el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true });
+        }
         else if (tries > 30) window.clearInterval(timer);
       }, 100);
       return () => window.clearInterval(timer);

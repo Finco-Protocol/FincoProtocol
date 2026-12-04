@@ -402,9 +402,9 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
         assert set(editable) <= present and len(present) == len(editable), (sorted(set(editable) - present), sorted(present - set(editable)))
         for cell_id in editable[:5]:
             assert page.locator(f"[data-grid-cell='{cell_id}']").is_enabled()
-        for fid in sorted(set(raw_editable) & grid_delegated_timing):
-            row_loc = page.locator(f"[data-grid-row='{fid}'][data-delegated-to='construction-timing']")
-            assert row_loc.count() == 1 and row_loc.locator("[data-open-timing-from-grid='true']").is_enabled(), fid
+        # FINCO61: the grid does not repeat the timing scalars at all; their one authority is the inline construction-timing group.
+        for fid in sorted(grid_delegated_timing | {"project_setup.technical.cod_date"}):
+            assert page.locator(f"[data-grid-row='{fid}']").count() == 0, fid
         page.wait_for_selector("[data-timing='ready'] [data-timing-start]", timeout=30000)
         assert page.locator("[data-timing='ready'] [data-timing-start]").is_enabled()
         setup_fields = api(context, base, "fields/project_setup", record.project_code)["fields"]
@@ -417,7 +417,8 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
             if fid in setup_delegated_timing:
                 reflected = setup_editor.locator(f"[data-timeline-reflected='true'] [data-field-id='{fid}']")
                 assert reflected.count() == 1, fid
-                assert setup_editor.locator(f"[data-open-timing-from-setup='{fid}']").count() == 1, fid
+                # one link to the one timing group (on the construction duration row), not one per reflected value
+                assert setup_editor.locator(f"[data-open-timing-from-setup='{fid}']").count() == (1 if fid.endswith("construction_months") else 0), fid
             elif fid in setup_delegated_investor:
                 # Explicitly delegated to Financing -> Investors & sponsor typed Valuation & SHL policy editor (tested in test_finco51_excel_first_ui.py)
                 continue

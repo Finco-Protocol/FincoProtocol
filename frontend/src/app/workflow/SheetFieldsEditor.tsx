@@ -287,7 +287,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                   </td>
                   <td className="wfx-unit">{shown.unit}</td>
                   <td className="wfx-status">
-                    {delegated && (
+                    {delegated && field.field_id === "project_setup.technical.construction_months" && (
                       <a className="ci-link" href="#wf-inputs-timing" data-open-timing-from-setup={field.field_id} onClick={(e) => {
                         e.preventDefault();
                         requestTimingFocus(project);

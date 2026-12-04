@@ -9,7 +9,7 @@ Every number asserted comes from the canonical API of the SAME committed Run
 """
 from __future__ import annotations
 
-from tests.finco61_support import editable_debt_field, save_via_review
+from tests.finco61_support import editable_debt_field, save_via_review, sheet_numeric_fields
 from tests.model_react_u1_helpers import input_jump
 
 import json
@@ -170,7 +170,7 @@ def check_internal_mvp_path_with_financial_intelligence(browser, react_enabled, 
         assert history_count(context, base, record) == 0
 
         # 3. Project Setup
-        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "verified", "[data-sheet-editor='project_setup']")

@@ -3,7 +3,7 @@
 
 # Literal UX-PR1 contract; no production route data is imported into this oracle.
 NAV_LABELS = ("Overview", "Inputs", "Project", "Technical", "CAPEX", "OPEX", "Revenue", "Financing", "Tax",
-              "Statements", "Results", "Debt metrics", "Scenarios", "Analysis", "Model checks", "Trust")
+              "Statements", "Results", "Debt overview", "Scenarios", "Analysis", "Model checks", "Trust")
 
 
 def ensure_navigation_open(page):

@@ -51,3 +51,20 @@ def editable_debt_field(page, context, base, record):
             if loc.count() == 1:
                 return f, loc
     raise AssertionError("no editable numeric debt input on the Financing page")
+
+
+def sheet_numeric_fields(page, context, base, record, sheet="project_setup", n=1):
+    """FINCO61: numeric, bound fields whose single editable control is the compact sheet row (a field the canonical grid shows is edited
+    there instead, so it is never repeated in the sheet).  Returns `n` field payloads (waits for the compact rows to load)."""
+    import re
+    from tests.model_react_wf2_browser_acceptance import field_input_id, fields
+    page.wait_for_selector(f"[data-sheet-editor='{sheet}'] .wfx-row", timeout=30000)
+    picked = []
+    for f in fields(context, base, record, sheet):
+        if (f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
+                and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))
+                and page.locator(f"input#{field_input_id(sheet, f['field_id'])}").count() == 1):
+            picked.append(f)
+            if len(picked) == n:
+                return picked
+    raise AssertionError(f"fewer than {n} numeric compact-row fields in {sheet}: {[p['field_id'] for p in picked]}")

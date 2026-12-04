@@ -48,7 +48,7 @@ def _workflow(view: dict[str, Any]) -> dict[str, str]:
             "state": "HISTORICAL",
             "text": (
                 f"Historical committed Run ({snap}): no investor agreement was recorded in this Run. "
-                "Read-only; legacy allocations are not reconstructed."
+                "Read-only; earlier allocations are not reconstructed."
             ),
         }
     if terms is None:

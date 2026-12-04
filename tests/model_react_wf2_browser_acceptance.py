@@ -15,6 +15,8 @@ committed Run History untouched; only the explicit Run action adds a Run.
 """
 from __future__ import annotations
 
+from tests.finco61_support import sheet_numeric_fields
+
 from tests.model_react_u1_helpers import input_jump
 
 import json
@@ -144,8 +146,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         assert bar(page).get_attribute("data-bar-freshness") == "NOT_RUN"
 
         # ── Configure project / edit inputs: dirty state is shown and blocks Run ──
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         input_id = field_input_id("project_setup", row["field_id"])
         new_value = bumped(row)
         page.locator(f"#{input_id}").fill(new_value)
@@ -290,8 +291,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         # ── a Save after the Run leaves it STALE, never re-runs ──
         goto_section(page, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "STALE", "[data-sheet-editor='project_setup']")
@@ -431,9 +431,9 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
     context, page, record, errors = make_session(browser, react_enabled, "wf2-stale-user")
     base = react_enabled
     try:
-        first, second = two_numeric_fields(context, base, record)
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
+        first, second = sheet_numeric_fields(page, context, base, record, n=2)
         # a second tab commits a different field first
         other = context.new_page()
         open_workspace(other, base, record, "inputs")

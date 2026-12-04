@@ -118,8 +118,11 @@ def test_library_workspace_navigation_and_grid_save(browser, react_enabled):
         page.wait_for_selector("[data-input-grid='canonical']")
         cell = page.locator(CIT_CELL)
         assert cell.count() == 1 and cell.is_editable()
-        read_only_rows = page.locator("[data-locked-value]")
+        # FINCO61: calculated / locked values are read-only compact rows (never an editable grid cell and never repeated in the grid).
+        page.wait_for_selector(".wfx-row", timeout=30000)
+        read_only_rows = page.locator(".wfx-row output")
         assert read_only_rows.count() >= 1, "calculated/locked rows render read-only"
+        assert page.locator("[data-input-grid='canonical'] [data-locked-value]").count() == 0
 
         # ── keyboard: focus the cell, type, Save ────────────────────────────
         cell.focus()
