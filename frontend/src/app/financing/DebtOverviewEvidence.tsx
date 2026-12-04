@@ -47,7 +47,7 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
         {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading Sources & Uses…" />)}
         {studio && <>
           <SourcesUsesPanel studio={studio} />
-          <dl className="rcm-facts" data-reserve-policy="true">
+          <dl className="rcm-facts" data-su-reserve-policy="true">
             <div><dt>DSRA effective support</dt><dd>{studio.reserve_view.support}</dd></div>
             <div><dt>DSRA target policy</dt><dd>{studio.reserve_view.target}</dd></div>
             <div><dt>DSRA coverage</dt><dd>{studio.reserve_view.months === null ? "Not available" : `${studio.reserve_view.months} months`}</dd></div>

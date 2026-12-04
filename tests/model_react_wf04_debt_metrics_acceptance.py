@@ -344,14 +344,12 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         page.locator("[data-bar-save-all]").click()
         page.wait_for_selector("[data-review-modal='true']")
         assert pending() == "3"
-        page.locator("[data-save-all='true']").click()
-        page.wait_for_selector("[data-review-issue='true']", timeout=30000)
-        assert "Nothing was saved" in page.locator("[data-review-issue='true']").inner_text()
-        # the refusal is the server's own verdict on the malformed term, on the single request the UI sent
-        assert [s["status"] for s in saves] == [422] and saves[0]["reply"]["ok"] is False, saves
-        assert saves[0]["cells"] == {"debt.contract.min_dscr_eod": "1.15", "debt.contract.contractual_dscr": "abc", "debt.senior.gearing_pct": "70"}
-        # a rejected Save All neither persists anything nor clears the staged edits nor reports success
-        assert dict(get_workspace_state(USER, record.project_id).draft_snapshot) == before and ledger_rows() == 0
+        # FINCO61: a malformed term is stopped in the review BEFORE any request (nothing is sent, nothing is saved, the edits are kept);
+        # the server's own refusal path is exercised by test_finco61_review_browser.
+        assert page.locator("[data-save-all='true']").is_disabled()
+        assert page.locator("[data-save-all-reason='true']").count() == 1
+        assert saves == [] and ledger_rows() == 0
+        assert dict(get_workspace_state(USER, record.project_id).draft_snapshot) == before
         assert pending() == "3" and page.locator("[data-save-all-message='ok']").count() == 0
         assert page.locator("[data-review-modal='true'] [data-change-id]").count() == 3
         page.locator("[data-review-cancel='true']").click()                                     # close the review to edit the field ...
@@ -366,11 +364,10 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         page.locator("[data-save-all='true']").click()
         page.wait_for_selector("[data-save-all-message='ok']", timeout=30000)
         # exactly one VALID request, carrying all three values; the panel legitimately empties after the commit
-        assert [s["status"] for s in saves] == [422, 200], saves
-        good = saves[1]
+        assert [s["status"] for s in saves] == [200], saves
+        good = saves[0]
         assert good["cells"] == {"debt.contract.min_dscr_eod": "1.15", "debt.contract.contractual_dscr": "1.25", "debt.senior.gearing_pct": "70"}
         assert good["lines"] == 0 and good["contracts"] is None and good["reply"]["model_executed"] is False and good["reply"]["replayed"] is False
-        assert good["request_id"] != saves[0]["request_id"]                                      # a different payload is a different request
         draft = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
         assert draft["dscr_min_eod_x"] == "1.15" and draft["dscr_contractual_x"] == "1.25" and float(draft["gearing_pct"]) == 70.0     # exact, as entered
         assert ledger_rows() == 1                                                                # ONE successful request, ONE ledger row

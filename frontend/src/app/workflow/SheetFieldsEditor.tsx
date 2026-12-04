@@ -308,7 +308,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                     )}
                     {error && <small id={errorId} className="wf-error" role="alert">{error}</small>}
                     {reason && <small id={reasonId} className="wf-hint">{reason}</small>}
-                    {detail && <details className="wfx-help rx-tech"><summary aria-label={`About ${shown.label}`}>Info</summary><p className="wf-hint">{detail}</p></details>}
+                    {detail && <details className="wfx-help rx-tech"><summary>Info<span className="rx-sr-only"> about {shown.label}</span></summary><p className="wf-hint">{detail}</p></details>}
                   </td>
                 </tr>
               );

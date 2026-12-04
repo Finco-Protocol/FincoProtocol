@@ -15,7 +15,7 @@ committed Run History untouched; only the explicit Run action adds a Run.
 """
 from __future__ import annotations
 
-from tests.finco61_support import sheet_numeric_fields
+from tests.finco61_support import open_review, sheet_numeric_fields
 
 from tests.model_react_u1_helpers import input_jump
 
@@ -433,7 +433,11 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
     try:
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        first, second = sheet_numeric_fields(page, context, base, record, n=2)
+        # FINCO61: `first` is edited in its compact sheet row (its own Save); `second` is a canonical grid assumption saved by the one review.
+        first = sheet_numeric_fields(page, context, base, record)[0]
+        second = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        cell = page.locator(f"[data-grid-cell='{second['field_id']}']")
+        assert cell.count() == 1, "the grid is the one editable authority of this assumption"
         # a second tab commits a different field first
         other = context.new_page()
         open_workspace(other, base, record, "inputs")
@@ -443,11 +447,14 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
         wait_status(other, "ok", "verified", "[data-sheet-editor='project_setup']")
         # this tab still holds the old composite identity
         mine = bumped(second)
-        page.locator(f"#{field_input_id('project_setup', second['field_id'])}").fill(mine)
-        page.get_by_role("button", name=f"Save {second['label']}").click()
-        text = wait_status(page, "error", None, "[data-sheet-editor='project_setup']")
-        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower(), text
-        assert page.locator(f"#{field_input_id('project_setup', second['field_id'])}").input_value() == mine, "the typed draft survives"
+        cell.fill(mine)
+        modal = open_review(page)
+        modal.locator("[data-review-confirm='true']").click()
+        page.wait_for_selector("[data-review-issue='true']", timeout=30000)
+        text = page.locator("[data-review-issue='true']").inner_text()
+        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower() or "nothing was saved" in text.lower(), text
+        page.locator("[data-review-cancel='true']").click()
+        assert cell.input_value() == mine, "the typed draft survives"
         persisted = next(f for f in fields(context, base, record, "project_setup") if f["field_id"] == second["field_id"])
         assert float(persisted["value"]) == float(second["value"]), "the stale Save did not overwrite anything"
         assert history_count(context, base, record) == 0

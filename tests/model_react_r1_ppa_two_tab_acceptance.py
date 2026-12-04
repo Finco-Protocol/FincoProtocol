@@ -98,7 +98,9 @@ def check_r1_stale_ppa_document_is_never_replayed_by_a_second_tab(browser, react
         assert _stream_panel(page_a).get_by_label("Tariff").input_value() == "60"          # the unsaved intent is still on screen
         _open_changes(page_a)
         page_a.wait_for_selector("[data-change-id] [data-conflict-code], [data-change-id][data-conflict]", timeout=10000)
-        assert page_a.locator("[data-workflow-bar='true']").get_attribute("data-unsaved") == "1"
+        bar_a = page_a.locator("[data-workflow-bar='true']")
+        assert "revenue-ppa" in (bar_a.get_attribute("data-dirty-keys") or ""), bar_a.get_attribute("data-dirty-keys")       # the unsaved PPA intent still counts as pending
+        assert int(bar_a.get_attribute("data-unsaved")) >= 1
         save_all = page_a.locator("[data-save-all='true']")
         if save_all.is_enabled():
             save_all.click()                                  # even when pressed, the builder fails closed locally

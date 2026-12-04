@@ -423,8 +423,11 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
                 # Explicitly delegated to Financing -> Investors & sponsor typed Valuation & SHL policy editor (tested in test_finco51_excel_first_ui.py)
                 continue
             else:
+                # FINCO61: one editable authority per assumption: the compact sheet row OR the canonical grid cell, never both.
                 ctrl = setup_editor.locator(f"input[data-field-id='{fid}'], select[data-field-id='{fid}']")
-                assert ctrl.count() == 1 and ctrl.is_enabled(), fid
+                cell = page.locator(f"[data-grid-cell='{fid}']")
+                assert ctrl.count() + cell.count() == 1, (fid, ctrl.count(), cell.count())
+                assert (ctrl if ctrl.count() else cell).is_enabled(), fid
         # derived rows are separate from editable ones and still show their authority label
         derived = page.locator("[data-row-state='derived']")
         assert derived.count() > 0 and all(derived.nth(i).locator(".rx-state-reason").count() == 1

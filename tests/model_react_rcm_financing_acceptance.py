@@ -67,7 +67,7 @@ def shot(page, name):
         page.screenshot(path=str(Path(SHOTS) / f"rcm-financing-{name}.png"), full_page=True)
 
 
-OUTPUT_TABS = {"overview": ("term-sheet", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
+OUTPUT_TABS = {"overview": ("facilities", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
 
 
 def open_tab(page, base, code, tab):
@@ -209,7 +209,7 @@ def test_bankability_save_reads_back_and_makes_the_last_run_stale_without_runnin
     assert after_snapshot == before_snapshot                                      # saving never ran the model
     assert json.loads(after_draft["bankability_config_json"]) == {"version": 1, "day_count": "act_365", "rates_pct": [6.25] * n}
     page.wait_for_selector("[data-workflow-bar='true'][data-bar-freshness='STALE']", timeout=30000)
-    assert page.locator("[data-bank-dirty]").get_attribute("data-bank-dirty") == "false"
+    page.wait_for_function("() => document.querySelector('[data-bank-dirty]')?.getAttribute('data-bank-dirty') === 'false'", timeout=15000)      # the saved view is re-read, then the draft is clean
     # reset removes the whole configuration after an explicit confirmation
     page.locator("[data-bank-reset='true']").click()
     page.locator("[data-bank-reset-yes='true']").click()
