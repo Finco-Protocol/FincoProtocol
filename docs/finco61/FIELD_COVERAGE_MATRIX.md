@@ -31,7 +31,8 @@ Evidence column names the browser test that exercises the new location against t
 | legacy `terms` = `SheetFieldsEditor(debt)` | duplicate writer of the same `debt.*` fields | Removed (fields are covered by `FinancingEditing`; no second writer) |
 | Sources & Uses / `sources-uses` | read-only saved-Run evidence | Outputs → **Debt overview** → *Sources & Uses and DSRA (Last Run)* |
 | Term Sheet & Run Compare / `term-sheet` | read-only saved-Run evidence, historical Run selection | Outputs → **Debt overview** → *Term sheet and Run compare* |
-| Overview / `overview` / `debt-metrics` / Last Run rail | read-only | Outputs → **Debt overview** (KPIs, covenants, DSCR, reserves, schedule) with **Edit financing assumptions** link |
+| Overview / `overview` (legacy senior terms and closed structures) | read-only saved-Run evidence | Outputs → **Debt overview** → *Senior terms and closed structures (Last Run)* (`data-dm-section="facilities"`); `?financing=overview` lands there, section state kept in `dm_section` |
+| `debt-metrics` / Last Run rail | read-only | Outputs → **Debt overview** (KPIs, covenants, DSCR, reserves, schedule) with **Edit financing assumptions** link (`data-dm-edit-financing`) |
 
 Legacy deep links `?financing=<alias>#financing` still work: input aliases scroll/focus the matching group once; output aliases redirect to `#debt-metrics`
 (project, scenario and `dm_run` preserved, `dm_section` opens the matching details).
