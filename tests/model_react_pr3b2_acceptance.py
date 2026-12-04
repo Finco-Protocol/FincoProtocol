@@ -117,7 +117,12 @@ def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     current=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
     assert float(bank.locator('[data-grid-cell="rate-0"]').input_value())==float(current['bankability']['periods'][0]['rate_pct'])
+    # FINCO61: Senior and Equity are two groups of ONE mounted page, so moving between them is not leaving the document: no dialog, draft intact.
     fin_group(page, "equity")
+    assert page.get_by_role('button',name='Stay and keep editing').count()==0 and page.get_by_role('alertdialog').count()==0
+    assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
+    # A TRUE leave (another workspace section) still asks: Stay keeps the exact draft, nothing is discarded or written.
+    page.evaluate("location.hash='#scenarios'")
     page.get_by_role('button',name='Stay and keep editing').click()
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     bank.get_by_role('button',name='Save bankability',exact=True).click()
@@ -178,12 +183,18 @@ def test_pr3b2_investor_discard_keeps_separate_scalar_draft(live_server,fin_sess
     root.get_by_label('All-in Interest Rate',exact=True).fill('4.64')
     fin_group(page, "equity")
     page.locator('[data-inv="agreement_id"]').fill('PR3B2-UNSAVED')
+    # FINCO61: same-page navigation between the two groups needs no dialog and loses nothing.
     fin_group(page, "senior")
+    assert page.get_by_role('button',name='Stay and keep editing',exact=True).count()==0
+    assert page.locator('[data-inv="agreement_id"]').input_value()=='PR3B2-UNSAVED'
+    # A true leave asks once; Stay keeps BOTH drafts.
+    page.evaluate("location.hash='#scenarios'")
     page.get_by_role('button',name='Stay and keep editing',exact=True).click()
     assert page.locator('[data-inv="agreement_id"]').input_value()=='PR3B2-UNSAVED'
-    fin_group(page, "senior")
-    page.get_by_role('button',name='Discard document and continue',exact=True).click()
-    page.wait_for_selector('[data-financing-editing]',timeout=60000)
+    assert root.get_by_label('All-in Interest Rate',exact=True).input_value()=='4.64'
+    # Discarding the investor document is its own explicit action and leaves the separate scalar draft alone.
+    page.locator('[data-inv-discard="true"]').click()
+    assert page.locator('[data-inv="agreement_id"]').input_value()!='PR3B2-UNSAVED'
     assert root.get_by_label('All-in Interest Rate',exact=True).input_value()=='4.64'
     assert draft(rec)==before
     root.get_by_role('button',name='Reset Structure & Terms',exact=True).click()
