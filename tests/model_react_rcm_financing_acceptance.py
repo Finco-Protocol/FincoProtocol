@@ -74,9 +74,9 @@ def open_tab(page, base, code, tab):
     """FINCO61: editors (terms / bankability / facilities) are sections of the one Financing page; the overview and Sources & Uses are
     read-only Debt overview sections that a legacy ?financing= alias opens."""
     if tab in OUTPUT_TABS:
-        alias, marker = OUTPUT_TABS[tab]
-        page.goto(f"{base}/v2/model-react/{code}?financing={alias}#financing")
-        page.wait_for_selector(f"[data-dm-section='{alias}'][open]", timeout=30000)
+        section, marker = OUTPUT_TABS[tab]
+        page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")          # the legacy alias is the old tab name
+        page.wait_for_selector(f"[data-dm-section='{section}'][open]", timeout=30000)
         page.wait_for_selector(marker, timeout=30000)
         return
     page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")

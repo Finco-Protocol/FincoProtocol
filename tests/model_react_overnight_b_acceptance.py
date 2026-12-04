@@ -429,8 +429,10 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
                 assert ctrl.count() + cell.count() == 1, (fid, ctrl.count(), cell.count())
                 assert (ctrl if ctrl.count() else cell).is_enabled(), fid
         # derived rows are separate from editable ones and still show their authority label
-        derived = page.locator("[data-row-state='derived']")
-        assert derived.count() > 0 and all(derived.nth(i).locator(".rx-state-reason").count() == 1
+        # FINCO61: calculated / locked values are read-only compact rows (never repeated in the editable grid) and each states why it is read-only.
+        assert page.locator("[data-row-state='derived']").count() == 0
+        derived = page.locator(".wfx-row:has(output)")
+        assert derived.count() > 0 and all(derived.nth(i).locator(".wfx-status").inner_text().strip() != ""
                                            for i in range(min(derived.count(), 6)))
         assert page.locator("[data-row-state='editable'] input").count() == len(editable)
         # keyboard: a section summary toggles with Space/Enter and an editable cell is reachable by Tab from it
