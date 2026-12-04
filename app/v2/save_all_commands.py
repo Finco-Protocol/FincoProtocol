@@ -171,6 +171,7 @@ def _validate_shape(data: SaveAllInput) -> list:
 def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
     """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted."""
     from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
+    from app.workbook import bess_config
     from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
 
     _capex_project_allows(project_record)
@@ -200,6 +201,9 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             stored = json.loads(prior["outcome_json"])
             conn.execute("ROLLBACK")          # read-only replay: nothing to commit
             return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True)
+
+        if bess_config.storage_v1_edits_closed(project_record):
+            raise SaveAllInvalid(bess_config.RELEASE_CLOSED_MESSAGE, bess_config.RELEASE_CLOSED)
 
         ws_row = check_identity_in_tx(cur, user_id, project_id, data.content_hash)      # the ONE composite CAS
         ws_full = cur.execute("SELECT workspace_id, active_scenario_id, draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",

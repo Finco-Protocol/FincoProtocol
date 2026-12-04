@@ -66,8 +66,12 @@ def _audit_table(sheet):
 def test_closing_storage_preserves_committed_history_and_blocks_new_writes(released, monkeypatch):
     """Rehearse release closure against an owned project with a committed Run."""
     from app import product_capability as capabilities
+    from app.v2.grid_router import router as grid_router
     from app.workbook import bess_config
     from tests.bess_run_confirmation import post_storage_run
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    released.client.app.include_router(grid_router, prefix="/v2")
 
     record = _project(released, name="Storage rollback")
     projection = _projection(released, record)
@@ -76,6 +80,11 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     committed, _ = run(released, record)
     projection = _projection(released, record)
     project = {"project": record.project_code}
+    open_workspace = released.client.get("/v2/model-react/workspace", params=project).json()
+    workbook = open_workspace["workbook"]
+    workbook_cas = {
+        "content_hash": workbook["composite_hash"], "workbook_version": workbook["version"],
+    }
 
     def history():
         response = released.client.get("/v2/model-react/runs", params=project)
@@ -100,6 +109,7 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     workspace = released.client.get("/v2/model-react/workspace", params=project)
     assert workspace.status_code == 200
     assert workspace.json()["vertical"]["runnable"] is False
+    assert workspace.json()["save_all"]["available"] is False
     options = released.client.get(f"{BASE}/options").json()
     create = released.client.post(f"{BASE}/create", json={
         "request_id": options["request_id"], "csrf_token": options["csrf_token"],
@@ -108,7 +118,19 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
     })
     assert create.status_code == 422 and create.json()["code"] == "VALIDATION_FAILED"
 
-    # Mint the Save token before closure so the test exercises the release gate.
+    # Replay a still-valid token issued before closure through every scalar writer.
+    tax = {"field_id": "tax.assumptions.cit_rate_pct", "value": "27"}
+    batch = {**project, **workbook_cas, "scenario_id": workbook["scenario_id"], "cells": [tax]}
+    save_all = released.client.post("/v2/workbook/save-all", json={
+        **batch, "request_id": "rollback-save-all", "csrf_token": open_workspace["save_all"]["csrf_token"],
+    })
+    assert save_all.status_code == 422 and save_all.json()["code"] == bess_config.RELEASE_CLOSED
+    grid = post_valid_mutation(released.client, "/v2/workbook/grid/save", json=batch)
+    assert grid.status_code == 422 and grid.json()["code"] == bess_config.RELEASE_CLOSED
+    single = post_valid_mutation(released.client, "/v2/workbook/update",
+                                 data={**project, **workbook_cas, **tax}, follow_redirects=False)
+    assert single.status_code == 303 and bess_config.RELEASE_CLOSED in single.headers["location"]
+
     refused = _save(released, record, contract, projection)
     assert refused.status_code == 404
     assert refused.json()["error"] == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"

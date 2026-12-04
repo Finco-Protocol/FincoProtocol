@@ -199,7 +199,8 @@ async def react_bess(request: Request, project: str):
         "evidence": _evidence(ws, raw, composite_hash=tokens["content_hash"]),
         "identity": {"project": record.project_code, "scenario_id": getattr(ws, "active_scenario_id", None) or None,
                      "composite_hash": tokens["content_hash"], "contract_sha256": _contract_sha(raw)},
-        "save": {"url": "/v2/workbook/bess/save", "method": "form", "csrf_token": tokens["csrf_token"],
+        "save": {"url": "/v2/workbook/bess/save", "method": "form",
+                 "csrf_token": _issue_csrf_token(request, record.project_code, purpose=bess_config.CONTRACT_SAVE_CSRF_PURPOSE),
                  "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
                  "contracts_base_token": base_token},
         # FINCO53C (closed candidate): the Storage financing structure and tax inputs as saved (read-only here; edited

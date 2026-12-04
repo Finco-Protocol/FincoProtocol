@@ -375,7 +375,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         <h4>Last Run · merchant dispatch evidence {runStale && <span className="bess-badge bess-stale" data-bess-stale="true">STALE — the workbook changed after this Run</span>}</h4>
         {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}
         {contractDiffers && !runStale && <p className="bess-note" data-bess-contract-differs="true">The battery contract recorded by this Run differs from the contract shown. Workbook freshness is {evidence?.freshness}.</p>}
-        {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll">
+        {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll" role="region" aria-label="Storage dispatch evidence by period" tabIndex={0}>
           <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
             <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>
               {EVIDENCE_COLUMNS.map(([k]) => <td key={k} title={String(p[k] ?? "")}>{fmt(p[k], k)}</td>)}</tr>)}</tbody></table></div>}

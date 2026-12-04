@@ -253,6 +253,7 @@ async def react_workspace_shell(request: Request, project: str):
     assert record is not None and owner is not None
 
     from app.services.project_library_service import is_protected_reference
+    from app.workbook import bess_config
 
     try:
         from app.api.v1_1.institutional import get_run_integrity_checks
@@ -264,6 +265,11 @@ async def react_workspace_shell(request: Request, project: str):
         from app.persistence.scenario_insight_reads import resolve_last_run_scenario
         last_run_scenario = resolve_last_run_scenario(
             owner, record.project_id, context.workspace.last_runtime_scenario_id).label
+        save_all_reason = None
+        if bess_config.storage_v1_edits_closed(record):
+            save_all_reason = bess_config.RELEASE_CLOSED_MESSAGE
+        elif is_protected_reference(record) or owner != user.user_id:
+            save_all_reason = "This project is read-only for you; Save All is not available."
         payload = {
             "ok": True,
             "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -283,12 +289,11 @@ async def react_workspace_shell(request: Request, project: str):
                           "is_stale": context.freshness.is_stale},
             "identity": None,
             "integrity": None,
-            "save_all": ({"available": True, "url": "/v2/workbook/save-all",
+            "save_all": ({"available": False, "reason": save_all_reason} if save_all_reason else
+                         {"available": True, "url": "/v2/workbook/save-all",
                           "csrf_token": _issue_csrf_token(request, project, purpose="model-save-all-v1"),
                           "sections": ["cells", "contracts", "cost_lines"], "max_items": 200,
-                          "excluded": ["debt.financing.instruments"]}
-                         if not is_protected_reference(record) and owner == user.user_id
-                         else {"available": False, "reason": "This project is read-only for you; Save All is not available."}),
+                          "excluded": ["debt.financing.instruments"]}),
             "integrity_available": integrity_state == "AVAILABLE",
             "status_dimensions": None,
             "engine": {"persisted_version": None, "current_version": None,

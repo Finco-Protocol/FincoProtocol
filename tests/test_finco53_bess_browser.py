@@ -200,6 +200,8 @@ def test_full_browser_lifecycle(live):
         page.wait_for_selector("[data-bess-evidence='present']", timeout=30000)
         expect(page.locator("[data-bess-stale='true']")).to_have_count(0)
         assert page.locator("[data-bess-evidence-table='true'] tbody tr").count() == 4
+        evidence = page.get_by_role("region", name="Storage dispatch evidence by period")
+        expect(evidence).to_have_attribute("tabindex", "0")
         shot(page, "03-bess-run-current-evidence")
         # Edit + Save -> STALE, evidence marked stale, old numbers unchanged.
         before = page.locator("[data-bess-evidence-table='true'] tbody").inner_text()
@@ -222,7 +224,7 @@ def test_full_browser_lifecycle(live):
         browser.close()
 
 
-@pytest.mark.parametrize("width,height", [(1440, 1000), (768, 1024), (390, 844)])
+@pytest.mark.parametrize("width,height", [(1440, 1000), (1280, 900), (768, 1024), (390, 844)])
 def test_layout_overlap_keyboard_and_axe(live, width, height):
     with sync_playwright() as pw:
         browser = pw.chromium.launch()

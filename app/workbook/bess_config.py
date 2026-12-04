@@ -9,6 +9,19 @@ from finco_core.inputs._models import TechnicalParams
 FIELD_ID = "project_setup.bess.configuration"
 SNAPSHOT_KEY = "bess_native_config_json"
 ACTIVATION_ENABLED = False
+CONTRACT_SAVE_CSRF_PURPOSE = "bess-contract-save-v1"
+RELEASE_CLOSED = "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"
+RELEASE_CLOSED_MESSAGE = "Storage V1 is closed. This project is available to read and cannot be edited."
+
+
+def storage_v1_edits_closed(project_record) -> bool:
+    """Keep projects created by the Storage wizard read-only during rollback."""
+    if ACTIVATION_ENABLED or str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return False
+    from app.persistence.projects_repository import CREATE_COMPLETE, CREATE_REQUEST_KEY
+
+    creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
+    return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
 
 # FINCO53C candidate: explicit Storage financing structure (closed with the switch above).
 FINANCING_MODE_FIELD_ID = "project_setup.bess.financing_mode"
