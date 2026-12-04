@@ -1557,6 +1557,11 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
         result = apply_equity_shl(result, snapshot.get(EQ_KEY))
     except ValueError as exc:
         raise SnapshotInputError(str(exc)) from exc
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as TAX_KEY, apply_config as apply_interest_tax
+    try:
+        result = apply_interest_tax(result, snapshot.get(TAX_KEY), project_type=project_type)
+    except ValueError as exc:
+        raise SnapshotInputError(str(exc)) from exc
     # RC-7B: an explicit 3/3 operating/debt frequency selection (release-closed).
     # Absent/empty is the released 6/6 contract and returns the same object.
     from app.workbook.quarterly_frequency_config import SNAPSHOT_KEY as Q_KEY, apply_config as apply_quarterly

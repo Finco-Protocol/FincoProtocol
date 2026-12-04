@@ -1,0 +1,364 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RunIdentityLabel } from "../runIdentity";
+import {
+  useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock,
+} from "../workflow/workflowShared";
+
+const endpoint = "/v2/model-react/tax/interest";
+const modes = {
+  fully_deductible: "Fully deductible",
+  fully_non_deductible: "Non-deductible",
+  custom_deductible_percentage: "Custom deductible share",
+  subject_to_limitations: "Subject to annual limitation",
+};
+type Mode = keyof typeof modes;
+type Config = {
+  schema_version: string;
+  shl_deductibility: Mode;
+  custom_deductible_pct: number | null;
+  atad_enabled: boolean;
+  atad_ebitda_pct: number | null;
+  atad_annual_threshold_keur: number | null;
+};
+type Draft = { mode: Mode; custom: string; enabled: boolean; ebitda: string; threshold: string };
+type Row = Record<string, number | string | null>;
+type Evidence = {
+  interest: {
+    status: string;
+    shl_deductibility: Mode;
+    shl_deductible_fraction: number | null;
+    atad_enabled: boolean;
+    interest_limit_basis: string;
+    atad_ebitda_fraction: number | null;
+    atad_annual_threshold_keur: number | null;
+    tax_years?: Row[];
+  };
+  vat: {
+    status: string;
+    total_capitalized_vat_financing_cost_keur: number | null;
+    vat_idc_keur: number | null;
+    vat_commitment_fee_keur: number | null;
+    effective_commitment_keur: number | null;
+    peak_modeled_requirement_keur: number | null;
+    periods?: Row[];
+  };
+  legal_reserve: {
+    status: string;
+    share_capital_cap_fraction: number | null;
+    operating_periods?: Row[];
+  };
+};
+type Payload = {
+  ok: true;
+  project: string;
+  scenario_id: string | null;
+  scenario_name: string | null;
+  scenario_edit: boolean;
+  scenario_override: boolean;
+  editable: boolean;
+  configured: boolean;
+  lock_reason: string | null;
+  effective: Config;
+  save: { csrf_token: string; workbook_version: string; content_hash: string; base_token: string };
+  run: (EvidenceResponse & { stale: boolean }) | null;
+};
+
+type EvidenceResponse = { snapshot_id: string; scenario_name: string | null; evidence: Evidence | null };
+
+function EvidenceRunIdentity({ run }: { run: EvidenceResponse }) {
+  return <p className="rx-note"><RunIdentityLabel snapshotId={run.snapshot_id} />
+    {run.scenario_name && <> · {run.scenario_name}</>}
+  </p>;
+}
+
+function draftFrom(config: Config): Draft {
+  return {
+    mode: config.shl_deductibility, enabled: config.atad_enabled,
+    custom: String(config.custom_deductible_pct ?? ""),
+    ebitda: String(config.atad_ebitda_pct ?? ""),
+    threshold: String(config.atad_annual_threshold_keur ?? ""),
+  };
+}
+
+function requiredNumber(raw: string, label: string) {
+  const num = Number(raw);
+  if (!raw.trim() || !Number.isFinite(num) || num < 0) throw new Error(`${label} is required. Enter zero explicitly.`);
+  return num;
+}
+
+function display(value: number | string | null | undefined) {
+  if (value == null) return "Unavailable";
+  return typeof value === "number"
+    ? value.toLocaleString("en-GB", { maximumFractionDigits: 3 })
+    : value;
+}
+
+function percentage(value: number | null | undefined) {
+  return value == null ? "Unavailable" : `${display(value * 100)}%`;
+}
+
+function EvidenceTable({ label, columns, rows }: { label: string; columns: [string, string][]; rows: Row[] }) {
+  return <div style={{ overflowX: "auto" }} tabIndex={0} role="region" aria-label={label}>
+    <table className="rx-table">
+      <thead><tr>{columns.map(([key, title]) => <th scope="col" key={key}>{title}</th>)}</tr></thead>
+      <tbody>{rows.map((row, i) => <tr key={i}>
+        {columns.map(([key]) => <td key={key}>{key === "tax_year" ? row[key] : display(row[key])}</td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+export function FinancingTaxEvidence({ evidence }: { evidence: Evidence | null }) {
+  if (!evidence) return <p>Financing tax, VAT and legal reserve evidence is unavailable for this Run.</p>;
+  const { interest, vat, legal_reserve: reserve } = evidence;
+  return <>
+    {interest.status === "CALCULATED" && <>
+      <dl className="rcm-facts">
+        <div><dt>SHL tax deduction in this Run</dt><dd>{modes[interest.shl_deductibility]}</dd></div>
+        {interest.shl_deductible_fraction !== null && <div><dt>Deductible share</dt><dd>{percentage(interest.shl_deductible_fraction)}</dd></div>}
+        <div><dt>Annual limit in this Run</dt><dd>{interest.atad_enabled ? `Higher of ${percentage(interest.atad_ebitda_fraction)} of tax EBITDA or ${display(interest.atad_annual_threshold_keur)} kEUR` : interest.interest_limit_basis === "TYPED_SOURCE_POLICY" ? "Project source-model limitation" : "Annual limit disabled"}</dd></div>
+      </dl>
+      {Boolean(interest.tax_years?.length) && <details>
+        <summary>Annual interest deduction and tax (kEUR)</summary>
+        <EvidenceTable label="Annual interest deduction and tax" rows={interest.tax_years ?? []} columns={[
+          ["tax_year", "Tax year"], ["eligible_aggregate_interest_keur", "Eligible interest"],
+          ["deduction_capacity_keur", "Capacity"], ["allowed_aggregate_interest_keur", "Allowed"],
+          ["disallowed_aggregate_interest_keur", "Disallowed"], ["loss_closing_keur", "Closing losses"],
+          ["taxable_profit_after_losses_keur", "Taxable profit"], ["cit_accrued_keur", "CIT accrued"],
+        ]} />
+      </details>}
+    </>}
+    <details>
+      <summary>VAT facility</summary>
+      <p className="rx-note">Capitalized facility financing costs flow to C.17. Posted VAT recovery and settlement are unavailable.</p>
+      <dl className="rcm-facts">
+        <div><dt>Capitalized VAT financing costs (kEUR)</dt><dd>{display(vat.total_capitalized_vat_financing_cost_keur)}</dd></div>
+        <div><dt>Facility interest (kEUR)</dt><dd>{display(vat.vat_idc_keur)}</dd></div>
+        <div><dt>Commitment fee (kEUR)</dt><dd>{display(vat.vat_commitment_fee_keur)}</dd></div>
+        {vat.status === "MODELED_FINANCING" && <>
+          <div><dt>Effective bridge commitment (kEUR)</dt><dd>{display(vat.effective_commitment_keur)}</dd></div>
+          <div><dt>Peak modeled requirement (kEUR)</dt><dd>{display(vat.peak_modeled_requirement_keur)}</dd></div>
+        </>}
+      </dl>
+      {Boolean(vat.periods?.length) && <EvidenceTable label="Modeled VAT bridge requirement" rows={vat.periods ?? []} columns={[
+        ["period_end", "Period end"], ["modeled_vat_payable_keur", "Modeled VAT payable"],
+        ["modeled_requirement_keur", "Modeled closing requirement"], ["modeled_undrawn_keur", "Modeled undrawn"],
+      ]} />}
+    </details>
+    <details>
+      <summary>Legal reserve and distributions</summary>
+      {reserve.status === "CALCULATED"
+        ? <p className="rx-note">The equity reserve is capped at {percentage(reserve.share_capital_cap_fraction)} of share capital.</p>
+        : <p className="rx-note">{reserve.status === "STATEMENT_RESERVE_UNAVAILABLE"
+          ? "The legal reserve balance is unavailable for this Run."
+          : "No legal reserve statement policy is active in this Run."}</p>}
+      {Boolean(reserve.operating_periods?.length) && <EvidenceTable label="Legal reserve and distributions" rows={reserve.operating_periods ?? []} columns={[
+        ["period_end", "Period end"], ["opening_reserve_keur", "Opening reserve"],
+        ["appropriation_keur", "Appropriation"], ["closing_reserve_keur", "Closing reserve"],
+        ["closing_retained_earnings_keur", "Retained earnings"], ["distributable_keur", "Distributable"],
+        ["gross_dividends_paid_keur", "Gross dividends"],
+      ]} />}
+    </details>
+  </>;
+}
+
+export function HistoricalFinancingTax({ project, run }: { project: string; run: string }) {
+  const [savedRun, setSavedRun] = useState<EvidenceResponse | null | undefined>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${endpoint}/runs?project=${encodeURIComponent(project)}&run=${encodeURIComponent(run)}`, { signal: controller.signal })
+      .then(async (response) => response.ok ? await response.json() as EvidenceResponse : null)
+      .then((value) => { if (!controller.signal.aborted) setSavedRun(value); })
+      .catch(() => { if (!controller.signal.aborted) setSavedRun(null); });
+    return () => controller.abort();
+  }, [project, run]);
+  return <details className="rx-card" open>
+    <summary>Interest tax, VAT and legal reserve</summary>
+    {savedRun === undefined ? <p role="status">Reading committed Run evidence…</p> : <>
+      {savedRun && <EvidenceRunIdentity run={savedRun} />}
+      <FinancingTaxEvidence evidence={savedRun?.evidence ?? null} />
+    </>}
+  </details>;
+}
+
+export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
+  project: string; scenarioId: string | null; reloadKey: number; onSaved: () => void;
+}) {
+  const editorKey = `sheet-tax-interest:${project}:${scenarioId ?? ""}`;
+  const [payload, setPayload] = useState<Payload | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [locked, setLocked] = useUnresolvedLock(editorKey);
+  const readTicket = useRef(0);
+  const mutationInFlight = useRef(false);
+  const active = useRef(true);
+  const { register } = useDirtyTotal();
+  const registerDiscard = useRegisterDiscard();
+  const singleFlight = useSingleFlight();
+  const dirty = Boolean(payload && draft && JSON.stringify(draft) !== JSON.stringify(draftFrom(payload.effective)));
+  useReportDirty(editorKey, dirty ? 1 : 0);
+  useReportPending(editorKey, saving || locked);
+
+  const read = useCallback(async (signal?: AbortSignal): Promise<Payload> => {
+    const response = await fetch(`${endpoint}?project=${encodeURIComponent(project)}`, { signal, cache: "no-store" });
+    if (!response.ok) throw new Error("Interest tax assumptions could not be loaded.");
+    const next = await response.json() as Payload;
+    if (next.project !== project || next.scenario_id !== scenarioId) throw new Error("Scenario changed. Reload the workspace.");
+    return next;
+  }, [project, scenarioId]);
+
+  function accept(next: Payload) {
+    ++readTicket.current;
+    register(editorKey, 0);
+    setDraft(draftFrom(next.effective));
+    setPayload(next);
+  }
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const ticket = ++readTicket.current;
+    read(controller.signal).then((next) => {
+      if (controller.signal.aborted || ticket !== readTicket.current || mutationInFlight.current) return;
+      if (dirty || locked) {
+        setPayload((previous) => previous ? { ...previous, run: next.run } : previous);
+      } else {
+        setPayload(next);
+        setDraft(draftFrom(next.effective));
+      }
+    }).catch((error: Error) => {
+      if (!controller.signal.aborted && ticket === readTicket.current && !mutationInFlight.current) {
+        setNotice({ text: error.message, error: true });
+      }
+    });
+    return () => controller.abort();
+  }, [read, reloadKey, dirty, locked]);
+
+  useEffect(() => registerDiscard((keys) => {
+    if (!payload || !keys.includes(editorKey)) return;
+    setDraft(draftFrom(payload.effective));
+  }), [registerDiscard, payload, editorKey]);
+
+  async function reconcile() {
+    await singleFlight(async () => {
+      mutationInFlight.current = true;
+      setSaving(true);
+      try {
+        const current = await read();
+        if (!active.current) return;
+        accept(current);
+        setLocked(false);
+        setNotice({ text: "Saved assumptions reloaded. Review them before continuing.", error: false });
+        onSaved();
+      } catch {
+        setNotice({ text: "Could not read the saved assumptions. Reload to reconcile before running.", error: true });
+      } finally {
+        mutationInFlight.current = false;
+        setSaving(false);
+      }
+    });
+  }
+
+  async function submit(action: "save" | "clear" | "inherit") {
+    if (!payload?.editable || !draft || locked || saving) return;
+    let config: Config | null = null;
+    if (action === "save") {
+      try {
+        config = {
+          schema_version: payload.effective.schema_version,
+          shl_deductibility: draft.mode,
+          custom_deductible_pct: draft.mode === "custom_deductible_percentage" ? requiredNumber(draft.custom, "Deductible share (%)") : null,
+          atad_enabled: draft.enabled,
+          atad_ebitda_pct: draft.enabled ? requiredNumber(draft.ebitda, "Annual EBITDA share (%)") : null,
+          atad_annual_threshold_keur: draft.enabled ? requiredNumber(draft.threshold, "Annual threshold (kEUR)") : null,
+        };
+      } catch (error) {
+        setNotice({ text: (error as Error).message, error: true });
+        return;
+      }
+    }
+    await singleFlight(async () => {
+      mutationInFlight.current = true;
+      setSaving(true);
+      setNotice(null);
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload.save, project, scenario_id: scenarioId, config, action }),
+        });
+        if (response.status >= 500) throw new Error("Unknown save outcome");
+        const result = await response.json();
+        if (!response.ok) {
+          if (response.status === 409) setLocked(true);
+          setNotice({ text: typeof result.detail === "string" ? result.detail : "The assumptions could not be saved.", error: true });
+          return;
+        }
+        const current = await read();
+        if (!active.current || current.save.content_hash !== result.content_hash) throw new Error("Saved state changed");
+        accept(current);
+        setNotice({ text: "Interest tax assumptions saved. Run the model to update results.", error: false });
+        onSaved();
+      } catch {
+        setLocked(true);
+        setNotice({ text: "The save outcome needs review. Read back the saved assumptions before continuing.", error: true });
+        try {
+          const current = await read();
+          if (active.current) setPayload(current);
+        } catch { /* The lock stays in place until an authoritative read succeeds. */ }
+      } finally {
+        mutationInFlight.current = false;
+        setSaving(false);
+      }
+    });
+  }
+
+  return <section id="wf-inputs-interest-tax" tabIndex={-1} className="rx-card"
+    aria-label="Interest tax assumptions" data-interest-tax-editor="true">
+    <h2>Interest deductibility</h2>
+    <p className="rx-note">Thin capitalization is unavailable. These settings affect tax deductions. The SHL agreement controls contractual interest.</p>
+    {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
+    {locked && <button type="button" className="rx-button" disabled={saving} onClick={() => void reconcile()}>Read saved assumptions</button>}
+    {payload && draft && <>
+      <p className="rx-note">{payload.scenario_name || "Base Case"} · {payload.scenario_override ? "Scenario override" :
+        payload.scenario_edit && payload.configured ? "Inherited from Base Case" : payload.configured ? "Saved assumptions" : "Model settings"}</p>
+      {payload.lock_reason && <p>{payload.lock_reason}</p>}
+      <form onSubmit={(event) => { event.preventDefault(); void submit("save"); }}>
+        <fieldset disabled={!payload.editable || saving || locked} className="rcm-fieldset">
+          <legend>Working assumptions</legend>
+          <div className="rcm-grid3">
+            <label className="rcm-field">SHL tax deduction
+              <select value={draft.mode} onChange={(event) => setDraft({ ...draft, mode: event.target.value as Mode })}>
+                {Object.entries(modes).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+              </select>
+            </label>
+            {draft.mode === "custom_deductible_percentage" && <label className="rcm-field">Deductible share (%)
+              <input type="number" step="any" min="0" max="100" required value={draft.custom} onChange={(e) => setDraft({ ...draft, custom: e.target.value })} />
+            </label>}
+            <label><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Annual interest limit (ATAD-style)</label>
+            {draft.enabled && <>
+              <label className="rcm-field">Annual EBITDA share (%)<input type="number" step="any" min="0" max="100" required value={draft.ebitda} onChange={(e) => setDraft({ ...draft, ebitda: e.target.value })} /></label>
+              <label className="rcm-field">Annual threshold (kEUR)<input type="number" step="any" min="0" max="1000000000" required value={draft.threshold} onChange={(e) => setDraft({ ...draft, threshold: e.target.value })} /></label>
+            </>}
+          </div>
+          {draft.enabled && <p className="rx-note">The annual capacity is the higher of the EBITDA-based amount and the annual threshold. Disallowed interest does not carry forward.</p>}
+          {payload.editable && <div className="rcm-actions-row">
+            <button type="submit" className="rx-button" disabled={!dirty}>Save interest tax</button>
+            {payload.configured && !payload.scenario_edit && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("clear")}>Reset to model settings</button>}
+            {payload.scenario_override && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("inherit")}>Inherit Base Case</button>}
+          </div>}
+        </fieldset>
+      </form>
+      {payload.run && <details>
+        <summary>{payload.run.stale ? "Last Run · saved assumptions changed" : "Last Run · interest tax, VAT and reserve"}</summary>
+        <EvidenceRunIdentity run={payload.run} />
+        <FinancingTaxEvidence evidence={payload.run.evidence} />
+      </details>}
+    </>}
+    {!payload && !notice && <p role="status">Loading interest tax assumptions…</p>}
+  </section>;
+}

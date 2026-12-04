@@ -21,6 +21,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Request
 
 from app.v2.react_insights_router import _context, _error, _state, _validated_json
+from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key, describe_saved_config
 
 router = APIRouter()
 
@@ -216,7 +217,13 @@ def build_assumption_differences(entries) -> dict[str, Any]:
     for key in override_keys:
         values = [(i.get("scenario_overrides") or {}).get(key) for i in identities]
         if len({repr(v) for v in values}) > 1:
-            overrides.append({"key": key, "values": values})
+            if key == interest_tax_key:
+                overrides.append({
+                    "key": "Interest deductibility",
+                    "values": [describe_saved_config(raw) if raw is not None else None for raw in values],
+                })
+            else:
+                overrides.append({"key": key, "values": values})
     persisted = [bool(i) for i in identities]
     return {"composite_hash_equal": len({h for h in hashes if h}) == 1 and all(hashes),
             "composite_hashes": hashes,

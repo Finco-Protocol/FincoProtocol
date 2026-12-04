@@ -28,6 +28,8 @@ def bind_scenario_tariff(snapshot: dict, overrides: dict) -> dict:
     effective = bind_scenario_revenue_curves(effective, overrides)
     from app.workbook.equity_shl_config import bind_scenario_equity_shl
     effective = bind_scenario_equity_shl(effective, overrides)
+    from app.workbook.interest_tax_config import bind_scenario as bind_interest_tax
+    effective = bind_interest_tax(effective, overrides)
     if "tariff_eur_mwh" not in overrides:
         return effective
     project_type = str(snapshot.get("project_type") or "").strip().lower()

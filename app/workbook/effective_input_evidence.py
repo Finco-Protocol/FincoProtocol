@@ -16,6 +16,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Optional
 
+from app.workbook.interest_tax_config import SNAPSHOT_KEY as INTEREST_TAX_KEY, override_matches_run
+
 SCHEMA = "finco-effective-input-evidence-v1"
 ESTABLISHED = "ESTABLISHED"
 NOT_APPLICABLE = "NOT_APPLICABLE"
@@ -46,7 +48,8 @@ def _same(a: Any, b: Any) -> bool:
     return x is not None and y is not None and math.isclose(x, y, rel_tol=0.0, abs_tol=1e-9)
 
 
-def _field_bound(key: str, value: Any, revenue: Mapping[str, Any], q4: Mapping[str, Any]) -> bool:
+def _field_bound(key: str, value: Any, revenue: Mapping[str, Any], q4: Mapping[str, Any],
+                 interest_tax: Mapping[str, Any]) -> bool:
     """True only when the Run itself recorded canonical evidence that this exact override value reached the engine inputs."""
     if key == "tariff_eur_mwh":
         return (revenue.get("authority") == "materialized_project_inputs"
@@ -82,13 +85,16 @@ def _field_bound(key: str, value: Any, revenue: Mapping[str, Any], q4: Mapping[s
             return revenue.get("co2_mode") == "annual_schedule" and revenue.get("co2_curve_json") == canonical_annual_curve_json(value, label="CO2 certificate curve")
         except ValueError:
             return False
+    if key == INTEREST_TAX_KEY:
+        return override_matches_run(value, interest_tax)
     if q4 and q4.get("authority") == "q4_canonical_reviewed_scenario_v1" and q4.get("snapshot_key") == key:
         return _same(q4.get("value"), value)
     return False
 
 
 def build_effective_input_evidence(*, overrides: Optional[Mapping[str, Any]], scenario_revenue_input: Optional[Mapping[str, Any]] = None,
-                                   q4_effective_input: Optional[Mapping[str, Any]] = None, basis: str = "run_time") -> dict:
+                                   q4_effective_input: Optional[Mapping[str, Any]] = None,
+                                   interest_tax_input: Optional[Mapping[str, Any]] = None, basis: str = "run_time") -> dict:
     """Classify the overrides that were saved when a Run executed.  ``overrides is None`` means "not recorded" (never "none")."""
     base = {"schema": SCHEMA, "basis": basis, "scope": SCOPE_NOTE}
     if overrides is None or not isinstance(overrides, Mapping):
@@ -98,7 +104,8 @@ def build_effective_input_evidence(*, overrides: Optional[Mapping[str, Any]], sc
         return {**base, "status": NOT_APPLICABLE, "reason": R_NO_OVERRIDES, "overrides_at_run": {}, "bound_fields": [], "unbound_fields": []}
     revenue = scenario_revenue_input if isinstance(scenario_revenue_input, Mapping) else {}
     q4 = q4_effective_input if isinstance(q4_effective_input, Mapping) else {}
-    bound = sorted(k for k, v in saved.items() if _field_bound(k, v, revenue, q4))
+    interest_tax = interest_tax_input if isinstance(interest_tax_input, Mapping) else {}
+    bound = sorted(k for k, v in saved.items() if _field_bound(k, v, revenue, q4, interest_tax))
     unbound = sorted(k for k in saved if k not in bound)
     return {**base, "status": ESTABLISHED if not unbound else NOT_ESTABLISHED,
             "reason": R_ALL_BOUND if not unbound else R_PARTIAL,

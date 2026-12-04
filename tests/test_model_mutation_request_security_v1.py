@@ -174,6 +174,31 @@ def request_spec(env,record,operation):
             },
         }
         return '/v2/model-react/financing/equity-shl',payload,True
+    if operation == 'interest-tax-save':
+        url = '/v2/model-react/tax/interest'
+        response = env.client.get(url, params={'project': p})
+        assert response.status_code == 200, response.text[:200]
+        editor = response.json()
+        assert editor['ok'] is True and editor['editable'] is True and editor['project'] == p
+        save = editor['save']
+        assert all(save[key] for key in ('workbook_version', 'content_hash', 'base_token', 'csrf_token'))
+        return url, {
+            'project': p,
+            'action': 'save',
+            'scenario_id': editor['scenario_id'],
+            'workbook_version': save['workbook_version'],
+            'content_hash': save['content_hash'],
+            'base_token': save['base_token'],
+            'csrf_token': save['csrf_token'],
+            'config': {
+                'schema_version': 'INTEREST_TAX_CONFIG_V1',
+                'shl_deductibility': 'custom_deductible_percentage',
+                'custom_deductible_pct': 25,
+                'atad_enabled': True,
+                'atad_ebitda_pct': 0,
+                'atad_annual_threshold_keur': 10,
+            },
+        }, True
     if operation.startswith(('capex-','opex-')):
         kind,op=operation.split('-',1)
         data.update(label='Attempt',amount_keur='1',sub_line_id='unknown-row',row_version='unknown-version',parent_category_code='C.01',parent_group_code='B.09',kind='capex',contingency_pct='5')
@@ -219,6 +244,55 @@ def test_each_operation_rejects_missing_invalid_cross_scope_tokens_without_write
         if operation in ('opex-annual-exceptions','revenue-curves-save'):
             assert response.json().get('code')=='CSRF_INVALID',(bad,response.text[:200])
         assert snapshot()==before,(operation,bad)
+
+
+def test_interest_tax_save_requires_csrf_key_in_json_envelope(secured):
+    record = secured.create()
+    url, payload, is_json = request_spec(secured, record, 'interest-tax-save')
+    assert url == '/v2/model-react/tax/interest' and is_json is True
+    payload.pop('csrf_token')
+    before = snapshot()
+
+    response = secured.client.post(url, json=payload)
+
+    assert response.status_code == 422, response.text[:200]
+    assert snapshot() == before
+
+
+def test_interest_tax_save_actual_token_updates_draft_and_rejects_stale_cas(secured):
+    from app.persistence.run_history_repository import get_run_history
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY
+
+    record = secured.create()
+    url, payload, is_json = request_spec(secured, record, 'interest-tax-save')
+    assert url == '/v2/model-react/tax/interest' and is_json is True
+    before = get_workspace_state(secured.owner, record.project_id)
+    history = get_run_history(secured.owner, record.project_id)
+
+    saved = secured.client.post(url, json=payload)
+    assert saved.status_code == 200, saved.text[:200]
+    assert saved.json()['ok'] is True
+    readback = secured.client.get(url, params={'project': record.project_code})
+    assert readback.status_code == 200, readback.text[:200]
+    current = readback.json()
+    assert current['configured'] is True and current['effective'] == payload['config']
+    assert saved.json()['content_hash'] == current['save']['content_hash'] != payload['content_hash']
+    assert current['save']['base_token'] != payload['base_token']
+
+    after = get_workspace_state(secured.owner, record.project_id)
+    assert after.dirty is True
+    assert json.loads(after.draft_snapshot[SNAPSHOT_KEY]) == payload['config']
+    assert after.last_runtime_snapshot_id == before.last_runtime_snapshot_id
+    assert after.last_runtime_summary == before.last_runtime_summary
+    assert get_run_history(secured.owner, record.project_id) == history
+
+    committed = snapshot()
+    for stale in (payload, {**payload, 'content_hash': current['save']['content_hash']},
+                  {**payload, 'base_token': current['save']['base_token']}):
+        rejected = secured.client.post(url, json=stale)
+        assert rejected.status_code == 409, rejected.text[:200]
+        assert snapshot() == committed
 
 
 @pytest.mark.parametrize('kind',['capex','opex'])

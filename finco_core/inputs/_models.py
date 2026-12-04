@@ -401,7 +401,7 @@ class CapexStructure:
           - idc_keur        : bank interest during construction, capitalised
           - commitment_fees_keur: bank commitment fees, capitalised
           - bank_fees_keur  : bank structuring / arrangement fees, capitalised
-          - vat_costs_keur  : VAT on capital expenditure, capitalised
+          - vat_costs_keur  : capitalised VAT facility interest and commitment fees
 
         These fields are on CapexStructure (not OpexStructure) because they
         represent capitalised costs forming part of the gross asset value.

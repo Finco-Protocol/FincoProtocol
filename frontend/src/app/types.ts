@@ -525,6 +525,7 @@ export interface ScenarioOverridesPayload {
   scenario: { scenario_id: string; name: string; is_base_case: boolean };
   editable: boolean;
   fields: ScenarioOverrideFieldPayload[];
+  interest_tax_override?: boolean;
   unsupported_override_keys: string[];
   mutations: {
     update: { url: string; csrf_token: string; fields: string[] };

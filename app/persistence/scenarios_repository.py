@@ -744,6 +744,35 @@ def add_scenario(
 # ============================================================
 
 
+def _store_scenario_override_edit(record, mutate):
+    """Update an active scenario from its current values under the writer lock."""
+    from app.persistence.records import ScenarioRecord
+
+    with get_cursor() as cur:
+        if not cur.connection.in_transaction:
+            cur.execute("BEGIN IMMEDIATE")
+        cur.execute(
+            "SELECT * FROM scenarios WHERE scenario_id=? AND user_id=? AND archived=0 AND is_base_case=0",
+            (record.scenario_id, record.user_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        current = ScenarioRecord.from_row(row)
+        overrides = dict(current.overrides)
+        mutate(overrides)
+        resolved = resolve_scenario_snapshot(current.base_input_set, overrides)
+        now = _now_utc()
+        cur.execute(
+            "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
+            (_to_json(overrides), _to_json(resolved), now.isoformat(), current.scenario_id, current.user_id),
+        )
+    current.overrides = overrides
+    current.snapshot = resolved
+    current.updated_at = now
+    return current
+
+
 def update_scenario_overrides(
     user_id: str,
     scenario_id: str,
@@ -813,45 +842,13 @@ def update_scenario_overrides(
                         f"sub_line_id {sub_line_id!r}: {exc}"
                     ) from exc
 
-    # Merge: existing overrides + new ones (new ones win)
-    merged = dict(record.overrides)
-    for key, value in overrides.items():
-        if key in SCENARIO_INPUT_FIELDS:
-            merged[key] = value
-        elif key in _RESERVED_OVERRIDE_KEYS:
-            merged[key] = value
-        # else: silently drop unknown keys per Phase 20B rules
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
+    if interest_tax_key in overrides:
+        raise ValueError("Use the Interest Tax editor to change this scenario's interest tax assumptions.")
 
-    # Re-resolve effective snapshot. The reserved sub-line
-    # overrides are NOT consulted here: the effective CAPEX
-    # total at runtime is computed by the 57A-9D integration
-    # helper, which folds the sub-lines into CapexStructure
-    # at materialization time. For 57A-9C we only wire the
-    # persistence + scenario-override surface; the run
-    # integration is gated on 57A-9D.
-    resolved = resolve_scenario_snapshot(record.base_input_set, merged)
-    now = _now_utc()
-
-    with get_cursor() as cur:
-        cur.execute(
-            """
-            UPDATE scenarios
-            SET overrides_json=?, snapshot_json=?, updated_at=?
-            WHERE scenario_id=? AND user_id=?
-            """,
-            (
-                _to_json(merged),
-                _to_json(resolved),
-                now.isoformat(),
-                scenario_id,
-                user_id,
-            ),
-        )
-
-    record.overrides = merged
-    record.snapshot = resolved
-    record.updated_at = now
-    return record
+    admitted = SCENARIO_INPUT_FIELDS | _RESERVED_OVERRIDE_KEYS
+    edits = {key: value for key, value in overrides.items() if key in admitted}
+    return _store_scenario_override_edit(record, lambda current: current.update(edits))
 
 
 # ============================================================
@@ -884,33 +881,15 @@ def remove_scenario_overrides(
     if record.is_base_case:
         return None  # base-case values live in base_input_set; not removable here
 
-    merged = dict(record.overrides)
-    for key in keys_to_remove:
-        merged.pop(key, None)  # absent key is silently ignored
+    from app.workbook.interest_tax_config import SNAPSHOT_KEY as interest_tax_key
+    if interest_tax_key in keys_to_remove:
+        raise ValueError("Use the Interest Tax editor to change this scenario's interest tax assumptions.")
 
-    resolved = resolve_scenario_snapshot(record.base_input_set, merged)
-    now = _now_utc()
+    def remove_fields(current):
+        for key in keys_to_remove:
+            current.pop(key, None)
 
-    with get_cursor() as cur:
-        cur.execute(
-            """
-            UPDATE scenarios
-            SET overrides_json=?, snapshot_json=?, updated_at=?
-            WHERE scenario_id=? AND user_id=?
-            """,
-            (
-                _to_json(merged),
-                _to_json(resolved),
-                now.isoformat(),
-                scenario_id,
-                user_id,
-            ),
-        )
-
-    record.overrides = merged
-    record.snapshot = resolved
-    record.updated_at = now
-    return record
+    return _store_scenario_override_edit(record, remove_fields)
 
 
 # ============================================================

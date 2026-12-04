@@ -449,13 +449,13 @@ _cx_group_f = _section("F", "Financing Costs — C.17 (read-only)", _CX, order=2
        editable=False, unit="kEUR", decimals=0,
        excel_generic_wind_reference=None, excel_generic_solar_reference=None, order=3),
 
-    _f(f"{_CX}.F.vat_costs", "VAT / Recoverable Costs", "capex_vat_costs_keur", FieldType.KEUR, _CX, "F",
+    _f(f"{_CX}.F.vat_costs", "VAT Facility Financing Costs", "capex_vat_costs_keur", FieldType.KEUR, _CX, "F",
        kind=FieldKind.TEMPLATE_INPUT, persisted=False,
        source_of_truth=SourceOfTruth.TEMPLATE,
        engine_path="capex.vat_costs_keur",
        scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.TEMPLATE_LOCKED,
        editable=False, unit="kEUR", decimals=0,
-       description="C.17 — VAT-facility financing cost supplied by the current model configuration.",
+       description="C.17 — capitalized VAT facility interest and commitment fees. VAT principal and recoveries are separate.",
        excel_generic_wind_reference=None, excel_generic_solar_reference=None, order=4),
 ])
 

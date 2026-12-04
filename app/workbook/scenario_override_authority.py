@@ -28,6 +28,7 @@ EFFECTIVE_PAYLOAD_KEYS = frozenset({
     "bess_native_config_json",
     "developer_economics_json",
     "equity_shl_config_json",
+    "interest_tax_config_json",
 })
 
 
@@ -171,6 +172,7 @@ def resolve_effective_scenario_inputs(
         "rev_co2_price_curve_json",
         "bess_native_config_json",
         "equity_shl_config_json",
+        "interest_tax_config_json",
     )):
         from app.workbook.scenario_revenue_authority import bind_scenario_tariff
         from app.workbook.service import WorkbookService

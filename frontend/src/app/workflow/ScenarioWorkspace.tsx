@@ -404,6 +404,7 @@ function OverrideEditor({ project, scenarioId, disabled, onChange, onReset }: {
           </tbody>
         </table>
       </div>
+      {data.interest_tax_override && <p className="fm-info-note">Interest tax is edited in the Tax sheet when this scenario is active.</p>}
       {data.unsupported_override_keys.length > 0 && (
         <p className="fm-info-note" role="note">This scenario also holds stored overrides the model does not apply, so they are not editable here: {data.unsupported_override_keys.join(", ")}.</p>
       )}
