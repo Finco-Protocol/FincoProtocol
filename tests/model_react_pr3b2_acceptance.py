@@ -122,7 +122,7 @@ def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     bank.get_by_role('button',name='Save bankability',exact=True).click()
     bank.get_by_text('saved and read back',exact=False).wait_for(timeout=60000)
-    for view,marker in [('terms','[data-sheet-editor="debt"]'),('overview','[data-financing-overview]'),('debt-metrics','[data-debt-metrics],[data-dm-empty]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('sources-uses','[data-sources-uses]'),('equity-shl','[data-investors-panel]'),('investors','[data-investors-panel]')]:
+    for view,marker in [('terms','[data-financing-block="terms"]'),('overview','[data-debt-metrics],[data-dm-empty]'),('debt-metrics','[data-debt-metrics],[data-dm-empty]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('sources-uses','[data-sources-uses]'),('equity-shl','[data-investors-panel]'),('investors','[data-investors-panel]')]:
         page.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing={view}#financing');page.wait_for_selector(marker,timeout=60000)
 
 def test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation(live_server,fin_session):

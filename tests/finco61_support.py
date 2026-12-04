@@ -38,3 +38,16 @@ def fin_output(page, section="overview"):
     page.wait_for_selector("[data-debt-metrics='true'], [data-dm-empty]", timeout=30000)
     if section != "overview":
         page.locator(f"[data-dm-section='{section}'] > summary").click()
+
+
+def editable_debt_field(page, context, base, record):
+    """FINCO61: the first numeric, bound `debt` field that the one Financing page renders as an editable input -> (field payload, input locator)."""
+    import re
+    from tests.model_react_wf2_browser_acceptance import fields
+    for f in fields(context, base, record, "debt"):
+        if (f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
+                and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))):
+            loc = page.locator(f"[data-financing-editing] input[data-field-id='{f['field_id']}']")
+            if loc.count() == 1:
+                return f, loc
+    raise AssertionError("no editable numeric debt input on the Financing page")

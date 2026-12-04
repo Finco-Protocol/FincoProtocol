@@ -343,8 +343,9 @@ def check_inputs_save_scope_language_is_accurate_and_free_of_engineering_copy(br
         studio.wait_for(timeout=30000)
         assert studio.get_attribute("data-financing-page") == "single", "Financing is one normal Inputs page (FINCO61)"
         page.goto(f"{base}/v2/model-react/{record.project_code}?financing=terms#financing")
-        page.locator("[data-sheet-editor='debt']").wait_for(timeout=30000)
-        assert page.locator("[data-save-scope='debt']").count() == 1
+        page.locator("[data-financing-block='terms']").wait_for(timeout=30000)
+        assert page.locator("[data-financing-block='terms']").count() == 1, "one terms block"
+        assert page.locator("[data-sheet-editor='debt']").count() == 0 and page.locator("[data-save-scope='debt']").count() == 0, "no second (legacy) writer of the debt fields"
         open_section(page, base, record.project_code, "scenarios")
         assert errors == [], errors
     finally:

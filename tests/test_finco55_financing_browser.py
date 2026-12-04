@@ -51,7 +51,7 @@ def test_finco55_single_page_keyboard_history_and_legacy_urls(live_server, fin_s
         # Legacy INPUT aliases land on the in-page group/editor (no tab, no redirect to another page).
         for alias, marker in (
             ("workspace", "[data-financing-editing='true']"),
-            ("terms", "[data-sheet-editor='debt']"),
+            ("terms", "[data-financing-block='terms']"),
             ("bankability", "[data-bankability-editor='true']"),
             ("facilities", "[data-capital-stack='true']"),
             ("investors", "[data-investors-panel='true']"),

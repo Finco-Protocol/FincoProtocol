@@ -368,10 +368,11 @@ def check_every_editor_reports_unsaved_work_and_guards_navigation(browser, react
 
         # Financing
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        debt = numeric_bound_field(context, base, record, "debt")
-        page.locator(f"#{field_input_id('debt', debt['field_id'])}").fill(bumped(debt))
-        _expect_guard_and_clear(page, "Inputs", lambda: page.get_by_role("button", name=f"Cancel edit of {debt['label']}").click())
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']")
+        from tests.finco61_support import editable_debt_field
+        debt, debt_input = editable_debt_field(page, context, base, record)
+        debt_input.fill(bumped(debt))
+        _expect_guard_and_clear(page, "Inputs", lambda: page.locator("[data-financing-block]", has=debt_input).get_by_role("button", name=re.compile(r"^Reset ")).click())
 
         # Scenario override drafts, and switching the override editor to another scenario
         goto_section(page, "scenarios")

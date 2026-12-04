@@ -216,16 +216,15 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
 
         # ── Financing ──
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        # structured JSON configuration is never offered as a free-text box
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']")
+        # structured JSON configuration is never offered as a free-text box (FINCO61: nor repeated as a second row on the Financing page)
         for structured in ("debt-financing-instruments", "debt-bankability-configuration"):
             assert page.locator(f"input#wf-debt-{structured}, textarea#wf-debt-{structured}, select#wf-debt-{structured}").count() == 0
-            assert page.locator(f"#wf-debt-{structured}").count() == 1
-        debt = numeric_bound_field(context, base, record, "debt")
-        debt_id = field_input_id("debt", debt["field_id"])
-        page.locator(f"#{debt_id}").fill(bumped(debt))
-        page.get_by_role("button", name=f"Save {debt['label']}").click()
-        wait_status(page, "ok", "verified", "[data-sheet-editor='debt']")
+            assert page.locator(f"[data-financing-editing] [data-field-id='debt.{structured.split('debt-', 1)[1].replace('-', '.', 1)}']").count() == 0
+        from tests.finco61_support import editable_debt_field, save_via_review
+        debt, debt_input = editable_debt_field(page, context, base, record)
+        debt_input.fill(bumped(debt))
+        save_via_review(page)
         assert history_count(context, base, record) == 0
 
         # ── Scenario: create, select, override, rename, archive — none runs the model ──
@@ -557,8 +556,8 @@ def check_protected_reference_workspace_is_read_only_in_every_editor(browser, re
         page.wait_for_selector("[data-scenario-workspace='true']")
         assert page.get_by_role("button", name="Create scenario").count() == 0
         goto_section(page, "financing")
-        page.wait_for_selector("[data-sheet-editor='debt']")
-        assert page.locator("[data-sheet-editor='debt'] input.fm-input").count() == 0
+        page.wait_for_selector("[data-financing-editing]")
+        assert page.locator("[data-financing-editing] [data-financing-block] input, [data-financing-editing] [data-financing-block] select").count() == 0
         assert history_count(context, base, record) == 0
     finally:
         context.close()
@@ -616,7 +615,7 @@ def check_editable_sections_fit_desktop_tablet_and_mobile(browser, react_enabled
     try:
         page.set_viewport_size({"width": width, "height": height})
         open_workspace(page, base, record, "inputs")
-        for section, anchor in (("inputs", "[data-sheet-editor='project_setup']"), ("financing", "[data-sheet-editor='debt']"),
+        for section, anchor in (("inputs", "[data-sheet-editor='project_setup']"), ("financing", "[data-financing-editing]"),
                                 ("scenarios", "[data-scenario-workspace='true']"), ("results", "[data-export-view='true']")):
             goto_section(page, section)
             page.wait_for_selector(anchor, timeout=20000)

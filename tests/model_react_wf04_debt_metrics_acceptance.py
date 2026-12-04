@@ -8,7 +8,7 @@ Not collected by pytest on its own: the bodies are imported by ``tests/test_mode
 mandatory Chromium role - so no collection-time skip lives in this module (CI V3 collection governance), exactly like the WS1/RC-M bodies.
 """
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, fin_output, save_via_review  # noqa: F401
 
 import os
 from types import SimpleNamespace
@@ -285,21 +285,19 @@ def test_editing_terms_in_debt_terms_saves_without_running_and_never_rewrites_th
         record = world.healthy
         before = len(history_rows(record))
         page.goto(f"{live_server}/v2/model-react/{record.project_code}?financing=terms#financing")
-        page.wait_for_selector("[data-sheet-editor='debt']", timeout=30000)
-        field = page.locator("#wf-debt-debt-contract-min-dscr-eod")
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']", timeout=30000)
+        field = page.locator("[data-field-id='debt.contract.min_dscr_eod']")
         assert float(field.input_value()) == 1.0
         field.fill("1.30")
-        page.get_by_role("button", name="Save Minimum DSCR").click()
-        page.wait_for_selector("[data-wf-status='ok']", timeout=20000)
+        save_via_review(page)                                                                    # FINCO61: the one review, the one Save All
         assert len(history_rows(record)) == before                                               # Save is not Run
-        fin_output(page, "term-sheet")
-        page.locator("[data-fin-debt-metrics-link='true']").click()
+        fin_output(page)
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1
         assert page.locator("[data-dm-term='eod']").inner_text() in ("1.0x", "1.00x")             # the saved Run keeps the value it was committed with
         assert row(page, "EOD_FLOOR").get_attribute("data-dm-status") == "NOT_TRIGGERED_UNDER_THIS_FLOOR"   # the saved Run is unchanged
         page.locator("[data-dm-edit-terms='true']").click()
-        page.wait_for_selector("[data-sheet-editor='debt']")
+        page.wait_for_selector("[data-financing-block='terms']")
         assert errors == []
     finally:
         context.close()
@@ -327,7 +325,7 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
     page.on("response", on_response)
     try:
         page.goto(f"{live_server}/v2/model-react/{record.project_code}?financing=terms#financing")
-        page.wait_for_selector("[data-sheet-editor='debt']", timeout=30000)
+        page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']", timeout=30000)
         from app.persistence import db
         from app.persistence.workspace_repository import get_workspace_state
 
@@ -340,9 +338,9 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
             return page.locator("[data-workflow-bar='true']").get_attribute("data-unsaved")
 
         before = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
-        page.locator("#wf-debt-debt-contract-min-dscr-eod").fill("1.15")
-        page.locator("#wf-debt-debt-contract-contractual-dscr").fill("abc")             # malformed: the server refuses the WHOLE request
-        page.locator("#wf-debt-debt-senior-gearing-pct").fill("70")
+        page.locator("[data-field-id='debt.contract.min_dscr_eod']").fill("1.15")
+        page.locator("[data-field-id='debt.contract.contractual_dscr']").fill("abc")             # malformed: the server refuses the WHOLE request
+        page.locator("[data-field-id='debt.senior.gearing_pct']").fill("70")
         page.locator("[data-bar-save-all]").click()
         page.wait_for_selector("[data-review-modal='true']")
         assert pending() == "3"
@@ -357,7 +355,7 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         assert pending() == "3" and page.locator("[data-save-all-message='ok']").count() == 0
         assert page.locator("[data-review-modal='true'] [data-change-id]").count() == 3
         page.locator("[data-review-cancel='true']").click()                                     # close the review to edit the field ...
-        page.locator("#wf-debt-debt-contract-contractual-dscr").fill("1.25")
+        page.locator("[data-field-id='debt.contract.contractual_dscr']").fill("1.25")
         page.locator("[data-bar-save-all]").click()                                             # ... and open it again to review and save
         page.wait_for_selector("[data-review-modal='true']")
         panel = page.locator("[data-review-modal='true']")
@@ -379,8 +377,7 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
         assert len(history_rows(record)) == runs_before                                          # Save All never runs the model
         page.wait_for_function("() => document.querySelector('[data-workflow-bar]').getAttribute('data-unsaved') === '0'", timeout=15000)
         assert page.locator("[data-review-modal='true']").count() == 0          # the review closes after the committed save
-        fin_output(page, "term-sheet")
-        page.locator("[data-fin-debt-metrics-link='true']").click()
+        fin_output(page)
         page.wait_for_selector("[data-debt-metrics='true']")
         assert page.locator("[data-dm-stale='true']").count() == 1                                # the committed Run is now outdated, not rewritten
         # the only console error allowed is the browser's own line for the deliberately refused (HTTP 422) Save All of the malformed term
