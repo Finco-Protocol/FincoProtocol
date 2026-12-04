@@ -4,6 +4,7 @@ The workbook is built ONLY from the committed Run (its persisted evidence and it
 draft. Technology, assumptions and the per-period operating audit are the Storage ones; no Wind / PPA / P50 / generation placeholders.
 """
 from copy import deepcopy
+from dataclasses import replace
 from io import BytesIO
 import json
 
@@ -60,6 +61,68 @@ def _audit_table(sheet):
             break
         body.append(dict(zip(header, r)))
     return header, body
+
+
+def test_closing_storage_preserves_committed_history_and_blocks_new_writes(released, monkeypatch):
+    """Rehearse release closure against an owned project with a committed Run."""
+    from app import product_capability as capabilities
+    from app.workbook import bess_config
+    from tests.bess_run_confirmation import post_storage_run
+
+    record = _project(released, name="Storage rollback")
+    projection = _projection(released, record)
+    contract = projection["contract"]
+    assert _save(released, record, contract, projection).status_code == 303
+    committed, _ = run(released, record)
+    projection = _projection(released, record)
+    project = {"project": record.project_code}
+
+    def history():
+        response = released.client.get("/v2/model-react/runs", params=project)
+        assert response.status_code == 200
+        return response.json()["runs"]
+
+    entries = history()
+    assert len(entries) == 1
+    export_params = {**project, "history_id": entries[0]["history_id"]}
+    export_url = "/v2/workbook/run-history/export"
+    original_book = _book(released.client.get(export_url, params=export_params))
+
+    # Undo the released fixture's Storage row and runtime switch together.
+    monkeypatch.setattr(capabilities, "PRODUCT_CAPABILITIES", tuple(
+        replace(capability, status=capabilities.ProductStatus.PREVIEW, runnable=False,
+                working_copy_editable=False, canonical_last_run=False, export_available=False)
+        if capability.key == "storage" else capability
+        for capability in capabilities.PRODUCT_CAPABILITIES
+    ))
+    monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", False)
+
+    workspace = released.client.get("/v2/model-react/workspace", params=project)
+    assert workspace.status_code == 200
+    assert workspace.json()["vertical"]["runnable"] is False
+    options = released.client.get(f"{BASE}/options").json()
+    create = released.client.post(f"{BASE}/create", json={
+        "request_id": options["request_id"], "csrf_token": options["csrf_token"],
+        "name": "Storage after rollback", "technology": "storage", "country": "XC",
+        "capacity_mw": 10, "acknowledge_preview": True,
+    })
+    assert create.status_code == 422 and create.json()["code"] == "VALIDATION_FAILED"
+
+    # Mint the Save token before closure so the test exercises the release gate.
+    refused = _save(released, record, contract, projection)
+    assert refused.status_code == 404
+    assert refused.json()["error"] == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"
+    assert post_storage_run(released, record.project_code).status_code == 409
+
+    from app.persistence.workspace_repository import get_workspace_state
+    after = get_workspace_state(USER, record.project_id)
+    assert after.draft_snapshot == committed.draft_snapshot
+    assert after.last_runtime_summary == committed.last_runtime_summary
+    assert history() == entries
+    restored_book = _book(released.client.get(export_url, params=export_params))
+    assert restored_book.sheetnames == original_book.sheetnames
+    for sheet in original_book.sheetnames:
+        assert _cells(restored_book[sheet]) == _cells(original_book[sheet]), sheet
 
 
 def test_last_run_export_is_the_storage_workbook_of_the_committed_run(released):
