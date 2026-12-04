@@ -148,3 +148,29 @@ def test_server_refusal_of_the_dual_basis_keeps_every_edit_and_names_the_rows(li
         assert not [e for e in errors if "ERR_FAILED" not in e and "Failed to load resource" not in e], errors
     finally:
         context.close()
+
+
+def test_edit_in_revenue_leaves_focus_on_the_field_and_the_open_review_has_no_axe_violations(live_server, browser, rcm_react_flag):
+    import os
+    from pathlib import Path
+    context, page, record, errors = session(browser, live_server, "finco61-focus", "wind")
+    try:
+        _open_revenue(page, live_server, record.project_code)
+        _cell(page, PCT).fill("1")
+        _cell(page, MWH).fill("2")
+        modal = open_review(page)
+        axe_path = os.environ.get("FINCO_AXE_CORE_PATH", "")
+        if not axe_path or not Path(axe_path).is_file():
+            pytest.skip("axe-core not available: set FINCO_AXE_CORE_PATH")   # CI strict-skips turns this into a failure
+        page.add_script_tag(path=axe_path)
+        violations = page.evaluate(
+            "async () => (await axe.run(document.querySelector('[data-review-modal]'), {runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}))"
+            ".violations.filter(v => v.impact === 'serious' || v.impact === 'critical').map(v => ({id: v.id, n: v.nodes.length}))")
+        assert not violations, violations
+        modal.locator("[data-balancing-focus='true']").click()
+        expect(page.locator("[data-review-modal='true']")).to_have_count(0)
+        # the review's return-focus-to-opener must not override the move to the field it just pointed at
+        expect(page.locator(f"[data-field-id='{PCT}']")).to_be_focused(timeout=5000)
+        assert not errors, errors
+    finally:
+        context.close()

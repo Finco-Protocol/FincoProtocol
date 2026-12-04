@@ -157,6 +157,12 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
 
   const save = useCallback(async () => {
     if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) return;
+    // Live guard (same turn as a keystroke in a separately-saved editor, before React re-rendered the disabled button).
+    const live = dirtyTotal.getLiveState();
+    if (separateEditors(live.breakdown, live.pendingKeys).some((e) => e.blocking)) {
+      setIssue({ kind: "rejected", message: "A separately saved editor has unsaved or unresolved changes. Save or discard it first." });
+      return;
+    }
     const id = changes.identity;
     if (id.projectId !== context.projectId || id.contentHash !== context.contentHash || id.activeScenario !== context.activeScenario) {
       setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
@@ -189,7 +195,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     } else {
       setIssue({ kind: "unknown", message: outcome.message });     // the attempt is kept: confirming again re-sends the identical request
     }
-  }, [availability, changes, context, blockedReason]);
+  }, [availability, changes, context, blockedReason, dirtyTotal]);
 
   const resolve = useCallback((r: BalancingResolution) => {
     const staged = changes.edits.find((e) => e.key === r.zeroField);
@@ -201,7 +207,8 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
 
   const goToField = useCallback((fieldId: string) => {
     setOpen(false);
-    focusField(fieldId, () => { window.location.hash = "inputs/revenue"; });
+    // The review returns focus to its opener when it unmounts; move focus to the field only after that has happened.
+    window.setTimeout(() => focusField(fieldId, () => { window.location.hash = "inputs/revenue"; }), 0);
   }, []);
 
   // One Save entry: the header button opens this review; nothing is requested until the single confirmation.
