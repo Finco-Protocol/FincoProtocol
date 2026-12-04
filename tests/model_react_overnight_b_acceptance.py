@@ -403,8 +403,10 @@ def check_inputs_are_compact_complete_and_navigable(browser, base, kind, width, 
         for cell_id in editable[:5]:
             assert page.locator(f"[data-grid-cell='{cell_id}']").is_enabled()
         for fid in sorted(set(raw_editable) & grid_delegated_timing):
-            row_loc = page.locator(f"[data-grid-row='{fid}'][data-delegated-to='construction-timing']")
-            assert row_loc.count() == 1 and row_loc.locator("[data-open-timing-from-grid='true']").is_enabled(), fid
+            # FINCO61: the timing row is shown ONCE, in the compact Project & Timeline table, with its single labelled link to the one timing editor.
+            assert page.locator(f"[data-grid-row='{fid}']").count() == 0, fid
+            link = page.locator(f"[data-open-timing-from-setup='{fid}']")
+            assert link.count() == 1 and link.is_enabled(), fid
         page.wait_for_selector("[data-timing='ready'] [data-timing-start]", timeout=30000)
         assert page.locator("[data-timing='ready'] [data-timing-start]").is_enabled()
         setup_fields = api(context, base, "fields/project_setup", record.project_code)["fields"]

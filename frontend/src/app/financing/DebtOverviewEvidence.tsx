@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { selectedRunFromUrl } from "../debtmetrics/debtMetricsLink";
 import { LoadingNote, UnavailableNote } from "../workflow/workflowShared";
 import { fetchFinancingStudio } from "./financingApi";
-import { SourcesUsesPanel } from "./FinancingViews";
+import { OverviewView, SourcesUsesPanel } from "./FinancingViews";
 import { DM_SECTION_PARAM } from "./FinancingStudio";
 import { FinancingReadLayer } from "./pr3b1/FinancingReadLayer";
 import type { FinancingStudioPayload } from "./types";
@@ -37,6 +37,11 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
   }, [project, reloadKey, nonce]);
   return (
     <div className="dm-evidence" data-dm-evidence="true">
+      <details className="dm-card" data-dm-section="overview" open={open === "overview"}>
+        <summary onClick={onSummary("overview")}>Financing overview: authority, terms and Last Run evidence</summary>
+        {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading the financing overview…" />)}
+        {studio && <OverviewView studio={studio} />}
+      </details>
       <details className="dm-card" data-dm-section="sources-uses" open={open === "sources-uses"}>
         <summary onClick={onSummary("sources-uses")}>Sources &amp; Uses and DSRA (Last Run)</summary>
         {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading Sources & Uses…" />)}

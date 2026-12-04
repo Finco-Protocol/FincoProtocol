@@ -170,7 +170,7 @@ def check_internal_mvp_path_with_financial_intelligence(browser, react_enabled, 
         assert history_count(context, base, record) == 0
 
         # 3. Project Setup
-        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",), page=page)
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "verified", "[data-sheet-editor='project_setup']")

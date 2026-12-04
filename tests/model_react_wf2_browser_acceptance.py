@@ -87,10 +87,16 @@ def fields(context, base, record, sheet):
     return context.request.get(f"{base}/v2/model-react/fields/{sheet}?project={record.project_code}").json()["fields"]
 
 
-def numeric_bound_field(context, base, record, sheet, prefer=()):
+def _rendered(page, sheet, f):
+    """FINCO61: fields the canonical Assumptions grid already edits are not repeated in the compact Field/Value table, so a test that types into
+    the compact table must pick a field that table actually renders (one editor per field, no duplicate)."""
+    return page is None or page.locator("#" + field_input_id(sheet, f["field_id"])).count() == 1
+
+
+def numeric_bound_field(context, base, record, sheet, prefer=(), page=None):
     rows = [f for f in fields(context, base, record, sheet)
             if f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
-            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))]
+            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"])) and _rendered(page, sheet, f)]
     for wanted in prefer:
         for row in rows:
             if row["field_id"] == wanted:
@@ -145,7 +151,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
 
         # ── Configure project / edit inputs: dirty state is shown and blocks Run ──
         row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+                                  prefer=("project_setup.technical.p50_hours",), page=page)
         input_id = field_input_id("project_setup", row["field_id"])
         new_value = bumped(row)
         page.locator(f"#{input_id}").fill(new_value)
@@ -291,7 +297,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         goto_section(page, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
         row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",))
+                                  prefer=("project_setup.technical.p50_hours",), page=page)
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "STALE", "[data-sheet-editor='project_setup']")
@@ -413,10 +419,10 @@ def check_guided_ppa_editor_creates_edits_and_schedules_a_contract_book(browser,
 # ── negative controls ────────────────────────────────────────────────────────
 
 
-def two_numeric_fields(context, base, record, sheet="project_setup"):
+def two_numeric_fields(context, base, record, sheet="project_setup", page=None):
     rows = [f for f in fields(context, base, record, sheet)
             if f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
-            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))]
+            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"])) and _rendered(page, sheet, f)]
     assert len(rows) >= 2
     return rows[0], rows[1]
 
@@ -431,9 +437,9 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
     context, page, record, errors = make_session(browser, react_enabled, "wf2-stale-user")
     base = react_enabled
     try:
-        first, second = two_numeric_fields(context, base, record)
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
+        first, second = two_numeric_fields(context, base, record, page=page)
         # a second tab commits a different field first
         other = context.new_page()
         open_workspace(other, base, record, "inputs")
@@ -501,7 +507,7 @@ def check_unknown_outcomes_are_reconciled_never_retried(browser, react_enabled, 
         posts = collect_posts(page, pattern.replace("**", ""))
         context.route(pattern, lambda route: route.abort())
         if scenario == "field-save":
-            row = numeric_bound_field(context, base, record, "project_setup")
+            row = numeric_bound_field(context, base, record, "project_setup", page=page)
             field = page.locator(f"#{field_input_id('project_setup', row['field_id'])}")
             field.fill(bumped(row))
             page.get_by_role("button", name=f"Save {row['label']}").click()

@@ -163,7 +163,7 @@ def check_react_resume_after_the_draft_changed_never_runs_against_the_new_draft(
         # A genuine, verified Save through the real editor (not a second tab simulation, not a mock).
         goto_section(page, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",), page=page)
         new_value = bumped(row)
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(new_value)
         page.get_by_role("button", name=f"Save {row['label']}").click()
@@ -301,7 +301,7 @@ def check_legacy_queued_run_after_pending_save_keeps_one_key_and_the_saved_bindi
         page.wait_for_selector("[data-sheet-editor='project_setup']")
         page.wait_for_function("() => { const run = document.querySelector(\"[data-wf-run='true']\"); return Boolean(run) && !run.disabled; }")
         hash_before = current_draft_hash(context, base, record)
-        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        row = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",), page=page)
         new_value = bumped(row)
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(new_value)
         assert page.locator("[data-unsaved-indicator='true']").count() == 1

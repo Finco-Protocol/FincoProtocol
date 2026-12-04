@@ -101,7 +101,7 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved, onOpe
       if (alias.output && openOutput.current) {
         const url = new URL(window.location.href);
         url.searchParams.delete("financing");
-        if (alias.output !== "overview") url.searchParams.set(DM_SECTION_PARAM, alias.output); else url.searchParams.delete(DM_SECTION_PARAM);
+        url.searchParams.set(DM_SECTION_PARAM, alias.output);
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
         openOutput.current(alias.output);
         return;

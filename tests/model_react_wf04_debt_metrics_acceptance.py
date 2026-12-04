@@ -317,12 +317,30 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
 
     def on_response(response):
         if response.url.endswith("/v2/workbook/save-all") and response.request.method == "POST":
-            body = json.loads(response.request.post_data or "{}")
+            body = wire.get("sent") if not saves and wire.get("sent") else json.loads(response.request.post_data or "{}")
             saves.append({"status": response.status, "cells": {c["field_id"]: c["value"] for c in body.get("cells", [])},
                           "request_id": body.get("request_id"), "lines": len(body.get("cost_lines", [])), "contracts": body.get("contracts_json"),
                           "reply": response.json() if response.status in (200, 409, 422) else None})
 
     page.on("response", on_response)
+    # The Financing editor validates a number before it stages it, so the UI can no longer SEND a malformed term. To keep proving that the
+    # SERVER is the authority on a malformed Save All (refused as a whole, nothing saved), the first request's contractual value is rewritten
+    # on the wire to a malformed one and the server's own answer is what the assertions below read.
+    wire = {"armed": True}
+
+    def malform_first(route):
+        if wire["armed"] and route.request.method == "POST":
+            wire["armed"] = False
+            body = json.loads(route.request.post_data or "{}")
+            for cell in body.get("cells", []):
+                if cell["field_id"] == "debt.contract.contractual_dscr":
+                    cell["value"] = "abc"
+            wire["sent"] = body
+            route.continue_(post_data=json.dumps(body))
+        else:
+            route.continue_()
+
+    page.route("**/v2/workbook/save-all", malform_first)
     try:
         page.goto(f"{live_server}/v2/model-react/{record.project_code}?financing=terms#financing")
         page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']", timeout=30000)
@@ -339,7 +357,7 @@ def test_save_all_commits_both_terms_with_another_pending_edit_in_one_request_an
 
         before = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
         page.locator("[data-field-id='debt.contract.min_dscr_eod']").fill("1.15")
-        page.locator("[data-field-id='debt.contract.contractual_dscr']").fill("abc")             # malformed: the server refuses the WHOLE request
+        page.locator("[data-field-id='debt.contract.contractual_dscr']").fill("1.2")             # FINCO61: the page now refuses a malformed number before it can be sent, so the malformed term is put on the wire below
         page.locator("[data-field-id='debt.senior.gearing_pct']").fill("70")
         page.locator("[data-bar-save-all]").click()
         page.wait_for_selector("[data-review-modal='true']")

@@ -67,7 +67,7 @@ def shot(page, name):
         page.screenshot(path=str(Path(SHOTS) / f"rcm-financing-{name}.png"), full_page=True)
 
 
-OUTPUT_TABS = {"overview": ("term-sheet", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
+OUTPUT_TABS = {"overview": ("overview", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
 
 
 def open_tab(page, base, code, tab):
