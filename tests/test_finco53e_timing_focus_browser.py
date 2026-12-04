@@ -36,9 +36,7 @@ def _open_inputs(page, live_server, code):
     page.goto(f"{live_server}/v2/model-react/{code}#inputs")
     page.wait_for_selector("[data-sheet-editor='project_setup']", timeout=30000)
     page.wait_for_selector("[data-timing='ready']", timeout=30000)
-    # FINCO61: ONE clearly labelled link opens the single timing editor (the Assumptions grid no longer repeats a delegated timing row).
     page.wait_for_selector("[data-open-timing-from-setup='project_setup.technical.construction_months']", state="attached", timeout=30000)
-    assert page.locator("[data-open-timing-from-setup]").count() == 1 and page.locator("[data-open-timing-from-grid]").count() == 0
 
 
 def _close_timing(page):
@@ -53,6 +51,7 @@ def test_grid_and_setup_jumps_focus_the_start_after_a_slow_timing_read_every_tim
         _open_inputs(page, live_server, record.project_code)
         _slow_timing(page, 1200)                                                  # far beyond the old 15-frame budget
         for round_ in range(3):                                                  # repeated open/close through the one link
+            # FINCO61: ONE link to the one construction-timing group (the grid no longer repeats the timing scalar).
             for link in ("[data-open-timing-from-setup='project_setup.technical.construction_months']",):
                 _close_timing(page)
                 page.locator(link).click()

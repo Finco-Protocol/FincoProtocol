@@ -67,16 +67,16 @@ def shot(page, name):
         page.screenshot(path=str(Path(SHOTS) / f"rcm-financing-{name}.png"), full_page=True)
 
 
-OUTPUT_TABS = {"overview": ("overview", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
+OUTPUT_TABS = {"overview": ("facilities", "[data-financing-overview='true']"), "sources-uses": ("sources-uses", "[data-sources-uses='true']")}
 
 
 def open_tab(page, base, code, tab):
     """FINCO61: editors (terms / bankability / facilities) are sections of the one Financing page; the overview and Sources & Uses are
     read-only Debt overview sections that a legacy ?financing= alias opens."""
     if tab in OUTPUT_TABS:
-        alias, marker = OUTPUT_TABS[tab]
-        page.goto(f"{base}/v2/model-react/{code}?financing={alias}#financing")
-        page.wait_for_selector(f"[data-dm-section='{alias}'][open]", timeout=30000)
+        section, marker = OUTPUT_TABS[tab]
+        page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")          # the legacy alias is the old tab name
+        page.wait_for_selector(f"[data-dm-section='{section}'][open]", timeout=30000)
         page.wait_for_selector(marker, timeout=30000)
         return
     page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")
@@ -209,7 +209,7 @@ def test_bankability_save_reads_back_and_makes_the_last_run_stale_without_runnin
     assert after_snapshot == before_snapshot                                      # saving never ran the model
     assert json.loads(after_draft["bankability_config_json"]) == {"version": 1, "day_count": "act_365", "rates_pct": [6.25] * n}
     page.wait_for_selector("[data-workflow-bar='true'][data-bar-freshness='STALE']", timeout=30000)
-    assert page.locator("[data-bank-dirty]").get_attribute("data-bank-dirty") == "false"
+    page.wait_for_function("() => document.querySelector('[data-bank-dirty]')?.getAttribute('data-bank-dirty') === 'false'", timeout=15000)      # the saved view is re-read, then the draft is clean
     # reset removes the whole configuration after an explicit confirmation
     page.locator("[data-bank-reset='true']").click()
     page.locator("[data-bank-reset-yes='true']").click()

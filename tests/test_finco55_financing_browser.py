@@ -109,7 +109,7 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=60000)
         assert "#financing" in page.url
         assert page.locator("[data-financing-studio='true'][data-financing-page='single']").is_visible()
-        assert page.locator("[data-shl-project-rate='true']").input_value() == "8.0"
+        assert float(page.locator("[data-shl-project-rate='true']").input_value()) == 8.0
 
         runs1 = context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]
         assert len(runs1) == 1

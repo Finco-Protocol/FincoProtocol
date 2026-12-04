@@ -15,6 +15,8 @@ committed Run History untouched; only the explicit Run action adds a Run.
 """
 from __future__ import annotations
 
+from tests.finco61_support import open_review, sheet_numeric_fields
+
 from tests.model_react_u1_helpers import input_jump
 
 import json
@@ -87,16 +89,10 @@ def fields(context, base, record, sheet):
     return context.request.get(f"{base}/v2/model-react/fields/{sheet}?project={record.project_code}").json()["fields"]
 
 
-def _rendered(page, sheet, f):
-    """FINCO61: fields the canonical Assumptions grid already edits are not repeated in the compact Field/Value table, so a test that types into
-    the compact table must pick a field that table actually renders (one editor per field, no duplicate)."""
-    return page is None or page.locator("#" + field_input_id(sheet, f["field_id"])).count() == 1
-
-
-def numeric_bound_field(context, base, record, sheet, prefer=(), page=None):
+def numeric_bound_field(context, base, record, sheet, prefer=()):
     rows = [f for f in fields(context, base, record, sheet)
             if f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
-            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"])) and _rendered(page, sheet, f)]
+            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))]
     for wanted in prefer:
         for row in rows:
             if row["field_id"] == wanted:
@@ -150,8 +146,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         assert bar(page).get_attribute("data-bar-freshness") == "NOT_RUN"
 
         # ── Configure project / edit inputs: dirty state is shown and blocks Run ──
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",), page=page)
+        row = sheet_numeric_fields(page, context, base, record)[0]
         input_id = field_input_id("project_setup", row["field_id"])
         new_value = bumped(row)
         page.locator(f"#{input_id}").fill(new_value)
@@ -296,8 +291,7 @@ def check_end_to_end_supported_workflow_save_never_runs_and_run_only_when_explic
         # ── a Save after the Run leaves it STALE, never re-runs ──
         goto_section(page, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        row = numeric_bound_field(context, base, record, "project_setup",
-                                  prefer=("project_setup.technical.p50_hours",), page=page)
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         page.get_by_role("button", name=f"Save {row['label']}").click()
         wait_status(page, "ok", "STALE", "[data-sheet-editor='project_setup']")
@@ -419,10 +413,10 @@ def check_guided_ppa_editor_creates_edits_and_schedules_a_contract_book(browser,
 # ── negative controls ────────────────────────────────────────────────────────
 
 
-def two_numeric_fields(context, base, record, sheet="project_setup", page=None):
+def two_numeric_fields(context, base, record, sheet="project_setup"):
     rows = [f for f in fields(context, base, record, sheet)
             if f["binding_label"] == "bound" and f["field_type"] in ("float", "keur", "mw", "mwh", "pct", "years", "int", "months")
-            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"])) and _rendered(page, sheet, f)]
+            and f.get("value") not in (None, "") and re.fullmatch(r"[+-]?\d+(\.\d+)?", str(f["value"]))]
     assert len(rows) >= 2
     return rows[0], rows[1]
 
@@ -439,7 +433,11 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
     try:
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        first, second = two_numeric_fields(context, base, record, page=page)
+        # FINCO61: `first` is edited in its compact sheet row (its own Save); `second` is a canonical grid assumption saved by the one review.
+        first = sheet_numeric_fields(page, context, base, record)[0]
+        second = numeric_bound_field(context, base, record, "project_setup", prefer=("project_setup.technical.p50_hours",))
+        cell = page.locator(f"[data-grid-cell='{second['field_id']}']")
+        assert cell.count() == 1, "the grid is the one editable authority of this assumption"
         # a second tab commits a different field first
         other = context.new_page()
         open_workspace(other, base, record, "inputs")
@@ -449,11 +447,14 @@ def check_stale_cas_cannot_overwrite_and_keeps_the_draft(browser, react_enabled)
         wait_status(other, "ok", "verified", "[data-sheet-editor='project_setup']")
         # this tab still holds the old composite identity
         mine = bumped(second)
-        page.locator(f"#{field_input_id('project_setup', second['field_id'])}").fill(mine)
-        page.get_by_role("button", name=f"Save {second['label']}").click()
-        text = wait_status(page, "error", None, "[data-sheet-editor='project_setup']")
-        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower(), text
-        assert page.locator(f"#{field_input_id('project_setup', second['field_id'])}").input_value() == mine, "the typed draft survives"
+        cell.fill(mine)
+        modal = open_review(page)
+        modal.locator("[data-review-confirm='true']").click()
+        page.wait_for_selector("[data-review-issue='true']", timeout=30000)
+        text = page.locator("[data-review-issue='true']").inner_text()
+        assert "changed" in text.lower() or "stale" in text.lower() or "reload" in text.lower() or "nothing was saved" in text.lower(), text
+        page.locator("[data-review-cancel='true']").click()
+        assert cell.input_value() == mine, "the typed draft survives"
         persisted = next(f for f in fields(context, base, record, "project_setup") if f["field_id"] == second["field_id"])
         assert float(persisted["value"]) == float(second["value"]), "the stale Save did not overwrite anything"
         assert history_count(context, base, record) == 0
@@ -507,7 +508,7 @@ def check_unknown_outcomes_are_reconciled_never_retried(browser, react_enabled, 
         posts = collect_posts(page, pattern.replace("**", ""))
         context.route(pattern, lambda route: route.abort())
         if scenario == "field-save":
-            row = numeric_bound_field(context, base, record, "project_setup", page=page)
+            row = numeric_bound_field(context, base, record, "project_setup")
             field = page.locator(f"#{field_input_id('project_setup', row['field_id'])}")
             field.fill(bumped(row))
             page.get_by_role("button", name=f"Save {row['label']}").click()

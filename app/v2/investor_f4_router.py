@@ -38,7 +38,7 @@ def _load(request, project, history_id=None):
     run_hash = selected.composite_hash if selected else ws.last_runtime_composite_hash
     scenario_id = selected.last_runtime_scenario_id if selected else ws.last_runtime_scenario_id
     evidence = None
-    unavailable = "Investor evidence is unavailable for this Run. Save an agreement and Run; legacy allocations are not reconstructed."
+    unavailable = "Investor evidence is unavailable for this Run. Save an agreement and Run; earlier allocations are not reconstructed."
     runtime = thaw_runtime_payload(getattr(rr, "runtime_summary", None) or {})
     if EVIDENCE_KEY in runtime:
         evidence = validate_evidence(runtime[EVIDENCE_KEY], owner_id=owner,

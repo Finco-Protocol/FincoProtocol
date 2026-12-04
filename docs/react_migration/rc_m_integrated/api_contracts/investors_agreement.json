@@ -16,7 +16,7 @@
     "text": "No working agreement is saved. Investor allocations exist only for Runs that record a saved agreement."
   },
   "evidence": null,
-  "unavailable": "Investor evidence is unavailable for this Run. Save an agreement and Run; legacy allocations are not reconstructed.",
+  "unavailable": "Investor evidence is unavailable for this Run. Save an agreement and Run; earlier allocations are not reconstructed.",
   "funding": [
     {
       "date": "2030-01-01",

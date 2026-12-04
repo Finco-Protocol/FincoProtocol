@@ -10,6 +10,8 @@ creates a Run; only the explicit Run action does, and at most once per activatio
 """
 from __future__ import annotations
 
+from tests.finco61_support import sheet_numeric_fields
+
 from tests.model_react_u1_helpers import input_jump
 
 import re
@@ -261,7 +263,7 @@ def check_failed_stale_and_unknown_saves_keep_drafts_and_locks_without_duplicate
         # stale CAS: another writer commits first; the Save answers a conflict, the draft stays
         draft = another_value(original)
         page.locator(CIT_CELL).fill(draft)
-        row = numeric_bound_field(context, base, record, "project_setup")
+        row = sheet_numeric_fields(page, context, base, record)[0]
         tokens = context.request.get(f"{base}/v2/model-react/fields/project_setup?project={record.project_code}").json()["save"]
         committed = context.request.post(f"{base}/v2/workbook/update", form={
             "project": record.project_code, "field_id": row["field_id"], "value": bumped(row), "sheet_id": "project_setup",
@@ -326,7 +328,7 @@ def check_every_editor_reports_unsaved_work_and_guards_navigation(browser, react
         page.wait_for_selector("[data-sheet-editor='project_setup']")
 
         # Project setup
-        row = numeric_bound_field(context, base, record, "project_setup")
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         _expect_guard_and_clear(page, "Financing", lambda: page.get_by_role("button", name=f"Cancel edit of {row['label']}").click())
 
@@ -372,7 +374,7 @@ def check_every_editor_reports_unsaved_work_and_guards_navigation(browser, react
         from tests.finco61_support import editable_debt_field
         debt, debt_input = editable_debt_field(page, context, base, record)
         debt_input.fill(bumped(debt))
-        _expect_guard_and_clear(page, "Inputs", lambda: page.locator("[data-financing-block]", has=debt_input).get_by_role("button", name=re.compile(r"^Reset ")).click())
+        _expect_guard_and_clear(page, "Inputs", lambda: debt_input.locator("xpath=ancestor::fieldset[1]").get_by_role("button", name=re.compile(r"^Reset ")).click())
 
         # Scenario override drafts, and switching the override editor to another scenario
         goto_section(page, "scenarios")
@@ -442,7 +444,7 @@ def check_run_is_blocked_while_a_save_is_in_flight(browser, react_enabled):
         runs = watch_posts(page, "/v2/workbook/run")
         open_workspace(page, base, record, "inputs")
         page.wait_for_selector("[data-sheet-editor='project_setup']")
-        row = numeric_bound_field(context, base, record, "project_setup")
+        row = sheet_numeric_fields(page, context, base, record)[0]
         page.locator(f"#{field_input_id('project_setup', row['field_id'])}").fill(bumped(row))
         gate = {"release": None}
 

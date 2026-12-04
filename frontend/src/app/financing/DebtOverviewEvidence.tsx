@@ -37,9 +37,9 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
   }, [project, reloadKey, nonce]);
   return (
     <div className="dm-evidence" data-dm-evidence="true">
-      <details className="dm-card" data-dm-section="overview" open={open === "overview"}>
-        <summary onClick={onSummary("overview")}>Financing overview: authority, terms and Last Run evidence</summary>
-        {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading the financing overview…" />)}
+      <details className="dm-card" data-dm-section="facilities" open={open === "facilities"}>
+        <summary onClick={onSummary("facilities")}>Senior terms and closed structures (Last Run)</summary>
+        {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading senior terms…" />)}
         {studio && <OverviewView studio={studio} />}
       </details>
       <details className="dm-card" data-dm-section="sources-uses" open={open === "sources-uses"}>
@@ -47,7 +47,7 @@ export function DebtOverviewEvidence({ project, scenarioId, reloadKey, open, onE
         {!studio && (error ? <UnavailableNote message={error} onRetry={() => setNonce((n) => n + 1)} /> : <LoadingNote label="Loading Sources & Uses…" />)}
         {studio && <>
           <SourcesUsesPanel studio={studio} />
-          <dl className="rcm-facts" data-reserve-policy="true">
+          <dl className="rcm-facts" data-su-reserve-policy="true">
             <div><dt>DSRA effective support</dt><dd>{studio.reserve_view.support}</dd></div>
             <div><dt>DSRA target policy</dt><dd>{studio.reserve_view.target}</dd></div>
             <div><dt>DSRA coverage</dt><dd>{studio.reserve_view.months === null ? "Not available" : `${studio.reserve_view.months} months`}</dd></div>

@@ -8,7 +8,7 @@ import { FinancingEditing } from "./pr3b2/FinancingEditing";
 // Every editor below is the single existing typed writer for its inputs (this component adds no writer and no store).
 
 export type FinancingGroup = "senior" | "equity";
-export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet";
+export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet" | "facilities";
 
 /** Legacy `?financing=` aliases that mean an input group. Unknown values land on the first group. */
 const INPUT_ALIAS: Readonly<Record<string, FinancingGroup>> = {
@@ -25,7 +25,7 @@ const TARGET_SELECTOR: Readonly<Record<FinancingTarget, string>> = {
 };
 /** Legacy aliases that meant a read-only output; they land on the matching Debt overview section. */
 const OUTPUT_ALIAS: Readonly<Record<string, DebtOverviewSection>> = {
-  overview: "overview", "debt-metrics": "overview", "term-sheet": "term-sheet", "sources-uses": "sources-uses",
+  overview: "facilities", "debt-metrics": "overview", "term-sheet": "term-sheet", "sources-uses": "sources-uses",
 };
 export const DM_SECTION_PARAM = "dm_section";
 
@@ -101,7 +101,7 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved, onOpe
       if (alias.output && openOutput.current) {
         const url = new URL(window.location.href);
         url.searchParams.delete("financing");
-        url.searchParams.set(DM_SECTION_PARAM, alias.output);
+        if (alias.output !== "overview") url.searchParams.set(DM_SECTION_PARAM, alias.output); else url.searchParams.delete(DM_SECTION_PARAM);
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
         openOutput.current(alias.output);
         return;
