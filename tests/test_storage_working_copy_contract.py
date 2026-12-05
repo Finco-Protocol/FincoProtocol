@@ -773,7 +773,7 @@ def test_released_historical_storage_working_copy_is_the_limited_release_surface
 
 
 @pytest.mark.parametrize("project_role", ["user_project", "legacy_editable"])
-def test_released_historical_storage_roles_still_never_reach_the_engine_unconfirmed(client_contract, project_role, monkeypatch):
+def test_released_historical_storage_roles_are_inert_and_never_reach_the_engine(client_contract, project_role, monkeypatch):
     """Released: a historical user-owned Storage project (no Storage contract, no confirmation) is typed-refused on Run; the
     engine is never called and nothing is written."""
     from app.api import project_runner
@@ -797,6 +797,7 @@ def test_released_historical_storage_roles_still_never_reach_the_engine_unconfir
                                    data={"project": code, "content_hash": "0" * 64, "workbook_version": "2"},
                                    follow_redirects=False)
     assert run_response.status_code == 409
+    assert run_response.json()["error_code"] == "BESS_STORAGE_CREATOR_REQUIRED"     # D6: not made by New project -> inert
     assert calls == []
     ws = get_workspace_state(user_id, record.project_id)
     assert not ws.last_runtime_summary and not getattr(ws, "last_runtime_snapshot_id", None)

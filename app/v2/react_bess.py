@@ -187,7 +187,8 @@ async def react_bess(request: Request, project: str):
     except Exception:  # noqa: BLE001 - fail closed: never present an unvalidated document as the saved one
         return _json({"ok": False, "code": "BESS_CONTRACT_UNAVAILABLE",
                       "message": "The Storage contract could not be read. Reload to refresh."}, 503)
-    readonly = _is_protected(record) or owner != user.user_id
+    readonly = (_is_protected(record) or owner != user.user_id
+                or not bess_config.storage_creator_provenance(record))   # FINCO53G D6: dedicated Create only
     return _json({
         "ok": True,
         "project": {"code": record.project_code, "protected_reference": _is_protected(record), "read_only": readonly},

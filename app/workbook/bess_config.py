@@ -31,6 +31,39 @@ def storage_runtime_closed(project_record) -> bool:
     return not ACTIVATION_ENABLED and str(getattr(project_record, "project_type", "") or "").strip().lower() == "storage"
 
 
+CREATOR_REQUIRED = "BESS_STORAGE_CREATOR_REQUIRED"
+CREATOR_REQUIRED_MESSAGE = ("This Storage project was not created with New project, so it cannot be edited or run in the limited Storage "
+                            "release. Create a Storage project with New project. Nothing was changed.")
+CONTRACT_REQUIRED = "BESS_STORAGE_CONTRACT_REQUIRED"
+CONTRACT_REQUIRED_MESSAGE = ("Save the Storage battery and dispatch inputs (Inputs > Technical, Storage panel) before Run. "
+                             "Only the supported standalone merchant setup can run. Nothing was run or saved.")
+
+
+def storage_creator_provenance(project_record) -> bool:
+    """FINCO53G D6 "dedicated Create only": a user Storage project is editable/runnable only when the canonical New project
+    creator made it (template ``generic_storage_reference`` and an explicitly COMPLETE request-keyed create). Rows written by
+    any other path (legacy forms, historical copies) stay inert: readable, never edited or run."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return False
+    if (getattr(project_record, "template_source", None) or "") != "generic_storage_reference":
+        return False
+    from app.persistence.projects_repository import CREATE_COMPLETE, CREATE_REQUEST_KEY
+    creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
+    return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
+
+
+def require_storage_creator_provenance(project_record) -> None:
+    if not storage_creator_provenance(project_record):
+        raise ValueError(CREATOR_REQUIRED)
+
+
+def legacy_form_refusal(snapshot) -> str | None:
+    """FINCO53G: a legacy form that names Storage is refused BEFORE the legacy helpers resolve (and would write) a project."""
+    if str((snapshot or {}).get("project_type", "") or "").strip().lower() in ("storage", "bess"):
+        return legacy_run_refusal(type("_Form", (), {"project_type": "Storage"})())
+    return None
+
+
 LEGACY_RUN_UNSUPPORTED = "LEGACY_RUN_STORAGE_UNSUPPORTED"
 
 

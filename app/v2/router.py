@@ -2955,6 +2955,24 @@ async def v2_workbook_run(
         if _bsc is not None and _bsc.project_id == ws.project_id and not _bsc.archived and _bess_key in (_bsc.overrides or {}):
             _bess_snapshot[_bess_key] = _bsc.overrides[_bess_key]
     _supported_bess = _run_type_lower == "storage" and _bess_admitted(_bess_snapshot)
+    from app.workbook import bess_config as _bess_cfg
+    if (_run_type_lower == "storage" and _bess_cfg.ACTIVATION_ENABLED and not is_protected_reference(project_record)
+            and not (_supported_bess and _bess_cfg.storage_creator_provenance(project_record))):
+        # FINCO53G D6: released Storage runs only a project made by the New project creator, with its supported Storage contract
+        # saved. Typed refusal before the hash check, any reservation or write.
+        if not _bess_cfg.storage_creator_provenance(project_record):
+            _code, _text = _bess_cfg.CREATOR_REQUIRED, _bess_cfg.CREATOR_REQUIRED_MESSAGE
+        else:
+            _code, _text = _bess_cfg.CONTRACT_REQUIRED, _bess_cfg.CONTRACT_REQUIRED_MESSAGE
+        msg = f"{_code}: {_text}"
+        if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _code, "message": msg},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+        if is_htmx:
+            _resp = _htmx_error(msg, ws)
+            _resp.status_code = 409                       # HTMX callers also receive a real non-success status
+            return _resp
+        return JSONResponse({"error": msg, "error_code": _code}, status_code=409)
     if _run_type_lower not in ("solar", "wind", "data center", "ev charging") and not _supported_bess and not is_protected_reference(project_record):
         _raw_type = project_record.project_type or "Unknown"
         msg = (

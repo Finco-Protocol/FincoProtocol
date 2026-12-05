@@ -125,6 +125,7 @@ async def save(request: Request, _: None = Depends(require_v2_active)):
             return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):
             return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        bess_config.require_storage_creator_provenance(record)    # FINCO53G D6: dedicated Create only (typed 409, nothing written)
         if form['workbook_version'] != WORKBOOK.version:
             raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
         from app.workbook.revenue_contracts_service import save_contracts
@@ -178,6 +179,7 @@ async def run_confirmation(request: Request, _: None = Depends(require_v2_active
             return JSONResponse({'error': 'BESS_RUN_CONFIRMATION_OFFER_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):
             return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        bess_config.require_storage_creator_provenance(record)    # FINCO53G D6: dedicated Create only (typed 409, nothing written)
         if (getattr(record, 'project_type', '') or '').strip().lower() != 'storage':
             raise ValueError('BESS_RUN_CONFIRMATION_STORAGE_ONLY')
         if form['workbook_version'] != WORKBOOK.version:
@@ -259,6 +261,7 @@ async def save_cost_items(request: Request, _: None = Depends(require_v2_active)
             return JSONResponse({'error': 'BESS_CSRF_INVALID'}, status_code=403)
         if owner != user.user_id or is_protected_reference(record):
             return JSONResponse({'error': 'BESS_READ_ONLY'}, status_code=403)
+        bess_config.require_storage_creator_provenance(record)    # FINCO53G D6: dedicated Create only (typed 409, nothing written)
         if form['workbook_version'] != WORKBOOK.version:
             raise ValueError('BESS_WORKBOOK_VERSION_MISMATCH')
         ws = get_workspace_state(owner, record.project_id)

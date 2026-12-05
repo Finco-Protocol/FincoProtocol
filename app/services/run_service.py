@@ -100,6 +100,11 @@ async def execute_run_route(
     # ── 2. Snapshot + project/workspace resolution ───────────────────────
     from app.services.run_stage_timing import mark as _stage_mark
     snapshot = deps.collect_form_snapshot(form)
+    # FINCO53G: a Storage form is refused before the legacy helper resolves (and would write) a project.
+    from app.workbook.bess_config import legacy_form_refusal
+    _form_refusal = legacy_form_refusal(snapshot)
+    if _form_refusal is not None:
+        return RunRouteOutcome(template_name="partials/errors.html", context={"errors": [_form_refusal]}, status_code=409)
     project_record, workspace_state = deps.project_workspace_from_snapshot(user, snapshot)
     # FINCO53G: a Storage project is never computed by the legacy /run paths (typed refusal before any write).
     from app.workbook.bess_config import legacy_run_refusal

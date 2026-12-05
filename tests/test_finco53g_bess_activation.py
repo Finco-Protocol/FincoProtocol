@@ -221,7 +221,7 @@ def _legacy_client(monkeypatch):
 
 def _past_the_gate(record, main_web):
     """A clean workspace whose saved snapshot equals what the legacy form collects, so the unsaved-edits gate ALLOWS the
-    Run: only the Storage refusal can stop it (proved by the Solar control below reaching the engine path)."""
+    Run: only the Storage refusal can stop it (the guard's ``allowed`` is asserted here)."""
     from app.auth import generate_csrf_token
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     ws = get_workspace_state(USER, record.project_id)
@@ -352,3 +352,85 @@ def test_capex_profile_reads_of_the_storage_reference_after_rollback_are_typed_r
                               follow_redirects=False)
         assert response.status_code == 409, (url, response.status_code, response.text[:300])
         assert "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" in response.text, url
+
+
+# ------------------------------------------------------------------------------------------------ D6: dedicated Create only
+
+def _project_rows():
+    from app.persistence.db import get_cursor
+    with get_cursor() as cur:
+        cur.execute("SELECT project_code, project_type, template_source, project_role FROM projects WHERE user_id=? ORDER BY project_code",
+                    (USER,))
+        return [tuple(r) for r in cur.fetchall()]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_legacy_run_and_save_run_with_a_storage_form_write_no_project(released, monkeypatch, closed):
+    """Independent-review finding: a Storage form naming no existing project used to make the legacy helper WRITE a Storage project
+    (seeded from a generic default) before the refusal. It is now refused before any write: no project row, no workspace."""
+    from app.auth import generate_csrf_token
+    client, _main_web = _legacy_client(monkeypatch)
+    if closed:
+        from tests.bess_rollback import close_storage
+        close_storage(monkeypatch)
+    before = _project_rows()
+    for url in ("/run", "/save-run"):
+        for kind in ("Storage", "bess", " STORAGE "):
+            response = client.post(url, data={"project_type": kind, "active_project": "legacy-form-battery",
+                                              "project_name": "Legacy form battery", "csrf_token": generate_csrf_token()})
+            assert response.status_code == 409, (url, kind, response.status_code, response.text[:300])
+            assert "LEGACY_RUN_STORAGE_UNSUPPORTED" in response.text or "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" in response.text
+            assert _project_rows() == before, (url, kind)
+
+
+def test_a_storage_row_not_made_by_the_creator_is_inert_when_released(released):
+    """A user-owned Storage row without the creator's COMPLETE request-keyed provenance (legacy helpers, historical copies) is
+    readable but never edited or run: contract Save, cost/confirmation writers and Run are typed CREATOR_REQUIRED refusals,
+    the Storage read model is read-only, and nothing is written."""
+    env = released
+    from app.persistence.projects_repository import save_project
+    from app.persistence.workspace_repository import save_workspace_state
+    from app.workbook import bess_config
+    from app.persistence.workspace_repository import get_workspace_state
+    creator = _project(env, name="Creator battery")                 # the canonical creator's project: provenance holds
+    assert bess_config.storage_creator_provenance(creator)
+    snapshot = dict(get_workspace_state(USER, creator.project_id).saved_snapshot)
+    snapshot.update(active_project="stray-battery", project_name="Stray battery")
+    stray = save_project(user_id=USER, project_code="stray-battery", project_name="Stray battery",
+                         source_project_template="generic_storage_reference", project_type="Storage",
+                         project_origin="user_created", template_source="generic_storage_reference",
+                         baseline_snapshot=snapshot, is_readonly=False, is_protected=False, project_role="user_project")
+    save_workspace_state(user_id=USER, project_id=stray.project_id, project_code=stray.project_code, draft_snapshot=snapshot,
+                         saved_snapshot=snapshot, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+    assert not bess_config.storage_creator_provenance(stray)
+    before = _fingerprint(stray)
+    view = env.client.get("/v2/model-react/bess", params={"project": stray.project_code}).json()
+    assert view["project"]["read_only"] is True
+    p = _projection(env, stray)
+    saved = _save(env, stray, p["contract"], p)
+    assert saved.status_code == 409 and bess_config.CREATOR_REQUIRED in saved.text, saved.text[:300]
+    tokens = env.client.get("/v2/model-react/workspace", params={"project": stray.project_code}).json()
+    from tests.run_clone_csrf import post_valid_csrf
+    response = post_valid_csrf(env.client, "/v2/workbook/run",
+                               data={"project": stray.project_code, "workbook_version": "2",
+                                     "content_hash": tokens.get("save", {}).get("content_hash", "0" * 64)},
+                               headers={"accept": "application/json"})
+    assert response.status_code == 409 and response.json()["error_code"] == bess_config.CREATOR_REQUIRED, response.text[:300]
+    assert _fingerprint(stray) == before
+
+
+def test_the_service_clone_of_the_storage_reference_is_refused_unless_creator_keyed(released):
+    from app.services.project_library_service import ensure_reference_models, create_working_copy, UnsupportedProjectRuntimeError
+    from app.persistence.projects_repository import get_reference_by_template_source
+    from app.workbook import bess_config
+    ensure_reference_models()
+    reference = get_reference_by_template_source("generic_storage_reference")
+    assert bess_config.ACTIVATION_ENABLED is True
+    before = _project_rows()
+    with pytest.raises(UnsupportedProjectRuntimeError):
+        create_working_copy(user_id=USER, source_reference_id=reference.project_id, requested_name="Plain clone")
+    from app.services import project_library_service as pls
+    with pytest.raises(UnsupportedProjectRuntimeError):
+        pls._create_working_copy(USER, reference.project_id, "Server keyed",
+                                 {"request_id": "server-" + "0" * 32, "params_digest": "", "purpose": "unkeyed-server-generated"})
+    assert _project_rows() == before
