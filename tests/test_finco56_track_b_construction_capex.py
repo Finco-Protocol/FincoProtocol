@@ -567,7 +567,9 @@ def test_tb01_tb02_tb03_complete_serialization_reconciliation_and_flag_closure(k
     import app.workbook.bess_config as bess_cfg
     from app.services.clean_presentation_adapter import build_clean_waterfall_view
 
-    assert bess_cfg.ACTIVATION_ENABLED is False
+    # FINCO53G: Storage V1 is released on its literal switch (owner decision 2026-12-05); the BESS candidate UI stays closed and
+    # the Solar/Wind/DC/EV serialization below must be unaffected by the Storage release.
+    assert bess_cfg.ACTIVATION_ENABLED is True
     assert bess_ui.CANDIDATE_UI_ENABLED is False
     factories = {
         "solar": pf.create_generic_solar_reference,

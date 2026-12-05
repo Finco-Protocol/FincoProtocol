@@ -110,7 +110,9 @@ def test_replay_reused_key_and_foreign_owner(released):
     assert env.client.get("/v2/model-react/bess", params={"project": other_record.project_code}).status_code == 404
 
 
-def test_closed_switch_and_invalid_inputs_write_nothing(env):
+def test_closed_switch_and_invalid_inputs_write_nothing(env, monkeypatch):
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)        # FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly
     from app.services.reference_seed_service import create_storage_project_once
     before = len(_records()), len(_records("__reference__"))
     with pytest.raises(ValueError, match="BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"):

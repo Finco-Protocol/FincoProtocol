@@ -52,7 +52,9 @@ def page(server):
 def open_preview(page, server):
     page.goto(server + "/v2/model-react/#new-project/new")
     page.locator("[data-bess-setup]").wait_for()
-    assert page.locator('[data-tech-card="storage"]').is_disabled()
+    # FINCO53G: Storage V1 is released - the dedicated creator card is enabled; this setup preview still creates nothing.
+    card = page.locator('[data-tech-card="storage"]')
+    assert card.is_enabled() and card.get_attribute("data-creatable") == "true"
     page.get_by_role("button", name="Preview standalone Storage inputs").click()
 
 

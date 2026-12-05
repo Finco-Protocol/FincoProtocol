@@ -73,7 +73,9 @@ def _refusal_code(env, record, contract, projection):
     return response.status_code, str(body.get("error", "")).split(":", 1)[0].strip()
 
 
-def test_closed_switch_hides_storage_and_refuses_create(env):
+def test_closed_switch_hides_storage_and_refuses_create(env, monkeypatch):
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)        # FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly
     options = env.client.get(f"{BASE}/options").json()
     storage = next(t for t in options["technologies"] if t["key"] == "storage")
     assert storage["creatable"] is False and "template_source" not in storage
