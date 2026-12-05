@@ -315,8 +315,16 @@ not a GitHub review approval: human CODEOWNERS review and merge, and any product
   unchanged; the 300,000-hour native ceiling is unchanged. The envelope is shown in the Storage panel and the registry limitations.
 * **Rollback gaps (§10.3).** Legacy `/run` and `/save-run` never compute a Storage project (`LEGACY_RUN_STORAGE_UNSUPPORTED`, or
   `BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` after a rollback), proven past the unsaved-edits gate with full-row fingerprints. The legacy CAPEX
-  spending-profile planner (page / preview / save) answers a closed Storage project with a typed 409 instead of the unhandled 500 (reproduced
-  red before the fix).
+  spending-profile planner (page / preview / save) and the React CAPEX profile read / preview answer every Storage project after a
+  rollback, the protected reference included, with the typed `BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` 409 instead of the unhandled 500
+  (both reproduced red before the fix).
+* **Closure tests.** Every assertion written while Storage was closed is kept verbatim and driven through the documented rollback
+  (`tests/bess_rollback.py`), with an enabled counterpart that asserts the limited-release posture; no skip, xfail or deselection.
+* **Evidence (outside Git).** Browser lifecycle and layout at 1440 / 1280 / 768 / 390 with axe-core (pinned 4.10.2) under strict skips,
+  including the D2-M browser path (blank rate refused with a Tax link and no confirmation; 0 % entered through the Tax grid and the one Save
+  review, then confirmation and Run to CURRENT); the senior / all-equity × TOTAL_ONLY / ITEMIZED matrix; and a three-process
+  rollback/restart rehearsal on one database (released Run → restart rolled back: data and Last Run unchanged and readable, Run refused →
+  restart released: the same project re-runs).
 
 ### 11.3 D7 — measured envelope status: `D7_HOST_EVIDENCE_MISSING`
 
