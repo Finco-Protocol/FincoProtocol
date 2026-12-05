@@ -30,7 +30,7 @@ from app.persistence.db import get_cursor
 from app.persistence.projects_repository import resolve_accessible_project
 from app.persistence.workspace_repository import get_workspace_state
 from app.utils.workbook_flag import require_v2_active
-from app.workbook.bess_config import StorageV1ClosedError, storage_v1_edits_closed
+from app.workbook.bess_config import StorageV1ClosedError, storage_runtime_closed, storage_v1_edits_closed
 from app.workbook.registry import WORKBOOK
 from app.workbook.service import WorkbookService
 from app.workbook.workbook_identity import assemble_consistent_for_get
@@ -117,8 +117,8 @@ def _guard(request: Request, project: str):
     record, owner = resolve_accessible_project(user.user_id, project)
     if record is None:
         return RedirectResponse(url="/library?notice=project-unavailable", status_code=302)
-    if storage_v1_edits_closed(record):
-        # FINCO53G: a closed Storage project (rollback) gets a typed refusal from this legacy planner, never an unhandled 500;
+    if storage_v1_edits_closed(record) or storage_runtime_closed(record):
+        # FINCO53G: a closed Storage project or the Storage reference (rollback) gets a typed refusal from this legacy planner, never an unhandled 500;
         # the project stays readable in the workbook, Run History and export. Nothing is written.
         from html import escape
         return HTMLResponse(f'<p role="alert" data-error-code="{StorageV1ClosedError.code}">{escape(str(StorageV1ClosedError()))}</p>',

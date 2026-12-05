@@ -24,6 +24,13 @@ def storage_v1_edits_closed(project_record) -> bool:
     return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
 
 
+def storage_runtime_closed(project_record) -> bool:
+    """FINCO53G: the Storage release is closed (rollback) and this is a Storage project (wizard-created OR the protected
+    reference). Draft input assembly then refuses (``BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED``): callers return a typed
+    refusal instead of letting it surface as an unhandled 500."""
+    return not ACTIVATION_ENABLED and str(getattr(project_record, "project_type", "") or "").strip().lower() == "storage"
+
+
 LEGACY_RUN_UNSUPPORTED = "LEGACY_RUN_STORAGE_UNSUPPORTED"
 
 

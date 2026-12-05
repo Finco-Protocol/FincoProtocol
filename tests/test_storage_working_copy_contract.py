@@ -61,6 +61,13 @@ def client_contract(tmp_path, monkeypatch):
         yield client
 
 
+@pytest.fixture
+def rolled_back(monkeypatch):
+    """FINCO53G: these closure assertions are kept verbatim and hold after the documented Storage rollback (§11.4)."""
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+
+
 def _cookie():
     from app.auth import DEMO_COOKIE_NAME, create_demo_session_token, new_demo_user_id
     user_id = new_demo_user_id()
@@ -135,7 +142,7 @@ def test_non_reference_source_raises_value_error_not_unsupported(client_contract
     assert not isinstance(exc_info.value, UnsupportedProjectRuntimeError)
 
 
-def test_canonical_storage_reference_raises_unsupported(client_contract):
+def test_canonical_storage_reference_raises_unsupported(rolled_back, client_contract):
     """Canonical Storage reference → UnsupportedProjectRuntimeError (after canonical auth passes)."""
     from app.persistence.projects_repository import get_reference_by_template_source
     from app.services.project_library_service import (
@@ -197,7 +204,7 @@ def test_bootstrap_race_storage_reference_canonical_winner(client_contract, monk
     ("generic_wind_reference", True, False),
     ("generic_storage_reference", False, True),
 ])
-def test_library_reference_card_clone_state(client_contract, template_source, expect_clone_btn, expect_unavailable):
+def test_library_reference_card_clone_state(rolled_back, client_contract, template_source, expect_clone_btn, expect_unavailable):
     _, cookies = _cookie()
     lib = client_contract.get("/v2/model-react/library", cookies=cookies).json()
     assert lib["ok"] is True
@@ -216,7 +223,7 @@ def test_library_storage_reference_view_link_present(client_contract):
     assert any(r["code"] == "generic_storage_reference-reference" for r in lib["references"])
 
 
-def test_library_solar_wind_clone_buttons_present(client_contract):
+def test_library_solar_wind_clone_buttons_present(rolled_back, client_contract):
     _, cookies = _cookie()
     lib = client_contract.get("/v2/model-react/library", cookies=cookies).json()
     # Solar + Wind + Data Center + EV Charging cloneable (Storage is canonical-only).
@@ -312,7 +319,7 @@ def test_storage_reference_get_no_500(client_contract):
     assert response.status_code == 200
 
 
-def test_storage_reference_get_shows_reference_surface(client_contract):
+def test_storage_reference_get_shows_reference_surface(rolled_back, client_contract):
     """Storage reference GET returns controlled reference-only surface (not working-copy surface)."""
     from app.persistence.projects_repository import get_reference_by_template_source
     reference = get_reference_by_template_source("generic_storage_reference")
@@ -362,7 +369,7 @@ def test_storage_reference_get_stops_before_materialization(client_contract, mon
     assert calls == []
 
 
-def test_storage_reference_get_no_run_or_export(client_contract):
+def test_storage_reference_get_no_run_or_export(rolled_back, client_contract):
     """Storage reference GET must not present Run / Save / Export."""
     from app.persistence.projects_repository import get_reference_by_template_source
     reference = get_reference_by_template_source("generic_storage_reference")
@@ -480,7 +487,7 @@ def test_storage_working_copy_get_no_500(client_contract, storage_working_copy):
     assert response.status_code == 200
 
 
-def test_storage_working_copy_shows_unsupported_runtime_surface(client_contract, storage_working_copy):
+def test_storage_working_copy_shows_unsupported_runtime_surface(rolled_back, client_contract, storage_working_copy):
     user_id, cookies, record = storage_working_copy
     payload = client_contract.get(
         f"/v2/model-react/workspace?project={record.project_code}",
@@ -495,7 +502,7 @@ def test_storage_working_copy_shows_unsupported_runtime_surface(client_contract,
     assert "not released" in vertical["status_note"].lower()
 
 
-def test_storage_working_copy_no_run_model_button(client_contract, storage_working_copy):
+def test_storage_working_copy_no_run_model_button(rolled_back, client_contract, storage_working_copy):
     user_id, cookies, record = storage_working_copy
     payload = client_contract.get(
         f"/v2/model-react/workspace?project={record.project_code}",
@@ -505,7 +512,7 @@ def test_storage_working_copy_no_run_model_button(client_contract, storage_worki
     assert "run" not in payload or payload["run"] is None
 
 
-def test_storage_working_copy_no_save_export(client_contract, storage_working_copy):
+def test_storage_working_copy_no_save_export(rolled_back, client_contract, storage_working_copy):
     user_id, cookies, record = storage_working_copy
     payload = client_contract.get(
         f"/v2/model-react/workspace?project={record.project_code}",
@@ -545,7 +552,7 @@ def test_storage_working_copy_project_row_unchanged(client_contract, storage_wor
 
 
 @pytest.mark.parametrize("project_role", ["user_project", "legacy_editable"])
-def test_all_user_owned_storage_roles_fail_closed(client_contract, project_role, monkeypatch):
+def test_all_user_owned_storage_roles_fail_closed(rolled_back, client_contract, project_role, monkeypatch):
     """Historical editable role labels share the same unsupported Storage capability boundary."""
     from app.api import project_runner
     from app.auth import DEMO_COOKIE_NAME, create_demo_session_token, new_demo_user_id
@@ -716,3 +723,80 @@ def test_solar_wind_workbook_opens_without_regression(client_contract, source):
         follow_redirects=False,
     )
     assert run_response.status_code == 303
+
+
+# ---------------------------------------------------------------------------
+# FINCO53G — enabled counterparts (limited standalone merchant Storage V1 released on the literal switch)
+# ---------------------------------------------------------------------------
+
+def test_released_storage_reference_is_still_never_cloneable_through_any_user_route(client_contract):
+    """The protected reference stays canonical-only: the registry says not cloneable, the cloneable source set excludes it, and
+    the user clone route refuses it whatever the switch (no working-copy row). New Storage projects come only from New project."""
+    from app.product_capability import capability_by_key
+    from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
+    from app.workbook import bess_config
+    assert bess_config.ACTIVATION_ENABLED is True
+    assert capability_by_key("storage").cloneable is False
+    assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES
+    _, cookies = _cookie()
+    lib = client_contract.get("/v2/model-react/library", cookies=cookies).json()
+    tiers = {r["template_source"]: r["vertical"]["pilot_tier"] for r in lib["references"]}
+    assert tiers["generic_storage_reference"] == "PREVIEW"
+    assert all(t != "RELEASE_CLOSED" for t in tiers.values())
+    cloneable = sorted(t for t in tiers if t in CLONEABLE_TEMPLATE_SOURCES)
+    assert cloneable == ["generic_data_center_reference", "generic_ev_charging_reference",
+                         "generic_solar_reference", "generic_wind_reference"]
+
+
+def test_released_storage_reference_get_is_the_protected_limited_release_surface(client_contract):
+    from app.persistence.projects_repository import get_reference_by_template_source
+    reference = get_reference_by_template_source("generic_storage_reference")
+    _, cookies = _cookie()
+    payload = client_contract.get(f"/v2/model-react/workspace?project={reference.project_code}", cookies=cookies).json()
+    assert payload["ok"] is True and payload["project"]["protected_reference"] is True
+    vertical = payload["vertical"]
+    assert (vertical["key"], vertical["registry_status"], vertical["runnable"], vertical["pilot_tier"]) == (
+        "storage", "LIVE", True, "PREVIEW")
+    assert "limited release" in vertical["status_note"].lower()
+    assert any("cannot be cloned" in item for item in vertical["limitations"])
+    # the protected reference itself is never run or exported: no Last Run is seeded for it
+    assert "sheets" not in payload or not payload["sheets"]
+
+
+def test_released_historical_storage_working_copy_is_the_limited_release_surface(client_contract, storage_working_copy):
+    user_id, cookies, record = storage_working_copy
+    payload = client_contract.get(f"/v2/model-react/workspace?project={record.project_code}", cookies=cookies).json()
+    assert payload["ok"] is True and payload["project"]["protected_reference"] is False
+    vertical = payload["vertical"]
+    assert (vertical["key"], vertical["runnable"], vertical["pilot_tier"]) == ("storage", True, "PREVIEW")
+    assert "limited release" in vertical["status_note"].lower()
+
+
+@pytest.mark.parametrize("project_role", ["user_project", "legacy_editable"])
+def test_released_historical_storage_roles_still_never_reach_the_engine_unconfirmed(client_contract, project_role, monkeypatch):
+    """Released: a historical user-owned Storage project (no Storage contract, no confirmation) is typed-refused on Run; the
+    engine is never called and nothing is written."""
+    from app.api import project_runner
+    from app.auth import DEMO_COOKIE_NAME, create_demo_session_token, new_demo_user_id
+    from app.persistence.projects_repository import save_project
+    from app.persistence.workspace_repository import save_workspace_state, get_workspace_state
+    user_id = new_demo_user_id()
+    cookies = {DEMO_COOKIE_NAME: create_demo_session_token(user_id)}
+    code = f"storage-{project_role.replace('_', '-')}"
+    snapshot = {"project_type": "Storage", "active_project": code}
+    record = save_project(user_id=user_id, project_code=code, project_name="Historical Storage Project",
+                          source_project_template="generic_storage_reference", project_type="Storage",
+                          project_origin="user_created", template_source="generic_storage_reference",
+                          baseline_snapshot=snapshot, is_readonly=False, is_protected=False, project_role=project_role)
+    save_workspace_state(user_id=user_id, project_id=record.project_id, project_code=code, draft_snapshot=snapshot,
+                         saved_snapshot=snapshot, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+    calls = []
+    monkeypatch.setattr(project_runner, "run_project", lambda *_a, **_k: calls.append(True))
+    assert client_contract.get(f"/v2/model-react/workspace?project={code}", cookies=cookies).json()["vertical"]["runnable"] is True
+    run_response = post_valid_csrf(client_contract, "/v2/workbook/run", cookies=cookies,
+                                   data={"project": code, "content_hash": "0" * 64, "workbook_version": "2"},
+                                   follow_redirects=False)
+    assert run_response.status_code == 409
+    assert calls == []
+    ws = get_workspace_state(user_id, record.project_id)
+    assert not ws.last_runtime_summary and not getattr(ws, "last_runtime_snapshot_id", None)

@@ -322,5 +322,33 @@ def test_capex_spending_profile_save_on_a_closed_storage_project_is_a_typed_refu
         assert response.status_code == 409, (url, response.status_code, response.text[:300])
         assert "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" in response.text, url
         assert _fingerprint(record) == before, url
+    # the React CAPEX profile read and preview are the same typed refusal (were an unhandled 500)
+    for url in ("/v2/model-react/capex/profiles", "/v2/model-react/capex/preview"):
+        response = client.get(url, params={"project": record.project_code}, headers={"x-finco-react-request": "1"})
+        assert response.status_code == 409 and response.json()["code"] == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED", (url, response.text[:300])
+        assert _fingerprint(record) == before, url
     # the committed project stays readable through the canonical surfaces
     assert client.get("/v2/model-react/runs", params={"project": record.project_code}).status_code == 200
+
+
+def test_capex_profile_reads_of_the_storage_reference_after_rollback_are_typed_refusals_not_500(released, monkeypatch):
+    """The protected Storage reference (not wizard-created) under the documented rollback: the React and the legacy CAPEX
+    profile reads refuse with the typed code instead of the pre-FINCO53G unhandled 500 (SnapshotInputError)."""
+    env = released
+    from app.v2.capex_router import capex_router
+    if not any(getattr(r, "path", "") == "/v2/capex/spending-profiles" for r in env.client.app.routes):
+        env.client.app.include_router(capex_router, prefix="/v2/capex")
+    from app.services.project_library_service import ensure_reference_models
+    from app.persistence.projects_repository import get_reference_by_template_source
+    from tests.bess_rollback import close_storage
+    ensure_reference_models()
+    reference = get_reference_by_template_source("generic_storage_reference")
+    close_storage(monkeypatch)
+    from starlette.testclient import TestClient
+    client = TestClient(env.client.app, base_url=str(env.client.base_url), raise_server_exceptions=False)
+    client.cookies.update(env.client.cookies)
+    for url in ("/v2/model-react/capex/profiles", "/v2/model-react/capex/preview", "/v2/capex/spending-profiles"):
+        response = client.get(url, params={"project": reference.project_code}, headers={"x-finco-react-request": "1"},
+                              follow_redirects=False)
+        assert response.status_code == 409, (url, response.status_code, response.text[:300])
+        assert "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" in response.text, url

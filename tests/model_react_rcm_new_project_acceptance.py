@@ -158,6 +158,16 @@ def test_the_global_navigation_link_opens_the_wizard_from_a_workspace(live_serve
 
 # ── Solar / Wind end to end ────────────────────────────────────────────────
 
+def test_storage_card_is_visibly_closed_after_the_storage_rollback(live_server, np_session, monkeypatch):
+    """FINCO53G: the pre-release step-1 closure, kept verbatim under the documented rollback (§11.4)."""
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+    context, page, errors = np_session("rcm-storage-rolled-back")
+    open_wizard(page, live_server)
+    assert page.locator("[data-tech-card='storage']").is_disabled()
+    assert page.locator("[data-wizard-next]").is_disabled()
+
+
 @pytest.mark.parametrize("key,label,country", [("solar", "Solar", "XA"), ("wind", "Wind", "XB")])
 def test_pilot_candidate_wizard_creates_exactly_one_not_run_working_copy(live_server, np_session, key, label, country):
     uid = f"rcm-{key}"
@@ -165,9 +175,10 @@ def test_pilot_candidate_wizard_creates_exactly_one_not_run_working_copy(live_se
     options = context.request.get(f"{live_server}/v2/model-react/new-project/options").json()
     canon = {t["key"]: t for t in options["technologies"]}[key]
     open_wizard(page, live_server)
-    # step 1: release posture from the registry; Storage is visibly closed and not selectable
+    # step 1: release posture from the registry; FINCO53G: Storage V1 is a limited release (PREVIEW tier, selectable)
     assert page.locator(f"[data-tech-card='{key}'] [data-tier]").get_attribute("data-tier") == "PILOT_CANDIDATE"
-    assert page.locator("[data-tech-card='storage']").is_disabled()
+    assert page.locator("[data-tech-card='storage']").is_enabled()
+    assert page.locator("[data-tech-card='storage'] [data-tier]").get_attribute("data-tier") == "PREVIEW"
     assert page.locator("[data-wizard-next]").is_disabled()
     shot(page, f"{key}-step1-1440")
     pick(page, key)

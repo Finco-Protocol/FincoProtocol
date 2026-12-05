@@ -142,7 +142,7 @@ _storage = ProductCapability(
         "Standalone grid-merchant battery only: declared MW/MWh, fixed 24-hour or full hourly dispatch plan with explicit prices; no automated dispatch optimisation.",
         "Not supported: negative prices, hybrid/co-located assets, augmentation/replacement, non-zero opening/terminal inventory, tolling, ancillary services, LCOS, quarterly/dated calendars, junior/floating debt and shareholder loans.",
         "Financing: one Senior debt facility with ordinary sponsor equity, or explicitly selected all-equity (0 % gearing; DSCR/LLCR/PLCR not applicable).",
-        "Generic tax template (GENERIC_MVP_POLICY): an explicitly entered corporate income tax rate is required before Run (0 % is valid); tax depreciation life equals book life; not a statutory country tax regime.",
+        "Generic tax template (GENERIC_MVP_POLICY): an explicitly entered corporate income tax rate is required before Run (0 % is valid); tax depreciation life equals book life; not a statutory country tax regime (country-specific tax conclusions require an explicit reviewed policy configuration).",
         "Costs: total-only by default, or itemized Storage labels with explicitly entered asset class, life, payment profile and indexation.",
         "Contractual windows are [previous cash date, cash date): the final operating day is not dispatched.",
         "Run size is limited by the published Storage operating envelope (horizon and concurrent Storage Runs).",
