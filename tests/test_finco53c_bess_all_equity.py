@@ -30,7 +30,7 @@ def _prepare(env, name, *, price_multiplier=3.0, gearing="60"):
     snap = dict(ws.draft_snapshot)
     snap.update(cod_date="2028-01-01", construction_months="12", horizon_years="6", tariff_eur_mwh="0", ppa_term_years="0",
                 p50_hours="0", opex_y1_keur="20", gearing_pct=gearing, interest_rate_pct="5.5", tenor_years="5",
-                target_dscr="1.3")
+                target_dscr="1.3", tax_corporate_rate_pct="25")     # D2-M: explicit CIT (template default is refused)
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
                          saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     p = _projection(env, record)

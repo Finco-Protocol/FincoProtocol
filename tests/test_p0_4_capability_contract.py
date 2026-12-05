@@ -13,7 +13,7 @@ Acceptance markers (all must PASS for PR merge):
   CAPABILITY_ROADMAP_VERTICAL_AGREEMENT
   CAPABILITY_KNOWN_LIMITATIONS_LIVE_VERTICAL_AGREEMENT
   CAPABILITY_API_ENDPOINT_AGREEMENT
-  CAPABILITY_FUTURE_NOT_LIVE_STORAGE
+  CAPABILITY_STORAGE_LIMITED_RELEASE (FINCO53G; replaces CAPABILITY_FUTURE_NOT_LIVE_STORAGE)
   CAPABILITY_B11_B12_B13_BNB_RWA_CURRENT_STATE
   CAPABILITY_FUTURE_NOT_LIVE_WALLET
   CAPABILITY_FUTURE_NOT_LIVE_TOKEN_ENTITLEMENT
@@ -22,7 +22,7 @@ Acceptance markers (all must PASS for PR merge):
   CAPABILITY_FUTURE_NOT_LIVE_FINANCIAL_PASSPORT
   CAPABILITY_STATUS_VOCABULARY_FINITE
   CAPABILITY_LIVE_VERTICALS_HAVE_LIMITATIONS_DEFINED
-  CAPABILITY_STORAGE_PREVIEW_FLAGS_CORRECT
+  CAPABILITY_STORAGE_LIMITED_RELEASE_FLAGS_CORRECT (FINCO53G; replaces CAPABILITY_STORAGE_PREVIEW_FLAGS_CORRECT)
   CAPABILITY_FACTORY_TEMPLATE_OPTIONS_INCLUDES_EV
 """
 from __future__ import annotations
@@ -90,7 +90,9 @@ def test_live_verticals_have_template_source_in_canonical():
         "wind": "generic_wind_reference",
         "data_center": "generic_data_center_reference",
         "ev_charging": "generic_ev_charging_reference",
+        "storage": "generic_storage_reference",          # FINCO53G: LIVE limited release, protected reference
     }
+    assert {c.key for c in LIVE_CAPABILITIES if c.product_area == "model"} == set(_KEY_TO_TEMPLATE)
     for cap in LIVE_CAPABILITIES:
         if cap.product_area != "model":
             continue
@@ -129,16 +131,22 @@ def test_storage_not_in_cloneable():
 # ── C. Canonical Last Run agreement ──────────────────────────────────────────
 
 def test_canonical_last_run_agreement():
-    """CAPABILITY_CANONICAL_LAST_RUN_AGREEMENT: any capability with
-    canonical_last_run=True must have its template_source in _CANONICAL_LAST_RUN_SOURCES."""
+    """CAPABILITY_CANONICAL_LAST_RUN_AGREEMENT: any CLONEABLE capability with canonical_last_run=True has its template_source in
+    _CANONICAL_LAST_RUN_SOURCES (its reference is seeded with a canonical Last Run that clones inherit). FINCO53G: Storage has a
+    canonical Last Run for its dedicated-Create working copies only; its protected reference is immutable, never cloned and
+    never seeded with a Run at startup, so it is deliberately absent from the seeded set."""
     _KEY_TO_TEMPLATE = {
         "solar": "generic_solar_reference",
         "wind": "generic_wind_reference",
         "data_center": "generic_data_center_reference",
         "ev_charging": "generic_ev_charging_reference",
     }
+    storage = capability_by_key("storage")
+    assert storage.canonical_last_run and not storage.cloneable
+    assert "generic_storage_reference" not in _CANONICAL_LAST_RUN_SOURCES
+    assert set(_CANONICAL_LAST_RUN_SOURCES) == set(_KEY_TO_TEMPLATE.values())
     for cap in PRODUCT_CAPABILITIES:
-        if cap.canonical_last_run:
+        if cap.canonical_last_run and cap.cloneable:
             ts = _KEY_TO_TEMPLATE.get(cap.key)
             assert ts is not None, (
                 f"canonical_last_run=True on {cap.key!r} but no template_source mapping"
@@ -149,11 +157,15 @@ def test_canonical_last_run_agreement():
             )
 
 
-def test_storage_canonical_last_run_false():
-    """Storage must have canonical_last_run=False since its runtime is not released."""
+def test_storage_canonical_last_run_is_for_working_copies_only():
+    """FINCO53G (replaces test_storage_canonical_last_run_false): Storage working copies have the canonical Last Run; the
+    protected reference is not seeded and not cloneable."""
     storage = capability_by_key("storage")
     assert storage is not None
-    assert not storage.canonical_last_run
+    assert storage.canonical_last_run and storage.working_copy_editable and storage.runnable
+    assert not storage.cloneable
+    assert "generic_storage_reference" not in _CANONICAL_LAST_RUN_SOURCES
+    assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES
 
 
 # ── D. API reference key agreement ───────────────────────────────────────────
@@ -264,14 +276,16 @@ def test_api_capabilities_endpoint_agreement():
 
 # ── J. No-future-leakage tests ────────────────────────────────────────────────
 
-def test_storage_is_preview_not_live():
-    """CAPABILITY_FUTURE_NOT_LIVE_STORAGE: Storage must remain PREVIEW."""
+def test_storage_is_a_limited_live_release_without_clone_or_api():
+    """CAPABILITY_STORAGE_LIMITED_RELEASE (FINCO53G, owner decision 2026-12-05; replaces test_storage_is_preview_not_live):
+    Storage is LIVE and runnable, but never cloneable and never on the public API."""
     storage = capability_by_key("storage")
     assert storage is not None
-    assert storage.status == ProductStatus.PREVIEW
-    assert not storage.runnable
+    assert storage.status == ProductStatus.LIVE
+    assert storage.runnable
     assert not storage.cloneable
     assert not storage.api_available
+    assert "generic_storage_reference" not in VALID_REFERENCE_KEYS
 
 
 def test_b11_b12_b13_bnb_rwa_current_state():
@@ -376,20 +390,19 @@ def test_live_verticals_have_limitations_defined():
         )
 
 
-# ── L. Storage PREVIEW flags ──────────────────────────────────────────────────
+# ── L. Storage limited-release flags ─────────────────────────────────────────
 
-def test_storage_preview_flags():
-    """CAPABILITY_STORAGE_PREVIEW_FLAGS_CORRECT: Storage must have all runtime
-    flags False since its working-copy runtime is not released."""
+def test_storage_limited_release_flags():
+    """CAPABILITY_STORAGE_LIMITED_RELEASE_FLAGS_CORRECT (FINCO53G; replaces test_storage_preview_flags): exactly the D6 set."""
     storage = capability_by_key("storage")
     assert storage is not None
-    assert storage.status == ProductStatus.PREVIEW
-    assert not storage.runnable
+    assert storage.status == ProductStatus.LIVE
+    assert (storage.runnable, storage.working_copy_editable, storage.canonical_last_run, storage.export_available) == (
+        True, True, True, True)
     assert not storage.cloneable
-    assert not storage.working_copy_editable
-    assert not storage.canonical_last_run
     assert not storage.api_available
     assert storage.reference_available, "Storage reference model must still be viewable"
+    assert storage.status_note.startswith("Limited release")
 
 
 # ── M. FACTORY_TEMPLATE_OPTIONS includes EV Charging ─────────────────────────

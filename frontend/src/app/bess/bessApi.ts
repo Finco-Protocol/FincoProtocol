@@ -184,6 +184,8 @@ export interface BessRunInputs {
   financing_mode: "SENIOR_DEBT" | "ALL_EQUITY" | string; financing_mode_explicit: boolean; gearing_pct: string | number | null;
   cit_rate_pct: string | null; tax_template: string; confirmation_saved: boolean; confirm_url: string;
   confirmation?: { scope: string; digest: string | null; readable: boolean };
+  cit_required?: boolean;
+  envelope?: { id: string; max_horizon_years: number; max_concurrent_storage_runs_per_process: number; disclosure: string };
 }
 
 /** Outcome of a confirmation Save. `saved` is claimed ONLY after the committed scope + digest were read back. */

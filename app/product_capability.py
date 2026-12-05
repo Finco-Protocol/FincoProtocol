@@ -125,20 +125,28 @@ _data_center = ProductCapability(
 _storage = ProductCapability(
     key="storage",
     public_name="Storage",
-    status=ProductStatus.PREVIEW,
+    # FINCO53G (owner decision 2026-12-05, D1/D6): limited standalone grid-merchant Storage V1. LIVE + runnable, working-copy
+    # editable, canonical Last Run and export; dedicated Create only (cloneable=False) and no public API (api_available=False).
+    status=ProductStatus.LIVE,
     public_visible=True,
     reference_available=True,
-    runnable=False,
+    runnable=True,
     cloneable=False,
-    working_copy_editable=False,
-    canonical_last_run=False,
+    working_copy_editable=True,
+    canonical_last_run=True,
     api_available=False,
-    export_available=False,
-    status_note="Limited/reference workflow. Working-copy runtime not released.",
+    export_available=True,
+    status_note=("Limited release: standalone grid-merchant Storage V1. Create a Storage project with New project; "
+                 "the protected reference cannot be cloned and Storage has no public API."),
     limitations=(
-        "Reference model is viewable but cannot be run or cloned.",
-        "Runtime validation coverage is narrower than Solar/Wind/Data Center/EV Charging.",
-        "Working-copy runtime not released.",
+        "Standalone grid-merchant battery only: declared MW/MWh, fixed 24-hour or full hourly dispatch plan with explicit prices; no automated dispatch optimisation.",
+        "Not supported: negative prices, hybrid/co-located assets, augmentation/replacement, non-zero opening/terminal inventory, tolling, ancillary services, LCOS, quarterly/dated calendars, junior/floating debt and shareholder loans.",
+        "Financing: one Senior debt facility with ordinary sponsor equity, or explicitly selected all-equity (0 % gearing; DSCR/LLCR/PLCR not applicable).",
+        "Generic tax template (GENERIC_MVP_POLICY): an explicitly entered corporate income tax rate is required before Run (0 % is valid); tax depreciation life equals book life; not a statutory country tax regime.",
+        "Costs: total-only by default, or itemized Storage labels with explicitly entered asset class, life, payment profile and indexation.",
+        "Contractual windows are [previous cash date, cash date): the final operating day is not dispatched.",
+        "Run size is limited by the published Storage operating envelope (horizon and concurrent Storage Runs).",
+        "The protected Storage reference cannot be cloned; Storage is not available through the public API.",
     ),
 )
 

@@ -1,8 +1,12 @@
 # FINCO53B — BESS V1 owner decision packet (standalone merchant Storage)
 
-Status: **DECISION PACKET — NOTHING BELOW IS APPROVED.** `app/workbook/bess_config.py::ACTIVATION_ENABLED` is the literal `False`;
-registry `storage` stays `PREVIEW / runnable=False`; `_PILOT_TIER["storage"] == "RELEASE_CLOSED"`; the flag inventory in
-`tests/test_financial_activation_flags_closed.py` is unchanged. "Recommended" means the reviewer-preferred proposal prepared for the
+Status (current): **SUPERSEDED BY §11 — FINCO53G owner decision of 2026-12-05.** D1–D6 and D8 are approved as recorded in §11; the D7
+decision rule is approved and its measured-envelope status is recorded separately there (`D7_HOST_EVIDENCE_MISSING`). Sections 0–10 are
+kept unchanged as the historical record; their "PENDING / nothing approved" wording describes the state at the time they were written.
+
+Historical status (FINCO53B–F): **DECISION PACKET — NOTHING BELOW IS APPROVED.** `app/workbook/bess_config.py::ACTIVATION_ENABLED` was the literal `False`;
+registry `storage` stayed `PREVIEW / runnable=False`; `_PILOT_TIER["storage"] == "RELEASE_CLOSED"`; the flag inventory in
+`tests/test_financial_activation_flags_closed.py` was unchanged. "Recommended" meant the reviewer-preferred proposal prepared for the
 financial owner, not policy. The release proposal (`BESS_V1_RELEASE_PROPOSAL.md`) is evidence, not a decision.
 
 Baseline: `main` `d72db8fada8a722f4c381f7cb2258a76c9e3c969` (tree `e16667f8b2ece3b00d5115b8241e3dd77e645308`), after #496 (FINCO53/53A) and #497 (FINCO55).
@@ -251,3 +255,86 @@ The COMPLETE-marker predicate covers wizard-created Storage projects; it was not
 D2-M implementation with tests; literal switch + registry/tier/library/docs/roadmap/readiness alignment and `python tools/render_readiness_docs.py`; capability-aware API/LIVE test; the
 flag test moved to RELEASED with its tamper fixture and the enumerated old closure assertions converted to active boundary/rollback assertions; the real-process enabled rehearsal and
 rollback/restart rehearsal; exact enabled-head FULL Model CI 23/23; fresh independent review; formal CODEOWNERS approval (human).
+
+
+### 10.5 Enabled-overlay failure inventory (synthetic, outside Git; not release proof)
+
+A scratch tree of the pushed head with the literal switch `True`, the Storage row LIVE/runnable/editable/canonical Last Run/export (`cloneable=False`, `api_available=False`) and `_PILOT_TIER["storage"] = "PREVIEW"`
+was swept over the 230 test files that mention Storage, BESS, the switch, the capability registry, readiness, roadmap, the library or the pilot tier. **38 tests fail** (31 + 7 browser). Nothing was edited, skipped or deselected.
+(The earlier FINCO53E count of 43 is not reproduced exactly: files outside this keyword sweep were not run. `test_finco49a_backup_restore_safety.py` fails identically on the closed head in a root-owned container and passes in hosted CI, so it is excluded.)
+
+| Group | Tests (failing on the overlay) | Old assertion | Equivalent-or-stronger active assertion to write at activation |
+|---|---|---|---|
+| Creator closed | `test_bess_standalone_candidate::test_creator_is_unconditionally_closed…`, `test_finco53_bess_creator_lifecycle::test_closed_switch_hides_storage_and_refuses_create`, `test_finco53a_bess_creator_recovery::test_closed_switch_and_invalid_inputs_write_nothing`, `test_model_react_rcm_new_project_{v1 ×3, atomic, multiprocess}` | Storage create refused / hidden because the switch is closed | Valid create succeeds; invalid input, unknown technology, extra source fields and any other vertical still refuse and write nothing (the invalid-input halves already hold on the overlay) |
+| Projection / run closed | `test_finco53_bess_react_projection::test_projection_is_closed…`, `test_bess_standalone_candidate::test_existing_operating_engine_…` (expects `CleanProductionRunUnavailable`), `test_finco42_bess_oracles_and_lifecycle::test_closed_production_gates…` | Projection/Run refused while closed | Projection available, Run admitted only with confirmation + CIT; the rollback test (`test_closing_storage_preserves_committed_history_and_blocks_new_writes` and the §10.3 test) keeps the closed boundary |
+| All-equity / confirmation field | `test_finco53c_bess_all_equity::{test_closed_switch_and_other_verticals_refuse_all_equity, test_run_confirmation_field_is_closed…}` | Field/structure refused while closed | Storage accepts explicit all-equity; every other vertical still refuses it (second half kept as is) |
+| Flag inventory | `test_financial_activation_flags_closed::test_every_unreleased_financial_candidate_is_literally_inactive`, `test_finco56_track_b…flag_closure[solar, wind, data_center, ev_charging]` | `bess_config` literal `False` among the closed flags | Move only that flag to RELEASED; add released-`False`/computed/deleted rejection and a tamper fixture on a still-closed flag |
+| Capability posture | `test_p0_4_capability_contract::{storage_is_preview_not_live, storage_preview_flags, storage_canonical_last_run_false}`, `test_on_bess01_contract_checks::{capability_separates…, storage_create_clone_and_seed_stay_closed}`, `test_product_capability_consistency::{test_storage_is_preview, test_registry_imports_cleanly}`, `test_model_v2_ux_home::…storage_renders_explicit_preview_state`, `test_model_react_overnight_b_v1::…[storage-RELEASE_CLOSED-False]` | Storage PREVIEW / non-runnable / `RELEASE_CLOSED` tier | LIVE posture with `cloneable=False`, `api_available=False`, tier from actual semantics; clone, seed and public API refusal assertions kept verbatim |
+| Needs more than a flip | `test_p0_4_capability_contract::{test_live_verticals_have_template_source_in_canonical, test_canonical_last_run_agreement}` (add `generic_storage_reference` to the map); `test_product_capability_consistency::test_live_keys_match_between_registry_and_api` (capability-aware equality with positive/negative controls); `test_trust_readiness_registry::test_generated_documents_are_up_to_date` (`python tools/render_readiness_docs.py`) | — | as described in §10.1 D6 |
+| Browser (setup preview) | `test_finco41_42_browser_acceptance::test_bess_setup_preview_five_viewports…`, `test_on_bess01_browser_checks` (4 widths, keyboard, late validation) | Preview page asserted under the closed switch | Same widths/keyboard/late-response checks against the enabled setup preview |
+
+Rule applied at activation: a closed-posture assertion is replaced by its active counterpart in the same commit, never deleted; the genuine closure/rollback tests (this PR) stay isolated and keep driving the closed state explicitly.
+
+(§10.5 was written on the FINCO53F branch after #506 merged and is carried here unchanged as history; FINCO53G applied its conversion
+rule — see §11.4.)
+
+## 11. FINCO53G — owner decision record and activation (2026-12-05)
+
+Source: **2026-12-05 owner instruction / FINCO53G** (Financial Owner, Europe/Zagreb). No private communication is copied here. This
+record supersedes the PENDING entries of §1, §6–§10 for the choices below only; nothing outside them is approved. This instruction is
+not a GitHub review approval: human CODEOWNERS review and merge, and any production deployment, remain separate actions.
+
+### 11.1 Approved choices
+
+| ID | Approved choice (exact scope) | Status / source / date |
+|---|---|---|
+| D1 | Release limited standalone grid-merchant Storage V1 after the genuine release gates pass | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D2 / D2-M | Generic tax template `GENERIC_MVP_POLICY`. An explicit effective user-entered CIT is mandatory before Run, **0 % valid**. A blank / `TEMPLATE_DEFAULT_NOT_ENTERED` rate is refused even if the confirmation is ticked; the illustrative 25 % default may be shown only as not entered. Existing FIFO loss rules (5 years / 100 % cap), book life = tax life; no statutory country-tax claim; no new tax math | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D3 | One existing supported Senior debt structure + ordinary sponsor equity, or explicitly selected `ALL_EQUITY` with explicit 0 % gearing and no Senior facility. No Storage SHL; no inferred fallback when Senior sizing fails. All-equity: no lender costs/DSRA; DSCR/LLCR/PLCR N/A with `NOT_APPLICABLE_NO_SENIOR_DEBT`; equity covers uses | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D4 | D4-A editable six CAPEX and five fixed-OPEX labels, **TOTAL_ONLY default**, ITEMIZED opt-in; amounts, asset class, life, treatment, payment weights and indexation explicitly entered; no defaults/automatic allocation, no duplicate cost authority, no non-depreciable hard costs, no separate tax life; base-only cost document, exact mode-conversion acknowledgment under CAS; no dispatch-related costs in OPEX | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D5 | All advanced exclusions stay closed: negative prices, hybrid, augmentation/replacement, non-zero opening/terminal inventory, tolling, ancillary services, automated dispatch optimisation, advanced commercial candidate, LCOS, quarterly/dated, junior/floating debt, Storage SHL, other unreleased flags | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D6 | Storage `LIVE`, runnable, working-copy editable, canonical Last Run and export enabled, protected reference immutable, dedicated Create; `cloneable=False`, `api_available=False`. Capability-aware API/LIVE invariant (exact equality for API-enabled keys; Storage LIVE without API). #503 legacy clone refusal (`STORAGE_CLONE_NOT_AVAILABLE`, 303 → 409) confirmed. No new public API or clone route; truthful limited-release label | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+| D7 | Decision rule approved: conditional safe-envelope selection from the §10.2 table (largest supported horizon, then largest safe concurrency, under the actual aggregate budget, CPU/timeout and provable enforcement) and Storage-only enforcement. No global setting change, no new infrastructure purchase | **RULE APPROVED** — 2026-12-05 owner instruction / FINCO53G. **Measured envelope: `D7_HOST_EVIDENCE_MISSING`** (§11.3) |
+| D8 | Existing point-to-point contractual windows `[previous cash date, cash date)`, ACT/360 debt interest, inclusive-day fixed OPEX; the final-day dispatch exclusion is disclosed. No calendar redesign, no parity forcing | **APPROVED** — 2026-12-05 owner instruction / FINCO53G |
+
+### 11.2 What the FINCO53G PR implements
+
+* **D1/D6 switch and posture.** `bess_config.ACTIVATION_ENABLED = True` (literal); registry `storage` LIVE / runnable / working-copy
+  editable / canonical Last Run / export, `cloneable=False`, `api_available=False`, limited-release status note and limitations;
+  `_PILOT_TIER["storage"] = "PREVIEW"` (the existing tier for a LIVE vertical whose validation coverage is narrower than Solar/Wind);
+  flag inventory moves only this switch from `KNOWN_CLOSED` to `RELEASED`, with released-false/computed/deleted and still-closed
+  open/computed tamper tests. Readiness docs regenerated with `python tools/render_readiness_docs.py`; ROADMAP / product-truth copy aligned.
+* **D2-M.** `bess_config.require_run_confirmation` refuses `BESS_RUN_CIT_RATE_NOT_ENTERED` **before** the confirmation check whenever the
+  effective CIT source is not `ENTERED_BY_USER` (so a saved digest of a template default can never Run); the Run route returns it without a
+  confirmation offer and guides to Inputs > Tax. 0 % and a typed 25 % (the same number as the default) are entered values. No new tax field,
+  no tax math change.
+* **D7 enforcement (smallest approved row, pending host evidence).** Storage-only, process-local: project horizon ≤ 25 years
+  (`BESS_STORAGE_HORIZON_ENVELOPE_EXCEEDED`, typed, before any reservation or write) and one Storage Run at a time per web worker process
+  (an `AdmissionLane` inside the existing admission gate; limit + 1 is the existing typed `MODEL_EXECUTION_BUSY` 429; the lane slot is
+  held until the calculation actually ends, also after a caller timeout). Global concurrency, execution mode, timeout and other verticals are
+  unchanged; the 300,000-hour native ceiling is unchanged. The envelope is shown in the Storage panel and the registry limitations.
+* **Rollback gaps (§10.3).** Legacy `/run` and `/save-run` never compute a Storage project (`LEGACY_RUN_STORAGE_UNSUPPORTED`, or
+  `BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED` after a rollback), proven past the unsaved-edits gate with full-row fingerprints. The legacy CAPEX
+  spending-profile planner (page / preview / save) answers a closed Storage project with a typed 409 instead of the unhandled 500 (reproduced
+  red before the fix).
+
+### 11.3 D7 — measured envelope status: `D7_HOST_EVIDENCE_MISSING`
+
+No sanitized production host report was available to this PR (no authorized host session or FINCO61B deploy report reachable from the
+implementing agent). Nothing about the production host is inferred. The release therefore enforces the **smallest approved row** (25 years /
+1 Storage Run per process). Required free headroom, in addition to baseline web, OS and other services, is **1.61 GB × the number of web
+worker processes that can run a Storage Run** (aggregate, per host/cgroup; the cap is process-local, so it multiplies by workers and
+instances). Other verticals' concurrent Runs (up to `workers × FINCO_MODEL_EXECUTION_CONCURRENCY`) must already fit the existing budget; a
+Storage Run occupies one of those global slots, it does not add one. The PR stays **not merge-ready for production** until the operator
+supplies the §10.2 read-only report and it shows that budget (and CPU/timeout headroom); then a larger approved row may be selected by
+changing only the literal constants in `bess_config` (no new owner decision for a covered row). If even 25 y / 1 does not fit:
+`D7_CAPACITY_INSUFFICIENT`.
+
+### 11.4 Rollback (operator)
+
+One reviewed commit reverting together: `ACTIVATION_ENABLED = False`, the registry row (PREVIEW / not runnable), `_PILOT_TIER["storage"] =
+"RELEASE_CLOSED"`, the flag inventory (`bess_config` back to `KNOWN_CLOSED`) and the regenerated readiness docs; then the normal deployment.
+Committed Runs, history and historical XLSX stay readable; every Storage writer, Create and Run refuses
+(`BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED`), pre-closure tokens included. No automatic DB restore or data deletion; take the documented
+database backup before deploying either direction (`docs/operations/FINCO49A_BACKUP_RESTORE_RUNBOOK.md`). Previous release pointer: the
+merge commit before the FINCO53G merge on `main`.

@@ -103,8 +103,11 @@ def create_through_wizard(page, live, name="Battery Browser", capacity="10"):
     page.wait_for_load_state("networkidle")     # no request may be in flight when the test then edits the project timeline
 
 
-def shorten_horizon(code):
-    """Compact 2-year horizon (same setup as the M7 suite) so the real Run stays fast; the Run itself is unmodified."""
+def shorten_horizon(code, cit="25"):
+    """Compact 2-year horizon (same setup as the M7 suite) so the real Run stays fast; the Run itself is unmodified.
+
+    D2-M (FINCO53G): a Storage Run needs an explicitly entered CIT rate. ``cit=None`` leaves it blank so a browser test can
+    enter it through the Tax field."""
     from app.persistence.projects_repository import get_project_by_code
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     record = get_project_by_code(USER, code)
@@ -113,6 +116,8 @@ def shorten_horizon(code):
     snapshot.update(cod_date="2028-01-01", construction_months="12", horizon_years="2", tariff_eur_mwh="0",
                     ppa_term_years="0", p50_hours="0", total_capex_keur="1000", opex_y1_keur="1",
                     gearing_pct="50", interest_rate_pct="5.5", tenor_years="2", target_dscr="1.2")
+    if cit is not None:
+        snapshot["tax_corporate_rate_pct"] = cit
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code,
                          draft_snapshot=snapshot, saved_snapshot=snapshot, last_runtime_snapshot={},
                          last_runtime_summary={}, governance_state={})
