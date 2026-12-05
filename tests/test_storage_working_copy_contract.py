@@ -607,7 +607,7 @@ def test_all_user_owned_storage_roles_fail_closed(rolled_back, client_contract, 
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("htmx", [False, True])
-def test_storage_working_copy_run_returns_409(client_contract, storage_working_copy, htmx):
+def test_storage_working_copy_run_returns_409(rolled_back, client_contract, storage_working_copy, htmx):
     """POST /v2/workbook/run for Storage working copy returns 409 for both HTMX and non-HTMX."""
     user_id, cookies, record = storage_working_copy
     response = post_valid_csrf(client_contract,
@@ -798,6 +798,28 @@ def test_released_historical_storage_roles_are_inert_and_never_reach_the_engine(
                                    follow_redirects=False)
     assert run_response.status_code == 409
     assert run_response.json()["error_code"] == "BESS_STORAGE_CREATOR_REQUIRED"     # D6: not made by New project -> inert
+    assert calls == []
+    ws = get_workspace_state(user_id, record.project_id)
+    assert not ws.last_runtime_summary and not getattr(ws, "last_runtime_snapshot_id", None)
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_released_storage_working_copy_not_made_by_the_creator_run_is_a_typed_409(client_contract, storage_working_copy, htmx, monkeypatch):
+    """Released counterpart: the historical working copy (no creator provenance) is refused with the typed
+    BESS_STORAGE_CREATOR_REQUIRED 409 for HTMX and non-HTMX callers; the engine is never called and no Last Run is written."""
+    from app.api import project_runner
+    from app.persistence.workspace_repository import get_workspace_state
+    user_id, cookies, record = storage_working_copy
+    calls = []
+    monkeypatch.setattr(project_runner, "run_project", lambda *_a, **_k: calls.append(True))
+    response = post_valid_csrf(client_contract, "/v2/workbook/run", cookies=cookies,
+                               headers={"HX-Request": "true"} if htmx else {},
+                               data={"project": record.project_code, "content_hash": "0" * 64, "workbook_version": "2"},
+                               follow_redirects=False)
+    assert response.status_code == 409
+    assert "BESS_STORAGE_CREATOR_REQUIRED" in response.text
+    if not htmx:
+        assert response.json()["error_code"] == "BESS_STORAGE_CREATOR_REQUIRED"
     assert calls == []
     ws = get_workspace_state(user_id, record.project_id)
     assert not ws.last_runtime_summary and not getattr(ws, "last_runtime_snapshot_id", None)

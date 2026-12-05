@@ -59,9 +59,11 @@ def require_storage_creator_provenance(project_record) -> None:
 
 def legacy_form_refusal(snapshot) -> str | None:
     """FINCO53G: a legacy form that names Storage is refused BEFORE the legacy helpers resolve (and would write) a project."""
-    if str((snapshot or {}).get("project_type", "") or "").strip().lower() in ("storage", "bess"):
-        return legacy_run_refusal(type("_Form", (), {"project_type": "Storage"})())
-    return None
+    if str((snapshot or {}).get("project_type", "") or "").strip().lower() not in ("storage", "bess"):
+        return None
+    if not ACTIVATION_ENABLED:
+        return f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE} Nothing was run or saved."
+    return legacy_run_refusal(type("_Form", (), {"project_type": "Storage"})())
 
 
 LEGACY_RUN_UNSUPPORTED = "LEGACY_RUN_STORAGE_UNSUPPORTED"

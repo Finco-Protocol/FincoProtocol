@@ -14,7 +14,7 @@ from tests.bess_run_confirmation import run_storage as run  # FINCO53C: explicit
 @pytest.fixture
 def storage(env, monkeypatch):
     from app.workbook import bess_config
-    from app.services.project_library_service import ensure_reference_models, create_working_copy
+    from app.services.project_library_service import ensure_reference_models
     from app.persistence.projects_repository import get_reference_by_template_source
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     from app.runtime.model_execution import ModelExecutor, ModelExecutionConfig, reset_model_executor_for_tests
@@ -24,7 +24,12 @@ def storage(env, monkeypatch):
     ensure_reference_models()
     reference = get_reference_by_template_source('generic_storage_reference')
     before = deepcopy(reference.baseline_snapshot)
-    record = create_working_copy('decision-user', reference.project_id, 'Synthetic native battery')
+    # FINCO53G D6: Storage projects come only from the request-keyed New project creator (scale 1: reference capacity).
+    from app.services.reference_seed_service import create_storage_project_once, _storage_reference_capacity
+    record, outcome = create_storage_project_once(user_id='decision-user', requested_name='Synthetic native battery',
+                                                  capacity_mw=float(_storage_reference_capacity()), country_market='XA',
+                                                  create_request_id='m7-' + 'a' * 32, purpose='m7-test')
+    assert outcome == 'created'
     assert get_reference_by_template_source('generic_storage_reference').baseline_snapshot == before
     ws = get_workspace_state('decision-user', record.project_id)
     snapshot = dict(ws.draft_snapshot)
