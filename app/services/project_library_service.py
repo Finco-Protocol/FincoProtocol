@@ -710,7 +710,11 @@ def _create_working_copy_steps(
     # 400 response.  The reference itself remains viewable.
     if getattr(source, "template_source", None) not in CLONEABLE_TEMPLATE_SOURCES:
         from app.workbook.bess_config import ACTIVATION_ENABLED
-        if not (ACTIVATION_ENABLED and source.template_source == "generic_storage_reference"
+        # FINCO53G D6: only the request-keyed New project creator may seed a Storage project from the reference; an unkeyed
+        # (or server-generated-key) caller such as a plain clone stays refused even with the release open.
+        _creator_keyed = (create_request is not None and create_request.get("purpose") != "unkeyed-server-generated"
+                          and not str(create_request.get("request_id", "")).startswith("server-"))
+        if not (ACTIVATION_ENABLED and _creator_keyed and source.template_source == "generic_storage_reference"
                 and (source.project_type or "").lower() == "storage"):
             _source_type = (getattr(source, "project_type", "") or "").strip()
             raise UnsupportedProjectRuntimeError(_source_type)

@@ -13,8 +13,11 @@ def _get(env, record, **kw):
     return env.client.get("/v2/model-react/bess", params={"project": record.project_code}, **kw)
 
 
-def test_projection_is_closed_while_the_activation_switch_is_closed(env):
-    # no `storage` fixture: the literal switch is False, so the route reveals nothing about any project.
+def test_projection_is_closed_while_the_activation_switch_is_closed(env, monkeypatch):
+    # no `storage` fixture. FINCO53G: the literal switch is released; the rolled-back switch reveals nothing about any project.
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)        # FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly
+
     response = env.client.get("/v2/model-react/bess", params={"project": "anything"})
     assert response.status_code == 404
     assert response.json()["code"] == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"

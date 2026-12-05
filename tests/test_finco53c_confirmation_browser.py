@@ -100,7 +100,7 @@ def test_competing_change_before_commit_is_refused_and_a_new_offer_resets_acknow
         context, page, log = session(browser, live)
         code = _ready(page, live, "Confirm competing")
         first = page.locator("[data-bess-run-confirmation]").get_attribute("data-bess-run-confirmation")
-        expect(page.locator("[data-bess-confirm-cit-source='TEMPLATE_DEFAULT_NOT_ENTERED']")).to_contain_text("template default")
+        expect(page.locator("[data-bess-confirm-cit-source='ENTERED_BY_USER']")).to_contain_text("entered by you")   # D2-M: entered 25 %
         page.locator("[data-bess-run-confirm-check='true']").check()
         # Another editor changes the tax rate after the values were shown (same owner, canonical typed field Save).
         from app.persistence.projects_repository import get_project_by_code

@@ -35,9 +35,15 @@ def capability():
     if not bess_config.ACTIVATION_ENABLED:
         blockers.append({"code": "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED",
                          "message": "Native financial activation is closed. Create, Save and Run are unavailable."})
-    blockers.extend((
+    # FINCO53G: once the limited release is open, the dedicated New project -> Storage creator exists; this preview itself still
+    # creates, saves and runs nothing (browser memory only), so it says where the real creator is instead.
+    blockers.append(
+        {"code": "BESS_SETUP_PREVIEW_ONLY",
+         "message": "This setup preview does not create, save or run anything. Create a Storage project with New project; "
+                    "the protected reference cannot be cloned."} if bess_config.ACTIVATION_ENABLED else
         {"code": "BESS_CANONICAL_CREATOR_UNAVAILABLE",
-         "message": "Storage has no released project-setup creator or draft persistence path. The protected reference cannot be cloned."},
+         "message": "Storage has no released project-setup creator or draft persistence path. The protected reference cannot be cloned."})
+    blockers.extend((
         {"code": "BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED",
          "message": "Initial and terminal battery energy need an approved financial inventory basis."},
         {"code": "BESS_POST_COD_ACCOUNTING_RELEASE_CLOSED",

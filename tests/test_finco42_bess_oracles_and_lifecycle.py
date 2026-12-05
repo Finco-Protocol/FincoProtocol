@@ -478,9 +478,13 @@ def test_bess_date_authority_quarterly_hybrid_and_legacy_refusals(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_closed_production_gates_bess02_roundtrip_and_preview_csrf_integrity(tmp_path, monkeypatch):
-    # All production gates remain strictly closed by default
+    # FINCO53G: Storage V1 is released on the literal switch (asserted in test_finco53g_bess_activation); every production
+    # gate below is rehearsed in the rolled-back state.
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)        # FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly
+    from app import product_capability as _pc
     assert bess_config.ACTIVATION_ENABLED is False
-    storage_cap = next(c for c in PRODUCT_CAPABILITIES if c.key == "storage")
+    storage_cap = next(c for c in _pc.PRODUCT_CAPABILITIES if c.key == "storage")
     assert storage_cap.status is ProductStatus.PREVIEW
     assert not any(
         (

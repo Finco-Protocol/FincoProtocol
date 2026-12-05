@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
+import contextvars
 import logging
 import multiprocessing
 import os
@@ -413,6 +415,19 @@ class ModelExecutor:
                 pool = self._process_pool
         self._retire_process_pool(pool)
 
+    def _submit_in_lane(self, kind: str, fn: Callable[..., Any], args: tuple, kwargs: dict, lane: AdmissionLane | None) -> Future:
+        """``_submit`` behind an optional narrower lane (FINCO53G D7); ``_submit`` itself is unchanged."""
+        if lane is None:
+            return self._submit(kind, fn, args, kwargs)
+        lane.acquire()                                  # lane first: a lane refusal never touches the global gate
+        try:
+            future = self._submit(kind, fn, args, kwargs)
+        except BaseException:
+            lane.release()
+            raise
+        future.add_done_callback(lambda _f: lane.release())     # held until the calculation actually ends
+        return future
+
     def _submit(self, kind: str, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Future:
         self._admit()
         started = time.monotonic()
@@ -453,12 +468,14 @@ class ModelExecutor:
 
     # ── public API ────────────────────────────────────────────────────────────────────
     async def run_process(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Picklable pure call in a worker process (falls back to a thread in thread mode)."""
+        """Picklable pure call in a worker process (falls back to a thread in thread mode).
+
+        Inside ``admission_lane(lane)`` the call must also pass that narrower lane (FINCO53G D7)."""
         shadow = None
         if self._shadow_observer is not None or os.environ.get(ENV_NATIVE_SHADOW) is not None:
             shadow = await self._native_shadow_begin(fn, args, kwargs)      # OFF: never reached
         try:
-            value = await self._await(self._submit("process", fn, args, kwargs))
+            value = await self._await(self._submit_in_lane("process", fn, args, kwargs, _CURRENT_LANE.get()))
         except (ModelExecutionBusy, ModelExecutionTimeout, ModelExecutionFailed, asyncio.CancelledError):
             raise                                   # not a calculation outcome: never shadowed
         except Exception as exc:
@@ -756,3 +773,49 @@ async def run_model_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) ->
 
 def run_model_process_sync(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return get_model_executor().run_process_sync(fn, *args, **kwargs)
+
+
+# ── FINCO53G D7: process-local admission lanes (a narrower sub-limit inside the one gate) ─────────────────────────
+class AdmissionLane:
+    """A narrower, PROCESS-LOCAL sub-limit inside the one admission gate (FINCO53G D7: Storage-only Run envelope).
+
+    A lane never widens the global gate: a lane call must ALSO pass the executor's own gate. A lane slot is held until
+    the calculation actually ends (same done-callback as the gate), so a caller that stops waiting (timeout, disconnect)
+    never frees a lane slot while its calculation still uses memory. Limit + 1 is the existing typed ``ModelExecutionBusy``.
+    """
+
+    def __init__(self, name: str, limit: int) -> None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_CONCURRENCY:
+            raise ModelExecutionConfigError(f"{CONFIG_INVALID_CODE}: lane limit")
+        self.name, self.limit = name, limit
+        self._gate = threading.BoundedSemaphore(limit)
+        self._lock = threading.Lock()
+        self.active = 0
+        self.busy_rejected = 0
+
+    def acquire(self) -> None:
+        if not self._gate.acquire(blocking=False):
+            with self._lock:
+                self.busy_rejected += 1
+            LOG.warning("model_execution lane=%s busy_rejected limit=%s", self.name, self.limit)
+            raise ModelExecutionBusy()
+        with self._lock:
+            self.active += 1
+
+    def release(self) -> None:
+        with self._lock:
+            self.active -= 1
+        self._gate.release()
+
+
+_CURRENT_LANE: "contextvars.ContextVar[AdmissionLane | None]" = contextvars.ContextVar("finco_model_execution_lane", default=None)
+
+
+@contextlib.contextmanager
+def admission_lane(lane: AdmissionLane | None):
+    """Process calls submitted inside this block (same task context) must also pass ``lane``; ``None`` = no lane."""
+    token = _CURRENT_LANE.set(lane)
+    try:
+        yield lane
+    finally:
+        _CURRENT_LANE.reset(token)

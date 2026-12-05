@@ -16,6 +16,9 @@ const INPUTS = { href: "#inputs", label: "the saved inputs" } as const;
 const PROJECT = { href: "#inputs/project", label: "Project & Timeline" } as const;
 const FINANCING = { href: "#financing", label: "Financing / Equity" } as const;
 const CHECKS = { href: "#diagnostics", label: "Model checks" } as const;
+const TAX = { href: "#inputs/tax", label: "Tax" } as const;
+const TECHNICAL = { href: "#inputs/technical", label: "Technical (Storage panel)" } as const;
+const NEW_PROJECT = { href: "#new-project", label: "New project" } as const;
 
 /**
  * Classifies from the typed envelope the server already sends (`error_code` of the Run intent and its user-safe `message`).
@@ -27,6 +30,21 @@ export function classifyRunFailure(code: string | undefined, message: string): R
   if (/R04_PHYSICAL_SHORTFALL_NO_SETTLEMENT_CONTRACT|R04_GLOBAL_P50_CAP_EXCEEDED/i.test(text)) {
     return { kind: "REFUSED", retryable: false, links: [INPUTS, FINANCING, CHECKS],
       guidance: "Physical PPA delivery obligations cannot be met without an approved settlement contract or within the P50 envelope. Adjust physical commitments, review supported lender-case settings in Financing / Equity, or supply an approved settlement contract when supported. The previous Last Run is preserved." };
+  }
+  if (/BESS_RUN_CIT_RATE_NOT_ENTERED/.test(text)) {
+    // D2-M (Storage): an explicit corporate income tax rate is required before Run; 0 % is valid. No confirmation is offered for a template default.
+    return { kind: "INPUTS", retryable: false, links: [TAX, INPUTS],
+      guidance: "Enter the corporate income tax rate in Tax and save it (0 % is a valid rate). Then Run again, confirm the Storage costs and tax, and Run. Nothing was calculated or saved; the previous Last Run is preserved." };
+  }
+  if (/BESS_STORAGE_CONTRACT_REQUIRED/.test(text)) {
+    // FINCO53G: only the supported standalone merchant Storage contract, once saved, can run.
+    return { kind: "INPUTS", retryable: false, links: [TECHNICAL, INPUTS],
+      guidance: "Save the Storage battery and dispatch inputs in the Storage panel under Technical, then Run again. Nothing was calculated or saved; the previous Last Run is preserved." };
+  }
+  if (/BESS_STORAGE_CREATOR_REQUIRED/.test(text)) {
+    // FINCO53G D6: only a Storage project made with New project can be edited or run in the limited release.
+    return { kind: "REFUSED", retryable: false, links: [NEW_PROJECT],
+      guidance: "This Storage project was not created with New project, so it cannot be run. Create a Storage project with New project. Nothing was changed." };
   }
   if (/SHL_MATURITY|shareholder.loan.*(?:matur|repa|residual|unpaid)/i.test(text)) {
     return { kind: "SHL", retryable: false, links: [FINANCING, CHECKS],

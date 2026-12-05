@@ -8,7 +8,7 @@ from finco_core.inputs._models import TechnicalParams
 
 FIELD_ID = "project_setup.bess.configuration"
 SNAPSHOT_KEY = "bess_native_config_json"
-ACTIVATION_ENABLED = False
+ACTIVATION_ENABLED = True
 CONTRACT_SAVE_CSRF_PURPOSE = "bess-contract-save-v1"
 RELEASE_CLOSED = "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"
 RELEASE_CLOSED_MESSAGE = "Storage V1 is closed. This project is available to read and cannot be edited."
@@ -22,6 +22,62 @@ def storage_v1_edits_closed(project_record) -> bool:
 
     creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
     return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
+
+
+def storage_runtime_closed(project_record) -> bool:
+    """FINCO53G: the Storage release is closed (rollback) and this is a Storage project (wizard-created OR the protected
+    reference). Draft input assembly then refuses (``BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED``): callers return a typed
+    refusal instead of letting it surface as an unhandled 500."""
+    return not ACTIVATION_ENABLED and str(getattr(project_record, "project_type", "") or "").strip().lower() == "storage"
+
+
+CREATOR_REQUIRED = "BESS_STORAGE_CREATOR_REQUIRED"
+CREATOR_REQUIRED_MESSAGE = ("This Storage project was not created with New project, so it cannot be edited or run in the limited Storage "
+                            "release. Create a Storage project with New project. Nothing was changed.")
+CONTRACT_REQUIRED = "BESS_STORAGE_CONTRACT_REQUIRED"
+CONTRACT_REQUIRED_MESSAGE = ("Save the Storage battery and dispatch inputs (Inputs > Technical, Storage panel) before Run. "
+                             "Only the supported standalone merchant setup can run. Nothing was run or saved.")
+
+
+def storage_creator_provenance(project_record) -> bool:
+    """FINCO53G D6 "dedicated Create only": a user Storage project is editable/runnable only when the canonical New project
+    creator made it (template ``generic_storage_reference`` and an explicitly COMPLETE request-keyed create). Rows written by
+    any other path (legacy forms, historical copies) stay inert: readable, never edited or run."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return False
+    if (getattr(project_record, "template_source", None) or "") != "generic_storage_reference":
+        return False
+    from app.persistence.projects_repository import CREATE_COMPLETE, CREATE_REQUEST_KEY
+    creation = (getattr(project_record, "replay_metadata", None) or {}).get(CREATE_REQUEST_KEY)
+    return isinstance(creation, dict) and creation.get("state") == CREATE_COMPLETE
+
+
+def require_storage_creator_provenance(project_record) -> None:
+    if not storage_creator_provenance(project_record):
+        raise ValueError(CREATOR_REQUIRED)
+
+
+def legacy_form_refusal(snapshot) -> str | None:
+    """FINCO53G: a legacy form that names Storage is refused BEFORE the legacy helpers resolve (and would write) a project."""
+    if str((snapshot or {}).get("project_type", "") or "").strip().lower() not in ("storage", "bess"):
+        return None
+    if not ACTIVATION_ENABLED:
+        return f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE} Nothing was run or saved."
+    return legacy_run_refusal(type("_Form", (), {"project_type": "Storage"})())
+
+
+LEGACY_RUN_UNSUPPORTED = "LEGACY_RUN_STORAGE_UNSUPPORTED"
+
+
+def legacy_run_refusal(project_record) -> str | None:
+    """FINCO53G: the legacy ``/run`` and ``/save-run`` paths never compute a Storage project (they bypass the native contract,
+    the entered-CIT and cost/tax confirmation gates and the operating envelope). Typed message, or ``None`` for other types."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return None
+    if storage_v1_edits_closed(project_record):
+        return f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE} Nothing was run or saved."
+    return (f"{LEGACY_RUN_UNSUPPORTED}: Storage projects are Run from the workbook (Run model), which checks the battery contract, "
+            "the entered tax rate, the confirmed costs and tax and the Storage operating envelope. Nothing was run or saved.")
 
 
 class StorageV1ClosedError(PermissionError):
@@ -43,6 +99,41 @@ def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
     row = cursor.fetchone()
     if row is not None and storage_v1_edits_closed(ProjectRecord.from_row(row)):
         raise StorageV1ClosedError()
+
+# FINCO53G D7 — Storage-only operating envelope (owner-approved selection rule 2026-12-05; see docs/bess53 decision packet §11).
+# Until sanitized production host evidence supports a larger approved row, the release uses the SMALLEST approved row:
+# horizon <= 25 years and at most ONE Storage Run per web worker process (required free headroom 1.61 GB per web worker
+# process in addition to baseline web, OS and other services; aggregate = web worker processes x 1.61 GB). The cap is
+# PROCESS-LOCAL like the shared admission gate (app/runtime/model_execution.py); it does not change the global
+# concurrency, execution mode, timeout or any other vertical. The 300,000-hour native contract ceiling is unchanged.
+STORAGE_ENVELOPE_ID = "D7_25Y_1_PER_PROCESS"
+STORAGE_MAX_HORIZON_YEARS = 25
+STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS = 1
+STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS = 1.61
+HORIZON_ENVELOPE_EXCEEDED = "BESS_STORAGE_HORIZON_ENVELOPE_EXCEEDED"
+ENVELOPE_DISCLOSURE = (f"Storage operating envelope {STORAGE_ENVELOPE_ID}: project horizon up to {STORAGE_MAX_HORIZON_YEARS} years and "
+                       f"{STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS} Storage Run at a time per server process; a further Storage Run "
+                       "is refused as busy and can be retried. Reason: memory capacity safety for the limited release.")
+_STORAGE_LANE = None
+
+
+def storage_run_lane():
+    """The process-local Storage admission lane (created once per process; limit is the literal constant above)."""
+    global _STORAGE_LANE
+    if _STORAGE_LANE is None:
+        from app.runtime.model_execution import AdmissionLane
+        _STORAGE_LANE = AdmissionLane("storage", STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS)
+    return _STORAGE_LANE
+
+
+def require_storage_envelope(project_inputs) -> None:
+    """Run gate: the effective project horizon (base case or scenario, the SAME inputs the engine gets) fits the envelope."""
+    horizon = getattr(getattr(project_inputs, "info", None), "horizon_years", None)
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon > STORAGE_MAX_HORIZON_YEARS:
+        raise ValueError(f"{HORIZON_ENVELOPE_EXCEEDED}: the Storage project horizon ({horizon} years) exceeds the released "
+                         f"Storage operating envelope of {STORAGE_MAX_HORIZON_YEARS} years. Shorten the horizon in Project & "
+                         "Timeline and save it. The previous Last Run is unchanged.")
+
 
 # FINCO53C candidate: explicit Storage financing structure (closed with the switch above).
 FINANCING_MODE_FIELD_ID = "project_setup.bess.financing_mode"
@@ -243,6 +334,9 @@ def run_financing_structure(project_inputs, kpis) -> dict:
 
 CIT_SOURCE_ENTERED = "ENTERED_BY_USER"
 CIT_SOURCE_TEMPLATE = "TEMPLATE_DEFAULT_NOT_ENTERED"
+CIT_NOT_ENTERED = "BESS_RUN_CIT_RATE_NOT_ENTERED"
+CIT_NOT_ENTERED_MESSAGE = ("Enter the corporate income tax rate for this project in Inputs > Tax and save it (0 % is valid). "
+                           "Storage does not Run on the template default rate. Then confirm the Storage costs and tax and Run.")
 _CIT_KEY = "tax_corporate_rate_pct"
 
 
@@ -371,6 +465,11 @@ def require_run_confirmation(project_inputs, confirmation_raw, scope: str = BASE
     """
     values = run_confirmation_values(project_inputs, cit_source, cost_mode)
     digest = run_confirmation_digest(values)
+    # D2-M (owner decision 2026-12-05, FINCO53G): an explicit effective CIT rate is mandatory before a Storage Run. 0 % is a valid
+    # entered rate; a blank rate (template default, never entered) is refused even when a matching confirmation exists, so a
+    # previously confirmed template default can never be Run. Checked BEFORE the confirmation so no offer is issued for it.
+    if cit_source != CIT_SOURCE_ENTERED:
+        raise StorageRunConfirmationRequired(CIT_NOT_ENTERED, values, digest)
     try:
         scopes = confirmation_map(confirmation_raw)
     except ValueError:

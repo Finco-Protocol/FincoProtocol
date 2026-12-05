@@ -117,36 +117,73 @@ def test_pr2b_shared_draft_saved_timeline_and_mobile(live_server, browser, rcm_r
     finally: context.close()
 
 
-def test_pr2b_storage_eligibility_is_server_evidence(live_server, browser, rcm_react_flag):
+def _pr2b_storage_statuses(live_server, code, token):
+    from app.auth import COOKIE_NAME
+    import httpx
+    responses = {}
+    for endpoint in ('capex/profiles','costlines','workspace'):
+        # stream=True records the real HTTP status even when a refused runtime aborts its error body.
+        with httpx.stream('GET',f'{live_server}/v2/model-react/{endpoint}?project={code}&sheet=capex',
+                          cookies={COOKIE_NAME:token},timeout=15,trust_env=False) as response:
+            responses[endpoint]={'status':response.status_code}
+    return responses
+
+
+def _pr2b_storage_page(browser, live_server, user):
     from app.auth import COOKIE_NAME, create_session_token
-    from app.services.project_library_service import ensure_reference_models, create_working_copy, UnsupportedProjectRuntimeError
+    token = create_session_token(user_id=user, username='admin')
+    context = browser.new_context(viewport={'width':1440,'height':900})
+    context.add_cookies([{'name':COOKIE_NAME,'value':token,'url':live_server}])
+    return context, context.new_page(), token
+
+
+def test_pr2b_storage_eligibility_is_server_evidence(live_server, browser, rcm_react_flag):
+    """FINCO53G: Storage V1 is released on the literal switch (no flag is activated here to manufacture parity). The protected
+    Storage reference stays canonical-only: not cloneable, no editable CAPEX profile surface, and no request is a 500."""
+    from app.services.project_library_service import ensure_reference_models, CLONEABLE_TEMPLATE_SOURCES
     from app.persistence.projects_repository import get_reference_by_template_source
+    from app.product_capability import capability_by_key
     from app.workbook.bess_config import ACTIVATION_ENABLED
     ensure_reference_models()
     reference = get_reference_by_template_source('generic_storage_reference')
     assert reference is not None
-    # Do not activate a feature flag to manufacture technology parity.
-    assert ACTIVATION_ENABLED is False
-    with pytest.raises(UnsupportedProjectRuntimeError):
-        create_working_copy('pr2b-bess-evidence', reference.project_id, 'Synthetic battery')
-    context = browser.new_context(viewport={'width':1440,'height':900})
-    context.add_cookies([{'name':COOKIE_NAME,'value':create_session_token(user_id='pr2b-bess-evidence',username='admin'),'url':live_server}])
-    page = context.new_page()
+    assert ACTIVATION_ENABLED is True
+    assert capability_by_key('storage').cloneable is False and 'generic_storage_reference' not in CLONEABLE_TEMPLATE_SOURCES
+    context, page, token = _pr2b_storage_page(browser, live_server, 'pr2b-bess-evidence')
     try:
         code = reference.project_code
-        import httpx
-        token = create_session_token(user_id='pr2b-bess-evidence',username='admin')
-        responses = {}
-        for endpoint in ('capex/profiles','costlines','workspace'):
-            # stream=True records the real HTTP status even when the closed runtime aborts its error body.
-            with httpx.stream('GET',f'{live_server}/v2/model-react/{endpoint}?project={code}&sheet=capex',
-                              cookies={COOKIE_NAME:token},timeout=15,trust_env=False) as response:
-                responses[endpoint]={'status':response.status_code}
-        assert responses['capex/profiles']['status']==500
-        responses['runtime']={'activation_enabled':False,'clone':'UnsupportedProjectRuntimeError',
-                              'reason':'BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED; no editable profile surface can be verified'}
+        responses = _pr2b_storage_statuses(live_server, code, token)
+        assert all(r['status'] < 500 for r in responses.values()), responses
+        responses['runtime']={'activation_enabled':True,'reference_cloneable':False}
         if os.environ.get('UX_PR2B_EVIDENCE_DIR'):
             Path(os.environ['UX_PR2B_EVIDENCE_DIR'], 'bess-api-eligibility.json').write_text(json.dumps(responses,indent=2))
+        page.goto(f'{live_server}/v2/model-react/{code}#inputs/capex/monthly')
+        page.wait_for_timeout(200)
+        assert page.locator('[data-capex-save]').count()==0
+        _shot(page,'bess-protected-reference')
+    finally: context.close()
+
+
+def test_pr2b_storage_eligibility_after_the_storage_rollback(live_server, browser, rcm_react_flag, monkeypatch):
+    """The pre-release closure, kept verbatim under the documented rollback, and stronger: the CAPEX profile read that was an
+    unhandled 500 is now a typed 409 (FINCO53G rollback gap)."""
+    from tests.bess_rollback import close_storage
+    from app.services.project_library_service import ensure_reference_models, create_working_copy, UnsupportedProjectRuntimeError
+    from app.persistence.projects_repository import get_reference_by_template_source
+    from app.workbook import bess_config
+    close_storage(monkeypatch)
+    ensure_reference_models()
+    reference = get_reference_by_template_source('generic_storage_reference')
+    assert reference is not None
+    assert bess_config.ACTIVATION_ENABLED is False
+    with pytest.raises(UnsupportedProjectRuntimeError):
+        create_working_copy('pr2b-bess-evidence-rb', reference.project_id, 'Synthetic battery')
+    context, page, token = _pr2b_storage_page(browser, live_server, 'pr2b-bess-evidence-rb')
+    try:
+        code = reference.project_code
+        responses = _pr2b_storage_statuses(live_server, code, token)
+        assert responses['capex/profiles']['status']==409, responses
+        assert all(r['status'] < 500 for r in responses.values()), responses
         page.goto(f'{live_server}/v2/model-react/{code}#inputs/capex/monthly')
         page.wait_for_timeout(200)
         assert page.locator('[data-capex-save]').count()==0

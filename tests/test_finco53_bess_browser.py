@@ -103,8 +103,11 @@ def create_through_wizard(page, live, name="Battery Browser", capacity="10"):
     page.wait_for_load_state("networkidle")     # no request may be in flight when the test then edits the project timeline
 
 
-def shorten_horizon(code):
-    """Compact 2-year horizon (same setup as the M7 suite) so the real Run stays fast; the Run itself is unmodified."""
+def shorten_horizon(code, cit="25"):
+    """Compact 2-year horizon (same setup as the M7 suite) so the real Run stays fast; the Run itself is unmodified.
+
+    D2-M (FINCO53G): a Storage Run needs an explicitly entered CIT rate. ``cit=None`` leaves it blank so a browser test can
+    enter it through the Tax field."""
     from app.persistence.projects_repository import get_project_by_code
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     record = get_project_by_code(USER, code)
@@ -113,6 +116,8 @@ def shorten_horizon(code):
     snapshot.update(cod_date="2028-01-01", construction_months="12", horizon_years="2", tariff_eur_mwh="0",
                     ppa_term_years="0", p50_hours="0", total_capex_keur="1000", opex_y1_keur="1",
                     gearing_pct="50", interest_rate_pct="5.5", tenor_years="2", target_dscr="1.2")
+    if cit is not None:
+        snapshot["tax_corporate_rate_pct"] = cit
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code,
                          draft_snapshot=snapshot, saved_snapshot=snapshot, last_runtime_snapshot={},
                          last_runtime_summary={}, governance_state={})
@@ -302,4 +307,62 @@ def test_access_boundaries_and_no_preview_side_effects(live):
         assert [r.project_code for r in list_project_records(user_id=USER, include_archived=True)] == mine_before
         for c in (context, other_ctx, anon):
             c.close()
+        browser.close()
+
+
+def test_d2m_run_without_an_entered_tax_rate_points_at_tax_and_runs_once_the_rate_is_saved(live):
+    """FINCO53G D2-M: a blank (template-default) corporate income tax rate refuses the Run with a typed notice that links to
+    Tax and offers NO confirmation; entering the rate in the canonical Tax grid (one Save review) then lets the same Run
+    proceed through the normal confirmation to CURRENT. Nothing is written by the refusal."""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context, page, log = session(browser, live)
+        create_through_wizard(page, live, name="Battery D2-M")
+        code = project_code_from(page)
+        shorten_horizon(code, cit=None)
+        open_inputs(page, live, code)
+        expect(page.locator("[data-bess-cit='template']")).to_contain_text("not entered")
+        page.locator("[data-bess-ack]").check()
+        page.locator("[data-bess-save]").click()
+        expect(page.locator("[data-bess-status='ok']")).to_contain_text("Saved")
+        page.locator("[data-wf-run='true']").click()
+        notice = page.locator("[data-run-failure='true']")
+        expect(notice).to_be_visible(timeout=60000)
+        expect(notice).to_have_attribute("data-run-failure-kind", "INPUTS")
+        expect(notice.locator("a[href='#inputs/tax']")).to_be_visible()
+        expect(page.locator("[data-bess-run-confirmation]")).to_have_count(0)
+        assert freshness(page) in ("NOT_RUN", "NO_RUN")
+        runs = page.evaluate("async (c) => (await (await fetch('/v2/model-react/runs?project='+c)).json()).runs", code)
+        assert runs == [], runs
+        shot(page, "d2m-01-cit-not-entered-refused")
+        # Enter 0 % (valid) through the canonical Tax grid and the single Save review.
+        notice.locator("a[href='#inputs/tax']").click()
+        page.wait_for_selector("[data-input-grid='canonical']", timeout=30000)
+        field = page.evaluate("""async (c) => {
+            const g = await (await fetch('/v2/model-react/inputs?project=' + c)).json();
+            for (const s of g.grid.sections) for (const cat of s.categories) for (const r of cat.rows) {
+              const k = (r.field_id || r.code || '');
+              if (/cit_rate|corporate_rate|tax_corporate/i.test(k)) return k; }
+            return null; }""", code)
+        assert field, "corporate income tax row not found in the canonical grid"
+        cell = page.locator(f"[data-input-grid='canonical'] [data-field-id='{field}']")
+        cell.fill("0")
+        from tests.finco61_support import save_via_review
+        save_via_review(page)
+        assert freshness(page) in ("NOT_RUN", "NO_RUN")             # Save != Run
+        open_inputs(page, live, code)
+        expect(page.locator("[data-bess-cit='0'], [data-bess-cit='0.0'], [data-bess-cit^='0']")).to_contain_text("entered")
+        page.locator("[data-wf-run='true']").click()
+        confirm = page.locator("[data-bess-run-confirmation]")
+        expect(confirm).to_be_visible(timeout=60000)
+        expect(confirm.locator("[data-bess-confirm-cit-source='ENTERED_BY_USER']")).to_be_visible()
+        page.locator("[data-bess-run-confirm-check='true']").check()
+        page.locator("[data-bess-run-confirm-save='true']").click()
+        expect(page.locator("[data-bess-run-confirmation]")).to_have_count(0, timeout=30000)
+        open_inputs(page, live, code)
+        page.locator("[data-wf-run='true']").click()
+        wait_fresh(page, "CURRENT")
+        shot(page, "d2m-02-entered-zero-current")
+        assert not log["failed"], log["failed"]
+        context.close()
         browser.close()

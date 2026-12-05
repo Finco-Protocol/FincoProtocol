@@ -308,7 +308,11 @@ def test_release_closed_unknown_and_extra_source_fields_create_nothing_in_any_pr
     uid, cookies = "rcm-mp-closed", _cookie("rcm-mp-closed")
     for server in cluster.healthy:
         opts = _options(server, cookies)
-        for technology in ("storage", "unknown"):
+        # FINCO53G: Storage V1 is released in these server processes (literal switch); without the explicit acknowledgement
+        # it is refused and nothing is created. The rolled-back 422 is rehearsed in-process (atomic / v1 suites).
+        response = _post(server, cookies, _body(opts, technology="storage"))
+        assert response.status_code == 409 and response.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
+        for technology in ("unknown",):
             response = _post(server, cookies, _body(opts, technology=technology))
             assert response.status_code == 422 and response.json()["code"] == "VALIDATION_FAILED"
         # a protected reference (or any other project) can never be named as a source: the body forbids extra fields

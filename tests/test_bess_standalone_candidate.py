@@ -106,10 +106,15 @@ def test_existing_operating_engine_has_gross_revenue_and_every_cost_exactly_once
         assert period.opex_keur == pytest.approx(float(costs), abs=1e-10)
         assert period.ebitda_keur == pytest.approx(float(gross - costs), abs=1e-10)
         assert period.book_depreciation_keur > 0
-    # This operating proof is not a canonical successful Run or a persisted ID.
+    # This operating proof is not a canonical successful Run or a persisted ID. FINCO53G: on the released switch the canonical
+    # Run admits Storage only through the workbook Run gates; the production-authority closure is rehearsed explicitly.
     from app.services.production_financial_authority import run_clean_production, CleanProductionRunUnavailable
-    with pytest.raises(CleanProductionRunUnavailable, match="BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"):
-        run_clean_production(prepared.project_inputs, project_type="Storage")
+    import pytest as _pytest
+    with _pytest.MonkeyPatch.context() as mp:
+        from tests.bess_rollback import close_storage
+        close_storage(mp)
+        with pytest.raises(CleanProductionRunUnavailable, match="BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"):
+            run_clean_production(prepared.project_inputs, project_type="Storage")
 
 
 def test_review_reports_actual_unresolved_authorities_without_financial_execution(explicit_inputs):
@@ -200,7 +205,8 @@ def test_unsupported_project_semantics_fail_closed(explicit_inputs, fault, reaso
 def test_creator_is_unconditionally_closed_before_database_or_reference_mutation(explicit_inputs, monkeypatch):
     from app.workbook import bess_config
     from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
-    assert bess_config.ACTIVATION_ENABLED is False
+    # FINCO53G: stronger than before - the BESS02 candidate creator stays closed although the V1 switch is released.
+    assert bess_config.ACTIVATION_ENABLED is True
     assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES
     monkeypatch.setenv("FINCO_BESS02_ENABLED", "true")
     monkeypatch.setenv("FINCO_BESS_COMMERCIAL", "true")
@@ -212,7 +218,7 @@ def test_creator_is_unconditionally_closed_before_database_or_reference_mutation
             with pytest.raises(candidate.BessStandaloneCandidateError, match="CANONICAL_CREATOR_RELEASE_CLOSED"):
                 candidate.create_standalone_project(payload, user_id="synthetic", csrf_valid=True)
     assert not any(candidate.capability()[k] for k in ("create_supported", "save_supported", "run_supported"))
-    assert bess_config.ACTIVATION_ENABLED is False
+    assert bess_config.ACTIVATION_ENABLED is True
 
 
 @pytest.mark.parametrize("fault", ["missing-policy", "empty-policy", "bad-number", "duplicate-key", "over-size", "unapproved-cost-method"])

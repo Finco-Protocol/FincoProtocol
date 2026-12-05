@@ -148,7 +148,7 @@ async def react_workspace_library(request: Request, search: str = "", page: int 
 # institutional pilot candidates; Data Center and EV Charging are previews; Storage (BESS) stays closed.
 # It is presentation copy only: capability, runnable and limitations come from the canonical registry.
 _PILOT_TIER = {"solar": "PILOT_CANDIDATE", "wind": "PILOT_CANDIDATE",
-               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "RELEASE_CLOSED"}
+               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "PREVIEW"}
 
 
 def _vertical_scope(record) -> dict[str, Any]:

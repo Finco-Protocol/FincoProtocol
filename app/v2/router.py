@@ -2955,6 +2955,24 @@ async def v2_workbook_run(
         if _bsc is not None and _bsc.project_id == ws.project_id and not _bsc.archived and _bess_key in (_bsc.overrides or {}):
             _bess_snapshot[_bess_key] = _bsc.overrides[_bess_key]
     _supported_bess = _run_type_lower == "storage" and _bess_admitted(_bess_snapshot)
+    from app.workbook import bess_config as _bess_cfg
+    if (_run_type_lower == "storage" and _bess_cfg.ACTIVATION_ENABLED and not is_protected_reference(project_record)
+            and not (_supported_bess and _bess_cfg.storage_creator_provenance(project_record))):
+        # FINCO53G D6: released Storage runs only a project made by the New project creator, with its supported Storage contract
+        # saved. Typed refusal before the hash check, any reservation or write.
+        if not _bess_cfg.storage_creator_provenance(project_record):
+            _code, _text = _bess_cfg.CREATOR_REQUIRED, _bess_cfg.CREATOR_REQUIRED_MESSAGE
+        else:
+            _code, _text = _bess_cfg.CONTRACT_REQUIRED, _bess_cfg.CONTRACT_REQUIRED_MESSAGE
+        msg = f"{_code}: {_text}"
+        if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _code, "message": msg},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+        if is_htmx:
+            _resp = _htmx_error(msg, ws)
+            _resp.status_code = 409                       # HTMX callers also receive a real non-success status
+            return _resp
+        return JSONResponse({"error": msg, "error_code": _code}, status_code=409)
     if _run_type_lower not in ("solar", "wind", "data center", "ev charging") and not _supported_bess and not is_protected_reference(project_record):
         _raw_type = project_record.project_type or "Unknown"
         msg = (
@@ -3267,13 +3285,24 @@ async def v2_workbook_run(
     # `override` the engine receives; a missing/stale confirmation is a typed refusal before any reservation, engine call or
     # write. The refusal carries a structured offer pinned (bound CSRF purpose) to scope + composite-hash CAS + digest.
     if _supported_bess:
-        from app.workbook.bess_config import (RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
+        from app.workbook.bess_config import (CIT_NOT_ENTERED as _bess_cit_not_entered,
+                                              CIT_NOT_ENTERED_MESSAGE as _bess_cit_not_entered_msg,
+                                              RUN_CONFIRMATION_KEY as _bess_rc_key, StorageRunConfirmationRequired,
                                               cit_rate_source, confirmation_scope, offer_payload, offer_purpose,
                                               require_run_confirmation)
         _bess_scope = confirmation_scope(active_scenario_id, _scenario_overrides_for_fold is None)
         # FINCO53D: ITEMIZED Storage cost lines must be the ONLY CAPEX/OPEX amount authority for this Run (no generic sub-lines,
         # monthly profiles, contingency, OPEX exceptions/overrides or scenario cost overrides beside them). Typed refusal first.
         from app.workbook.bess_costs import BessCostError, assert_single_authority, document_sha256 as _bess_cost_sha, mode_of
+        from app.workbook.bess_config import require_storage_envelope as _bess_envelope
+        try:
+            _bess_envelope(override)          # FINCO53G D7: horizon envelope, typed refusal before any reservation/write
+        except ValueError as exc:
+            msg = str(exc)
+            if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+                return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": msg.split(":", 1)[0], "message": msg},
+                                    status_code=409, headers={"Cache-Control": "no-store"})
+            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
         try:
             assert_single_authority(pis_draft.snapshot_origin, project_record.project_id, _scenario_overrides_for_fold)
             _bess_cost_mode = mode_of(pis_draft.snapshot_origin)
@@ -3287,6 +3316,14 @@ async def v2_workbook_run(
                 cit_rate_source(ws.draft_snapshot, _scenario_overrides_for_fold), _bess_cost_mode)
         except StorageRunConfirmationRequired as exc:
             v = exc.values
+            if exc.code == _bess_cit_not_entered:
+                # D2-M: no confirmation offer for a template-default rate (confirming it could never Run); guide to the Tax field.
+                msg = (f"{exc.code}: {_bess_cit_not_entered_msg} Template default shown: {v['effective_cit_rate_pct']:g} % "
+                       f"(not entered). The previous Last Run is unchanged.")
+                if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+                    return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": exc.code, "message": msg},
+                                        status_code=409, headers={"Cache-Control": "no-store"})
+                return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
             msg = (f"{exc.code}: confirm Storage costs and tax before Run. digest={exc.digest}; "
                    f"CIT {v['effective_cit_rate_pct']:g} % ({v['cit_rate_source']}); variable O&M {v['variable_om_eur_per_dc_mwh']:g} EUR/DC-MWh; hard CAPEX {v['hard_capex_total_keur']:,.3f} kEUR "
                    f"({len(v['capex_items'])} lines); fixed OPEX year 1 {v['fixed_opex_y1_total_keur']:,.3f} kEUR "
@@ -3323,18 +3360,21 @@ async def v2_workbook_run(
     # the calculation returns, so a stale calculation still fails closed.
     from app.runtime.model_execution import (
         BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout,
-        run_model_process,
+        admission_lane, run_model_process,
     )
     from app.runtime.native_activation import activated, native_result
+    # FINCO53G D7: a Storage Run must also pass the process-local Storage lane (limit + 1 = the same typed BUSY refusal).
+    from app.workbook.bess_config import storage_run_lane as _bess_lane
     _stage_mark("model_entered")
     try:
-        result = native_result(await run_model_process(
-            activated(run_project),
-            runtime_project_key,
-            "Base",  # Contract A: always "Base"; display name must not activate legacy ScenarioManager
-            project_inputs_override=override,
-            **({"investor_evidence_requested": True} if f4_terms is not None else {}),
-        ))
+        with admission_lane(_bess_lane() if _supported_bess else None):
+            result = native_result(await run_model_process(
+                activated(run_project),
+                runtime_project_key,
+                "Base",  # Contract A: always "Base"; display name must not activate legacy ScenarioManager
+                project_inputs_override=override,
+                **({"investor_evidence_requested": True} if f4_terms is not None else {}),
+            ))
         _stage_mark("model_completed")
     except ModelExecutionBusy:
         # BUSY != CALCULATION_FAILED: nothing ran, nothing changed, safe to retry.

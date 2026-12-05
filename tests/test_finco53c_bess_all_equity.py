@@ -30,7 +30,7 @@ def _prepare(env, name, *, price_multiplier=3.0, gearing="60"):
     snap = dict(ws.draft_snapshot)
     snap.update(cod_date="2028-01-01", construction_months="12", horizon_years="6", tariff_eur_mwh="0", ppa_term_years="0",
                 p50_hours="0", opex_y1_keur="20", gearing_pct=gearing, interest_rate_pct="5.5", tenor_years="5",
-                target_dscr="1.3")
+                target_dscr="1.3", tax_corporate_rate_pct="25")     # D2-M: explicit CIT (template default is refused)
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
                          saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     p = _projection(env, record)
@@ -185,11 +185,16 @@ def test_run_refuses_an_all_equity_snapshot_with_positive_gearing(released):
     assert not get_workspace_state(USER, record.project_id).last_runtime_summary
 
 
-def test_closed_switch_and_other_verticals_refuse_all_equity(env):
+def test_closed_switch_and_other_verticals_refuse_all_equity(env, monkeypatch):
     from app.workbook.bess_config import validate_proposed_financing_mode, financing_mode
     from app.workbook.update_service import FieldValidationError
-    with pytest.raises(FieldValidationError, match="BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"):
-        validate_proposed_financing_mode({"project_type": "Storage", "bess_financing_mode": "ALL_EQUITY"})
+    # FINCO53G: released - Storage accepts the explicit all-equity selection (the 0 % gearing rule is checked elsewhere) ...
+    assert validate_proposed_financing_mode({"project_type": "Storage", "bess_financing_mode": "ALL_EQUITY"}) is True
+    with monkeypatch.context() as closed:          # ... and refuses it after a rollback
+        from tests.bess_rollback import close_storage
+        close_storage(closed)
+        with pytest.raises(FieldValidationError, match="BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED"):
+            validate_proposed_financing_mode({"project_type": "Storage", "bess_financing_mode": "ALL_EQUITY"})
     for project_type in ("Solar", "Wind", "Data Center", "EV Charging"):
         with pytest.raises(FieldValidationError, match="BESS_FINANCING_MODE_STORAGE_ONLY"):
             validate_proposed_financing_mode({"project_type": project_type, "bess_financing_mode": "ALL_EQUITY"})
@@ -299,9 +304,11 @@ def test_variable_om_change_invalidates_the_confirmation(released):
     assert ws.last_runtime_summary["bess_run_confirmation"]["variable_om_eur_per_dc_mwh"] == pytest.approx(40.0)
 
 
-def test_run_confirmation_field_is_closed_with_the_release_switch():
+def test_run_confirmation_field_is_closed_with_the_release_switch(monkeypatch):
     from app.workbook import bess_config
     from app.workbook.update_service import WorkbookUpdateService
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)        # FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly
     assert bess_config.ACTIVATION_ENABLED is False
     result = WorkbookUpdateService.validate_field_update(CONF, '{"version": 2, "scopes": {"base": "' + "a" * 64 + '"}}')
     assert result.error == "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED" and result.typed_value is None

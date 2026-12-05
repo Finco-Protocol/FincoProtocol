@@ -187,7 +187,8 @@ async def react_bess(request: Request, project: str):
     except Exception:  # noqa: BLE001 - fail closed: never present an unvalidated document as the saved one
         return _json({"ok": False, "code": "BESS_CONTRACT_UNAVAILABLE",
                       "message": "The Storage contract could not be read. Reload to refresh."}, 503)
-    readonly = _is_protected(record) or owner != user.user_id
+    readonly = (_is_protected(record) or owner != user.user_id
+                or not bess_config.storage_creator_provenance(record))   # FINCO53G D6: dedicated Create only
     return _json({
         "ok": True,
         "project": {"code": record.project_code, "protected_reference": _is_protected(record), "read_only": readonly},
@@ -248,6 +249,11 @@ def _run_inputs(snapshot: dict, ws=None, owner=None) -> dict:
         "confirmation_saved": scope in scopes,
         "confirmation": {"scope": scope, "digest": scopes.get(scope), "readable": readable},
         "confirm_url": "/v2/workbook/bess/run-confirmation",
+        # FINCO53G: D2-M (an entered CIT is required before Run) and the D7 Storage operating envelope, shown before Run.
+        "cit_required": True,
+        "envelope": {"id": bess_config.STORAGE_ENVELOPE_ID, "max_horizon_years": bess_config.STORAGE_MAX_HORIZON_YEARS,
+                     "max_concurrent_storage_runs_per_process": bess_config.STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS,
+                     "disclosure": bess_config.ENVELOPE_DISCLOSURE},
     }
 
 

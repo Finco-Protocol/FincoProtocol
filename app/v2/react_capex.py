@@ -61,6 +61,12 @@ def _scope(request: Request, project: str, *, header: bool):
     ws = get_workspace_state(user_id=owner, project_id=record.project_id)
     if ws is None:
         return None, None, None, None, _json({"ok": False, "code": "PROJECT_NOT_FOUND"}, 404)
+    from app.workbook.bess_config import storage_runtime_closed
+    if storage_runtime_closed(record):
+        # FINCO53G: with the Storage release closed (rollback) the draft inputs of a Storage project cannot be assembled;
+        # a typed refusal, never an unhandled 500. The project stays readable in the workspace and Run History.
+        return None, None, None, None, _fail(409, "BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED",
+                                             "Storage is not released in this version: the CAPEX spending profile is unavailable for Storage projects.")
     return user, record, ws, owner, None
 
 

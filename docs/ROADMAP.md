@@ -25,7 +25,7 @@ Current modelling verticals:
 - **Wind** — mature production modelling workflow;
 - **Data Center** — implemented and supported; canonical reference passed the A3.1 vertical regression check;
 - **EV Charging** — implemented and supported; A3.2 / P0.3 canonical reference;
-- **Storage** — PREVIEW / reference scope; working-copy runtime not released.
+- **Storage** — limited release (Storage V1): standalone grid-merchant battery with an explicit dispatch plan and prices; Senior debt + sponsor equity or explicit all-equity; generic tax template with an entered CIT rate; dedicated New project create only (the reference cannot be cloned) and no public API; bounded operating envelope (horizon up to 25 years, one Storage Run at a time per server process). Advanced Storage features (hybrid, augmentation, ancillary services, dispatch optimisation, LCOS) are not released.
 
 Shared engine/product capabilities include operating assumptions, revenue, CAPEX, OPEX, construction financing, debt, DSCR/credit metrics, shareholder funding, tax/depreciation, reserves/cash waterfalls, financial statements, distributions, project/equity/sponsor returns, scenarios, sensitivities and controlled exports.
 

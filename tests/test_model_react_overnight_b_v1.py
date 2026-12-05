@@ -130,7 +130,8 @@ def _record(**kwargs):
     (_record(project_type="Wind", template_source="generic_wind_reference"), "wind", "PILOT_CANDIDATE", True),
     (_record(project_type="Data Center", template_source="generic_data_center_reference"), "data_center", "PREVIEW", True),
     (_record(project_type="EV Charging", template_source="generic_ev_charging_reference"), "ev_charging", "PREVIEW", True),
-    (_record(project_type="Storage", template_source="generic_storage_reference"), "storage", "RELEASE_CLOSED", False),
+    # FINCO53G: Storage is a LIVE limited release (PREVIEW tier); the closed posture is rehearsed in the next test.
+    (_record(project_type="Storage", template_source="generic_storage_reference"), "storage", "PREVIEW", True),
 ])
 def test_vertical_scope_is_read_from_the_capability_registry(record, key, tier, runnable):
     from app.product_capability import capability_by_key
@@ -140,6 +141,17 @@ def test_vertical_scope_is_read_from_the_capability_registry(record, key, tier, 
     cap = capability_by_key(key)
     assert scope["key"] == key and scope["pilot_tier"] == tier and scope["runnable"] is runnable is cap.runnable
     assert scope["limitations"] == list(cap.limitations) and scope["registry_status"] == cap.status.value
+
+
+def test_rolled_back_storage_scope_is_release_closed_and_not_runnable(monkeypatch):
+    """FINCO53G rollback rehearsal: the original closed-posture expectation, driven explicitly."""
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+    from app.product_capability import capability_by_key
+    from app.v2.react_workspace_router import _vertical_scope
+    scope = _vertical_scope(_record(project_type="Storage", template_source="generic_storage_reference"))
+    assert scope["key"] == "storage" and scope["pilot_tier"] == "RELEASE_CLOSED" and scope["runnable"] is False
+    assert scope["registry_status"] == "PREVIEW" and scope["limitations"] == list(capability_by_key("storage").limitations)
 
 
 def test_an_unrecognised_project_type_is_never_presented_as_released():
