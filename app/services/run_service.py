@@ -101,6 +101,11 @@ async def execute_run_route(
     from app.services.run_stage_timing import mark as _stage_mark
     snapshot = deps.collect_form_snapshot(form)
     project_record, workspace_state = deps.project_workspace_from_snapshot(user, snapshot)
+    # FINCO53G: a Storage project is never computed by the legacy /run paths (typed refusal before any write).
+    from app.workbook.bess_config import legacy_run_refusal
+    _storage_refusal = legacy_run_refusal(project_record)
+    if _storage_refusal is not None:
+        return RunRouteOutcome(template_name="partials/errors.html", context={"errors": [_storage_refusal]}, status_code=409)
     from app.persistence.project_lifecycle_repository import admit
     admit(project_record)  # also captures a just-created Legacy working copy before computation
     _stage_mark("project_workspace_resolved")

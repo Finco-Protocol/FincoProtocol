@@ -358,10 +358,15 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
             <dt>Senior gearing</dt><dd>{data.run_inputs.gearing_pct ?? "not set"} %</dd>
             <dt>Corporate income tax rate</dt>
             <dd data-bess-cit={data.run_inputs.cit_rate_pct ?? "template"}>{data.run_inputs.cit_rate_pct === null
-              ? "not entered: the generic template rate applies until you enter one (0 % is valid)" : `${data.run_inputs.cit_rate_pct} %`}</dd>
+              ? "not entered: enter the rate under Tax and save it before Run (0 % is valid; the template default is not used)" : `${data.run_inputs.cit_rate_pct} % (entered)`}</dd>
             <dt>Cost and tax confirmation</dt>
             <dd data-bess-confirmation-saved={String(data.run_inputs.confirmation_saved)}>{data.run_inputs.confirmation_saved
               ? "saved; Run checks it against the exact current values" : "not yet confirmed: the first Run shows the values to confirm"}</dd>
+            {data.run_inputs.envelope && <>
+              <dt>Operating envelope</dt>
+              <dd data-bess-envelope={data.run_inputs.envelope.id} data-bess-envelope-max-horizon={data.run_inputs.envelope.max_horizon_years}>
+                horizon up to {data.run_inputs.envelope.max_horizon_years} years; {data.run_inputs.envelope.max_concurrent_storage_runs_per_process} Storage Run at a time per server process (memory capacity safety for the limited release)</dd>
+            </>}
           </dl>
           {data.structure_save && !data.project.read_only && (dirty || locked || costDirty
             ? <p className="rx-note" data-bess-structure-blocked="true">Save or discard the Storage input changes above before changing the financing structure.</p>

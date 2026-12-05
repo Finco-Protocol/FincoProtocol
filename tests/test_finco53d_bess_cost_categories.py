@@ -23,7 +23,7 @@ COSTS_URL = "/v2/workbook/bess/costs"
 
 # ---------------------------------------------------------------------------------------------------------------- helpers
 
-def _prepare(env, name, *, horizon="6", construction="12", gearing="60", price_multiplier=3.0, cit=None):
+def _prepare(env, name, *, horizon="6", construction="12", gearing="60", price_multiplier=3.0, cit="25"):  # D2-M: explicit CIT
     record = _project(env, name)
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     ws = get_workspace_state(USER, record.project_id)

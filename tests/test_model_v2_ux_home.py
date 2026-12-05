@@ -141,7 +141,18 @@ class TestReferenceModels:
         assert all(r["protected_reference"] and r["reference"] for r in payload["references"])
         assert payload["clone_url"] == "/library/clone/{source_project_id}"
 
-    def test_storage_renders_explicit_preview_state(self, seeded_db):
+    def test_storage_renders_explicit_limited_release_state(self, seeded_db):
+        """FINCO53G: the Storage reference shows the limited-release (PREVIEW tier) LIVE posture; it stays protected."""
+        client, cookies = _client_and_cookie()
+        payload = client.get("/v2/model-react/library", cookies=cookies).json()
+        storage = next(r for r in payload["references"] if r["code"] == "generic_storage_reference-reference")
+        assert storage["vertical"]["pilot_tier"] == "PREVIEW"
+        assert storage["vertical"]["key"] == "storage" and storage["protected_reference"] and storage["reference"]
+
+    def test_rolled_back_storage_renders_explicit_closed_state(self, seeded_db, monkeypatch):
+        """FINCO53G rollback rehearsal of the original expectation."""
+        from tests.bess_rollback import close_storage
+        close_storage(monkeypatch)
         client, cookies = _client_and_cookie()
         payload = client.get("/v2/model-react/library", cookies=cookies).json()
         storage = next(r for r in payload["references"] if r["code"] == "generic_storage_reference-reference")

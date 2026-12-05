@@ -46,9 +46,17 @@ def payload(client):
             "native_json": json.dumps(native()), "edits": {}}
 
 
-def test_capability_separates_reference_preview_and_financial_lifecycle():
-    from app.workbook.bess_config import ACTIVATION_ENABLED, apply_config, admitted
-    assert ACTIVATION_ENABLED is False
+def test_capability_separates_reference_preview_and_financial_lifecycle(monkeypatch):
+    # FINCO53G: this setup preview never creates/saves/runs, released or not; the financial gates are rehearsed closed here.
+    released_cap = capability()
+    assert not any(released_cap[k] for k in ("create_supported", "save_supported", "run_supported"))
+    assert released_cap["persistence"] == "BROWSER_MEMORY_ONLY"
+    assert any(b["code"] == "BESS_SETUP_PREVIEW_ONLY" and "New project" in b["message"] for b in released_cap["blockers"])
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+    from app.workbook.bess_config import apply_config, admitted
+    from app.workbook import bess_config
+    assert bess_config.ACTIVATION_ENABLED is False
     cap = capability()
     assert cap["reference_exists"] and cap["preview_supported"]
     assert not any(cap[k] for k in ("create_supported", "save_supported", "run_supported"))
@@ -154,10 +162,19 @@ def test_stream_bound_content_type_and_error_redaction(client):
     assert response.status_code == 422 and "private-source-marker" not in response.text
 
 
-def test_storage_create_clone_and_seed_stay_closed(client):
+def test_storage_create_clone_and_seed_stay_closed(client, monkeypatch):
     from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
     from app.services.reference_seed_service import CLONEABLE_SEED_TEMPLATE_SOURCES
     from app.v2.react_new_project import _creatable
+    # FINCO53G: clone and seed stay closed on the released switch; only the dedicated creator opens (acknowledged).
+    assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES | CLONEABLE_SEED_TEMPLATE_SOURCES
+    assert _creatable("storage") == (True, "")
+    options = client.get(BASE + "/options").json()
+    unacknowledged = client.post(BASE + "/create", json={"request_id": options["request_id"], "csrf_token": options["csrf_token"],
+        "name": "Synthetic Storage", "technology": "storage", "country": "XA", "capacity_mw": 1})
+    assert unacknowledged.status_code == 409 and unacknowledged.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)                         # rollback rehearsal of the original closed expectation
     assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES | CLONEABLE_SEED_TEMPLATE_SOURCES
     assert _creatable("storage")[0] is False
     options = client.get(BASE + "/options").json()

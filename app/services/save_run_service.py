@@ -281,6 +281,11 @@ async def execute_save_run_route(
     project_record, workspace_state = deps.project_workspace_from_snapshot(
         user, snapshot
     )
+    # FINCO53G: a Storage project is never computed by the legacy /save-run path (typed refusal before any write).
+    from app.workbook.bess_config import legacy_run_refusal
+    _storage_refusal = legacy_run_refusal(project_record)
+    if _storage_refusal is not None:
+        return SaveRunRouteOutcome(context={"success": False, "error": _storage_refusal}, status_code=409)
     from app.persistence.project_lifecycle_repository import admit
     admit(project_record)
     project_code = project_record.project_code

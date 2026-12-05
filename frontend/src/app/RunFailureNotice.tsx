@@ -16,6 +16,7 @@ const INPUTS = { href: "#inputs", label: "the saved inputs" } as const;
 const PROJECT = { href: "#inputs/project", label: "Project & Timeline" } as const;
 const FINANCING = { href: "#financing", label: "Financing / Equity" } as const;
 const CHECKS = { href: "#diagnostics", label: "Model checks" } as const;
+const TAX = { href: "#inputs/tax", label: "Tax" } as const;
 
 /**
  * Classifies from the typed envelope the server already sends (`error_code` of the Run intent and its user-safe `message`).
@@ -27,6 +28,11 @@ export function classifyRunFailure(code: string | undefined, message: string): R
   if (/R04_PHYSICAL_SHORTFALL_NO_SETTLEMENT_CONTRACT|R04_GLOBAL_P50_CAP_EXCEEDED/i.test(text)) {
     return { kind: "REFUSED", retryable: false, links: [INPUTS, FINANCING, CHECKS],
       guidance: "Physical PPA delivery obligations cannot be met without an approved settlement contract or within the P50 envelope. Adjust physical commitments, review supported lender-case settings in Financing / Equity, or supply an approved settlement contract when supported. The previous Last Run is preserved." };
+  }
+  if (/BESS_RUN_CIT_RATE_NOT_ENTERED/.test(text)) {
+    // D2-M (Storage): an explicit corporate income tax rate is required before Run; 0 % is valid. No confirmation is offered for a template default.
+    return { kind: "INPUTS", retryable: false, links: [TAX, INPUTS],
+      guidance: "Enter the corporate income tax rate in Tax and save it (0 % is a valid rate). Then Run again, confirm the Storage costs and tax, and Run. Nothing was calculated or saved; the previous Last Run is preserved." };
   }
   if (/SHL_MATURITY|shareholder.loan.*(?:matur|repa|residual|unpaid)/i.test(text)) {
     return { kind: "SHL", retryable: false, links: [FINANCING, CHECKS],

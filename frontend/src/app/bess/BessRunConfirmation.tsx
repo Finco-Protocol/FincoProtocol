@@ -65,7 +65,7 @@ export function BessRunConfirmation({ project, offer, onSaved }: { project: stri
           {fmt(v.effective_cit_rate_pct, 6)} %{" "}
           {v.cit_rate_source === "ENTERED_BY_USER"
             ? "(entered by you)"
-            : <strong>(template default: no rate was entered for this project; check it against your tax advice or enter the rate in Tax)</strong>}
+            : <strong>(template default, not entered: a Storage Run is refused until you enter the rate in Tax)</strong>}
         </dd>
         <dt>Hard CAPEX</dt><dd data-bess-confirm-capex={v.hard_capex_total_keur}>{fmt(v.hard_capex_total_keur)} kEUR ({offer.capex_lines.length} lines)</dd>
         <dt>Fixed OPEX, year 1</dt><dd>{fmt(v.fixed_opex_y1_total_keur)} kEUR ({offer.fixed_opex_lines.length} items)</dd>

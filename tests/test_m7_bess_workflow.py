@@ -30,7 +30,8 @@ def storage(env, monkeypatch):
     snapshot = dict(ws.draft_snapshot)
     snapshot.update(cod_date='2028-01-01', construction_months='12', horizon_years='2', tariff_eur_mwh='0',
                     ppa_term_years='0', p50_hours='0', total_capex_keur='1000', opex_y1_keur='1',
-                    gearing_pct='50', interest_rate_pct='5.5', tenor_years='2', target_dscr='1.2')
+                    gearing_pct='50', interest_rate_pct='5.5', tenor_years='2', target_dscr='1.2',
+                    tax_corporate_rate_pct='25')     # D2-M: explicit CIT (template default is refused)
     save_workspace_state(user_id='decision-user', project_id=record.project_id, project_code=record.project_code,
         draft_snapshot=snapshot, saved_snapshot=snapshot, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     yield record

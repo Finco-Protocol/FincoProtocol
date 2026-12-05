@@ -168,7 +168,8 @@ def test_numeric_zero_gearing_is_not_read_as_missing_and_missing_kpi_is_not_zero
 
 
 def test_cit_source_template_default_vs_entered_is_part_of_the_reviewed_offer(released):
-    """D2: a blank CIT is disclosed as the template default; typing the SAME number is a new, separately reviewed value."""
+    """D2 / D2-M (owner decision 2026-12-05): a blank CIT (template default) is refused before Run with a typed, actionable
+    error and NO confirmation offer; typing the SAME number is an entered value with its own reviewed digest; 0 is valid."""
     env = released
     record = _prepare(env, "CIT source battery")
     from app.workbook import bess_config
@@ -176,20 +177,62 @@ def test_cit_source_template_default_vs_entered_is_part_of_the_reviewed_offer(re
     assert bess_config.cit_rate_source({"tax_corporate_rate_pct": " "}) == bess_config.CIT_SOURCE_TEMPLATE
     assert bess_config.cit_rate_source({}, {"tax_corporate_rate_pct": "0"}) == bess_config.CIT_SOURCE_ENTERED
     from tests.test_model_financing_f2 import save as save_any
-    draft = _draft(record)
-    if str(draft.get("tax_corporate_rate_pct") or "").strip():
-        assert save_any(env, record, "", field="tax.assumptions.cit_rate_pct").status_code == 200
-    default = _offer(env, record)
-    assert default["values"]["cit_rate_source"] == "TEMPLATE_DEFAULT_NOT_ENTERED"
-    same_number = f"{default['values']['effective_cit_rate_pct']:g}"
+    assert save_any(env, record, "", field="tax.assumptions.cit_rate_pct").status_code == 200     # blank = template default
+    assert bess_config.cit_rate_source(_draft(record)) == bess_config.CIT_SOURCE_TEMPLATE
+    before = _draft(record)
+    refused = _json_run(env, record)
+    assert refused.status_code == 409
+    body = refused.json()
+    assert body["error_code"] == bess_config.CIT_NOT_ENTERED == "BESS_RUN_CIT_RATE_NOT_ENTERED"
+    assert "bess_run_confirmation" not in body                       # nothing to confirm: a default can never Run
+    assert "Inputs > Tax" in body["message"] and "0 % is valid" in body["message"]
+    assert _history(record) == 0 and _draft(record) == before        # typed refusal, nothing written
+    same_number = "25"                                               # the template default value, now typed by the user
     assert save_any(env, record, same_number, field="tax.assumptions.cit_rate_pct").status_code == 200
     entered = _offer(env, record)
-    assert entered["values"]["cit_rate_source"] == "ENTERED_BY_USER"
-    assert entered["values"]["effective_cit_rate_pct"] == default["values"]["effective_cit_rate_pct"]
-    assert entered["digest"] != default["digest"]                     # a default confirmation never carries over
+    assert entered["values"]["cit_rate_source"] == "ENTERED_BY_USER" and entered["values"]["effective_cit_rate_pct"] == 25
     assert save_any(env, record, "0", field="tax.assumptions.cit_rate_pct").status_code == 200
     zero = _offer(env, record)
     assert zero["values"]["effective_cit_rate_pct"] == 0 and zero["values"]["cit_rate_source"] == "ENTERED_BY_USER"
+    assert zero["digest"] != entered["digest"]
+
+
+def test_a_confirmed_entered_rate_cleared_back_to_the_template_default_is_refused_even_with_a_saved_digest(released):
+    """D2-M: clearing the rate after a valid confirmation is refused at Run (CIT gate first), even if a digest exists for
+    the scope; re-entering it requires a fresh confirmation (different digest because the source is part of the digest)."""
+    env = released
+    record = _prepare(env, "CIT cleared battery")
+    from app.workbook import bess_config
+    from tests.test_model_financing_f2 import save as save_any
+    offer = _offer(env, record)
+    assert _confirm(env, record, offer).status_code == 200
+    assert save_any(env, record, "", field="tax.assumptions.cit_rate_pct").status_code == 200
+    # Forge the saved digest to the template-default digest so only the CIT gate can stop the Run.
+    from tests.bess_run_confirmation import save_confirmation
+    from app.input_adapter import build_projectinputs_from_snapshot
+    values = bess_config.run_confirmation_values(build_projectinputs_from_snapshot(dict(_draft(record))),
+                                                 bess_config.CIT_SOURCE_TEMPLATE)
+    template_digest = bess_config.run_confirmation_digest(values)
+    assert save_confirmation(env, record.project_code, template_digest) is not None
+    assert _saved_scopes(record) == {"base": template_digest}
+    with pytest.raises(bess_config.StorageRunConfirmationRequired) as direct:        # direct call: same gate
+        bess_config.require_run_confirmation(build_projectinputs_from_snapshot(dict(_draft(record))),
+                                             bess_config.confirmation_json({"base": template_digest}),
+                                             cit_source=bess_config.CIT_SOURCE_TEMPLATE)
+    assert direct.value.code == "BESS_RUN_CIT_RATE_NOT_ENTERED"
+    before = _draft(record)
+    for accept in ({"Accept": "application/json"}, {"HX-Request": "true"}):
+        from tests.run_clone_csrf import post_valid_csrf
+        from tests.test_model_financing_f2 import _workbook_tokens
+        response = post_valid_csrf(env.client, "/v2/workbook/run", headers=accept,
+                                   data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)),
+                                   follow_redirects=False)
+        assert "BESS_RUN_CIT_RATE_NOT_ENTERED" in response.text
+    assert _history(record) == 0 and _draft(record) == before
+    assert save_any(env, record, "25", field="tax.assumptions.cit_rate_pct").status_code == 200
+    stale = _json_run(env, record).json()
+    assert stale["error_code"] == "BESS_RUN_CONFIRMATION_STALE"          # the template-source digest never carries over
+    assert stale["bess_run_confirmation"]["digest"] != template_digest
 
 
 def test_generic_writers_cannot_save_the_confirmation_around_the_offer(released):
