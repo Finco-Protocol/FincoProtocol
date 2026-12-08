@@ -1012,7 +1012,7 @@ class TestDecimalCanonicalizationIsContextFree:
 # ── 14. Existing BESS / canonical outputs are bit-identical ─────────────────
 
 # FINCO53H reviewed successor pins (exact paths only): dispatch.py ff2a9d2b -> 02ec09a8 (the one hourly kernel now
-# hands each hour to a sink; ``evaluate`` collects them exactly as before), settlement.py e1082956 -> 6f2c42b5 (adds the
+# hands each hour to a sink; ``evaluate`` collects them exactly as before), settlement.py e1082956 -> 21cae530 (adds the
 # bounded-memory ``settle_operating_periods``; ``aggregate_to_financial_periods`` unchanged), financial_engine/bess.py
 # a0787381 -> 8bfd2e98 (the finance handoff uses the bounded path). Byte-identical outputs are proven by the
 # behavioural pins below (unchanged) and tests/test_finco53h_bess_streaming_settlement.py; every other pin is unchanged.
@@ -1020,7 +1020,7 @@ PINNED_BLOBS = {
     "domain/bess/__init__.py": "1905167cfb38bebb69f5f8b24f4100adf2b71f3d",
     "domain/bess/contracts.py": "1143dced2b27e3b7ed16754ccd3a17f6982d9f98",
     "domain/bess/dispatch.py": "02ec09a8e079dedb01ec34eb0d19686886bf35dc",
-    "domain/bess/settlement.py": "6f2c42b5c9a32f491f114829aed52fa7e7159f08",
+    "domain/bess/settlement.py": "21cae5305bbc2b84060238751da733b5beed8099",
     "domain/bess/synthetic.py": "427ad4589f9726c07e7c3723c2ff7ceed68c38ae",
     "financial_engine/bess.py": "8bfd2e98e3936804c48a7125277bb73c95f3f634",
     "domain/revenue/bess.py": "2e793f4ee7f1a1afd0f8822f37095a220b055927",

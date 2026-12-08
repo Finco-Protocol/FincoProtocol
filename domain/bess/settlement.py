@@ -86,16 +86,24 @@ def _aggregate(result, periods):
 # ``financial_engine/bess.py``, but no lifetime hour tuple and no period slice is ever built: each hour is folded into
 # the current period and the lifetime reconciliation totals and then dropped.
 #
-# Identity with the full-history path is kept, not approximated:
+# Identity with the full-history path is kept, not approximated, for every caller Decimal context:
 #   * period / lifetime sums are left folds from Decimal(0) in hour order in a prec-40 copy of the caller context,
-#     exactly the context and order ``evaluate`` and ``aggregate_to_financial_periods`` fold in;
+#     exactly the context and order ``evaluate`` and ``aggregate_to_financial_periods`` fold in. ALL eleven lifetime
+#     totals ``evaluate`` builds are folded (not only the four the reconciliation reads), so a fold that traps under
+#     the caller's traps / Emax still fails exactly where it historically did;
 #   * the period DC throughput was historically folded in the CALLER's context (not prec 40); it is folded in a
 #     private copy of that context, and its signal flags (or a trapped exception) are handed back to the caller's
 #     context at the same point the historical fold ran (``PeriodOperatingSettlement.dc_throughput_mwh_in``);
-#   * error precedence is unchanged: every dispatch error (terminal inventory included) first, then the canonical
-#     axis checks (planned from timestamps before the dispatch, but raised only after it completed), then the
-#     settlement reconciliation.
+#   * a trapped signal inside a fold is recorded, never raised mid-dispatch, and raised in the historical order:
+#     every dispatch error (terminal inventory included) first; then the first trapping lifetime total in
+#     ``BatteryResult`` field order; then, period by period, that period's axis checks (planned from timestamps
+#     before the dispatch) followed by its first trapping sum in ``FinancialPeriodProposal`` field order; then the
+#     post-loop axis check; then the settlement reconciliation.
 _RECONCILED = ("grid_import_mwh", "grid_export_mwh", "gross_sale_revenue_keur", "lifecycle_capex_keur")
+_LIFETIME_FIELDS = ("grid_import_mwh", "grid_export_mwh", "gross_sale_revenue_keur", "charging_purchase_cost_keur",
+                    "auxiliary_purchase_cost_keur", "grid_import_charge_keur", "grid_export_charge_keur",
+                    "net_merchant_contribution_keur", "lifecycle_capex_keur", "dc_throughput_mwh",
+                    "equivalent_full_cycles")      # BatteryResult total order (evaluate's ``total(...)`` calls)
 _PERIOD_FIELDS = ("grid_import_mwh", "grid_export_mwh", "gross_sale_revenue_keur", "charging_purchase_cost_keur",
                   "auxiliary_purchase_cost_keur", "grid_import_charge_keur", "grid_export_charge_keur",
                   "net_merchant_contribution_keur", "lifecycle_capex_keur")
@@ -135,11 +143,12 @@ def settle_operating_periods(configuration: BessConfiguration, periods) -> Strea
         return _settle(configuration, periods, caller.copy())
 
 
-def _plan(config, periods):
+def _plan(config, periods, plan):
     """``_aggregate``'s axis checks, in its order, on the kernel's hour grid: hour k is [start + k h, start + (k+1) h).
 
-    Datetime arithmetic is exact (integer microseconds), so stepping a running timestamp by one hour gives exactly
-    the kernel's ``config.start + timedelta(hours=k)``.
+    Appends each period that passed its checks to ``plan`` (so on failure ``plan`` is the valid prefix whose sums the
+    historical path folded before reaching the failing check). Datetime arithmetic is exact (integer microseconds), so
+    stepping a running timestamp by one hour gives exactly the kernel's ``config.start + timedelta(hours=k)``.
     """
     from finco_core.engine.period_engine import validate_canonical_period_axis
     one = timedelta(hours=1)
@@ -158,7 +167,7 @@ def _plan(config, periods):
     last_end = config.start + timedelta(hours=count)
     if config.start != utc(operating[0].start_date) or last_end != utc(operating[-1].end_date):
         raise BessInputError("BESS_FINANCE_AXIS: complete dispatch must exactly cover canonical operating horizon")
-    position, at, previous_end, plan = 0, config.start, None, []
+    position, at, previous_end = 0, config.start, None
     for period in operating:
         a, b = utc(period.start_date), utc(period.end_date)
         if a >= b or (previous_end is not None and a != previous_end):
@@ -176,34 +185,40 @@ def _plan(config, periods):
         previous_end = b
     if position != count:
         raise BessInputError("BESS_FINANCE_AXIS: unassigned merchant intervals")
-    return tuple(plan)
 
 
 class _Accumulator:
-    """One period in flight plus the lifetime reconciliation totals; never a list of hours."""
+    """One period in flight plus the lifetime totals; never a list of hours. Never raises: traps are recorded."""
 
     def __init__(self, plan, throughput_context):
         self.plan, self.throughput_context = plan, throughput_context
-        self.lifetime = dict.fromkeys(_RECONCILED, Decimal(0))
-        self.closed, self.index = [], 0
+        self.lifetime = [Decimal(0)] * len(_LIFETIME_FIELDS)
+        self.lifetime_errors = [None] * len(_LIFETIME_FIELDS)
+        self.closed, self.period_errors, self.index = [], [], 0
         self._open()
 
     def _open(self):
         self.remaining = self.plan[self.index][2] if self.index < len(self.plan) else 0
         self.sums = [Decimal(0)] * len(_PERIOD_FIELDS)
+        self.sum_errors = [None] * len(_PERIOD_FIELDS)
         self.residual = self.opening = self.last = None
         self.throughput, self.throughput_error = Decimal(0), None
         self.throughput_context.clear_flags()
 
+    @staticmethod
+    def _fold(values, errors, hour, fields):
+        for i, field in enumerate(fields):
+            if errors[i] is None:
+                try:
+                    values[i] = values[i] + getattr(hour, field)
+                except DecimalException as exc:     # this fold stops here, exactly as the historical sum() did
+                    errors[i] = exc
+
     def __call__(self, hour):
-        lifetime = self.lifetime
-        for field in _RECONCILED:
-            lifetime[field] = lifetime[field] + getattr(hour, field)
-        if not self.plan:
-            return                                  # axis error pending: dispatch still runs to completion first
-        sums = self.sums
-        for i, field in enumerate(_PERIOD_FIELDS):
-            sums[i] = sums[i] + getattr(hour, field)
+        self._fold(self.lifetime, self.lifetime_errors, hour, _LIFETIME_FIELDS)
+        if self.index >= len(self.plan):
+            return                                  # beyond the valid axis prefix: only the lifetime totals fold
+        self._fold(self.sums, self.sum_errors, hour, _PERIOD_FIELDS)
         residual = abs(hour.energy_conservation_residual_mwh)
         if self.residual is None or residual > self.residual:   # builtin max(): first maximum wins
             self.residual = residual
@@ -223,6 +238,7 @@ class _Accumulator:
         index, cash_date, hours, days = self.plan[self.index]
         flags = tuple(signal for signal, raised in self.throughput_context.flags.items() if raised)
         last = self.last
+        self.period_errors.append(next((e for e in self.sum_errors if e is not None), None))
         self.closed.append(PeriodOperatingSettlement(
             FinancialPeriodProposal(index, cash_date, hours, days, *self.sums, self.residual),
             self.opening, last.closing_energy_mwh, last.soh_closing, last.cumulative_equivalent_full_cycles,
@@ -232,16 +248,24 @@ class _Accumulator:
 
 
 def _settle(config, periods, throughput_context):
+    plan, deferred = [], None
     try:
-        plan, deferred = _plan(config, periods), None
+        _plan(config, periods, plan)
     except Exception as exc:                        # raised only after the dispatch, as the full-history path does
-        plan, deferred = (), exc
-    sink = _Accumulator(plan, throughput_context)
+        deferred = exc
+    sink = _Accumulator(tuple(plan), throughput_context)
     stream_hours(config, sink)
+    for error in sink.lifetime_errors:              # evaluate()'s totals, in BatteryResult order
+        if error is not None:
+            raise error
+    for error in sink.period_errors:                # aggregate: each planned period's sums ran before the next check
+        if error is not None:
+            raise error
     if deferred is not None:
         raise deferred
     rows = tuple(period.proposal for period in sink.closed)
-    for field, total in sink.lifetime.items():
-        if sum((getattr(row, field) for row in rows), Decimal(0)) != total:
+    totals = dict(zip(_LIFETIME_FIELDS, sink.lifetime))
+    for field in _RECONCILED:
+        if sum((getattr(row, field) for row in rows), Decimal(0)) != totals[field]:
             raise BessInputError("BESS_SETTLEMENT: financial aggregation does not reconcile")
     return StreamedSettlement(hashlib.sha256(config.canonical_json.encode()).hexdigest(), tuple(sink.closed))
