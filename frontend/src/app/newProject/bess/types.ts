@@ -8,6 +8,8 @@ export interface BessCapability {
   persistence: string;
   blockers: Array<{ code: string; message: string }>;
   fields: Array<{ name: string; label: string; unit: string }>;
+  /** FINCO53K: scoped dedicated-creator projection; the booleans above describe this preview only. */
+  storage_creator?: { scope: string; technology_key: string; public_release: string; creator_available: boolean; creator_path: string | null };
 }
 
 export interface BessDeclaredTerms {

@@ -20,4 +20,9 @@
 .bess-setup summary { cursor:pointer; padding:12px 0; min-height:24px; }
 .bess-setup button { min-height:44px; white-space:normal; max-width:100%; }
 .bess-setup :is(button,input,textarea,summary):focus-visible { outline:2px solid var(--fo-brand-500, #3b6ff6); outline-offset:3px; }
+/* FINCO53K: when Storage is released the real creator leads; the preview below it is optional and visually subordinate. */
+.bess-setup-creator { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding:12px; margin:-4px -4px 16px; border-left:4px solid var(--accent, #1f6feb); background:var(--surface-blue, #edf3f8); border-radius:4px; }
+.bess-setup-creator p { margin:0; flex:1 1 220px; }
+.bess-setup-optional { border-style:dashed; }
+.bess-setup-optional .bess-setup-heading h3 { font-size:1rem; }
 @media(max-width:480px) { .bess-setup { padding:12px; } .bess-capabilities { grid-template-columns:1fr 1fr; } }

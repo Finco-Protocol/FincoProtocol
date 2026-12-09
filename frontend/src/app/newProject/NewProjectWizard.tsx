@@ -124,6 +124,18 @@ function SeededNewProjectWizard({ onCancel }: { onCancel: () => void }) {
     }));
   }
 
+  // FINCO53K: the preview's CTA uses the same selection path as clicking the Storage card (acknowledgement still required).
+  const storageTech = options?.technologies.find((t) => t.key === "storage" && t.creatable);
+  function chooseStorage() {
+    if (!storageTech) return;
+    if (path !== "new") choosePath("new");
+    chooseTechnology(storageTech);
+    requestAnimationFrame(() => {
+      const card = document.querySelector<HTMLElement>('[data-tech-card="storage"]');
+      card?.scrollIntoView({ block: "center" }); card?.focus();
+    });
+  }
+
   function nextFromTechnology() {
     if (!tech || !tech.creatable) { setStepError(path === "template" ? "Select a template to continue." : "Select a technology to continue."); return; }
     if (tech.preview_acknowledgement_required && !ack) {
@@ -402,7 +414,7 @@ function SeededNewProjectWizard({ onCancel }: { onCancel: () => void }) {
           )}
 
           <div hidden={step !== 1}>
-            <BessSetupPreview />
+            <BessSetupPreview creatorReady={Boolean(storageTech)} onChooseStorage={chooseStorage} />
           </div>
           {stepError && <p className="rx-status rx-status-error" role="alert" data-wizard-error="true">{stepError}</p>}
           {unknown && (
@@ -544,7 +556,7 @@ function BlankSetupWizard({ onCancel }: { onCancel: () => void }) {
         {step === 1 && <><label>Technology <select aria-label="Technology" value={technology} disabled={busy || !!unknown || !!draft} onChange={(e) => { setTechnology(e.target.value); setFields({}); }}>
           <option value="">Choose a technology</option><option value="solar">Solar PV</option><option value="wind">Onshore Wind</option>
           <option value="data_center">Data Center</option><option value="ev_charging">EV Charging</option></select></label>
-          <p>Storage is not released.</p>{drafts.length > 0 && <details><summary>Resume a saved setup draft</summary>{drafts.map((d) => <p key={d.draft_id}>
+          <p data-blank-storage="true">Storage is not available as a blank setup draft. Storage projects are created only with New project → Approved Defaults, where available.</p>{drafts.length > 0 && <details><summary>Resume a saved setup draft</summary>{drafts.map((d) => <p key={d.draft_id}>
             <button type="button" className="rx-button rx-button-secondary" disabled={busy || !!unknown} onClick={() => void open(d.draft_id)}>{d.name || "Unnamed setup"} · {d.technology}</button></p>)}</details>}</>}
         {step === 2 && <fieldset disabled={busy || !!unknown}><legend>Your explicit inputs</legend>
           <label>Setup name <input id="setup-project_setup.identity.project_name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></label>

@@ -29,13 +29,45 @@ def _json(payload, status=200):
                         status_code=status, headers={"Cache-Control": "no-store"})
 
 
+_CREATOR_CLOSED = {"scope": "STORAGE_DEDICATED_CREATOR", "technology_key": "storage", "public_release": "NOT_RELEASED",
+                   "creator_available": False, "creator_path": None}
+
+
+def storage_creator():
+    """FINCO53K: server-authoritative, explicitly scoped Storage release/creator projection for the preview UI.
+
+    Additive and separate from the preview-only ``create/save/run_supported`` booleans and ``release_state``,
+    which keep describing THIS preview (always False / ACTIVATION_BLOCKED). The dedicated creator is reported
+    available only when the literal activation switch is ``True``, exactly one registry row is LIVE + runnable,
+    and the New project creator's own eligibility (``_creatable``) agrees. Anything else fails closed.
+    """
+    try:
+        from app.product_capability import PRODUCT_CAPABILITIES, ProductStatus
+        from app.v2.react_new_project import _creatable
+        from app.workbook import bess_config
+
+        rows = [c for c in PRODUCT_CAPABILITIES if c.product_area == "model" and c.key == "storage"]
+        creatable, _reason = _creatable("storage")
+        if (bess_config.ACTIVATION_ENABLED is True and len(rows) == 1 and rows[0].status == ProductStatus.LIVE
+                and rows[0].runnable is True and creatable is True):
+            return {**_CREATOR_CLOSED, "public_release": "LIMITED_RELEASE", "creator_available": True,
+                    "creator_path": "#new-project/new"}
+    except Exception:  # noqa: BLE001 - an unreadable capability is reported closed, never open
+        pass
+    return dict(_CREATOR_CLOSED)
+
+
+def _capability():
+    return {**capability(), "storage_creator": storage_creator()}
+
+
 @router.get("/model-react/new-project/bess-options")
 async def bess_options(request: Request):
     if resolve_request_session(request) is None:
         return _json({"ok": False, "code": "AUTH_REQUIRED"}, 401)
     import uuid
     request_id = uuid.uuid4().hex
-    return _json({"ok": True, "capability": capability(), "request_id": request_id,
+    return _json({"ok": True, "capability": _capability(), "request_id": request_id,
                   "csrf_token": issue_token(request, request_id, purpose=PURPOSE)})
 
 
@@ -60,7 +92,7 @@ async def bess_preview(request: Request):
         return _json({"ok": False, "code": "BESS_SETUP_BODY_INVALID"}, 422)
     if not validate_csrf_token(extract_bound_token(request, body.request_id, body.csrf_token, purpose=PURPOSE)):
         return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
-    cap = capability()
+    cap = _capability()
     if not cap["preview_supported"]:
         return _json({"ok": False, "code": "BESS_PREVIEW_UNAVAILABLE", "capability": cap}, 409)
     try:
@@ -88,7 +120,7 @@ async def bess_preview(request: Request):
         return _json({"ok": False, "code": code,
                       "message": message}, 422)
     # Recheck availability after parsing; no preview grants financial admission.
-    cap = capability()
+    cap = _capability()
     if not cap["preview_supported"]:
         return _json({"ok": False, "code": "BESS_PREVIEW_UNAVAILABLE", "capability": cap}, 409)
     return _json({"ok": True, "preview": result, "capability": cap})
