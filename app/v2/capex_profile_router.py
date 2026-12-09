@@ -30,7 +30,7 @@ from app.persistence.db import get_cursor
 from app.persistence.projects_repository import resolve_accessible_project
 from app.persistence.workspace_repository import get_workspace_state
 from app.utils.workbook_flag import require_v2_active
-from app.workbook.bess_config import StorageV1ClosedError, storage_runtime_closed, storage_v1_edits_closed
+from app.workbook.bess_config import StorageV1ClosedError, storage_edit_refusal, storage_runtime_closed
 from app.workbook.registry import WORKBOOK
 from app.workbook.service import WorkbookService
 from app.workbook.workbook_identity import assemble_consistent_for_get
@@ -117,11 +117,14 @@ def _guard(request: Request, project: str):
     record, owner = resolve_accessible_project(user.user_id, project)
     if record is None:
         return RedirectResponse(url="/library?notice=project-unavailable", status_code=302)
-    if storage_v1_edits_closed(record) or storage_runtime_closed(record):
+    storage_refusal = storage_edit_refusal(record)
+    if storage_refusal is None and storage_runtime_closed(record):
+        storage_refusal = StorageV1ClosedError()
+    if storage_refusal:
         # FINCO53G: a closed Storage project or the Storage reference (rollback) gets a typed refusal from this legacy planner, never an unhandled 500;
         # the project stays readable in the workbook, Run History and export. Nothing is written.
         from html import escape
-        return HTMLResponse(f'<p role="alert" data-error-code="{StorageV1ClosedError.code}">{escape(str(StorageV1ClosedError()))}</p>',
+        return HTMLResponse(f'<p role="alert" data-error-code="{storage_refusal.code}">{escape(str(storage_refusal))}</p>',
                             status_code=409)
     ws = get_workspace_state(user_id=owner, project_id=record.project_id)
     if ws is None:
@@ -224,9 +227,8 @@ async def capex_spending_profiles_save(request: Request, project: str = Form(...
     except CapexProfileConflict as exc:
         ctx["error"] = exc.code
         return _templates.TemplateResponse(request=request, name="capex_spending_profiles.html", context=ctx, status_code=409)
-    except StorageV1ClosedError:
-        # FINCO53G: a closed Storage project (rollback) is a typed refusal, not an unhandled 500; nothing was written.
-        ctx["error"] = StorageV1ClosedError.code
+    except StorageV1ClosedError as exc:
+        ctx["error"] = exc.code
         return _templates.TemplateResponse(request=request, name="capex_spending_profiles.html", context=ctx, status_code=409)
     except (CapexProfileBindingError, ProfileError) as exc:
         ctx["error"] = getattr(exc, "code", "CAPEX_PROFILE_REJECTED")

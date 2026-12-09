@@ -533,9 +533,8 @@ class WorkbookUpdateService:
                 f"Project {getattr(project_record, 'project_code', '?')!r} is a protected "
                 "reference (Generic Wind Reference/Generic Solar Reference). Create a working copy before editing."
             )
-        if bess_config.storage_v1_edits_closed(project_record):
-            raise FieldValidationError(f"{bess_config.RELEASE_CLOSED}: {bess_config.RELEASE_CLOSED_MESSAGE}",
-                                       FieldErrorClass.INVALID)
+        if refusal := bess_config.storage_edit_refusal(project_record):
+            raise FieldValidationError(str(refusal), FieldErrorClass.INVALID)
 
         # --- Workbook version check -------------------------------------
         current_version = WORKBOOK.version
@@ -752,8 +751,8 @@ class WorkbookUpdateService:
             raise BatchApplyError("BATCH_OWNER_MISMATCH")
         if project_record.project_id != ws.project_id:
             raise BatchApplyError("BATCH_OWNER_MISMATCH")
-        if bess_config.storage_v1_edits_closed(project_record):
-            raise BatchApplyError(bess_config.RELEASE_CLOSED, bess_config.RELEASE_CLOSED_MESSAGE)
+        if refusal := bess_config.storage_edit_refusal(project_record):
+            raise BatchApplyError(refusal.code, refusal.message)
         if ws.active_scenario_id != expected_scenario_id:
             raise StaleContentError("BATCH_SCENARIO_MISMATCH")
         if not isinstance(updates, list) or not 1 <= len(updates) <= 50:

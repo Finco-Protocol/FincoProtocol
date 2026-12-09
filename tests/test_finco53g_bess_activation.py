@@ -390,8 +390,12 @@ def test_a_storage_row_not_made_by_the_creator_is_inert_when_released(released):
     env = released
     from app.persistence.projects_repository import save_project
     from app.persistence.workspace_repository import save_workspace_state
+    from app.v2.grid_router import router as grid_router
     from app.workbook import bess_config
     from app.persistence.workspace_repository import get_workspace_state
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    env.client.app.include_router(grid_router, prefix="/v2")
     creator = _project(env, name="Creator battery")                 # the canonical creator's project: provenance holds
     assert bess_config.storage_creator_provenance(creator)
     snapshot = dict(get_workspace_state(USER, creator.project_id).saved_snapshot)
@@ -410,6 +414,26 @@ def test_a_storage_row_not_made_by_the_creator_is_inert_when_released(released):
     saved = _save(env, stray, p["contract"], p)
     assert saved.status_code == 409 and bess_config.CREATOR_REQUIRED in saved.text, saved.text[:300]
     tokens = env.client.get("/v2/model-react/workspace", params={"project": stray.project_code}).json()
+    assert tokens["save_all"]["available"] is False
+    assert tokens["vertical"]["runnable"] is False
+    project = {"project": stray.project_code}
+    inputs = env.client.get("/v2/model-react/inputs", params=project).json()
+    assert inputs["ok"] and inputs["save"] is None
+    scenarios = env.client.get("/v2/model-react/scenarios", params=project).json()
+    assert scenarios["ok"] and all(not item["csrf_token"] for item in scenarios["mutations"].values()
+                                   if isinstance(item, dict) and "csrf_token" in item)
+    refused = post_valid_mutation(env.client, "/v2/workbook/scenarios/create",
+                                 data={**project, "scenario_name": "Unavailable scenario"}, follow_redirects=False)
+    assert refused.status_code == 409 and refused.json()["code"] == bess_config.CREATOR_REQUIRED
+    identity = tokens["workbook"]
+    tax = {"field_id": "tax.assumptions.cit_rate_pct", "value": "31"}
+    edit = {**project, "content_hash": identity["composite_hash"], "workbook_version": identity["version"]}
+    refused = post_valid_mutation(env.client, "/v2/workbook/grid/save",
+                                 json={**edit, "scenario_id": identity["scenario_id"], "cells": [tax]})
+    assert refused.status_code == 422 and bess_config.CREATOR_REQUIRED in refused.text
+    refused = post_valid_mutation(env.client, "/v2/workbook/update",
+                                 data={**edit, **tax}, follow_redirects=False)
+    assert refused.status_code == 303 and bess_config.CREATOR_REQUIRED in refused.headers["location"]
     from tests.run_clone_csrf import post_valid_csrf
     response = post_valid_csrf(env.client, "/v2/workbook/run",
                                data={"project": stray.project_code, "workbook_version": "2",

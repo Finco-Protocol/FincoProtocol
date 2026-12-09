@@ -4178,9 +4178,8 @@ def _scenario_write_refusal(project_record, protected_message: str) -> JSONRespo
 
     if is_protected_reference(project_record):
         return JSONResponse({"error": protected_message}, status_code=409)
-    if bess_config.storage_v1_edits_closed(project_record):
-        return JSONResponse({"error": bess_config.RELEASE_CLOSED_MESSAGE,
-                             "code": bess_config.RELEASE_CLOSED}, status_code=409)
+    if refusal := bess_config.storage_edit_refusal(project_record):
+        return JSONResponse({"error": refusal.message, "code": refusal.code}, status_code=409)
     return None
 
 

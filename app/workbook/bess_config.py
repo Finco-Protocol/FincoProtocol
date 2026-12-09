@@ -81,24 +81,39 @@ def legacy_run_refusal(project_record) -> str | None:
 
 
 class StorageV1ClosedError(PermissionError):
-    """A write reached a Storage project whose release is closed; nothing was written."""
+    """A write reached a Storage project without edit authority."""
 
     code = RELEASE_CLOSED
 
-    def __init__(self) -> None:
-        super().__init__(f"{RELEASE_CLOSED}: {RELEASE_CLOSED_MESSAGE}")
+    def __init__(self, code: str = RELEASE_CLOSED, message: str = RELEASE_CLOSED_MESSAGE) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
+
+
+def storage_edit_refusal(project_record) -> StorageV1ClosedError | None:
+    """Apply the Storage creator rule and rollback guard to generic workbook writes."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return None
+    if storage_v1_edits_closed(project_record):
+        return StorageV1ClosedError()
+    from app.ui.protected_reference_service import is_protected_reference
+
+    if not is_protected_reference(project_record) and not storage_creator_provenance(project_record):
+        return StorageV1ClosedError(CREATOR_REQUIRED, CREATOR_REQUIRED_MESSAGE)
+    return None
 
 
 def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
-    """Refuse a persistence write to a Storage project that is closed (rollback). Call before the first write."""
-    if ACTIVATION_ENABLED or not project_id:
+    """Check Storage edit authority before a transactional scenario write."""
+    if not project_id:
         return
     from app.persistence.records import ProjectRecord
 
     cursor.execute("SELECT * FROM projects WHERE project_id=?", (project_id,))
     row = cursor.fetchone()
-    if row is not None and storage_v1_edits_closed(ProjectRecord.from_row(row)):
-        raise StorageV1ClosedError()
+    if row is not None and (refusal := storage_edit_refusal(ProjectRecord.from_row(row))):
+        raise refusal
 
 # FINCO53G D7 — Storage-only operating envelope (owner-approved selection rule 2026-12-05; see docs/bess53 decision packet §11).
 # Until sanitized production host evidence supports a larger approved row, the release uses the SMALLEST approved row:
