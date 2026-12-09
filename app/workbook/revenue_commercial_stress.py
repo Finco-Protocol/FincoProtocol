@@ -19,6 +19,10 @@ class CommercialStressUnavailable(ValueError):
     pass
 
 
+class CommercialStressCalculationFailed(RuntimeError):
+    """The financial comparison failed after entering the calculation."""
+
+
 SUPPORTED = {
     "merchant_down": "Downside Merchant reference price",
     "merchant_up": "Upside Merchant reference price",
@@ -88,13 +92,23 @@ def compare_commercial_cases(project_inputs, *, shock: str, amount_pct: float, e
         raise CommercialStressUnavailable("STRESS_NO_CONTRACTS: inactive Revenue V2")
     from app.services.sensitivity_service import _run_once, KPI_DEFS
     book_raw = project_inputs.revenue.multistream_config_json
-    variant = changed_book(book_raw, shock, amount_pct, expiry_date=expiry_date)
+    try:
+        variant = changed_book(book_raw, shock, amount_pct, expiry_date=expiry_date)
+    except CommercialStressUnavailable:
+        raise
+    except (ValueError, TypeError) as exc:
+        raise CommercialStressUnavailable(
+            "STRESS_CONTRACTS_INVALID: canonical contract validation failed"
+        ) from exc
     stressed = replace(project_inputs, revenue=replace(
         project_inputs.revenue, multistream_config_json=variant))
     # Protected input authority: same complete upstream model, different explicit
     # prices/expiry only. Do NOT invoke legacy scalar sensitivity aliases.
-    base = _run_once(project_inputs)
-    outcome = _run_once(stressed)
+    try:
+        base = _run_once(project_inputs)
+        outcome = _run_once(stressed)
+    except Exception as exc:
+        raise CommercialStressCalculationFailed() from exc
     rows = []
     for key, label, unit in KPI_DEFS:
         original, changed = base.get(key), outcome.get(key)
