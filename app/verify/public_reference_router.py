@@ -26,6 +26,10 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
+from app.runtime.model_execution import (
+    BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout, run_model_thread,
+)
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -68,59 +72,62 @@ def _sign_certificate(certificate: dict) -> dict | None:
         return None
 
 
+async def _admitted_reference_package(unavailable_error: str) -> tuple | JSONResponse:
+    try:
+        return await run_model_thread(_build_reference_package)
+    except ModelExecutionBusy as exc:
+        return JSONResponse(
+            {"error": unavailable_error, "reason": BUSY_MESSAGE, "state": exc.code},
+            status_code=429, headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
+    except (ModelExecutionFailed, ModelExecutionTimeout) as exc:
+        return JSONResponse(
+            {"error": unavailable_error, "reason": "The calculation could not be completed.",
+             "state": exc.code},
+            status_code=503,
+        )
+    except Exception as exc:
+        logger.exception("Reference package build failed")
+        return JSONResponse({"error": unavailable_error, "reason": str(exc)}, status_code=503)
+
+
 @router.get(f"{_BASE_PATH}/certificate.json")
 async def reference_certificate_json(request: Request):
     """FINCO Solar Reference — certificate JSON (anonymous)."""
-    try:
-        certificate, _assumptions, _outputs = await run_in_threadpool(_build_reference_package)
-    except Exception as exc:
-        logger.exception("Reference certificate build failed")
-        return JSONResponse(
-            {"error": "certificate_unavailable", "reason": str(exc)},
-            status_code=503,
-        )
+    package = await _admitted_reference_package("certificate_unavailable")
+    if isinstance(package, JSONResponse):
+        return package
+    certificate, _assumptions, _outputs = package
     return JSONResponse(certificate)
 
 
 @router.get(f"{_BASE_PATH}/assumptions.json")
 async def reference_assumptions_json(request: Request):
     """FINCO Solar Reference — canonical assumptions JSON (anonymous)."""
-    try:
-        _certificate, assumptions, _outputs = await run_in_threadpool(_build_reference_package)
-    except Exception as exc:
-        logger.exception("Reference assumptions build failed")
-        return JSONResponse(
-            {"error": "assumptions_unavailable", "reason": str(exc)},
-            status_code=503,
-        )
+    package = await _admitted_reference_package("assumptions_unavailable")
+    if isinstance(package, JSONResponse):
+        return package
+    _certificate, assumptions, _outputs = package
     return JSONResponse(assumptions)
 
 
 @router.get(f"{_BASE_PATH}/outputs.json")
 async def reference_outputs_json(request: Request):
     """FINCO Solar Reference — canonical outputs JSON (anonymous)."""
-    try:
-        _certificate, _assumptions, outputs = await run_in_threadpool(_build_reference_package)
-    except Exception as exc:
-        logger.exception("Reference outputs build failed")
-        return JSONResponse(
-            {"error": "outputs_unavailable", "reason": str(exc)},
-            status_code=503,
-        )
+    package = await _admitted_reference_package("outputs_unavailable")
+    if isinstance(package, JSONResponse):
+        return package
+    _certificate, _assumptions, outputs = package
     return JSONResponse(outputs)
 
 
 @router.get(f"{_BASE_PATH}/signature.json")
 async def reference_signature_json(request: Request):
     """FINCO Solar Reference — issuer signature JSON (anonymous)."""
-    try:
-        certificate, _assumptions, _outputs = await run_in_threadpool(_build_reference_package)
-    except Exception as exc:
-        logger.exception("Reference certificate build failed for signature")
-        return JSONResponse(
-            {"error": "certificate_unavailable", "reason": str(exc)},
-            status_code=503,
-        )
+    package = await _admitted_reference_package("certificate_unavailable")
+    if isinstance(package, JSONResponse):
+        return package
+    certificate, _assumptions, _outputs = package
 
     signature = await run_in_threadpool(_sign_certificate, certificate)
     if signature is None:

@@ -88,6 +88,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Union
 
+from app.runtime.model_execution import (
+    ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout, run_model_thread,
+)
+
 
 @dataclass
 class DownloadRouteOutcome:
@@ -533,7 +537,7 @@ async def execute_get_download_route(
         # ── 1. Model execution (no override) — PR-8 production authority ──
         from app.services.production_waterfall_seam import execute_production_demo
 
-        demo, _authority_meta = execute_production_demo(project_type, scenario)
+        demo, _authority_meta = await run_model_thread(execute_production_demo, project_type, scenario)
 
         # ── 2. Truthful project lineage (PR-8 final correction) ─────────
         # ARTIFACT_PROJECT_LINEAGE_MATCHES_EXECUTED_PROJECT: the replay/
@@ -609,6 +613,8 @@ async def execute_get_download_route(
             headers={"Content-Length": str(len(export.bytes_data))},
             is_error=False,
         )
+    except (ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout):
+        raise  # No workbook or audit record is written on executor refusal.
     except Exception as e:  # noqa: BLE001
         # Top-level broad catch (quirk 9)
         return _build_inline_error_outcome(
