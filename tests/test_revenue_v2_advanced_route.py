@@ -9,6 +9,8 @@ from __future__ import annotations
 from tests.model_mutation_csrf import post_valid_mutation
 
 import json
+from pathlib import Path
+
 import pytest
 
 from tests.test_model_decision_workspace_v2 import env
@@ -84,15 +86,21 @@ def test_readonly_stress_form_reuses_existing_csrf_and_composite_identity(env):
     assert rev_save["url"] == "/v2/workbook/revenue/contracts"
 
 
-@pytest.mark.parametrize("selected_scenario", ["base", "child"])
+@pytest.mark.parametrize(("vertical", "selected_scenario"), [
+    ("solar", "base"), ("wind", "base"), ("solar", "child"),
+])
 def test_successful_readonly_stress_preserves_working_copy_history_and_scenario(
-        env, selected_scenario):
-    """Actual canonical comparison must not write even when child is selected."""
+        env, vertical, selected_scenario):
+    """Run the actual comparison over HTTP in a spawned model worker."""
     from copy import deepcopy
+    from app.persistence import db
     from app.persistence.workspace_repository import get_workspace_state
     from app.persistence.run_history_repository import get_run_history
     from app.persistence.scenarios_repository import get_scenario
     from app.persistence.records import ScenarioRecord
+    from app.runtime.model_execution import (
+        ModelExecutionConfig, ModelExecutor, reset_model_executor_for_tests,
+    )
     from app.workbook.service import WorkbookService
 
     def persisted_scenario_snapshot(record):
@@ -103,7 +111,7 @@ def test_successful_readonly_stress_preserves_working_copy_history_and_scenario(
         return {name: deepcopy(getattr(record, name)) for name in slots}
 
     owner = "decision-user"
-    record = env.create()
+    record = env.create(vertical)
     project = {"project": record.project_code}
 
     def tokens_now():
@@ -113,7 +121,7 @@ def test_successful_readonly_stress_preserves_working_copy_history_and_scenario(
         return get_workspace_state(owner, record.project_id)
 
     payload = contracts(WorkbookService.build_draft_input_set_from_workspace(
-        state()).to_projectinputs(), price=90, merchant_price=80)
+        state()).to_projectinputs(), technology=vertical, price=90, merchant_price=80)
     response = env.client.post("/v2/workbook/revenue/contracts", data={
         **project, **tokens_now(), "contracts": json.dumps(payload)})
     assert response.status_code in (200, 303), response.text[:500]
@@ -133,10 +141,21 @@ def test_successful_readonly_stress_preserves_working_copy_history_and_scenario(
     original_history = deepcopy(get_run_history(owner, record.project_id))
     data = {**project, **tokens_now(), "shock": "merchant_down",
             "amount_pct": "10", "expiry_date": ""}
+    database = Path(db.DB_PATH)
+    before_bytes = database.read_bytes()
+    executor = ModelExecutor(ModelExecutionConfig(concurrency=1, mode="process"))
+    assert reset_model_executor_for_tests(executor) == []
     result = env.client.post("/v2/workbook/revenue/stress", data=data)
     assert result.status_code == 200, result.text[:1500]
     assert "revenue-stress-results" in result.text
     assert "Bank-specific case: UNAVAILABLE" in result.text
+    stats = executor.stats()
+    assert (stats["pools_created"], stats["admitted"], stats["completed"], stats["active"]) == (1, 1, 1, 0)
+    refused = env.client.post("/v2/workbook/revenue/stress", data={**data, "shock": "bank_price_override"})
+    assert refused.status_code == 422
+    assert "STRESS_UNSUPPORTED: unrecognized commercial stress" in refused.text
+    assert executor.stats()["failed"] == 1
+    assert database.read_bytes() == before_bytes
     assert state() == original_ws  # Includes Working Copy, Last Run and selected scenario
     assert state().active_scenario_id == original_ws.active_scenario_id
     assert get_run_history(owner, record.project_id) == original_history

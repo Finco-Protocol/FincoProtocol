@@ -1461,10 +1461,14 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
     from app.auth import validate_csrf_token
     from app.persistence.projects_repository import resolve_accessible_project
     from app.persistence.workspace_repository import get_workspace_state
+    from app.runtime.model_execution import (
+        BUSY_CODE, BUSY_MESSAGE, FAILED_CODE, ModelExecutionBusy,
+        ModelExecutionFailed, ModelExecutionTimeout, ModelWorkerError, run_model_process,
+    )
+    from app.services.production_financial_authority import CleanNotReadyError
     from app.workbook.revenue_commercial_stress import (
         CommercialStressUnavailable, compare_commercial_cases,
     )
-    from starlette.concurrency import run_in_threadpool
 
     user = _get_current_user(request)
     if not user:
@@ -1487,6 +1491,19 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
     expected = str(form.get("content_hash") or "")
     if not expected or expected != pis.content_hash:
         return JSONResponse({"error": "REVENUE_STRESS_STALE_CAS: reload"}, status_code=409)
+
+    def render_stress(*, result=None, error="", status=200, headers=None):
+        return HTMLResponse(_templates.get_template("partials/revenue_stress_results.html").render(
+            {"stress": result, "error": error}), status_code=status,
+            headers={"X-Finco-Revenue-Stress-Fragment": "1", **(headers or {})})
+
+    def executor_error(code, message, status, headers=None):
+        if request.headers.get("HX-Request") == "true":
+            return render_stress(error=message, status=status, headers=headers)
+        return JSONResponse({"state": code, "message": message}, status_code=status, headers=headers)
+
+    financial_error = "UNAVAILABLE: canonical financial comparison failed; no saved state changed."
+    executor_message = "The calculation could not be completed. Nothing was saved; please retry."
     try:
         amount_pct = float(form.get("amount_pct") or 0)
         # Mirror canonical V2 Run input materialization; a stress must never
@@ -1539,31 +1556,39 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
             model_inputs, pis.snapshot_origin.get(f3_key), f3_scope,
             bankability_raw=pis.snapshot_origin.get(bank_key),
         )
-        # This call uses the existing clean sensitivity/financial execution seam.
-        # Run in an executor to avoid blocking the FastAPI event loop.
-        from functools import partial
-        result = await run_in_threadpool(partial(
+    except (CommercialStressUnavailable, ValueError, TypeError) as exc:
+        return render_stress(error=str(exc), status=422)
+    except Exception:
+        return render_stress(error=financial_error, status=422)
+
+    try:
+        # Both clean financial calculations run serially under one admission.
+        result = await run_model_process(
             compare_commercial_cases, model_inputs,
             shock=str(form.get("shock") or ""), amount_pct=amount_pct,
             expiry_date=str(form.get("expiry_date") or ""),
-        ))
-        # Reject a result calculated against a workbook/scenario changed mid-flight.
-        ws_latest = get_workspace_state(owner, record.project_id)
-        latest = _build_pis_with_composite_identity(ws_latest, record, owner)
-        if latest.content_hash != expected:
-            return JSONResponse({"error": "REVENUE_STRESS_STALE_CAS: inputs changed during comparison"}, status_code=409)
-        return HTMLResponse(_templates.get_template("partials/revenue_stress_results.html").render(
-            {"stress": result, "error": ""}))
-    except (CommercialStressUnavailable, ValueError, TypeError) as exc:
-        # No financial engine fallback, no invented result or implicit Last Run.
-        return HTMLResponse(_templates.get_template("partials/revenue_stress_results.html").render(
-            {"stress": None, "error": str(exc)}), status_code=422)
+        )
+    except ModelExecutionBusy as exc:
+        return executor_error(BUSY_CODE, BUSY_MESSAGE, 429, {
+            "Retry-After": str(exc.retry_after_seconds), "X-Finco-Model-Busy": "1",
+        })
+    except (ModelExecutionTimeout, ModelExecutionFailed) as exc:
+        return executor_error(exc.code, executor_message, 503)
+    except ModelWorkerError as exc:
+        message = exc.message if exc.error_type == "CommercialStressUnavailable" else financial_error
+        return render_stress(error=message, status=422)
+    except CommercialStressUnavailable as exc:
+        return render_stress(error=str(exc), status=422)
+    except CleanNotReadyError:
+        return render_stress(error=financial_error, status=422)
     except Exception:
-        import logging
-        logging.getLogger(__name__).exception("Read-only contract stress unavailable")
-        return HTMLResponse(_templates.get_template("partials/revenue_stress_results.html").render(
-            {"stress": None, "error": "UNAVAILABLE: canonical financial comparison failed; no saved state changed."}),
-            status_code=422)
+        return executor_error(FAILED_CODE, executor_message, 503)
+
+    # Reject a result calculated against a workbook/scenario changed mid-flight.
+    ws_latest = get_workspace_state(owner, record.project_id)
+    if ws_latest is None or _build_pis_with_composite_identity(ws_latest, record, owner).content_hash != expected:
+        return JSONResponse({"error": "REVENUE_STRESS_STALE_CAS: inputs changed during comparison"}, status_code=409)
+    return render_stress(result=result)
 
 
 def _render_revenue_htmx_sheet(

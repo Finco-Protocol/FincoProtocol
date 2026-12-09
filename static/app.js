@@ -903,3 +903,12 @@ document.addEventListener('htmx:responseError', function(evt) {
   }
   note.textContent = 'Your session token expired. Nothing was created. Reload the page and try again.';
 });
+
+// Revenue Stress errors carry the same result fragment as a successful comparison.
+document.addEventListener('htmx:beforeSwap', function (event) {
+  const { target, xhr } = event.detail;
+  if (target?.id === 'revenue-stress-results' && xhr.status >= 400 &&
+      xhr.getResponseHeader('X-Finco-Revenue-Stress-Fragment') === '1') {
+    event.detail.shouldSwap = true;
+  }
+});
