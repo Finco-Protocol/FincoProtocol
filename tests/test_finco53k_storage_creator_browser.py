@@ -210,3 +210,22 @@ def test_blank_setup_draft_does_not_offer_storage(live):
         assert _projects() == []
         context.close()
         browser.close()
+
+
+def test_axe_core_has_no_violations_on_the_released_storage_step(literal_live):
+    path = os.environ.get("FINCO_AXE_CORE_PATH", "")
+    if not path or not Path(path).exists():
+        pytest.skip("axe-core not available: set FINCO_AXE_CORE_PATH")   # CI strict-skips turns this into a failure
+    _mode, base = literal_live
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context, page, _ = session(browser, base, 390)
+        page.goto(base + WIZARD)
+        expect(page.locator("[data-bess-setup]")).to_have_attribute("data-storage-release", "released", timeout=30000)
+        page.get_by_role("button", name="Choose Storage").click()
+        page.add_script_tag(content=Path(path).read_text(encoding="utf-8"))
+        result = page.evaluate("async () => (await axe.run(document.querySelector('[data-new-project-wizard]'), "
+                               "{runOnly: ['wcag2a', 'wcag2aa']})).violations.map(v => v.id + ':' + v.nodes.length)")
+        assert result == [], result
+        context.close()
+        browser.close()

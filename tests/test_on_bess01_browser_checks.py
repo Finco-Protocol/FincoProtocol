@@ -94,7 +94,8 @@ def test_real_setup_preview_at_required_widths(page, server, width):
     page.get_by_role("button", name="Hide setup preview (keep input)").click()
     page.get_by_role("button", name="Preview standalone Storage inputs").click()
     assert page.locator('[data-bess-field="discharge_power_mw"]').input_value() == "0"
-    page.get_by_text("Why Create, Save and Run are unavailable", exact=True).click()
+    # FINCO53K: released -> the preview explains its own limits instead of a global "unavailable" lifecycle.
+    page.get_by_text("What this preview does not do", exact=True).click()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     assert all(url.endswith("/bess-preview") for url in posts), posts
     assert not errors
