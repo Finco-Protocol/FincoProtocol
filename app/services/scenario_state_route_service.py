@@ -250,8 +250,10 @@ async def execute_draft_route(
       (draft quirks 9, 10, 14).
     """
     snapshot = deps.collect_form_snapshot(form)
-    project_record, existing = deps.project_workspace_from_snapshot(user, snapshot)
     from app.workbook import bess_config
+    if refusal := bess_config.legacy_storage_edit_refusal(user.user_id, snapshot):
+        raise refusal
+    project_record, existing = deps.project_workspace_from_snapshot(user, snapshot)
     if refusal := bess_config.storage_edit_refusal(project_record):
         raise refusal
     project_code = project_record.project_code
@@ -326,8 +328,10 @@ async def execute_discard_route(
       (discard quirks 9, 10, 14).
     """
     snapshot = deps.collect_form_snapshot(form)
-    project_record, _ = deps.project_workspace_from_snapshot(user, snapshot)
     from app.workbook import bess_config
+    if refusal := bess_config.legacy_storage_edit_refusal(user.user_id, snapshot):
+        raise refusal
+    project_record, _ = deps.project_workspace_from_snapshot(user, snapshot)
     if refusal := bess_config.storage_edit_refusal(project_record):
         raise refusal
     project_code = project_record.project_code

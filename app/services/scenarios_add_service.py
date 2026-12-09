@@ -332,6 +332,12 @@ async def execute_scenarios_add_route(
             },
         )
 
+    from app.workbook import bess_config
+    if refusal := bess_config.storage_edit_refusal(project_record):
+        return ScenariosAddRouteOutcome(
+            status_code=409, payload={"error": refusal.message, "code": refusal.code},
+        )
+
     # ── Base case lookup (Quirk 4 fallback) ──────────────────────────
     # Find the Base Case scenario for this project.
     base_case = None

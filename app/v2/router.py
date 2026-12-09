@@ -1430,6 +1430,7 @@ async def v2_revenue_contracts(request: Request, _: None = Depends(require_v2_ac
     project = str(form.get("project") or "").strip()
     from app.persistence.projects_repository import resolve_accessible_project
     from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.bess_config import StorageV1ClosedError
     from app.workbook.revenue_contracts_service import save_contracts, ContractsTokenError, RevenueContractConflict
     record, owner = resolve_accessible_project(user.user_id, project)
     if record is None:
@@ -1441,6 +1442,8 @@ async def v2_revenue_contracts(request: Request, _: None = Depends(require_v2_ac
                        expected_hash=str(form.get("content_hash") or ""), raw=form.get("contracts", ""),
                        inherit=form.get("action") == "inherit",
                        base_token=(str(form.get("contracts_base_token")) if form.get("contracts_base_token") is not None else None))
+    except StorageV1ClosedError as exc:
+        return JSONResponse({"error": exc.message, "code": exc.code}, status_code=409)
     except ContractsTokenError as exc:       # O1: typed, reload:true, nothing saved, no other writer's document in the answer
         return JSONResponse({"error": str(exc), "code": exc.code, "reload": True}, status_code=409)
     except (ValueError, TypeError) as exc:

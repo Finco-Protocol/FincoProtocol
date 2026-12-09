@@ -418,7 +418,14 @@ def test_a_storage_row_not_made_by_the_creator_is_inert_when_released(released):
     assert tokens["vertical"]["runnable"] is False
     project = {"project": stray.project_code}
     inputs = env.client.get("/v2/model-react/inputs", params=project).json()
-    assert inputs["ok"] and inputs["save"] is None
+    assert inputs["ok"] and not inputs["save"]["csrf_token"]
+    revenue = env.client.get("/v2/model-react/revenue", params=project).json()
+    assert revenue["ok"] and not revenue["save"]["csrf_token"]
+    from app.auth import generate_csrf_token
+    refused = env.client.post("/v2/workbook/revenue/contracts", data={
+        **project, **revenue["save"], "csrf_token": generate_csrf_token(), "contracts": "",
+    }, follow_redirects=False)
+    assert refused.status_code == 409 and refused.json()["code"] == bess_config.CREATOR_REQUIRED
     scenarios = env.client.get("/v2/model-react/scenarios", params=project).json()
     assert scenarios["ok"] and all(not item["csrf_token"] for item in scenarios["mutations"].values()
                                    if isinstance(item, dict) and "csrf_token" in item)

@@ -300,6 +300,9 @@ async def execute_scenarios_save_route(
       context.
     """
     snapshot = deps.collect_form_snapshot(form)
+    from app.workbook import bess_config
+    if refusal := bess_config.legacy_storage_edit_refusal(user.user_id, snapshot):
+        raise refusal
     project_record, existing_workspace_state = deps.project_workspace_from_snapshot(
         user, snapshot
     )

@@ -736,8 +736,8 @@ async def react_workspace_inputs(request: Request, project: str):
                     "name": getattr(record, "project_name", None) or record.project_code,
                     "protected_reference": is_protected_reference(record)},
         "grid": projection,
-        "save": None if storage_refusal else {"url": "/v2/workbook/grid/save",
-                 "csrf_token": mutation_token(request, project, "grid-save"),
+        "save": {"url": "/v2/workbook/grid/save",
+                 "csrf_token": "" if storage_refusal else mutation_token(request, project, "grid-save"),
                  "content_hash": composite_hash,
                  "workbook_version": WORKBOOK.version,
                  "scenario_id": ws.active_scenario_id,
@@ -1222,6 +1222,9 @@ async def react_revenue_contracts(request: Request, project: str):
     from app.v2.router import _build_revenue_contract_editor
     from app.workbook.financing_csrf import issue_token
 
+    from app.workbook.bess_config import storage_edit_refusal
+    refusal = storage_edit_refusal(record)
+
     try:
         editor = _jsonable(_build_revenue_contract_editor(pis, ws))
     except Exception:  # noqa: BLE001 - fail closed
@@ -1238,7 +1241,7 @@ async def react_revenue_contracts(request: Request, project: str):
                  "method": "form",
                  # The released Revenue writer retains its plain signed token
                  # contract; this is not a bound grid-edit or financing token.
-                 "csrf_token": tokens["csrf_token"],
+                 "csrf_token": "" if refusal else tokens["csrf_token"],
                  "content_hash": tokens["content_hash"],
                  "workbook_version": tokens["workbook_version"]},
     })

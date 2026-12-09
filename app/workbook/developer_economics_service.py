@@ -41,8 +41,12 @@ def save_configuration(*, owner, project_id, expected_hash, expected_scenario_id
         project = cur.fetchone()
         from app.persistence.records import ProjectRecord
         from app.ui.protected_reference_service import is_protected_reference
-        if project is None or is_protected_reference(ProjectRecord.from_row(project)):
+        record = ProjectRecord.from_row(project) if project is not None else None
+        if record is None or is_protected_reference(record):
             raise DeveloperEconomicsConflict("Project is unavailable or read-only; reload")
+        from app.workbook.bess_config import storage_edit_refusal
+        if refusal := storage_edit_refusal(record):
+            raise DeveloperEconomicsConflict(str(refusal))
         cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?", (owner, project_id))
         ws = cur.fetchone()
         if ws is None:

@@ -465,6 +465,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
 
   const saveCells = useCallback(async (cells: Array<{ field_id: string; value: string }>): Promise<GridSaveOutcome> => {
     if (!inputs) return { kind: "rejected", message: "The grid is not loaded." };
+    if (!inputs.save.csrf_token) return { kind: "rejected", message: "This project is read-only." };
     setBusy(true);
     try {
       let response: Response;
@@ -682,7 +683,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                                  setTimingOpen(open);
                                }}>
                         <summary>Plan construction timing</summary>
-                        {timingOpen && <ConstructionTiming project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaveCells={saveCells} onSaved={afterMutation} />}
+                        {timingOpen && <ConstructionTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} onSaveCells={saveCells} onSaved={afterMutation} />}
                       </details>
                     </div>
                     {isStorageProject && bessActive
@@ -709,7 +710,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     </div>
                     {railOpen && <InputsRail project={project} reloadKey={dataVersion} focus={focusInfo} />}
                     </div>
-                    {isStorageProject && workspace.vertical?.runnable === true && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
+                    {isStorageProject && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE") && <BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
                     {!(isStorageProject && bessActive) && <div id="wf-inputs-revenue" tabIndex={-1}>
                       <div data-revenue-assumptions="true">
                         <SheetFieldsEditor project={project} sheet="revenue" title="Revenue assumptions" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid} />

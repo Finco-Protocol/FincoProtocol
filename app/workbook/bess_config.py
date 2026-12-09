@@ -104,6 +104,21 @@ def storage_edit_refusal(project_record) -> StorageV1ClosedError | None:
     return None
 
 
+def legacy_storage_edit_refusal(user_id: str, snapshot: dict) -> StorageV1ClosedError | None:
+    """Check a legacy form before its resolver can initialize a project or workspace."""
+    from app.persistence.projects_repository import get_project_by_code
+
+    project_code = str(snapshot.get("active_project") or "").strip().lower()
+    record = get_project_by_code(user_id, project_code) if project_code else None
+    if record is not None:
+        return storage_edit_refusal(record)
+    if project_code in ("generic_storage", "generic_storage_reference") or (
+        str(snapshot.get("project_type") or "").strip().lower() in ("storage", "bess")
+    ):
+        return StorageV1ClosedError(CREATOR_REQUIRED, CREATOR_REQUIRED_MESSAGE)
+    return None
+
+
 def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
     """Check Storage edit authority before a transactional scenario write."""
     if not project_id:
