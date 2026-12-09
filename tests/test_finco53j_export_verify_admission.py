@@ -49,7 +49,7 @@ def _post_download(client):
     })
 
 
-@pytest.mark.parametrize("occupants", ["run_and_export", "stress_and_verify"])
+@pytest.mark.parametrize("occupants", ["run_and_export", "stress_and_verify", "post_export_and_verify"])
 def test_workbook_export_and_verify_routes_share_the_live_gate(web, monkeypatch, occupants):
     client = web.client
     run_code = web.create("Run fixture").project_code
@@ -71,6 +71,11 @@ def test_workbook_export_and_verify_routes_share_the_live_gate(web, monkeypatch,
             pending = [
                 requests.submit(post_valid_csrf, client, "/v2/workbook/run", data=run, headers={"HX-Request": "true"}),
                 requests.submit(client.get, "/download"),
+            ]
+        elif occupants == "post_export_and_verify":
+            pending = [
+                requests.submit(_post_download, client),
+                requests.submit(client.get, "/verify"),
             ]
         else:
             pending = [
@@ -100,12 +105,21 @@ def test_workbook_export_and_verify_routes_share_the_live_gate(web, monkeypatch,
             assert client.get(REFERENCE + "/verify.py").status_code == 200
             assert executor.stats()["admitted"] == 2
             assert web.database.read_bytes() == before
+            # FINCO53K: legacy POST /download is refused at the engine call too. Its pre-existing workspace
+            # resolution (``_ensure_workspace_for_project``) still runs before admission, so the check here is
+            # no engine start and no export audit rather than byte-identical DB.
+            exports = _export_rows()
+            post_refused = _post_download(client)
+            assert post_refused.status_code == 429, post_refused.text[:250]
+            assert post_refused.headers["Retry-After"] == "5"
+            assert post_refused.json()["state"] == me.BUSY_CODE
+            assert executor.stats()["admitted"] == 2 and _export_rows() == exports
         finally:
             release.set()
         for request in pending:
             assert request.result(timeout=20).status_code == 200
         stats = executor.stats()
-        assert (stats["admitted"], stats["completed"], stats["busy_rejected"], stats["active"]) == (2, 2, 7, 0)
+        assert (stats["admitted"], stats["completed"], stats["busy_rejected"], stats["active"]) == (2, 2, 8, 0)
 
 
 def test_timed_out_download_retains_slot_until_real_work_finishes(web, monkeypatch):
@@ -229,3 +243,83 @@ def test_legacy_downloads_keep_workbooks_and_export_audit(web):
     assert sum(row["project_id"] is None for row in rows) == 1
     assert all(row["scenario_id"] is None for row in rows)
     assert {json.loads(row["replay_metadata_json"])["runtime_origin"] for row in rows} == {"factory_base_runtime"}
+
+
+def _export_rows():
+    from app.persistence.db import get_cursor
+
+    with get_cursor() as cursor:
+        return cursor.execute("SELECT COUNT(*) AS n FROM scenario_exports").fetchone()["n"]
+
+
+def test_timed_out_post_download_retains_slot_and_writes_no_audit(web, monkeypatch):
+    """FINCO53K: legacy POST /download admits its engine call; a caller timeout keeps the slot held."""
+    executor = me.ModelExecutor(me.ModelExecutionConfig(concurrency=1, mode="process", timeout_seconds=1))
+    assert me.reset_model_executor_for_tests(executor) == []
+    from app.services import production_waterfall_seam
+
+    compute = production_waterfall_seam.execute_production_demo
+    started, release, done = Event(), Event(), Event()
+    calls = []
+
+    def hold(*args, **kwargs):
+        calls.append((args, sorted(kwargs)))
+        started.set()
+        assert release.wait(15)
+        return compute(*args, **kwargs)
+
+    submit = executor._submit
+
+    def observed_submit(*args, **kwargs):
+        future = submit(*args, **kwargs)
+        future.add_done_callback(lambda _: done.set())
+        return future
+
+    monkeypatch.setattr(production_waterfall_seam, "execute_production_demo", hold)
+    monkeypatch.setattr(executor, "_submit", observed_submit)
+    try:
+        timed_out = _post_download(web.client)
+        assert timed_out.status_code == 503, timed_out.text[:250]
+        assert timed_out.json()["state"] == me.TIMEOUT_CODE
+        assert started.is_set() and executor.stats()["active"] == 1
+        busy = _post_download(web.client)
+        assert busy.status_code == 429 and busy.headers["Retry-After"] == "5"
+        assert busy.json()["state"] == me.BUSY_CODE
+        assert len(calls) == 1                          # limit + 1 never started the engine
+        assert _export_rows() == 0                      # no workbook audit on refusal or timeout
+    finally:
+        release.set()
+    assert done.wait(15)
+    assert executor.stats()["active"] == 0 and executor.stats()["completed"] == 1
+    assert _export_rows() == 0
+
+    executor.config.timeout_seconds = me.DEFAULT_TIMEOUT_SECONDS
+    retried = _post_download(web.client)                # explicit user retry, no hidden retry
+    assert retried.status_code == 200
+    assert retried.content.startswith(b"PK")
+    assert len(calls) == 2 and calls[1][1] == ["project_inputs_override"]
+    assert executor.stats()["completed"] == 2
+    assert _export_rows() == 1
+
+
+@pytest.mark.parametrize("message, status, marker", [
+    ("SHL_MATURITY_RESIDUAL_FAILS_CLOSED: synthetic", 400, "SHL_MATURITY_RESIDUAL_FAILS_CLOSED"),
+    ("synthetic engine failure", 500, None),
+])
+def test_post_download_model_failure_keeps_inline_error_contract(web, monkeypatch, message, status, marker):
+    executor = me.ModelExecutor(me.ModelExecutionConfig(concurrency=1, mode="process"))
+    assert me.reset_model_executor_for_tests(executor) == []
+    from app.services import production_waterfall_seam
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(production_waterfall_seam, "execute_production_demo", fail)
+    response = _post_download(web.client)
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith("text/html")
+    if marker:
+        assert marker in response.text
+    stats = executor.stats()
+    assert (stats["admitted"], stats["active"]) == (1, 0)    # admitted, slot released after the failure
+    assert _export_rows() == 0

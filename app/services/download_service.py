@@ -376,9 +376,13 @@ async def execute_post_download_route(
     try:
         from app.services.production_waterfall_seam import execute_production_demo
 
-        demo, _authority_meta = execute_production_demo(
-            runtime_project_key, scenario, project_inputs_override=override,
+        # FINCO53K: the same shared admission gate as GET /download. Only the engine call is
+        # admitted; request-bound DB work (workspace resolution, export audit) stays in the route.
+        demo, _authority_meta = await run_model_thread(
+            execute_production_demo, runtime_project_key, scenario, project_inputs_override=override,
         )
+    except (ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout):
+        raise  # Typed executor refusal: no workbook or audit record is written.
     except Exception as e:  # noqa: BLE001
         err_str = str(e)
         # Section F: SHL_MATURITY_RESIDUAL_FAILS_CLOSED means the project is
