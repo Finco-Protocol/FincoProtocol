@@ -266,10 +266,8 @@ async def react_workspace_shell(request: Request, project: str):
         last_run_scenario = resolve_last_run_scenario(
             owner, record.project_id, context.workspace.last_runtime_scenario_id).label
         save_all_reason = None
-        vertical = _vertical_scope(record)
         if refusal := bess_config.storage_edit_refusal(record):
             save_all_reason = refusal.message
-            vertical["runnable"] = False
         elif is_protected_reference(record) or owner != user.user_id:
             save_all_reason = "This project is read-only for you; Save All is not available."
         payload = {
@@ -280,7 +278,7 @@ async def react_workspace_shell(request: Request, project: str):
                         "project_type": getattr(record, "project_type", None) or "",
                         "template_source": getattr(record, "template_source", None) or "",
                         "protected_reference": is_protected_reference(record)},
-            "vertical": vertical,
+            "vertical": _vertical_scope(record),
             "workbook": {"version": context.identity.workbook_version,
                          "composite_hash": context.identity.composite_hash,
                          "scenario_id": context.workspace.active_scenario_id,

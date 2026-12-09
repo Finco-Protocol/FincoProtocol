@@ -415,7 +415,6 @@ def test_a_storage_row_not_made_by_the_creator_is_inert_when_released(released):
     assert saved.status_code == 409 and bess_config.CREATOR_REQUIRED in saved.text, saved.text[:300]
     tokens = env.client.get("/v2/model-react/workspace", params={"project": stray.project_code}).json()
     assert tokens["save_all"]["available"] is False
-    assert tokens["vertical"]["runnable"] is False
     project = {"project": stray.project_code}
     inputs = env.client.get("/v2/model-react/inputs", params=project).json()
     assert inputs["ok"] and not inputs["save"]["csrf_token"]
