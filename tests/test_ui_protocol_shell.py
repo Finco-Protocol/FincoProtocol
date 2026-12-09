@@ -791,15 +791,10 @@ class TestVerifyErrorLeak:
 
     def _get_verify_html(self, live_url, browser, exc_text: str) -> str:
         """Patch build_public_validation_corpus to raise with sensitive text."""
-        import app.protocol_ui.router as _router_mod
+        from finco_protocol.verification import public_corpus
 
-        real_build = None
-
-        async def _raise_fake(*_, **__):
-            raise RuntimeError(exc_text)
-
-        with mock.patch.object(_router_mod, "run_in_threadpool",
-                                side_effect=_raise_fake):
+        with mock.patch.object(public_corpus, "build_public_validation_corpus",
+                               side_effect=RuntimeError(exc_text)):
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             _auth_cookie(live_url, page)
             page.goto(f"{live_url}/verify")

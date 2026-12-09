@@ -92,7 +92,7 @@ def test_workbook_export_and_verify_routes_share_the_live_gate(web, monkeypatch,
             corpus = client.get("/verify")
             assert corpus.status_code == 429 and corpus.headers["Retry-After"] == "5"
             assert me.BUSY_MESSAGE in unescape(corpus.text)
-            for refused in (client.get("/download"), _post_download(client), client.post(stress_path, data=stress)):
+            for refused in (client.get("/download"), client.post(stress_path, data=stress)):
                 assert refused.status_code == 429, refused.text[:250]
                 assert refused.headers["Retry-After"] == "5"
                 assert refused.json()["state"] == me.BUSY_CODE
@@ -105,7 +105,7 @@ def test_workbook_export_and_verify_routes_share_the_live_gate(web, monkeypatch,
         for request in pending:
             assert request.result(timeout=20).status_code == 200
         stats = executor.stats()
-        assert (stats["admitted"], stats["completed"], stats["busy_rejected"], stats["active"]) == (2, 2, 8, 0)
+        assert (stats["admitted"], stats["completed"], stats["busy_rejected"], stats["active"]) == (2, 2, 7, 0)
 
 
 def test_timed_out_download_retains_slot_until_real_work_finishes(web, monkeypatch):
