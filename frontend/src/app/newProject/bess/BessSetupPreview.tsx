@@ -3,8 +3,8 @@ import type { BessCapability, BessPreview, BessResponse } from "./types";
 import "./bessSetup.css";
 
 /** Local memory only. This form never addresses a project, scenario or writer. */
-function BessSetupEditor({ capability, requestId, csrfToken }: {
-  capability: BessCapability; requestId: string; csrfToken: string;
+function BessSetupEditor({ capability, requestId, csrfToken, creatorReady, onChooseStorage }: {
+  capability: BessCapability; requestId: string; csrfToken: string; creatorReady: boolean; onChooseStorage?: () => void;
 }) {
   const [cap, setCap] = useState(capability);
   const [open, setOpen] = useState(false);
@@ -99,19 +99,34 @@ function BessSetupEditor({ capability, requestId, csrfToken }: {
     }
   }
 
-  return <section className="bess-setup" aria-labelledby="bess-setup-title" data-bess-setup="true">
-    <div className="bess-setup-heading">
+  const release = storageRelease(cap, creatorReady);
+  return <>{release === "released" && <section className="bess-setup-creator" aria-labelledby="bess-creator-title" data-storage-creator="available">
+      <div><h3 id="bess-creator-title">Create a Storage project</h3>
+        <p>New project → Approved Defaults → <strong>Storage</strong> → acknowledge the limitations → Next.
+          Limited release: standalone grid-merchant Storage only; Solar+BESS and Wind+BESS are not supported.</p></div>
+      {onChooseStorage && <button type="button" className="rx-button" data-choose-storage="true" onClick={onChooseStorage}>Choose Storage</button>}
+    </section>}
+  <section className={`bess-setup${release === "released" ? " bess-setup-optional" : ""}`} aria-labelledby="bess-setup-title"
+    data-bess-setup="true" data-storage-release={release}>
+    {release === "released" ? <>
+      <div className="bess-setup-heading">
+        <div><h3 id="bess-setup-title">Optional: native Storage input preview</h3>
+          <p>Read-only check of a native BESS JSON in this tab. It is not the Storage creator.</p></div>
+        <span className="rcm-tier" data-preview-badge="true">PREVIEW ONLY</span>
+      </div>
+    </> : <div className="bess-setup-heading">
       <div><h3 id="bess-setup-title">Standalone Storage / BESS</h3>
-        <p>Separate battery storage model · financial lifecycle unavailable</p></div>
-      <span className="rcm-tier rcm-tier-release_closed">NOT RELEASED</span>
-    </div>
-    <dl className="bess-capabilities" aria-label="Storage availability">
+        <p>{release === "closed" ? "Separate battery storage model · financial lifecycle unavailable"
+          : "Storage creator status could not be confirmed. Only the read-only preview is offered here."}</p></div>
+      <span className="rcm-tier rcm-tier-release_closed" data-storage-creator={release}>{release === "closed" ? "NOT RELEASED" : "STATUS UNAVAILABLE"}</span>
+    </div>}
+    <dl className="bess-capabilities" aria-label="What this preview does">
       {([
-        ["Registered reference", cap.reference_exists], ["Setup preview", cap.preview_supported],
-        ["Create project", cap.create_supported], ["Save inputs", cap.save_supported], ["Financial Run", cap.run_supported],
-      ] as const).map(([label, supported]) => <div key={label}><dt>{label}</dt><dd>{supported ? "Available" : "Unavailable"}</dd></div>)}
+        ["Registered reference", cap.reference_exists], ["Validate input", cap.preview_supported],
+        ["Preview creates a project", cap.create_supported], ["Preview saves inputs", cap.save_supported], ["Preview runs a model", cap.run_supported],
+      ] as const).map(([label, supported]) => <div key={label}><dt>{label}</dt><dd>{supported ? "Yes" : "No"}</dd></div>)}
     </dl>
-    <p>The protected Storage reference stays read-only. This preview keeps input in this browser tab only; it does not create a financial project or save a draft.</p>
+    <p>The protected Storage reference stays read-only and cannot be cloned. This preview keeps input in this browser tab only; it does not create a financial project or save a draft.</p>
     <button type="button" className="rx-button rx-button-secondary" aria-expanded={open} aria-controls="bess-local-preview"
       disabled={!cap.preview_supported || !csrfToken} onClick={() => setOpen(!open)}>
       {open ? "Hide setup preview (keep input)" : "Preview standalone Storage inputs"}
@@ -184,15 +199,24 @@ function BessSetupEditor({ capability, requestId, csrfToken }: {
         </div>
       </form>
     </div>
-    <details><summary>Why Create, Save and Run are unavailable</summary>
+    <details><summary>{release === "released" ? "Preview scope and Storage limitations" : "Why Create, Save and Run are unavailable"}</summary>
       <ul>{cap.blockers.map((blocker) => <li key={blocker.code}>{blocker.message}</li>)}</ul>
     </details>
     <p className="rx-note">Solar+BESS and Wind+BESS setup are outside this standalone preview.</p>
-  </section>;
+  </section></>;
+}
+
+/** FINCO53K: released only when the server projection AND the wizard's own creator options agree; anything else fails closed. */
+function storageRelease(cap: BessCapability, creatorReady: boolean): "released" | "closed" | "unconfirmed" {
+  const creator = cap.storage_creator;
+  if (creator?.scope !== "STORAGE_DEDICATED_CREATOR") return "unconfirmed";
+  if (creator.public_release === "LIMITED_RELEASE" && creator.creator_available === true) return creatorReady ? "released" : "unconfirmed";
+  if (creator.public_release === "NOT_RELEASED" && creator.creator_available === false) return creatorReady ? "unconfirmed" : "closed";
+  return "unconfirmed";
 }
 
 /** Dedicated read-only capability surface; the released creator stays unchanged. */
-export function BessSetupPreview() {
+export function BessSetupPreview({ creatorReady = false, onChooseStorage }: { creatorReady?: boolean; onChooseStorage?: () => void }) {
   const [context, setContext] = useState<{ capability: BessCapability; request_id: string; csrf_token: string } | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -211,7 +235,8 @@ export function BessSetupPreview() {
     }).catch(() => { if (!controller.signal.aborted) setError("Storage setup preview could not be loaded."); });
     return () => controller.abort();
   }, [attempt]);
-  if (context) return <BessSetupEditor capability={context.capability} requestId={context.request_id} csrfToken={context.csrf_token} />;
+  if (context) return <BessSetupEditor capability={context.capability} requestId={context.request_id} csrfToken={context.csrf_token}
+    creatorReady={creatorReady} onChooseStorage={creatorReady ? onChooseStorage : undefined} />;
   return <section className="bess-setup" aria-label="Standalone Storage setup availability">
     <h3>Standalone Storage / BESS</h3>
     {error ? <><p role="alert">{error}</p><button className="rx-button rx-button-secondary" type="button" onClick={() => setAttempt(attempt + 1)}>Retry Storage preview</button></>
