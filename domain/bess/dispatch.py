@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from typing import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 
@@ -85,7 +86,32 @@ def evaluate(configuration: BessConfiguration) -> BatteryResult:
         return _evaluate(configuration)
 
 
+def stream_hours(configuration: BessConfiguration, sink: Callable[[HourEvidence], None]) -> None:
+    """The SAME hourly kernel as ``evaluate``, handing each hour to ``sink`` instead of keeping it.
+
+    ``sink`` runs inside the kernel's local Decimal context (the context ``evaluate`` uses for its totals), so a
+    bounded consumer folds exactly as a fold over ``evaluate(...).hours`` would. Returns only after the terminal
+    inventory check; any failure propagates unchanged. A callback (not a generator) keeps the local context from
+    leaking into the caller between hours.
+    """
+    with localcontext() as context:
+        context.prec = 40
+        _dispatch(configuration, sink)
+
+
 def _evaluate(config):
+    evidence = []
+    _dispatch(config, evidence.append)
+    def total(field):
+        return sum((getattr(row, field) for row in evidence), ZERO)
+    return BatteryResult(hashlib.sha256(config.canonical_json.encode()).hexdigest(), tuple(evidence),
+        max(abs(row.energy_conservation_residual_mwh) for row in evidence), total("grid_import_mwh"), total("grid_export_mwh"),
+        total("gross_sale_revenue_keur"), total("charging_purchase_cost_keur"), total("auxiliary_purchase_cost_keur"),
+        total("grid_import_charge_keur"), total("grid_export_charge_keur"), total("net_merchant_contribution_keur"),
+        total("lifecycle_capex_keur"), total("dc_throughput_mwh"), total("equivalent_full_cycles"))
+
+
+def _dispatch(config, sink):
     battery = config.battery
     cohorts = [_Cohort(config.start, battery.installed_energy_mwh, battery.usable_energy_mwh, battery.useful_life_years)]
     energy = battery.initial_energy_mwh
@@ -94,7 +120,6 @@ def _evaluate(config):
     events = {event.at: event for event in config.events}
     outages = iter(config.outages)
     outage = next(outages, None)
-    evidence = []
 
     def capacity(at):
         total = ZERO
@@ -168,7 +193,7 @@ def _evaluate(config):
         export_fee = exported * point.export_charge_eur_mwh / 1000
         contribution = sale - purchase - auxiliary_cost - import_fee - export_fee
         cumulative_cycles += cycles
-        evidence.append(HourEvidence(at, until, point.charge_mw, point.discharge_mw, available, suspended,
+        sink(HourEvidence(at, until, point.charge_mw, point.discharge_mw, available, suspended,
             energy, closing, opening_capacity, closing_capacity, installed, opening_capacity / nominal, closing_capacity / nominal,
             charge, discharge, auxiliary, imported, exported, charge_loss, discharge_loss, throughput, cycles, cumulative_cycles,
             point.buy_price_eur_mwh, point.sell_price_eur_mwh, sale, purchase, auxiliary_cost, import_fee, export_fee,
@@ -177,10 +202,3 @@ def _evaluate(config):
         elapsed += 1
     if energy != battery.terminal_energy_mwh:
         raise BessInputError("BESS_TERMINAL_SOC: explicit terminal inventory not met; no final charge/discharge adjustment")
-    def total(field):
-        return sum((getattr(row, field) for row in evidence), ZERO)
-    return BatteryResult(hashlib.sha256(config.canonical_json.encode()).hexdigest(), tuple(evidence),
-        max(abs(row.energy_conservation_residual_mwh) for row in evidence), total("grid_import_mwh"), total("grid_export_mwh"),
-        total("gross_sale_revenue_keur"), total("charging_purchase_cost_keur"), total("auxiliary_purchase_cost_keur"),
-        total("grid_import_charge_keur"), total("grid_export_charge_keur"), total("net_merchant_contribution_keur"),
-        total("lifecycle_capex_keur"), total("dc_throughput_mwh"), total("equivalent_full_cycles"))
