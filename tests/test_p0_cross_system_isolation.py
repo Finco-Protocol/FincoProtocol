@@ -1,7 +1,7 @@
 """Cross-system acceptance: saturation or outage in one subsystem must not degrade the others.
 
 Subsystems: Model execution, Radar (R-LIVE), Verify / Signed Run verification, TypeSafe (JEV transport).
-Verify is represented by the public reference certificate route (light, unauthenticated)."""
+Lightweight Verify reads use the public instructions; certificate generation shares the Model gate."""
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +25,8 @@ from finco_radar.authority.r_live_policy import APPROVED_BY_CANONICAL_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 CID = next(iter(APPROVED_BY_CANONICAL_ID))
-VERIFY_URL = "/verify/reference/solar-reference-a/certificate.json"
+VERIFY_LANDING = "/verify/reference/solar-reference-a"
+VERIFY_URL = VERIFY_LANDING + "/certificate.json"
 FAST_SECONDS = 5.0
 
 
@@ -73,7 +74,7 @@ def _timed(client, url):
 
 
 def _lightweight_ok(client):
-    for url in ("/public-health", "/api/v1.1/radar/r-live/assets", VERIFY_URL):
+    for url in ("/public-health", "/api/v1.1/radar/r-live/assets", VERIFY_LANDING):
         response, elapsed = _timed(client, url)
         assert response.status_code == 200, url
         assert elapsed < 30.0, url  # a saturated subsystem must not stall unrelated reads
