@@ -100,14 +100,15 @@ function BessSetupEditor({ capability, requestId, csrfToken, creatorReady, onCho
   }
 
   const release = storageRelease(cap, creatorReady);
-  return <section className={`bess-setup${release === "released" ? " bess-setup-optional" : ""}`} aria-labelledby="bess-setup-title"
+  return <>{release === "released" && <section className="bess-setup-creator" aria-labelledby="bess-creator-title" data-storage-creator="available">
+      <div><h3 id="bess-creator-title">Create a Storage project</h3>
+        <p>New project → Approved Defaults → <strong>Storage</strong> → acknowledge the limitations → Next.
+          Limited release: standalone grid-merchant Storage only; Solar+BESS and Wind+BESS are not supported.</p></div>
+      {onChooseStorage && <button type="button" className="rx-button" data-choose-storage="true" onClick={onChooseStorage}>Choose Storage</button>}
+    </section>}
+  <section className={`bess-setup${release === "released" ? " bess-setup-optional" : ""}`} aria-labelledby="bess-setup-title"
     data-bess-setup="true" data-storage-release={release}>
     {release === "released" ? <>
-      <div className="bess-setup-creator" data-storage-creator="available">
-        <p><strong>Create a Storage project:</strong> New project → Approved Defaults → <strong>Storage</strong> → acknowledge the limitations → Next.
-          Limited release: standalone grid-merchant Storage only; Solar+BESS and Wind+BESS are not supported.</p>
-        {onChooseStorage && <button type="button" className="rx-button" data-choose-storage="true" onClick={onChooseStorage}>Choose Storage</button>}
-      </div>
       <div className="bess-setup-heading">
         <div><h3 id="bess-setup-title">Optional: native Storage input preview</h3>
           <p>Read-only check of a native BESS JSON in this tab. It is not the Storage creator.</p></div>
@@ -198,11 +199,11 @@ function BessSetupEditor({ capability, requestId, csrfToken, creatorReady, onCho
         </div>
       </form>
     </div>
-    <details><summary>{release === "released" ? "What this preview does not do" : "Why Create, Save and Run are unavailable"}</summary>
+    <details><summary>{release === "released" ? "Preview scope and Storage limitations" : "Why Create, Save and Run are unavailable"}</summary>
       <ul>{cap.blockers.map((blocker) => <li key={blocker.code}>{blocker.message}</li>)}</ul>
     </details>
     <p className="rx-note">Solar+BESS and Wind+BESS setup are outside this standalone preview.</p>
-  </section>;
+  </section></>;
 }
 
 /** FINCO53K: released only when the server projection AND the wizard's own creator options agree; anything else fails closed. */

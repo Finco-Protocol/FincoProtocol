@@ -168,7 +168,7 @@ def test_choose_storage_from_the_start_screen_and_create_with_literal_flags(lite
         browser.close()
 
 
-@pytest.mark.parametrize("tamper", ["options_disagree", "projection_missing"])
+@pytest.mark.parametrize("tamper", ["options_disagree", "projection_missing", "projection_closed_card_creatable"])
 def test_inconsistent_or_missing_options_fail_closed_in_the_ui(literal_live, tamper):
     _mode, base = literal_live
     import json
@@ -185,6 +185,9 @@ def test_inconsistent_or_missing_options_fail_closed_in_the_ui(literal_live, tam
                         t["creatable"], t["reason"] = False, "synthetic disagreement"
             if tamper == "projection_missing" and route.request.url.endswith("/bess-options"):
                 body["capability"].pop("storage_creator")
+            if tamper == "projection_closed_card_creatable" and route.request.url.endswith("/bess-options"):
+                body["capability"]["storage_creator"].update(public_release="NOT_RELEASED", creator_available=False,
+                                                             creator_path=None)
             route.fulfill(response=response, body=json.dumps(body))
 
         page.route(re.compile(r".*/new-project/(options|bess-options)$"), rewrite)
