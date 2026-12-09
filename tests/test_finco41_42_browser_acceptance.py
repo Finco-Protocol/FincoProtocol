@@ -423,7 +423,7 @@ def test_bess_setup_preview_five_viewports_and_declared_terms(server):
                 ctx, page, errors = _open_context(browser, server, f"finco42-bess-{w}", w, h)
                 page.goto(f"{server}/v2/model-react/#new-project/new")
                 page.locator("[data-bess-setup='true']").wait_for(timeout=30000)
-                assert page.locator("[data-tech-card='storage']").is_disabled()
+                assert page.locator("[data-tech-card='storage']").is_enabled()   # FINCO53G: dedicated Storage creator released
                 assert page.locator("[data-wizard-create]").count() == 0
                 page.get_by_role("button", name="Preview standalone Storage inputs").click()
                 page.locator("#bess-native-json").fill(payload)

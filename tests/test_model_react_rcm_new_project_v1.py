@@ -78,8 +78,14 @@ def test_options_describe_the_release_posture_from_the_canonical_registry(env):
     for key in ("data_center", "ev_charging"):
         assert techs[key]["creatable"] and techs[key]["pilot_tier"] == "PREVIEW"
         assert techs[key]["preview_acknowledgement_required"] is True and techs[key]["limitations"]
-    assert techs["storage"]["creatable"] is False and techs["storage"]["pilot_tier"] == "RELEASE_CLOSED"
-    assert "template_source" not in techs["storage"]       # a closed vertical carries no creation handle
+    # FINCO53G: Storage V1 is a limited release (dedicated creator, acknowledged like the other preview-tier verticals).
+    assert techs["storage"]["creatable"] is True and techs["storage"]["pilot_tier"] == "PREVIEW"
+    assert techs["storage"]["preview_acknowledgement_required"] is True and techs["storage"]["limitations"]
+    # The reference identity is shown, but it is never a clone source: the dedicated Storage creator builds the project and a
+    # body naming a template_source is refused (test_malformed_and_extra_fields_are_refused_before_any_write).
+    from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
+    assert techs["storage"]["template_source"] == "generic_storage_reference"
+    assert techs["storage"]["template_source"] not in CLONEABLE_TEMPLATE_SOURCES
     assert uuid.UUID(opts["request_id"]).hex == opts["request_id"] and opts["csrf_token"]
     assert {c["code"] for c in opts["countries"]} >= {"XA", "XB", "XD", "XE", "DE"}
     assert env.options()["request_id"] != opts["request_id"]
@@ -102,7 +108,7 @@ def test_option_defaults_are_read_from_the_canonical_reference_factories(env):
 @pytest.mark.parametrize("params,field", [
     ({"name": "", "technology": "solar", "country": "XA", "capacity_mw": "20"}, "name"),
     ({"name": "x" * 81, "technology": "solar", "country": "XA", "capacity_mw": "20"}, "name"),
-    ({"name": "ok", "technology": "storage", "country": "XC", "capacity_mw": "20"}, "technology"),
+    ({"name": "ok", "technology": "bess", "country": "XC", "capacity_mw": "20"}, "technology"),
     ({"name": "ok", "technology": "hydro", "country": "XA", "capacity_mw": "20"}, "technology"),
     ({"name": "ok", "technology": "solar", "country": "ZZ", "capacity_mw": "20"}, "country"),
     ({"name": "ok", "technology": "solar", "country": "XA", "capacity_mw": "0.05"}, "capacity_mw"),
@@ -174,7 +180,29 @@ def test_malformed_and_extra_fields_are_refused_before_any_write(env):
     assert env.mine() == [] and env.mine("someone-else") == []
 
 
-def test_storage_and_unknown_technologies_cannot_be_created(env):
+def test_rolled_back_storage_options_and_preview_are_closed(env, monkeypatch):
+    """FINCO53G rollback rehearsal of the original closed expectations (options, preview, create)."""
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+    techs = {t["key"]: t for t in env.options()["technologies"]}
+    assert techs["storage"]["creatable"] is False and techs["storage"]["pilot_tier"] == "RELEASE_CLOSED"
+    assert "template_source" not in techs["storage"]       # a closed vertical carries no creation handle
+    opts = env.options()
+    response = env.client.post(f"{BASE}/create", json=env.body(opts, technology="storage", country="XC", acknowledge_preview=True))
+    assert response.status_code == 422 and "technology" in {e["field"] for e in response.json()["errors"]}
+    assert env.mine() == []
+
+
+def test_storage_needs_the_explicit_acknowledgement_and_writes_nothing_without_it(env):
+    opts = env.options()
+    refused = env.client.post(f"{BASE}/create", json=env.body(opts, technology="storage", country="XC", capacity_mw=10.0))
+    assert refused.status_code == 409 and refused.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
+    assert env.mine() == []
+
+
+def test_storage_and_unknown_technologies_cannot_be_created(env, monkeypatch):
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)                         # FINCO53G: "storage" is refused here in the rolled-back state
     for tech in ("storage", "bess", "hydro"):
         opts = env.options()
         response = env.client.post(f"{BASE}/create", json=env.body(opts, technology=tech, country="XC"))

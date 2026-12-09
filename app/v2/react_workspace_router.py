@@ -148,7 +148,7 @@ async def react_workspace_library(request: Request, search: str = "", page: int 
 # institutional pilot candidates; Data Center and EV Charging are previews; Storage (BESS) stays closed.
 # It is presentation copy only: capability, runnable and limitations come from the canonical registry.
 _PILOT_TIER = {"solar": "PILOT_CANDIDATE", "wind": "PILOT_CANDIDATE",
-               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "RELEASE_CLOSED"}
+               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "PREVIEW"}
 
 
 def _vertical_scope(record) -> dict[str, Any]:
@@ -266,8 +266,8 @@ async def react_workspace_shell(request: Request, project: str):
         last_run_scenario = resolve_last_run_scenario(
             owner, record.project_id, context.workspace.last_runtime_scenario_id).label
         save_all_reason = None
-        if bess_config.storage_v1_edits_closed(record):
-            save_all_reason = bess_config.RELEASE_CLOSED_MESSAGE
+        if refusal := bess_config.storage_edit_refusal(record):
+            save_all_reason = refusal.message
         elif is_protected_reference(record) or owner != user.user_id:
             save_all_reason = "This project is read-only for you; Save All is not available."
         payload = {
@@ -633,9 +633,9 @@ async def react_workspace_inputs(request: Request, project: str):
     from app.services.project_library_service import is_protected_reference
     from app.workbook import bess_config
 
-    if bess_config.storage_v1_edits_closed(record):
-        return _json({"ok": False, "code": bess_config.RELEASE_CLOSED,
-                      "message": bess_config.RELEASE_CLOSED_MESSAGE}, 409)
+    storage_refusal = bess_config.storage_edit_refusal(record)
+    if storage_refusal and storage_refusal.code == bess_config.RELEASE_CLOSED:
+        return _json({"ok": False, "code": storage_refusal.code, "message": storage_refusal.message}, 409)
 
     ws = get_workspace_state(owner, record.project_id)
     if ws is None:
@@ -666,7 +666,7 @@ async def react_workspace_inputs(request: Request, project: str):
                         "name": getattr(record, "project_name", None) or record.project_code,
                         "protected_reference": _protected},
             "recovery": body,
-            "save": None if _protected else {
+            "save": None if _protected or storage_refusal else {
                 "url": "/v2/workbook/grid/save",
                 "csrf_token": mutation_token(request, project, "grid-save"),
                 "content_hash": _identity.composite_hash,
@@ -676,7 +676,7 @@ async def react_workspace_inputs(request: Request, project: str):
                 "max_value_chars": 64},
             # The revenue contract BOOK has exactly one canonical writer; a book-level recovery issue is repaired through it (same CAS, CSRF,
             # owner/scenario/protected-reference checks and complete proposed-state validation as the editor's Save).
-            "contracts_save": None if _protected else {
+            "contracts_save": None if _protected or storage_refusal else {
                 "url": "/v2/workbook/revenue/contracts",
                 "csrf_token": generate_csrf_token(),
                 "content_hash": _identity.composite_hash,
@@ -685,7 +685,7 @@ async def react_workspace_inputs(request: Request, project: str):
 
     try:
         ctx = _build_input_grid_ctx(record, _pis_with_identity(record, owner, ws), ws, owner,
-                                    project_editable=not is_protected_reference(record))
+                                    project_editable=not is_protected_reference(record) and not storage_refusal)
         projection = _jsonable(ctx.get("input_grid"))
     except Exception:  # noqa: BLE001 - presentation adapter fails closed, never fabricates
         return _json({"ok": False, "code": "GRID_PROJECTION_UNAVAILABLE",
@@ -735,7 +735,7 @@ async def react_workspace_inputs(request: Request, project: str):
                     "protected_reference": is_protected_reference(record)},
         "grid": projection,
         "save": {"url": "/v2/workbook/grid/save",
-                 "csrf_token": mutation_token(request, project, "grid-save"),
+                 "csrf_token": "" if storage_refusal else mutation_token(request, project, "grid-save"),
                  "content_hash": composite_hash,
                  "workbook_version": WORKBOOK.version,
                  "scenario_id": ws.active_scenario_id,
@@ -975,7 +975,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
     assert record is not None and owner is not None
     from app.workbook import bess_config
 
-    storage_closed = bess_config.storage_v1_edits_closed(record)
+    storage_refusal = bess_config.storage_edit_refusal(record)
     tokens, failure = _identity_tokens(record, owner)
     if failure is not None:
         return failure
@@ -1051,7 +1051,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
     save_envelope: dict[str, Any] = {
         "url": "/v2/workbook/grid/cost-lines/save",
         "method": "form",
-        "csrf_token": "" if storage_closed else mutation_token(request, project, "grid-cost-lines-save"),
+        "csrf_token": "" if storage_refusal else mutation_token(request, project, "grid-cost-lines-save"),
         "content_hash": tokens["content_hash"],
         "workbook_version": tokens["workbook_version"],
         "max_batch_lines": MAX_BATCH_LINES,
@@ -1068,7 +1068,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
         "sheet": sheet,
         "project": {"code": record.project_code,
                     "protected_reference": _is_protected(record),
-                    **({"read_only_reason": bess_config.RELEASE_CLOSED_MESSAGE} if storage_closed else {})},
+                    **({"read_only_reason": storage_refusal.message} if storage_refusal else {})},
         "lines": lines,
         "projection": projection,
         "contingency": contingency,
@@ -1078,7 +1078,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
         # composite CAS (content_hash + workbook_version, row_version) and an
         # explicit session/project/operation-bound request token.
         "line_management": {
-            "csrf_tokens": {} if storage_closed else {
+            "csrf_tokens": {} if storage_refusal else {
                 op: mutation_token(request, project, sheet + "-" + op)
                 for op in ("add", "update", "deactivate", "reactivate", "reorder")
             },
@@ -1220,6 +1220,9 @@ async def react_revenue_contracts(request: Request, project: str):
     from app.v2.router import _build_revenue_contract_editor
     from app.workbook.financing_csrf import issue_token
 
+    from app.workbook.bess_config import storage_edit_refusal
+    refusal = storage_edit_refusal(record)
+
     try:
         editor = _jsonable(_build_revenue_contract_editor(pis, ws))
     except Exception:  # noqa: BLE001 - fail closed
@@ -1236,7 +1239,7 @@ async def react_revenue_contracts(request: Request, project: str):
                  "method": "form",
                  # The released Revenue writer retains its plain signed token
                  # contract; this is not a bound grid-edit or financing token.
-                 "csrf_token": tokens["csrf_token"],
+                 "csrf_token": "" if refusal else tokens["csrf_token"],
                  "content_hash": tokens["content_hash"],
                  "workbook_version": tokens["workbook_version"]},
     })
@@ -1565,10 +1568,10 @@ async def react_scenarios(request: Request, project: str):
     from app.persistence.scenarios_repository import list_scenarios
     from app.workbook import bess_config
 
-    storage_closed = bess_config.storage_v1_edits_closed(record)
+    storage_refusal = bess_config.storage_edit_refusal(record)
 
     def scenario_token(operation: str) -> str:
-        return "" if storage_closed else mutation_token(request, project, operation)
+        return "" if storage_refusal else mutation_token(request, project, operation)
 
     try:
         records = list_scenarios(owner, record.project_id, include_archived=True)
@@ -1597,7 +1600,7 @@ async def react_scenarios(request: Request, project: str):
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
         "project": {"code": record.project_code,
                     "protected_reference": _is_protected(record),
-                    **({"read_only_reason": bess_config.RELEASE_CLOSED_MESSAGE} if storage_closed else {})},
+                    **({"read_only_reason": storage_refusal.message} if storage_refusal else {})},
         "active_scenario_id": ws.active_scenario_id,
         "active_scenario_name": ws.active_scenario_name,
         "scenarios": scenarios,
@@ -1759,8 +1762,8 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
         "override_value": _jsonable(overrides[key]) if key in overrides else None,
         "overridden": key in overrides,
     } for key, label, unit in OVERRIDE_EDITOR_FIELDS if key in supported]
-    storage_closed = bess_config.storage_v1_edits_closed(record)
-    editable = not scenario.is_base_case and not _is_protected(record) and not storage_closed
+    storage_refusal = bess_config.storage_edit_refusal(record)
+    editable = not scenario.is_base_case and not _is_protected(record) and not storage_refusal
     return _json({
         "ok": True,
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -1772,8 +1775,8 @@ async def react_scenario_overrides(request: Request, project: str, scenario_id: 
         "interest_tax_override": interest_tax_key in overrides,
         "unsupported_override_keys": sorted(k for k in overrides if k != interest_tax_key and k not in supported),
         "mutations": {
-            "update": {"url": "/v2/workbook/scenarios/update-overrides", "csrf_token": "" if storage_closed else mutation_token(request, project, "scenario-update-overrides"), "fields": ["project", "scenario_id", "<field_id>"]},
-            "remove": {"url": "/v2/workbook/scenarios/remove-override", "csrf_token": "" if storage_closed else mutation_token(request, project, "scenario-remove-override"), "fields": ["project", "scenario_id", "field"]},
+            "update": {"url": "/v2/workbook/scenarios/update-overrides", "csrf_token": "" if storage_refusal else mutation_token(request, project, "scenario-update-overrides"), "fields": ["project", "scenario_id", "<field_id>"]},
+            "remove": {"url": "/v2/workbook/scenarios/remove-override", "csrf_token": "" if storage_refusal else mutation_token(request, project, "scenario-remove-override"), "fields": ["project", "scenario_id", "field"]},
             "note": "A scenario can override only the assumptions listed here; any other override is refused. "
                     "Saving an override never runs the model.",
         },

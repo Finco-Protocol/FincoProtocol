@@ -17,8 +17,11 @@ SCAN = ("app", "domain")
 SWITCH_SUFFIXES = ("ACTIVATION_ENABLED", "CANDIDATE_UI_ENABLED")
 
 # path -> switch name for switches that an owner has released (literal True expected).
+# A RELEASED switch is still a literal: False, a computed value or a deletion is rejected (see the tamper tests below).
 RELEASED = {
     ("app/workbook/multisenior_config.py", "ACTIVATION_ENABLED"),
+    # FINCO53G: limited standalone grid-merchant Storage V1 (owner decision 2026-12-05, D1/D6).
+    ("app/workbook/bess_config.py", "ACTIVATION_ENABLED"),
 }
 
 # switches that existed when the retired guards were replaced: they must keep existing (a deletion would silently
@@ -36,7 +39,6 @@ KNOWN_CLOSED = {
     ("app/v2/bess_candidate_router.py", "CANDIDATE_UI_ENABLED"),
     ("app/workbook/quarterly_frequency_config.py", "ACTIVATION_ENABLED"),
     ("app/workbook/junior_debt_config.py", "ACTIVATION_ENABLED"),
-    ("app/workbook/bess_config.py", "ACTIVATION_ENABLED"),
     ("domain/revenue/advanced_products.py", "ACTIVATION_ENABLED"),
 }
 
@@ -74,18 +76,50 @@ def test_every_unreleased_financial_candidate_is_literally_inactive():
     assert problems() == []
 
 
-@pytest.mark.parametrize("text", ["ACTIVATION_ENABLED = True\n", "import os\nACTIVATION_ENABLED = bool(os.environ.get('X'))\n"])
-def test_an_opened_or_computed_switch_is_rejected(tmp_path, text):
+def _copy_tree(tmp_path, skip=()):
     for rel, _ in KNOWN_CLOSED | RELEASED:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text((ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "app/workbook/bess_config.py").write_text(text, encoding="utf-8")
-    assert any("bess_config.py:ACTIVATION_ENABLED" in p for p in problems(tmp_path))
-
-
-def test_a_deleted_switch_is_rejected(tmp_path):
-    for rel, _ in KNOWN_CLOSED | RELEASED:
-        if rel != "app/workbook/junior_debt_config.py":
+        if rel not in skip:
             (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / rel).write_text((ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
-    assert any("junior_debt_config.py:ACTIVATION_ENABLED disappeared" in p for p in problems(tmp_path))
+
+
+def test_the_copied_tree_is_clean(tmp_path):
+    _copy_tree(tmp_path)
+    assert problems(tmp_path) == []
+
+
+@pytest.mark.parametrize("text", ["ACTIVATION_ENABLED = True\n", "import os\nACTIVATION_ENABLED = bool(os.environ.get('X'))\n",
+                                  "ACTIVATION_ENABLED = 1\n", "ACTIVATION_ENABLED = not False\n"])
+def test_an_opened_or_computed_switch_is_rejected(tmp_path, text):
+    """A still-closed switch (junior debt) opened literally or computed at import time is rejected."""
+    _copy_tree(tmp_path)
+    (tmp_path / "app/workbook/junior_debt_config.py").write_text(text, encoding="utf-8")
+    assert any("junior_debt_config.py:ACTIVATION_ENABLED must be the literal False" in p for p in problems(tmp_path))
+
+
+@pytest.mark.parametrize("text", ["ACTIVATION_ENABLED = False\n", "import os\nACTIVATION_ENABLED = os.environ.get('X') == '1'\n",
+                                  "ACTIVATION_ENABLED = bool(1)\n", "ACTIVATION_ENABLED = 1\n"])
+def test_a_released_switch_must_stay_the_literal_true(tmp_path, text):
+    """FINCO53G: the released Storage switch is the literal True; closing it silently, or computing it (env var, call,
+    non-bool), is rejected. Closing it is a reviewed edit of RELEASED (the rollback commit), never a value change alone."""
+    _copy_tree(tmp_path)
+    (tmp_path / "app/workbook/bess_config.py").write_text(text, encoding="utf-8")
+    assert any("bess_config.py:ACTIVATION_ENABLED must be the literal True" in p for p in problems(tmp_path))
+
+
+def test_released_and_closed_sets_are_exact():
+    assert RELEASED == {("app/workbook/multisenior_config.py", "ACTIVATION_ENABLED"),
+                        ("app/workbook/bess_config.py", "ACTIVATION_ENABLED")}
+    assert not (RELEASED & KNOWN_CLOSED)
+    # The other Storage switches (commercial candidate, M7 authority, candidate UI) stay closed.
+    assert {("app/bess_commercial_candidate/contracts.py", "ACTIVATION_ENABLED"),
+            ("app/services/m7_bess_authority.py", "ACTIVATION_ENABLED"),
+            ("app/v2/bess_candidate_router.py", "CANDIDATE_UI_ENABLED")} <= KNOWN_CLOSED
+    found = switches()
+    assert set(found) == KNOWN_CLOSED | RELEASED, sorted(set(found) ^ (KNOWN_CLOSED | RELEASED))
+
+
+@pytest.mark.parametrize("rel", ["app/workbook/junior_debt_config.py", "app/workbook/bess_config.py"])
+def test_a_deleted_switch_is_rejected(tmp_path, rel):
+    _copy_tree(tmp_path, skip=(rel,))
+    assert any(f"{rel}:ACTIVATION_ENABLED disappeared" in p for p in problems(tmp_path))

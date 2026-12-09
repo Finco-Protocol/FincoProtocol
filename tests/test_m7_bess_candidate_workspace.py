@@ -133,7 +133,15 @@ def test_adversarial_review_never_mutates_working_scenarios_or_history(env, enab
 @pytest.mark.parametrize("mutation", ["edit", "scenario"])
 def test_concurrent_edit_or_scenario_selection_discards_candidate_response(env, enabled, monkeypatch, mutation):
     from app.persistence.db import get_connection
+    from app.services.reference_seed_service import create_storage_project_once
     from app.v2 import bess_candidate_router as route
+
+    # Concurrent writes must come from an editable, creator-proven Storage project.
+    env.record, outcome = create_storage_project_once(
+        user_id="battery-owner", requested_name="Editable battery", capacity_mw=10,
+        country_market="XC", create_request_id="battery-candidate-concurrent-edit",
+    )
+    assert outcome == "created"
     original = route.evaluate
     from app.persistence.scenarios_repository import duplicate_scenario, list_scenarios, select_scenario
     child = duplicate_scenario("battery-owner", list_scenarios("battery-owner", env.record.project_id)[0].scenario_id)
@@ -155,4 +163,5 @@ def test_concurrent_edit_or_scenario_selection_discards_candidate_response(env, 
     monkeypatch.setattr(route, "evaluate", interleave)
     response = env.client.post("/v2/workbook/bess/candidate/validate", data=request)
     assert response.status_code == 409
+    assert response.json()["error"] == "BESS_CONTEXT_CHANGED"
     assert state(env) == changed[0]

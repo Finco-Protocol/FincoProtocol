@@ -139,6 +139,20 @@ def test_no_bound_readonly_badge_on_debt_sheet(hygiene_client):
 # ── §E: reference / working copy language ───────────────────────────────────
 
 def test_reference_working_copy_language_intact(hygiene_client):
+    # FINCO53G: Storage V1 is a limited release (PREVIEW tier); its protected reference is still never cloneable.
+    from app.product_capability import capability_by_key
+    payload = hygiene_client.get("/v2/model-react/library", cookies=_cookies()).json()
+    released = [r for r in payload["references"] if r["vertical"]["pilot_tier"] != "RELEASE_CLOSED"]
+    storage = next(r for r in payload["references"] if r["code"] == "generic_storage_reference-reference")
+    assert len(released) == 5 and storage["vertical"]["pilot_tier"] == "PREVIEW"
+    assert storage["protected_reference"] is True and capability_by_key("storage").cloneable is False
+    cloneable = [r for r in released if capability_by_key(r["vertical"]["key"]).cloneable]
+    assert len(cloneable) == 4 and storage not in cloneable
+
+
+def test_reference_working_copy_language_intact_after_the_storage_rollback(hygiene_client, monkeypatch):
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
     payload = hygiene_client.get("/v2/model-react/library", cookies=_cookies()).json()
     cloneable = [r for r in payload["references"] if r["vertical"]["pilot_tier"] != "RELEASE_CLOSED"]
     storage = next(r for r in payload["references"] if r["code"] == "generic_storage_reference-reference")

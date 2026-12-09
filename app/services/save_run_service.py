@@ -278,9 +278,19 @@ async def execute_save_run_route(
     for the full behavior map.
     """
     # ── 1. Snapshot + project/workspace resolution ──────────────────
+    # FINCO53G: a Storage form is refused before the legacy helper resolves (and would write) a project.
+    from app.workbook.bess_config import legacy_form_refusal
+    _form_refusal = legacy_form_refusal(snapshot)
+    if _form_refusal is not None:
+        return SaveRunRouteOutcome(context={"success": False, "error": _form_refusal}, status_code=409)
     project_record, workspace_state = deps.project_workspace_from_snapshot(
         user, snapshot
     )
+    # FINCO53G: a Storage project is never computed by the legacy /save-run path (typed refusal before any write).
+    from app.workbook.bess_config import legacy_run_refusal
+    _storage_refusal = legacy_run_refusal(project_record)
+    if _storage_refusal is not None:
+        return SaveRunRouteOutcome(context={"success": False, "error": _storage_refusal}, status_code=409)
     from app.persistence.project_lifecycle_repository import admit
     admit(project_record)
     project_code = project_record.project_code

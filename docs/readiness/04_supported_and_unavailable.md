@@ -5,7 +5,6 @@ What a reader might assume exists but does not today.
 
 | Feature | State | Detail |
 |---|---|---|
-| Storage | Preview | Limited/reference workflow. Working-copy runtime not released. |
 | Multi-user identity, roles, SSO and MFA | Proposed | The product has one operator account configured through the deployment environment, plus anonymous demo identities. There is no user directory, no roles, no single sign-on, no multi-factor authentication, no password reset and no per-user audit trail. These are proposed, not built. |
 | Network-edge protections | Requires operational controls | TLS termination, IP allow-listing, shared rate limiting, request-size limits and restricting operational endpoints are deployment controls. The repository ships example nginx and systemd configuration, which enforces HTTPS, TLS 1.2 or later and a 10 MB body limit but includes no rate limiting. The repository cannot prove how a live deployment is configured. |
 | Encryption at rest | Requires operational controls | The application does not encrypt the database, backups or exports itself. Encryption at rest, file permissions and key custody are host or volume controls that must be provided and evidenced by the deployment. |

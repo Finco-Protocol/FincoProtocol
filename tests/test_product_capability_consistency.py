@@ -64,7 +64,11 @@ def test_registry_imports_cleanly():
     )
     assert len(PRODUCT_CAPABILITIES) >= 5
     assert len(LIVE_CAPABILITIES) >= 3
-    assert len(PREVIEW_CAPABILITIES) >= 1
+    # FINCO53G: Storage (the last PREVIEW vertical) is a LIVE limited release; the partition stays exact and total.
+    assert {c.key for c in PREVIEW_CAPABILITIES} == set()
+    assert len(LIVE_CAPABILITIES) + len(PREVIEW_CAPABILITIES) + len(IN_DEVELOPMENT_CAPABILITIES) == len(PRODUCT_CAPABILITIES)
+    assert LIVE_KEYS == {c.key for c in LIVE_CAPABILITIES} and ProductStatus.PREVIEW.value == "PREVIEW"
+    assert API_AVAILABLE_KEYS <= LIVE_KEYS
     # EV Charging shipped via PR #89: no vertical is currently in development.
     assert len(IN_DEVELOPMENT_CAPABILITIES) >= 0
 
@@ -83,10 +87,12 @@ def test_ev_charging_is_live():
     assert "ev_charging" in keys
 
 
-def test_storage_is_preview():
-    from app.product_capability import PREVIEW_CAPABILITIES
-    keys = {c.key for c in PREVIEW_CAPABILITIES}
-    assert "storage" in keys
+def test_storage_is_a_limited_live_release():
+    """FINCO53G (replaces test_storage_is_preview): LIVE + runnable, never cloneable, never on the public API."""
+    from app.product_capability import LIVE_CAPABILITIES, PREVIEW_CAPABILITIES, capability_by_key
+    assert "storage" in {c.key for c in LIVE_CAPABILITIES} and "storage" not in {c.key for c in PREVIEW_CAPABILITIES}
+    storage = capability_by_key("storage")
+    assert storage.runnable and not storage.cloneable and not storage.api_available
 
 
 def test_ev_charging_live_capability_flags():
@@ -279,12 +285,20 @@ def test_no_surface_claims_ev_is_shipped():
 
 
 def test_live_keys_match_between_registry_and_api():
-    from app.product_capability import LIVE_CAPABILITIES
+    """FINCO53G D6: capability-aware exact equality. Every LIVE model key WITH ``api_available`` is a public API reference
+    key and vice versa; a LIVE key without public API (Storage: limited release, no API) is NOT exposed."""
+    from app.product_capability import LIVE_CAPABILITIES, PRODUCT_CAPABILITIES, API_AVAILABLE_KEYS
     from app.api.v1.model_reference import VALID_REFERENCE_KEYS
-    # Every live model-area key must have a corresponding reference key in the API
-    for cap in LIVE_CAPABILITIES:
-        if cap.product_area != "model":
-            continue
-        assert f"generic_{cap.key}_reference" in VALID_REFERENCE_KEYS, (
-            f"Live model key '{cap.key}' has no entry in VALID_REFERENCE_KEYS"
-        )
+    live_api = {f"generic_{c.key}_reference" for c in LIVE_CAPABILITIES if c.product_area == "model" and c.api_available}
+    assert live_api == set(VALID_REFERENCE_KEYS), sorted(live_api ^ set(VALID_REFERENCE_KEYS))
+    assert set(VALID_REFERENCE_KEYS) == {"generic_solar_reference", "generic_wind_reference",
+                                         "generic_data_center_reference", "generic_ev_charging_reference"}
+    # every API-exposed model key is LIVE (no PREVIEW/IN_DEVELOPMENT key behind the public API)
+    live_keys = {c.key for c in LIVE_CAPABILITIES}
+    assert {c.key for c in PRODUCT_CAPABILITIES if c.product_area == "model" and c.api_available} <= live_keys
+    # Storage-positive / Storage-API-negative controls
+    storage = next(c for c in PRODUCT_CAPABILITIES if c.key == "storage")
+    assert storage in LIVE_CAPABILITIES and storage.api_available is False and storage.cloneable is False
+    assert "storage" not in API_AVAILABLE_KEYS and "generic_storage_reference" not in VALID_REFERENCE_KEYS
+    # the only LIVE model keys without a public API are the explicitly limited ones
+    assert {c.key for c in LIVE_CAPABILITIES if c.product_area == "model" and not c.api_available} == {"storage"}

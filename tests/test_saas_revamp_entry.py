@@ -90,7 +90,22 @@ def test_library_has_no_project_commands_or_global_kpis(client_with_references):
     payload = response.json()
     assert payload["ok"] is True
     assert payload["projects"] == []
-    # Solar + Wind + Data Center + EV Charging are cloneable (Storage is RELEASE_CLOSED).
+    # FINCO53G: Solar + Wind + Data Center + EV Charging are cloneable; Storage V1 is a limited release (PREVIEW tier)
+    # whose protected reference is not cloneable. Nothing is RELEASE_CLOSED.
+    from app.product_capability import capability_by_key
+    released = [r for r in payload["references"] if r["vertical"]["pilot_tier"] != "RELEASE_CLOSED"]
+    closed = [r for r in payload["references"] if r["vertical"]["pilot_tier"] == "RELEASE_CLOSED"]
+    assert len(released) == 5 and closed == []
+    cloneable = [r for r in released if capability_by_key(r["vertical"]["key"]).cloneable]
+    assert sorted(r["vertical"]["key"] for r in cloneable) == ["data_center", "ev_charging", "solar", "wind"]
+    assert "kpis" not in payload
+
+
+def test_library_after_the_storage_rollback_has_one_closed_reference(client_with_references, monkeypatch):
+    from tests.bess_rollback import close_storage
+    close_storage(monkeypatch)
+    _, cookies = _cookie()
+    payload = client_with_references.get("/v2/model-react/library", cookies=cookies).json()
     cloneable = [r for r in payload["references"] if r["vertical"]["pilot_tier"] != "RELEASE_CLOSED"]
     closed = [r for r in payload["references"] if r["vertical"]["pilot_tier"] == "RELEASE_CLOSED"]
     assert len(cloneable) == 4 and len(closed) == 1

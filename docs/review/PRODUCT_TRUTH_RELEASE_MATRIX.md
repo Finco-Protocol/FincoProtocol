@@ -16,7 +16,7 @@ main `77f29ae` (post-#146 JEV Intelligence V1) + #147 truth corrections.
 | Model | Solar / Wind | SHIPPED | `app/product_capability.py`, capability contract tests | Model verticals (long-lived) | — |
 | Model | Data Center | SHIPPED | `app/product_capability.py` | A3.1 / PR #88 lineage | — |
 | Model | EV Charging | SHIPPED | `app/product_capability.py` | A3.2 lineage | runtime validation coverage narrower than Solar/Wind |
-| Model | Storage | PREVIEW (reference view only) | `app/product_capability.py` (`ProductStatus.PREVIEW`) | Storage reference PR | working-copy runtime not released |
+| Model | Storage | LIVE — limited release (standalone grid-merchant Storage V1) | `app/product_capability.py` (`ProductStatus.LIVE`, `cloneable=False`, `api_available=False`) | FINCO53G (owner decision 2026-12-05) | no clone, no public API; D7 operating envelope 25 y / 1 Storage Run per process |
 | Model | Product-run construction financing (IDC / commitment / structuring fees / initial DSRA / S&U) | SHIPPED | PR #144 (H-1 closed) | #144 | not a claim that all financing structures are supported |
 | Model | DSCR sculpting fail-closed feasibility | SHIPPED | PR #144 (H-2 closed) | #144 | no "unconditionally institutional-grade" convergence claims |
 | Model | Last Run authority | SHIPPED | runs/workspace persistence | canonical Last Run (COMMIT) | snapshot replaced by each subsequent committed run |

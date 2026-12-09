@@ -30,6 +30,7 @@ from app.persistence.db import get_cursor
 from app.persistence.projects_repository import resolve_accessible_project
 from app.persistence.workspace_repository import get_workspace_state
 from app.utils.workbook_flag import require_v2_active
+from app.workbook.bess_config import StorageV1ClosedError, storage_edit_refusal, storage_runtime_closed
 from app.workbook.registry import WORKBOOK
 from app.workbook.service import WorkbookService
 from app.workbook.workbook_identity import assemble_consistent_for_get
@@ -116,6 +117,15 @@ def _guard(request: Request, project: str):
     record, owner = resolve_accessible_project(user.user_id, project)
     if record is None:
         return RedirectResponse(url="/library?notice=project-unavailable", status_code=302)
+    storage_refusal = storage_edit_refusal(record)
+    if storage_refusal is None and storage_runtime_closed(record):
+        storage_refusal = StorageV1ClosedError()
+    if storage_refusal:
+        # FINCO53G: a closed Storage project or the Storage reference (rollback) gets a typed refusal from this legacy planner, never an unhandled 500;
+        # the project stays readable in the workbook, Run History and export. Nothing is written.
+        from html import escape
+        return HTMLResponse(f'<p role="alert" data-error-code="{storage_refusal.code}">{escape(str(storage_refusal))}</p>',
+                            status_code=409)
     ws = get_workspace_state(user_id=owner, project_id=record.project_id)
     if ws is None:
         return RedirectResponse(url="/library?notice=project-unavailable", status_code=302)
@@ -148,7 +158,7 @@ def _parse_rows(form, ctx):
 @profile_router.get("/spending-profiles", response_class=HTMLResponse)
 async def capex_spending_profiles_page(request: Request, project: str = "", saved: str = "", _: None = Depends(require_v2_active)):
     guard = _guard(request, project)
-    if isinstance(guard, RedirectResponse):
+    if isinstance(guard, (RedirectResponse, HTMLResponse)):
         return guard
     user, record, ws, owner = guard
     pis = WorkbookService.build_draft_input_set_from_workspace(ws)
@@ -163,7 +173,7 @@ async def capex_spending_profiles_page(request: Request, project: str = "", save
 async def capex_spending_profiles_preview(request: Request, project: str = Form(...), csrf_token: str = Form(...),
                                           _: None = Depends(require_v2_active)):
     guard = _guard(request, project)
-    if isinstance(guard, RedirectResponse):
+    if isinstance(guard, (RedirectResponse, HTMLResponse)):
         return guard
     user, record, ws, owner = guard
     pis = WorkbookService.build_draft_input_set_from_workspace(ws)
@@ -191,7 +201,7 @@ async def capex_spending_profiles_save(request: Request, project: str = Form(...
                                        content_hash: str = Form(...), action: str = Form("save"),
                                        _: None = Depends(require_v2_active)):
     guard = _guard(request, project)
-    if isinstance(guard, RedirectResponse):
+    if isinstance(guard, (RedirectResponse, HTMLResponse)):
         return guard
     user, record, ws, owner = guard
     pis = WorkbookService.build_draft_input_set_from_workspace(ws)
@@ -215,6 +225,9 @@ async def capex_spending_profiles_save(request: Request, project: str = Form(...
         save_profiles(owner=owner, project_id=record.project_id, expected_hash=content_hash,
                       expected_scenario_id=ws.active_scenario_id or "", raw=document)
     except CapexProfileConflict as exc:
+        ctx["error"] = exc.code
+        return _templates.TemplateResponse(request=request, name="capex_spending_profiles.html", context=ctx, status_code=409)
+    except StorageV1ClosedError as exc:
         ctx["error"] = exc.code
         return _templates.TemplateResponse(request=request, name="capex_spending_profiles.html", context=ctx, status_code=409)
     except (CapexProfileBindingError, ProfileError) as exc:

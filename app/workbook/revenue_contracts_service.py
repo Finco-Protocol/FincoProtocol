@@ -120,8 +120,12 @@ def save_contracts_in_tx(cur, *, owner, project_id, expected_hash, raw, inherit=
     project = cur.fetchone()
     from app.persistence.records import ProjectRecord
     from app.ui.protected_reference_service import is_protected_reference
-    if project is None or is_protected_reference(ProjectRecord.from_row(project)):
+    record = ProjectRecord.from_row(project) if project is not None else None
+    if record is None or is_protected_reference(record):
         raise RevenueContractConflict("Project is unavailable or read-only; reload")
+    from app.workbook.bess_config import storage_edit_refusal
+    if refusal := storage_edit_refusal(record):
+        raise refusal
     if field_id == "project_setup.bess.configuration" and project["project_type"].lower() != "storage":
         raise ValueError("BESS_STANDALONE_SCOPE_REQUIRED")
     cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?", (owner, project_id))

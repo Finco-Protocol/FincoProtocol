@@ -8,7 +8,7 @@ Derived from `app/product_capability.py`, so it follows the product.
 | Solar | Live | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Wind | Live | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Data Center | Live | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Storage | Preview | Yes | No | No | No | No | No | No |
+| Storage | Live | Yes | Yes | No | Yes | Yes | No | Yes |
 | EV Charging | Live | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 
 ## Known gaps
