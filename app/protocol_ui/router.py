@@ -25,9 +25,12 @@ import logging
 import os
 
 from fastapi import APIRouter, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+
+from app.runtime.model_execution import (
+    BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout, run_model_thread,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -63,26 +66,29 @@ async def protocol_verify(request: Request):
     if not user:
         return RedirectResponse(url="/login", status_code=302)
 
+    corpus = None
+    corpus_valid = False
+    error = None
+    status = 200
+    headers = None
     try:
         from finco_protocol.verification.public_corpus import (
             build_public_validation_corpus,
             verify_public_validation_corpus,
         )
-        corpus = await run_in_threadpool(build_public_validation_corpus)
+        corpus = await run_model_thread(build_public_validation_corpus)
         corpus_valid = verify_public_validation_corpus(corpus)
+    except ModelExecutionBusy as exc:
+        error = BUSY_MESSAGE
+        status = 429
+        headers = {"Retry-After": str(exc.retry_after_seconds), "X-Finco-Model-Busy": "1"}
+    except (ModelExecutionFailed, ModelExecutionTimeout):
+        error = "Verification corpus is temporarily unavailable."
+        status = 503
     except Exception:  # noqa: BLE001
         logger.exception("Verification corpus build failed")
-        return _templates.TemplateResponse(
-            request=request,
-            name="protocol_verify.html",
-            context={
-                "user": user,
-                "corpus": None,
-                "corpus_valid": False,
-                "error": "Verification corpus is temporarily unavailable.",
-            },
-            status_code=200,
-        )
+        corpus = None
+        error = "Verification corpus is temporarily unavailable."
 
     return _templates.TemplateResponse(
         request=request,
@@ -91,8 +97,10 @@ async def protocol_verify(request: Request):
             "user": user,
             "corpus": corpus,
             "corpus_valid": corpus_valid,
-            "error": None,
+            "error": error,
         },
+        status_code=status,
+        headers=headers,
     )
 
 

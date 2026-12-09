@@ -85,8 +85,13 @@ no persistence side effect.
 """
 from __future__ import annotations
 
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Union
+
+from app.runtime.model_execution import (
+    ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout, run_model_thread,
+)
 
 
 @dataclass
@@ -209,91 +214,22 @@ def _build_inline_error_outcome(message: str, status_code: int) -> DownloadRoute
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-async def execute_post_download_route(
-    *,
-    request: Any,
-    form: Any,
-    user: Any,
-    deps: DownloadRouteDeps,
-) -> DownloadRouteOutcome:
-    """Execute the POST /download orchestration and return a
-    ``DownloadRouteOutcome``.
+@dataclass(frozen=True)
+class _PreparedDownload:
+    demo: Any
+    project_record: Any
+    workspace_state: Any
+    runtime_origin: str
+    active_scenario_record: Any
+    runtime_warning: str | None
 
-    Behavior preserved from the legacy POST /download route
-    (Phase 51E-1 characterization):
 
-      * Auth redirect is route-owned (not in the service).
-      * ``await request.form()`` is route-owned.
-      * Form parsing: 12 form fields
-        (project_type, scenario, capacity_mw, tariff_eur_mwh,
-        p50_hours, total_capex_keur, opex_y1_keur, gearing_pct,
-        target_dscr, interest_rate_pct, tenor_years).
-      * Schema build + override construction: ``_build_schema_from_form``
-        then ``build_projectinputs(schema)``. On ``(ValueError,
-        Exception)`` returns HTMLResponse 400 with "Invalid input:" prefix.
-      * Snapshot + project/workspace resolution.
-      * Runtime guard for user_created projects.
-      * Runtime snapshot resolution via
-        ``_resolve_runtime_snapshot_source(...)`` for user_created
-        AND saved_state branches. **Parity quirk 11:** the
-        ``effective_runtime_origin`` (4th tuple element) is captured
-        into a local variable that is intentionally never read
-        downstream.
-      * Runtime origin mutation in non-user_created branch
-        (**quirk 3**): when ``runtime_origin == "saved_state" and
-        workspace_state.active_scenario_id``, mutate
-        ``runtime_origin = "saved_state"``.
-      * Project key resolution (**quirk 1**): user_created uses
-        "Solar" or "Wind" from canonical; template-seeded uses
-        "Generic Wind Reference" or "Generic Solar Reference" from normalized template_source, with
-        "Solar"/"Wind" fallback.
-      * Model execution: ``execute_production_demo`` (clean production authority seam).
-      * Replay metadata + scenario provenance.
-      * Baseline source flag if project_origin == "saved_baseline".
-      * Excel generation via ``build_excel_export_for_post_request``.
-      * Export error check: if ``export.has_error()``, return inline
-        error HTML with ``export.error_content`` and
-        ``export.status_code``.
-      * **Export audit (preserved, INTENDED):**
-        ``record_download_export(...)`` with full provenance.
-      * Success: ``StreamingResponse`` with hardcoded xlsx
-        media_type, route-constructed filename
-        (``f"finco_model_{project_type.lower()}_{scenario.lower()}.xlsx"``).
-      * Top-level ``except Exception`` (preserved): returns
-        HTMLResponse 500 with inline error page.
-    """
-    # ── 1. Form parsing (12 fields) ─────────────────────────────────
-    project_type = form.get("project_type", "")
-    scenario = form.get("scenario", "")
-    capacity_mw = form.get("capacity_mw", "")
-    tariff_eur_mwh = form.get("tariff_eur_mwh", "")
-    p50_hours = form.get("p50_hours", "")
-    total_capex_keur = form.get("total_capex_keur", "")
-    opex_y1_keur = form.get("opex_y1_keur", "")
-    gearing_pct = form.get("gearing_pct", "")
-    target_dscr = form.get("target_dscr", "")
-    interest_rate_pct = form.get("interest_rate_pct", "")
-    tenor_years = form.get("tenor_years", "")
-
-    # ── 2. Schema build + override construction ──────────────────────
-    # Preserved broad except (ValueError, Exception) — quirk 12.
-    try:
-        schema = deps.build_schema_from_form(
-            project_type, scenario,
-            capacity_mw, tariff_eur_mwh, p50_hours,
-            total_capex_keur, opex_y1_keur,
-            gearing_pct, target_dscr, interest_rate_pct, tenor_years,
-        )
-        override = deps.build_projectinputs(schema)
-    except (ValueError, Exception) as e:
-        return _build_inline_error_outcome(
-            message=f"Invalid input: {str(e)}", status_code=400,
-        )
-
+def _prepare_post_download(
+    deps: DownloadRouteDeps, user: Any, snapshot: dict, project_type: str, scenario: str, override: Any,
+) -> _PreparedDownload | DownloadRouteOutcome:
+    """Resolve the legacy workspace and compute while holding one admission."""
     # ── 3. Snapshot + project/workspace resolution ───────────────────
-    snapshot = deps.collect_form_snapshot(form)
     project_record, workspace_state = deps.project_workspace_from_snapshot(user, snapshot)
-    project_code = project_record.project_code
     effective_project_type = project_record.project_type or project_type
     runtime_origin = "factory_base_runtime"
     runtime_snapshot = None
@@ -396,6 +332,108 @@ async def execute_post_download_route(
         return _build_inline_error_outcome(
             message=err_str, status_code=500,
         )
+
+    return _PreparedDownload(
+        demo, project_record, workspace_state, runtime_origin, active_scenario_record, runtime_warning,
+    )
+
+
+async def execute_post_download_route(
+    *,
+    request: Any,
+    form: Any,
+    user: Any,
+    deps: DownloadRouteDeps,
+) -> DownloadRouteOutcome:
+    """Execute the POST /download orchestration and return a
+    ``DownloadRouteOutcome``.
+
+    Behavior preserved from the legacy POST /download route
+    (Phase 51E-1 characterization):
+
+      * Auth redirect is route-owned (not in the service).
+      * ``await request.form()`` is route-owned.
+      * Form parsing: 12 form fields
+        (project_type, scenario, capacity_mw, tariff_eur_mwh,
+        p50_hours, total_capex_keur, opex_y1_keur, gearing_pct,
+        target_dscr, interest_rate_pct, tenor_years).
+      * Schema build + override construction: ``_build_schema_from_form``
+        then ``build_projectinputs(schema)``. On ``(ValueError,
+        Exception)`` returns HTMLResponse 400 with "Invalid input:" prefix.
+      * Snapshot + project/workspace resolution.
+      * Runtime guard for user_created projects.
+      * Runtime snapshot resolution via
+        ``_resolve_runtime_snapshot_source(...)`` for user_created
+        AND saved_state branches. **Parity quirk 11:** the
+        ``effective_runtime_origin`` (4th tuple element) is captured
+        into a local variable that is intentionally never read
+        downstream.
+      * Runtime origin mutation in non-user_created branch
+        (**quirk 3**): when ``runtime_origin == "saved_state" and
+        workspace_state.active_scenario_id``, mutate
+        ``runtime_origin = "saved_state"``.
+      * Project key resolution (**quirk 1**): user_created uses
+        "Solar" or "Wind" from canonical; template-seeded uses
+        "Generic Wind Reference" or "Generic Solar Reference" from normalized template_source, with
+        "Solar"/"Wind" fallback.
+      * Model execution: ``execute_production_demo`` (clean production authority seam).
+      * Replay metadata + scenario provenance.
+      * Baseline source flag if project_origin == "saved_baseline".
+      * Excel generation via ``build_excel_export_for_post_request``.
+      * Export error check: if ``export.has_error()``, return inline
+        error HTML with ``export.error_content`` and
+        ``export.status_code``.
+      * **Export audit (preserved, INTENDED):**
+        ``record_download_export(...)`` with full provenance.
+      * Success: ``StreamingResponse`` with hardcoded xlsx
+        media_type, route-constructed filename
+        (``f"finco_model_{project_type.lower()}_{scenario.lower()}.xlsx"``).
+      * Top-level ``except Exception`` (preserved): returns
+        HTMLResponse 500 with inline error page.
+    """
+    # ── 1. Form parsing (12 fields) ─────────────────────────────────
+    project_type = form.get("project_type", "")
+    scenario = form.get("scenario", "")
+    capacity_mw = form.get("capacity_mw", "")
+    tariff_eur_mwh = form.get("tariff_eur_mwh", "")
+    p50_hours = form.get("p50_hours", "")
+    total_capex_keur = form.get("total_capex_keur", "")
+    opex_y1_keur = form.get("opex_y1_keur", "")
+    gearing_pct = form.get("gearing_pct", "")
+    target_dscr = form.get("target_dscr", "")
+    interest_rate_pct = form.get("interest_rate_pct", "")
+    tenor_years = form.get("tenor_years", "")
+
+    # ── 2. Schema build + override construction ──────────────────────
+    # Preserved broad except (ValueError, Exception) — quirk 12.
+    try:
+        schema = deps.build_schema_from_form(
+            project_type, scenario,
+            capacity_mw, tariff_eur_mwh, p50_hours,
+            total_capex_keur, opex_y1_keur,
+            gearing_pct, target_dscr, interest_rate_pct, tenor_years,
+        )
+        override = deps.build_projectinputs(schema)
+    except (ValueError, Exception) as e:
+        return _build_inline_error_outcome(
+            message=f"Invalid input: {str(e)}", status_code=400,
+        )
+
+    snapshot = deps.collect_form_snapshot(form)
+    # Legacy resolution may initialize a workspace. Admit before that step and
+    # carry the lifecycle context into the worker. Audit only a returned export.
+    prepared = await run_model_thread(
+        copy_context().run, _prepare_post_download, deps, user, snapshot, project_type, scenario, override,
+    )
+    if isinstance(prepared, DownloadRouteOutcome):
+        return prepared
+    demo = prepared.demo
+    project_record = prepared.project_record
+    project_code = project_record.project_code
+    workspace_state = prepared.workspace_state
+    runtime_origin = prepared.runtime_origin
+    active_scenario_record = prepared.active_scenario_record
+    runtime_warning = prepared.runtime_warning
 
     # ── 6. Replay metadata + provenance + Excel generation ───────────
     try:
@@ -533,7 +571,7 @@ async def execute_get_download_route(
         # ── 1. Model execution (no override) — PR-8 production authority ──
         from app.services.production_waterfall_seam import execute_production_demo
 
-        demo, _authority_meta = execute_production_demo(project_type, scenario)
+        demo, _authority_meta = await run_model_thread(execute_production_demo, project_type, scenario)
 
         # ── 2. Truthful project lineage (PR-8 final correction) ─────────
         # ARTIFACT_PROJECT_LINEAGE_MATCHES_EXECUTED_PROJECT: the replay/
@@ -609,6 +647,8 @@ async def execute_get_download_route(
             headers={"Content-Length": str(len(export.bytes_data))},
             is_error=False,
         )
+    except (ModelExecutionBusy, ModelExecutionFailed, ModelExecutionTimeout):
+        raise  # No workbook or audit record is written on executor refusal.
     except Exception as e:  # noqa: BLE001
         # Top-level broad catch (quirk 9)
         return _build_inline_error_outcome(
