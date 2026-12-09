@@ -1465,9 +1465,8 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
         BUSY_CODE, BUSY_MESSAGE, FAILED_CODE, ModelExecutionBusy,
         ModelExecutionFailed, ModelExecutionTimeout, ModelWorkerError, run_model_process,
     )
-    from app.services.production_financial_authority import CleanNotReadyError
     from app.workbook.revenue_commercial_stress import (
-        CommercialStressUnavailable, compare_commercial_cases,
+        CommercialStressCalculationFailed, CommercialStressUnavailable, compare_commercial_cases,
     )
 
     user = _get_current_user(request)
@@ -1559,7 +1558,7 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
     except (CommercialStressUnavailable, ValueError, TypeError) as exc:
         return render_stress(error=str(exc), status=422)
     except Exception:
-        return render_stress(error=financial_error, status=422)
+        return executor_error(FAILED_CODE, executor_message, 503)
 
     try:
         # Both clean financial calculations run serially under one admission.
@@ -1575,18 +1574,25 @@ async def v2_revenue_commercial_stress(request: Request, _: None = Depends(requi
     except (ModelExecutionTimeout, ModelExecutionFailed) as exc:
         return executor_error(exc.code, executor_message, 503)
     except ModelWorkerError as exc:
-        message = exc.message if exc.error_type == "CommercialStressUnavailable" else financial_error
-        return render_stress(error=message, status=422)
+        if exc.error_type == CommercialStressUnavailable.__name__:
+            return render_stress(error=exc.message, status=422)
+        if exc.error_type == CommercialStressCalculationFailed.__name__:
+            return render_stress(error=financial_error, status=422)
+        return executor_error(FAILED_CODE, executor_message, 503)
     except CommercialStressUnavailable as exc:
         return render_stress(error=str(exc), status=422)
-    except CleanNotReadyError:
+    except CommercialStressCalculationFailed:
         return render_stress(error=financial_error, status=422)
     except Exception:
         return executor_error(FAILED_CODE, executor_message, 503)
 
     # Reject a result calculated against a workbook/scenario changed mid-flight.
-    ws_latest = get_workspace_state(owner, record.project_id)
-    if ws_latest is None or _build_pis_with_composite_identity(ws_latest, record, owner).content_hash != expected:
+    try:
+        ws_latest = get_workspace_state(owner, record.project_id)
+        latest = _build_pis_with_composite_identity(ws_latest, record, owner) if ws_latest is not None else None
+    except Exception:
+        return executor_error(FAILED_CODE, executor_message, 503)
+    if latest is None or latest.content_hash != expected:
         return JSONResponse({"error": "REVENUE_STRESS_STALE_CAS: inputs changed during comparison"}, status_code=409)
     return render_stress(result=result)
 
