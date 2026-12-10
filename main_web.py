@@ -6040,6 +6040,10 @@ async def load_scenario_endpoint(request: Request, scenario_id: str):
     record = get_scenario(scenario_id, user.user_id)
     if record is None:
         return JSONResponse({"error": "Scenario not found"}, status_code=404)
+    from app.persistence.projects_repository import get_project
+    from app.workbook.bess_config import legacy_scenario_load_refusal
+    if refusal := legacy_scenario_load_refusal(get_project(record.project_id, user.user_id)):
+        raise refusal
     bind_workspace_to_scenario(
         user.user_id,
         record.project_id,

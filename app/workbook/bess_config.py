@@ -119,6 +119,21 @@ def legacy_storage_edit_refusal(user_id: str, snapshot: dict) -> StorageV1Closed
     return None
 
 
+LEGACY_LOAD_UNSUPPORTED = "LEGACY_SCENARIO_LOAD_STORAGE_UNSUPPORTED"
+
+
+def legacy_scenario_load_refusal(project_record) -> StorageV1ClosedError | None:
+    """The legacy ``/scenarios/{id}/load`` replaces draft and saved inputs with the scenario's stored form snapshot, which does
+    not carry the battery contract or the run confirmation: always refused for Storage, released or not."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return None
+    if storage_v1_edits_closed(project_record):
+        return StorageV1ClosedError()
+    return StorageV1ClosedError(LEGACY_LOAD_UNSUPPORTED, (
+        "Storage scenarios are opened from the workbook scenario selector, which keeps the battery contract and the confirmed "
+        "costs and tax. Nothing was changed."))
+
+
 def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
     """Check Storage edit authority before a transactional scenario write."""
     if not project_id:
