@@ -1,7 +1,7 @@
 """The legacy ``GET /scenarios/{id}/load`` never rewrites a Storage project.
 
 It used to answer 200 and replace draft and saved inputs with the creation-time form snapshot (battery contract and run
-confirmation dropped, capacity and horizon reset), released or rolled back, while the sibling legacy routes refuse."""
+confirmation dropped, capacity and horizon reset), whether Storage was released or rolled back."""
 from dataclasses import replace
 
 import pytest
