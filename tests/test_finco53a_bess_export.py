@@ -171,7 +171,7 @@ def test_closing_storage_preserves_committed_history_and_blocks_new_writes(relea
 
 
 def test_closing_storage_blocks_legacy_scenario_state_and_investor_writers(released, monkeypatch):
-    """Every writer found reachable on a released Storage project refuses after closure; open state proves the route is real."""
+    """Every legacy writer refuses a Storage project after closure; investor agreement and scenario add are shown writing while open."""
     import re
     from app import product_capability as capabilities
     from app.auth import COOKIE_NAME, create_session_token, generate_csrf_token
@@ -213,7 +213,7 @@ def test_closing_storage_blocks_legacy_scenario_state_and_investor_writers(relea
             content_hash=re.search('name="content_hash" value="([^"]*)"', page.text).group(1),
             csrf_token=re.search('name="csrf_token" value="([^"]*)"', page.text).group(1))
 
-    # Open: the same routes really write, so a closed refusal below is the closure and not a fallback.
+    # Open: these two routes really write, so their closed refusal below is the closure and not a fallback.
     assert legacy.post("/v2/workbook/investor/agreement", data=agreement_form(1),
                        headers={"HX-Request": "true"}).status_code == 200
     created = legacy.post("/scenarios/add", data={"project_code": code, "scenario_name": "Legacy", "csrf_token": token})
