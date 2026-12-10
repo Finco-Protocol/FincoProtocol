@@ -105,8 +105,9 @@ def test_unproven_legacy_storage_rate_is_refused_without_creating_anything(relea
     ref = _legacy_reference(ratio)
     before, codes = _reference_bytes(ref), _codes()
     response = _create(released)
-    assert response.status_code != 200
-    assert response.status_code < 500, response.text[:400]
-    assert "RATE_UNIT_PROVENANCE_AMBIGUOUS" in response.text or response.json().get("code")
+    assert response.status_code == 400, response.text[:400]
+    body = response.json()
+    assert body["code"] == "CREATE_REFUSED"
+    assert "RATE_UNIT_PROVENANCE_AMBIGUOUS" in json.dumps(body)
     assert _codes() == codes                                     # no working copy, no partial row
     assert _reference_bytes(ref) == before
