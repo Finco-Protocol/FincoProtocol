@@ -26,6 +26,34 @@ def _flat(rel: str) -> str:
     return " ".join(_read(rel).split()).lower()
 
 
+def _probe_main_web(extra_env: dict, paths: list) -> dict:
+    """GET paths from a freshly started main_web process (env-dependent route mounting is read at import)."""
+    import json
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    env = os.environ.copy()
+    env.update({"FINCO_RLIVE_WARMING_ENABLED": "0", "PYTHONPATH": str(REPO)})
+    env.update(extra_env)
+    code = (
+        "import json, sys\n"
+        "from fastapi.testclient import TestClient\n"
+        "import main_web\n"
+        "res = {}\n"
+        "with TestClient(main_web.app) as c:\n"
+        f"    for p in {paths!r}:\n"
+        "        r = c.get(p, follow_redirects=False)\n"
+        "        res[p] = {'status': r.status_code, 'text': r.text}\n"
+        "print(json.dumps(res))\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        env["FINCO_DB_PATH"] = os.path.join(tmp, "probe.db")
+        out = subprocess.check_output([sys.executable, "-c", code], cwd=str(REPO), env=env, text=True)
+    return json.loads(out.strip().splitlines()[-1])
+
+
 class TestYieldTruth:
     def test_yield_flags_default_off(self):
         from finco_yield import flags
@@ -124,8 +152,36 @@ class TestPR153And156Truth:
         described; it must still never be called an executable price."""
         road = _flat("docs/ROADMAP.md")
         assert "r-live snapshot-first ux" in road
+        # Market content was intentionally removed from the Model docs (RADAR01). The non-executable-price
+        # disclosure is retained, and still asserted, on the R-LIVE rollback pages that actually show prices.
+        for rel, phrase in (
+            ("app/templates/radar/r_live_landing.html", "not tradeable or executable prices"),
+            ("app/templates/radar/r_live_detail.html", "not a tradeable or executable price"),
+        ):
+            assert phrase in _flat(rel), rel
+
+    def test_rollback_rlive_page_response_discloses_reference_only_prices(self):
+        """Behavioral evidence: a fresh flag-1 process serves the legacy R-LIVE page with the disclosure."""
+        out = _probe_main_web({"FINCO_MOUNT_RADAR": "1"}, ["/radar/r-live"])
+        assert out["/radar/r-live"]["status"] == 200
+        text = " ".join(out["/radar/r-live"]["text"].split()).lower()
+        assert "reference observations only" in text
+        assert "not tradeable or executable prices" in text
+
+    def test_model_docs_exclude_market_discovery_but_keep_limitations_and_verification_truth(self):
+        import re
+
+        docs_src = _read("app/templates/protocol_docs.html")
+        hrefs = re.findall(r'href="([^"]+)"', docs_src)
+        assert not [h for h in hrefs if h.startswith(("/radar", "/crypto", "/yield"))]
         docs = _flat("app/templates/protocol_docs.html")
-        assert "not executable" in docs
+        for market_product in ("r-live", "tokenized", "execution-simulation", "/radar/"):
+            assert market_product not in docs, market_product
+        # Model limitations and verification claims remain truthful.
+        assert "voluntary early repayment" in docs and "not_supported" in docs
+        assert "run integrity" in docs and "not economic truth" in docs
+        assert "signed run ≠ finco verify" in docs
+        assert "production verified assets" in docs or "verified_asset_v1" in docs
 
     def test_m6_engine_capability_shipped_not_user_exposed(self):
         road = _flat("docs/ROADMAP.md")
