@@ -108,8 +108,12 @@ def test_competing_change_before_commit_is_refused_and_a_new_offer_resets_acknow
         record = get_project_by_code(USER, code)
         ws = get_workspace_state(USER, record.project_id)
         snap = dict(ws.draft_snapshot, tax_corporate_rate_pct="0")
+        # FINCO53N: each side keeps the rate lineage exactly as stored (draft JSON-encoded by input_set, saved as a dict).
+        saved_snap = dict(snap)
+        if "_finval_interest_rate_origin" in ws.saved_snapshot:
+            saved_snap["_finval_interest_rate_origin"] = ws.saved_snapshot["_finval_interest_rate_origin"]
         save_workspace_state(user_id=USER, project_id=record.project_id, project_code=code, draft_snapshot=snap,
-                             saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+                             saved_snapshot=saved_snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
         page.locator("[data-bess-run-confirm-save='true']").click()
         expect(page.locator("[data-bess-run-confirm-note='error']")).to_contain_text("changed after these values were shown", timeout=30000)
         assert _scopes(code) == {} and _history(code) == 0                 # the stale values were NOT confirmed
