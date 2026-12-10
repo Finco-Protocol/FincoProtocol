@@ -514,6 +514,9 @@ if FINCO_MOUNT_RADAR:
     from app.radar_ui.router import router as _radar_router
     app.include_router(_radar_router)
 
+    from app.v2.nonmodel_router import router as _nonmodel_router
+    app.include_router(_nonmodel_router, prefix="/v2")
+
 # -- FINCO Protocol Shell (Unified home + Verify surface) ----------------------
 from app.protocol_ui.router import router as _protocol_router
 from app.trust_readiness.router import router as _trust_readiness_router
@@ -547,8 +550,9 @@ if FINCO_MOUNT_RADAR:
     from app.api.v1.router import router as _api_v1_router
     app.include_router(_api_v1_router, prefix="/api/v1")
 else:
-    from app.api.v1.model_router import router as _api_v1_model_router
+    from app.api.v1.model_router import meta_router as _api_v1_model_meta, router as _api_v1_model_router
     app.include_router(_api_v1_model_router, prefix="/api/v1")
+    app.include_router(_api_v1_model_meta, prefix="/api/v1")
 
 # -- FINCO Public R-LIVE & RWA Basis API v1.1 (Radar-owned) --------------------
 if FINCO_MOUNT_RADAR:
@@ -634,8 +638,21 @@ templates.env.filters["intcomma"] = _intcomma
 # back to the installed `static` package in a clean-install environment.
 from app._asset_paths import resolve_static_dir as _resolve_static_dir
 _static_dir = _resolve_static_dir(BASE_DIR)
+class _ModelStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        if not FINCO_MOUNT_RADAR and (
+            path.startswith("radar" + os.sep) or path in {
+                os.path.join("css", "yield.css"),
+                os.path.join("react", "finco-nonmodel.js"),
+                os.path.join("react", "finco-nonmodel.css"),
+            }
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+        return await super().get_response(path, scope)
+
+
 if _static_dir:
-    app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+    app.mount("/static", _ModelStaticFiles(directory=_static_dir), name="static")
 
 # -- Observability middleware -------------------------------------------------
 # Import only if middleware files exist (graceful degradation)

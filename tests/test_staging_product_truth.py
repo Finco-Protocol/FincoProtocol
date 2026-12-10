@@ -21,6 +21,22 @@ def _flat(rel: str) -> str:
     return " ".join(_read(rel).split())
 
 
+def _hist() -> str:
+    """Historical product record. Market product truth (Radar/Yield/Crypto/JEV) lives here and in README, not on
+    the Model-only public pages (RADAR01 owner decision)."""
+    return _flat("docs/ROADMAP.md")
+
+
+def _hrefs(rel: str) -> list[str]:
+    import re
+
+    return re.findall(r'href="([^"]+)"', _read(rel))
+
+
+def _market_hrefs(rel: str) -> list[str]:
+    return [h for h in _hrefs(rel) if h.startswith(("/radar", "/crypto", "/yield"))]
+
+
 @pytest.fixture(scope="module")
 def rendered():
     import tempfile, os
@@ -78,42 +94,55 @@ class TestDocsTrustStack:
         assert "Reference Regression Check" in docs
 
     def test_docs_r_live_first_class(self):
+        # Model docs carry no market product discovery (owner decision); the R-LIVE truths are asserted where
+        # they are still served: the rollback R-LIVE pages and the README/ROADMAP records.
         docs = _flat("app/templates/protocol_docs.html")
-        assert "R-LIVE" in docs
-        assert "not tradeable or executable prices" in docs
-        assert "AVAILABLE / STALE / UNAVAILABLE" in docs
-        assert "1h / 24h" in docs
-        assert "no ticker-based or fuzzy lookup" in docs
+        assert "R-LIVE" not in docs
+        assert not _market_hrefs("app/templates/protocol_docs.html")
+        landing = _flat("app/templates/radar/r_live_landing.html")
+        detail = _flat("app/templates/radar/r_live_detail.html")
+        assert "not tradeable or executable prices" in landing
+        assert "not a tradeable or executable price" in detail
+        assert "AVAILABLE / STALE / UNAVAILABLE" in detail
+        assert "AVAILABLE / STALE / UNAVAILABLE" in _hist()
+        assert "1h/24h" in _flat("README.md")
+        assert "no ticker-based or fuzzy lookup" in _flat("README.md")
 
 
 class TestRoadmapTruth:
     def test_roadmap_primary_architecture_and_bands(self):
         road = _flat("app/templates/protocol_roadmap.html")
-        assert "MODEL · RADAR · YIELD · CRYPTO" in road
+        assert "FINCO MODEL" in road
+        assert "MODEL · RADAR · YIELD · CRYPTO" not in road
         assert "VERIFY · API · $FINCO" in road
         for status in ("LIVE / IMPLEMENTED", "Q4 2026", "Q1 2027", "LATER"):
             assert status in road
+        assert not _market_hrefs("app/templates/protocol_roadmap.html")
+        # The four-product architecture remains documented in the historical roadmap record.
+        hist = _hist()
+        for product in ("**MODEL**", "**RADAR**", "**YIELD**", "**CRYPTO**"):
+            assert product in hist, product
+        assert "VERIFY · API · $FINCO" in hist
 
     def test_roadmap_active_section(self):
         road = _flat("app/templates/protocol_roadmap.html")
         assert "Active now" in road
-        assert "JEV Radar Intelligence V1" in road
+        assert "Signed Run Public Trust — M-2" in road
+        assert "JEV Radar Intelligence V1" not in road
+        assert "JEV Radar Intelligence V1" in _hist()
 
     def test_roadmap_jev_merged_experimental_truth(self):
-        road = _flat("app/templates/protocol_roadmap.html")
-        jev_card = road[road.index("JEV Radar Intelligence V1"):]
-        jev_card = jev_card[:jev_card.index("Signed Run Public Trust")]
-        assert "EXPERIMENTAL — merged (PR #146)" in jev_card
-        assert "IN DEVELOPMENT" not in jev_card
-        assert "not shipped" not in jev_card
-        assert "default OFF" in jev_card
-        assert "SHADOW" in jev_card and "VISIBLE" in jev_card
-        assert "SKIPPED_NO_KEY" in jev_card
-        assert "JEV interprets. FINCO authorities remain authoritative." in jev_card
-        assert "No investment recommendations" in jev_card
-        assert "no trading signals" in jev_card
-        assert "no price prediction" in jev_card
-        assert "no Verify or identity authority" in jev_card
+        assert "JEV" not in _flat("app/templates/protocol_roadmap.html")
+        hist = _hist()
+        start = hist.index("**JEV Radar Intelligence V1**")
+        jev = hist[start:hist.index(" --- ", start)]      # the JEV paragraph, up to the next section rule
+        assert "### Experimental but merged" in hist
+        assert "EXPERIMENTAL" in jev
+        assert "Runtime defaults OFF" in jev
+        assert "enabled-without-mode is SHADOW" in jev
+        assert "VISIBLE requires explicit configuration" in jev
+        assert "JEV interprets FINCO evidence" in jev
+        assert "IN DEVELOPMENT" not in jev
 
     def test_jev_module_matches_public_truth(self):
         from app.radar_rwa.jev_intelligence.config import JevIntelligenceConfig
@@ -147,27 +176,33 @@ class TestRoadmapTruth:
 
     def test_roadmap_yield_merged_but_execution_inactive_truth(self):
         road = _flat("app/templates/protocol_roadmap.html")
-        assert "FINCO Yield" in road
-        assert "IMPLEMENTED / FEATURE-GATED" in road
-        assert "PR #148, not merged" not in road
-        assert "FINCO_YIELD_ENABLED defaults OFF" in road
-        assert "FINCO_YIELD_EXECUTION_ENABLED defaults OFF" in road
-        assert "Non-custodial" in road
-        assert "no server signing" in road
-        assert "no automatic broadcast" in road
-        assert "no FINCO-owned vault" in road
-        assert "no production mainnet money movement" in road
-        assert "External alert delivery is NOT SHIPPED" in road
-        assert "Explore → Underwrite → Evidence → Monitor → Act" in road
+        assert "FINCO Yield" not in road
+        assert not _market_hrefs("app/templates/protocol_roadmap.html")
+        hist = _hist()
+        assert "FINCO Yield" in hist
+        assert "PR #148 is merged" in hist
+        assert "PR #148, not merged" not in hist
+        assert "Yield execution remains OFF" in hist
+        assert "`FINCO_YIELD_ENABLED=0` by default" in hist
+        assert "`FINCO_YIELD_EXECUTION_ENABLED=0` by default" in hist
+        assert "no custody" in hist
+        assert "no server signing" in hist
+        assert "no automatic broadcast" in hist
+        assert "no FINCO-owned vault" in hist
+        assert "no production mainnet money movement" in hist
+        assert "external alert delivery is **NOT SHIPPED**" in hist
+        assert "Explore → Underwrite → Evidence → Monitor → Act" in hist
 
     def test_roadmap_crypto_utility_not_production_active(self):
         road = _flat("app/templates/protocol_roadmap.html")
-        assert "production FINCO deployment count = 0" in road
-        assert "token gating default = OFF" in road
-        assert "chain = UNSET" in road
-        assert "token contract = UNSET" in road
-        assert "production threshold = UNSET" in road
-        assert "production token activation is not configured" in road
+        assert "production token activation is not configured" in road     # Model roadmap keeps the fail-closed line
+        hist = _hist()
+        assert "production approved `$FINCO` deployment count = **0**" in hist
+        assert "token gating default = **OFF**" in hist
+        assert "production chain = **UNSET**" in hist
+        assert "production token contract = **UNSET**" in hist
+        assert "production threshold = **UNSET**" in hist
+        assert "Production token activation is not configured" in hist
 
     def test_roadmap_model_market_bridge(self):
         road = _flat("app/templates/protocol_roadmap.html")
@@ -181,16 +216,20 @@ class TestRoadmapTruth:
         assert "Token economics are not final; token launch is not claimed" in road
 
     def test_roadmap_wallet_identity_implemented_foundation(self):
+        # Wallet identity is a $FINCO protocol-layer feature; its EIP-1193 / EIP-191 foundation is described on
+        # the $FINCO page (secondary Model navigation), while the Model roadmap keeps the fail-closed activation line.
         road = _flat("app/templates/protocol_roadmap.html")
-        assert "foundation shipped" in road
-        assert "EIP-1193" in road
-        assert "EIP-191" in road
         assert "production token activation is not" in road
+        finco = _flat("app/templates/protocol/finco.html")
+        assert "EIP-1193" in finco
+        assert "EIP-191" in finco
+        assert "Not necessarily production-active" in finco
 
     def test_roadmap_shipped_truth_chips(self):
         road = _flat("app/templates/protocol_roadmap.html")
         assert "Run Integrity" in road
-        assert "R-LIVE" in road
+        assert "R-LIVE" not in road                      # market evidence chip removed from the Model roadmap
+        assert "R-LIVE" in _hist()
         assert "Reference Regression" in road or "Reference Regression Check" in road
         assert "DSCR-sculpting fail-closed feasibility" in road
         assert "production Verified assets: 0" in road
@@ -198,8 +237,10 @@ class TestRoadmapTruth:
     def test_roadmap_r_live_no_generic_300s_freshness_claim(self):
         road = _flat("app/templates/protocol_roadmap.html")
         assert "300-second freshness" not in road
-        assert "300-second TWAP" in road
-        assert "fail-closed freshness rules" in road
+        assert "R-LIVE" not in road and "TWAP" not in road
+        hist = _hist()
+        assert "300-second freshness" not in hist
+        assert "300-second TWAP" in hist
 
     def test_roadmap_later_uses_bands(self):
         road = _flat("app/templates/protocol_roadmap.html")
@@ -281,10 +322,13 @@ class TestMasterWorkflowInventory:
         assert "300-second TWAP" in road
 
     def test_api_page_documents_r_live(self):
+        # The Model API page documents only Model endpoints; R-LIVE API documentation stays in the README
+        # (rollback record) and the legacy v1.1 routes are mounted only with FINCO_MOUNT_RADAR=1.
         api = _flat("app/templates/protocol_api.html")
-        assert "R-LIVE — On-Chain Reference Observations" in api
-        assert "/api/v1.1/radar/r-live/assets" in api
-        assert "Observations are not executable prices" in api
+        assert "R-LIVE" not in api and "/radar/" not in api and "/api/v1.1/radar/r-live/assets" not in api
+        readme = _flat("README.md")
+        assert "/api/v1.1/radar/r-live/assets" in readme
+        assert "it is not a tradeable or executable price" in readme
 
     def test_release_matrix_exists_and_current(self):
         matrix = _read("docs/review/PRODUCT_TRUTH_RELEASE_MATRIX.md")

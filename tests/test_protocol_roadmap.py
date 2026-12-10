@@ -30,16 +30,18 @@ def test_roadmap_release_baseline_and_quarters():
         "Wind",
         "Data Center",
         "Q4 2026",
-        "FINCO Signals",
-        "Wallet Identity",
         "On-chain Verify",
         "Q1 2027",
-        "FINCO Fair Value",
-        "Fundamental Gap",
-        "Tokenization Premium",
-        "FINCO Agent Alpha",
+        "FINCO Proof / Onchain Attestation",
+        "Institutional Model Runs",
     ):
         assert phrase in html
+
+
+def test_roadmap_excludes_legacy_product_cards():
+    html = _client().get("/roadmap").text
+    for label in ("FINCO Radar", "FINCO Yield", "FINCO Crypto", "External Trade Center"):
+        assert label not in html
 
 
 def test_roadmap_model_sales_track_is_explicit():

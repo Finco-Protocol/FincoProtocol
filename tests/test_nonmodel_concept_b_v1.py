@@ -166,10 +166,12 @@ def test_host_template_contract() -> None:
         "the non-model host page must never load the MODEL bundle"
 
 
-def test_router_is_composed_into_the_v2_route_table() -> None:
-    source = (REPO / "app" / "v2" / "router.py").read_text(encoding="utf-8")
-    assert "from app.v2.nonmodel_router import router as nonmodel_router" in source
-    assert "router.include_router(nonmodel_router)" in source
+def test_router_is_mounted_only_with_legacy_radar():
+    source = (REPO / "main_web.py").read_text(encoding="utf-8")
+    radar_mount = source.split("if FINCO_MOUNT_RADAR:", 1)[1].split("# -- FINCO Protocol Shell", 1)[0]
+    assert 'from app.v2.nonmodel_router import router as _nonmodel_router' in radar_mount
+    assert 'app.include_router(_nonmodel_router, prefix="/v2")' in radar_mount
+    assert "nonmodel_router" not in (REPO / "app" / "v2" / "router.py").read_text()
 
 
 @pytest.fixture()

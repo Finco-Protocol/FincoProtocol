@@ -166,30 +166,14 @@ class TestProtocolHomeDesktop:
             "Protocol nav (.proto-nav) not found on home page"
         )
         nav_text = page.inner_text(".proto-nav")
-        assert "Radar" in nav_text
         assert "Model" in nav_text
         assert "API" in nav_text
         assert "Verify" not in nav_text
-
-        # Blueprint pass: home uses editorial architecture section (.proto-arch__product)
-        # instead of equal-weight cards. Accept either the new product items
-        # or the legacy proto-card class so both designs satisfy the invariant.
-        products = page.query_selector_all(".proto-arch__product, .proto-card")
-        assert len(products) >= 3, (
-            f"Expected at least 3 product items (.proto-arch__product or .proto-card), "
-            f"got {len(products)}"
-        )
-
-        page_text = page.inner_text("body")
-        # Radar execution simulation is analytics only; no order submitted (not coming soon)
-        lower = page_text.lower()
-        assert (
-            "analytics only" in lower
-            or "no order submitted" in lower
-            or "execution simulation" in lower
-        ), (
-            "Radar card must describe execution simulation as analytics only with no order submitted"
-        )
+        assert "Radar" not in nav_text
+        assert page.get_by_text("Project Finance Workspace", exact=True).count() == 1
+        assert page.locator('a[href="/verify"]').count() == 1
+        assert page.locator('a[href^="/radar"], a[href^="/yield"], a[href^="/crypto"]').count() == 0
+        page.close()
 
     def test_home_no_overflow_desktop(self, live_url, browser):
         page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -315,7 +299,8 @@ class TestModelJourney:
         assert shell_nav is not None, "Shell navigation missing on React workspace"
         links_text = shell_nav.inner_text()
         assert "My Projects" in links_text
-        assert "Radar" in links_text
+        assert "Radar" not in links_text
+        assert "API & Verification" in links_text
         assert shell_nav.query_selector("a[href='/verify']") is None
         page.close()
 
@@ -392,9 +377,8 @@ class TestModelJourney:
         page.goto(f"{live_url}/")
         page.wait_for_load_state("domcontentloaded")
         # Blueprint pass: home uses .proto-arch__product; accept either class.
-        assert page.query_selector(".proto-arch__product, .proto-card") is not None, (
-            "Home product items missing after round-trip"
-        )
+        assert page.get_by_text("Project Finance Workspace", exact=True).count() == 1
+        assert page.locator('a[href^="/radar"]').count() == 0
         page.close()
 
 
@@ -2096,7 +2080,7 @@ class TestApiBetaBrowser:
         page.goto(f"{live_url}/api")
         page.wait_for_load_state("domcontentloaded")
         nav_text = page.inner_text(".proto-nav")
-        for label in ("Radar", "Model", "API", "Docs", "More"):
+        for label in ("Model", "API", "Docs", "More"):
             assert label in nav_text, f"Nav item '{label}' not in nav"
         assert page.query_selector('a[href="/docs"]') is not None
         assert page.query_selector('.proto-nav__more a[href="/roadmap"]') is not None
@@ -2115,14 +2099,14 @@ class TestApiBetaBrowser:
         )
         page.close()
 
-    def test_api_b06_radar_endpoint_table_visible(self, live_url, browser):
-        """API-B06: Radar API endpoint table is present and lists assets endpoint."""
+    def test_api_b06_radar_endpoint_table_absent(self, live_url, browser):
+        """API-B06: Model API page omits market routes."""
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(f"{live_url}/api")
         page.wait_for_load_state("domcontentloaded")
         body = page.inner_text("body")
-        assert "/radar/assets" in body, (
-            "Radar assets endpoint path not found on /api page"
+        assert "/radar/assets" not in body, (
+            "Radar asset path leaked into Model discovery"
         )
         page.close()
 
@@ -2159,8 +2143,8 @@ class TestApiBetaBrowser:
         assert "/model/references" in body, (
             "Model endpoint path not readable at 390px mobile"
         )
-        assert "/radar/assets" in body, (
-            "Radar endpoint path not readable at 390px mobile"
+        assert "/radar/assets" not in body, (
+            "Radar asset path leaked into mobile Model discovery"
         )
         page.close()
 

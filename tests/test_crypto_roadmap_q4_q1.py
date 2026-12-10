@@ -36,10 +36,13 @@ def _section_between(text: str, start_heading: str, end_heading: str) -> str:
 
 
 def test_primary_product_architecture_is_explicit():
-    # Product-reality reset: the HOME leads with the one product that has real operational data (R-LIVE),
-    # then Radar and the separate Model line. The ROADMAP keeps the historical four-product description.
-    assert "R-LIVE · RADAR · MODEL" in _flat("app/templates/protocol_home.html")
-    assert "MODEL · RADAR · YIELD · CRYPTO" in _flat("app/templates/protocol_roadmap.html")
+    home = _flat("app/templates/protocol_home.html")
+    roadmap = _flat("app/templates/protocol_roadmap.html")
+    assert "Project Finance Workspace" in home
+    assert "FINCO Model — Infrastructure Model" in roadmap
+    for page in (home, roadmap):
+        for product in ("FINCO Radar", "FINCO Yield", "FINCO Crypto"):
+            assert product not in page
 
 
 def test_protocol_layer_is_explicit_and_separate():
@@ -68,62 +71,36 @@ def _render_protocol_nav(react_enabled: bool, *, active_page: str = "home") -> s
     return " ".join(rendered.split())
 
 
-def test_shared_navigation_exposes_primary_products_and_active_contracts():
-    nav = _flat("app/templates/partials/_protocol_nav.html")
-    # Primary navigation (compact): Radar · Model · API · Docs (Radar opens R-LIVE, the default Radar surface; the
-    # Radar domain nav carries R-LIVE · Tokenized · Stocks · Crypto · Economy). Yield / account & access / roadmap /
-    # $FINCO stay reachable through the secondary "More" menu, not as equal top-level products.
-    primary, secondary = nav.split('data-testid="proto-nav-secondary"', 1)
-    assert 'href="/radar/r-live"' not in primary          # no duplicate global R-LIVE entry
-    for label, href in (("Radar", "/radar"), ("API", "/api"), ("Docs", "/docs")):
-        assert f'href="{href}"' in primary, label
-        assert f"> {label} </a>" in primary, label
-    assert "> Model </a>" in primary
-    for label, href in (("Yield", "/yield"), ("Account &amp; access", "/crypto")):
-        assert f'href="{href}"' in secondary, label
-        assert f"{label}</a>" in secondary, label
-    assert "proto_active_page == 'yield'" in nav
-    assert "proto_active_page == 'crypto'" in nav
-    assert 'proto_active_page="yield"' in _flat("app/templates/yield/base.html")
-    assert 'proto_active_page="crypto"' in _flat("app/templates/crypto/overview.html")
-
-    for react_enabled, destination, forbidden in (
-        (True, "/v2/model-react", "/library"),
-        (False, "/library", "/v2/model-react"),
-    ):
-        rendered = _render_protocol_nav(react_enabled)
-        rendered_primary, rendered_secondary = rendered.split('data-testid="proto-nav-secondary"', 1)
-        assert 'href="/radar/r-live"' not in rendered_primary
-        # Primary product hierarchy and relative order must not change with the flag.
-        ordered_links = ("/radar", destination, "/api", "/docs")
-        positions = [rendered_primary.index(f'href="{href}"') for href in ordered_links]
+def test_shared_navigation_exposes_model_and_rollback_navigation_is_local():
+    for enabled, destination, hidden in ((True, "/v2/model-react", "/library"),
+                                          (False, "/library", "/v2/model-react")):
+        home = _render_protocol_nav(enabled)
+        primary, secondary = home.split('data-testid="proto-nav-secondary"', 1)
+        links = (destination, "/api", "/docs")
+        positions = [primary.index(f'href="{path}"') for path in links]
         assert positions == sorted(positions)
-        for label in ("Radar", "Model", "API", "Docs"):
-            assert f"> {label} </a>" in rendered_primary
-        for label, href in (("Yield", "/yield"), ("Account &amp; access", "/crypto")):
-            assert f'href="{href}"' in rendered_secondary, label
-        assert f'href="{forbidden}"' not in rendered_primary
-        assert 'href="/v2/model-react/library"' not in rendered
+        for legacy in ("/radar", "/radar/r-live", "/yield", "/crypto", hidden, "/v2/model-react/library"):
+            assert f'href="{legacy}"' not in home
+        assert 'href="/roadmap"' in secondary
+        assert 'href="/protocol/finco"' in secondary
 
-        model_active = _render_protocol_nav(react_enabled, active_page="model")
-        assert (
-            f'href="{destination}" class="proto-nav__link proto-nav__link--active" '
-            'aria-current="page"> Model </a>'
-        ) in model_active
+        active_model = _render_protocol_nav(enabled, active_page="model")
+        assert (f'href="{destination}" class="proto-nav__link proto-nav__link--active" '
+                'aria-current="page"> Model </a>') in active_model
         for page, label, href in (("yield", "Yield", "/yield"), ("crypto", "Account &amp; access", "/crypto")):
-            active = _render_protocol_nav(react_enabled, active_page=page)
+            active = _render_protocol_nav(enabled, active_page=page)
             assert f'href="{href}" class="proto-nav__link proto-nav__link--active" aria-current="page">{label}</a>' in active
-            assert f'href="{href}" class="proto-nav__link">' not in active.split('data-testid="proto-nav-secondary"', 1)[1]
+            assert active.count(f'href="{href}"') == 1
 
 
 def test_protocol_home_model_navigation_obeys_effective_runtime_flag(monkeypatch):
-    """Real authenticated-route rendering: all four entry points change together."""
+    """Real authenticated-route rendering: all Model entry points stay consistent."""
     from types import SimpleNamespace
     from fastapi.testclient import TestClient
     import main_web
 
     assert main_web._finco_model_react_flag in main_web.templates.context_processors
-    paths = {getattr(route, "path", None) for route in main_web.app.routes}
+    paths = main_web.app.openapi()["paths"]
     assert "/v2/model-react" in paths                   # HTML host
     assert "/v2/model-react/library" in paths           # JSON API, never a human link
 
@@ -141,11 +118,11 @@ def test_protocol_home_model_navigation_obeys_effective_runtime_flag(monkeypatch
         assert response.status_code == 200, (flag, response.status_code, response.headers.get("location"))
         html = response.text
         assert "FINCO Protocol" in html
-        # Navbar, hero CTA, capability card, architecture product card.
-        assert html.count(f'href="{destination}"') == 4, (flag, destination)
+        # Navbar, hero CTA and capability card.
+        assert html.count(f'href="{destination}"') == 3, (flag, destination)
         assert f'href="{forbidden}"' not in html
         assert 'href="/v2/model-react/library"' not in html
-        assert 'href="/radar"' in html
+        assert 'href="/radar"' not in html
         assert 'href="/api"' in html
         assert 'href="/docs"' in html
 
@@ -178,7 +155,7 @@ def test_roadmap_has_live_q4_q1_later_bands():
 def test_yield_truth_after_pr148_merge():
     road = _flat("app/templates/protocol_roadmap.html")
     docs = _flat("docs/ROADMAP.md")
-    for text in (road, docs):
+    for text in (docs,):
         assert "FINCO Yield" in text
         assert "FINCO_YIELD_EXECUTION_ENABLED" in text
         assert "defaults OFF" in text or "default = OFF" in text
@@ -188,13 +165,14 @@ def test_yield_truth_after_pr148_merge():
         assert "External alert delivery" in text or "external alert delivery" in text
         assert "NOT SHIPPED" in text
         assert "execution is live" not in text.lower()
-    assert "PR #148, not merged" not in road
+    assert "FINCO Yield" not in road
 
 
 def test_finco_activation_truth_is_fail_closed():
     road = _flat("app/templates/protocol_roadmap.html")
     docs = _flat("docs/ROADMAP.md")
-    for text in (road, docs):
+    assert "production token activation is not configured" in road.lower()
+    for text in (docs,):
         assert "production FINCO deployment count = 0" in text or "production approved `$FINCO` deployment count = **0**" in text
         assert "token gating default = OFF" in text or "token gating default = **OFF**" in text
         assert "production threshold = UNSET" in text or "production threshold = **UNSET**" in text
@@ -203,13 +181,11 @@ def test_finco_activation_truth_is_fail_closed():
         assert "production token activation is not configured" in text.lower()
 
 
-def test_roadmap_keeps_execution_off_and_external_delivery_unshipped():
+def test_model_roadmap_omits_execution_and_delivery_targets():
     road = _flat("app/templates/protocol_roadmap.html")
-    assert "Yield execution remains OFF" in road or "Yield execution remains separately OFF" in road
-    assert "Yield execution: ON" not in road
-    assert "execution is live" not in road.lower()
-    assert "external alerts are shipped" not in road.lower()
-    assert "External alert delivery is NOT SHIPPED" in road
+    for term in ("Yield execution", "External alert delivery", "User-Signed Execution"):
+        assert term not in road
+    assert "Institutional Model Runs" in road
 
 
 def test_infrastructure_expansion_is_nested_under_model_future_coverage():
@@ -221,57 +197,32 @@ def test_infrastructure_expansion_is_nested_under_model_future_coverage():
     assert "Infrastructure vertical expansion remains a Model concern" in road
 
 
-def test_q4_crypto_native_targets_are_future_not_live():
+def test_q4_model_targets_are_distinct_from_the_live_baseline():
     road = _flat("app/templates/protocol_roadmap.html")
     live = _section_between(road, "live-heading", "q4-heading")
     q4 = _section_between(road, "q4-heading", "q1-heading")
-    for phrase in (
-        "External Trade Center",
-        "$FINCO Market Surface",
-        "RWA Basis / Tokenized Market Monitor",
-        "DeFi + RWA Yield",
-        "Alert Automation &amp; External Delivery",
-    ):
-        assert phrase in q4, phrase
-        assert phrase not in live, phrase
-    assert "Buy / Sell / Swap" in q4
-    assert "third-party provider or the user wallet executes" in q4
-    assert "No custody" in q4
-    assert "no server signing" in q4.lower()
-    assert "reference observation is not an executable price" in q4.lower()
+    for label in ("Institutional Model Runs", "Advanced Project Finance", "Institutional Reporting"):
+        assert label in q4 and label not in live
+    assert "External Trade Center" not in q4 and "RWA Basis" not in q4
 
 
-def test_q1_programmable_finance_targets_are_future_not_live():
+def test_q1_evidence_targets_are_distinct_from_the_live_baseline():
     road = _flat("app/templates/protocol_roadmap.html")
     live = _section_between(road, "live-heading", "q4-heading")
     q1 = _section_between(road, "q1-heading", "later-heading")
-    for phrase in (
-        "User-Signed Execution",
-        "FINCO Wallet Portfolio",
-        "FINCO Agent",
-        "RWA Collateral & Composability",
-        "FINCO Proof / Onchain Attestation",
-        "Cross-Chain Routing",
-    ):
-        assert phrase in q1, phrase
-        assert phrase not in live, phrase
-    assert "User wallet approval" in q1
-    assert "User signature" in q1
-    assert "no finco server signing" in q1.lower()
+    assert "FINCO Proof / Onchain Attestation" in q1
+    assert "FINCO Proof / Onchain Attestation" not in live
     assert "Signed Run ≠ FINCO Verify ≠ economic truth" in q1
-    assert "Radar / Valuation Intelligence" in q1
+    for market_target in ("FINCO Wallet Portfolio", "Cross-Chain Routing", "Radar / Valuation Intelligence"):
+        assert market_target not in q1
 
 
 def test_future_targets_do_not_mutate_current_product_truth():
     road = _flat("app/templates/protocol_roadmap.html")
-    assert "production FINCO deployment count = 0" in road
-    assert "token gating default = OFF" in road
-    assert "Yield execution remains OFF" in road
-    assert "In-app Yield Alerts — implemented" in road
-    assert "manual Refresh" in road
-    assert "background monitoring/scheduler is NOT SHIPPED" in road
-    assert "External alert delivery is NOT SHIPPED" in road
-    assert "Buy / Sell / Swap" in road
-    assert "User-Signed Execution" in road
+    live = _section_between(road, "live-heading", "active-heading")
+    assert "production Verified assets: 0" in live
+    assert "production token activation is not configured" in live
+    assert "FINCO Model — Infrastructure Model" in live
+    assert "FINCO Proof / Onchain Attestation" not in live
 
 

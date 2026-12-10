@@ -3,15 +3,18 @@ import { Shell } from "../finco/_shared/FincoShell";
 import { APP_ROUTES } from "./appNavigation";
 import { fetchJsonEndpoint, signOutSession } from "./api";
 
+interface Capability {
+  key: string;
+  public_name: string;
+  product_area: string;
+  status: string;
+  runnable: boolean;
+  status_note?: string;
+  limitations?: string[];
+}
+
 interface CapabilitiesResp {
-  capabilities?: Array<{
-    key: string;
-    public_name: string;
-    status: string;
-    runnable: boolean;
-    status_note?: string;
-    limitations?: string[];
-  }>;
+  data?: { capabilities?: Capability[] };
 }
 
 interface SupportedTodayResp {
@@ -24,14 +27,15 @@ interface SigningKeysResp {
 }
 
 export function GuideMethodologyView({ onBack }: { onBack: () => void }) {
-  const [caps, setCaps] = useState<CapabilitiesResp | null>(null);
+  const [caps, setCaps] = useState<Capability[] | null>(null);
   const [err, setErr] = useState("");
 
   useEffect(() => {
     let live = true;
     void fetchJsonEndpoint<CapabilitiesResp>("/api/v1/capabilities").then((res) => {
       if (!live) return;
-      if (res && "capabilities" in res) setCaps(res);
+      const entries = res && "data" in res ? res.data?.capabilities : undefined;
+      if (Array.isArray(entries)) setCaps(entries.filter((entry) => entry.product_area === "model"));
       else setErr("Capabilities summary is temporarily unavailable.");
     });
     return () => { live = false; };
@@ -63,7 +67,7 @@ export function GuideMethodologyView({ onBack }: { onBack: () => void }) {
           <h2>Supported Technologies &amp; Known Boundaries</h2>
           {err && <p className="rx-empty" role="status">{err}</p>}
           {!caps && !err && <p className="rx-note" role="status">Loading capability registry…</p>}
-          {caps?.capabilities?.map((c) => (
+          {caps?.map((c) => (
             <div key={c.key} style={{ marginBottom: "1rem", paddingBottom: "0.75rem", borderBottom: "1px solid var(--fo-slate-200, #e2e8f0)" }}>
               <p style={{ margin: "0 0 0.25rem" }}>
                 <strong>{c.public_name}</strong> · <span className="rx-badge">{c.status}</span> · {c.runnable ? "Runnable" : "Read-only / Release-closed"}
@@ -145,12 +149,6 @@ export function PlatformApiVerifyView({ onBack }: { onBack: () => void }) {
           {supported?.verticals && (
             <p className="rx-note">Active registry verticals: {supported.verticals.map((v) => `${v.public_name} (${v.status})`).join(", ")}</p>
           )}
-        </section>
-        <section className="rx-card">
-          <h2>FINCO Radar Boundary</h2>
-          <p className="rx-note">
-            FINCO Radar is deployed as a separate external service and is not embedded inside FINCO Model. No external Radar URL is configured in this workspace.
-          </p>
         </section>
       </main>
     </Shell>

@@ -51,10 +51,9 @@ class TestRadarReadOnlyBadgeRemoved:
             "proto-nav__badge with READ-ONLY still present"
         )
 
-    def test_protocol_nav_radar_link_present(self):
-        """Radar link still exists in protocol nav after badge removal."""
-        nav_html = (REPO / "app/templates/partials/_protocol_nav.html").read_text()
-        assert 'href="/radar"' in nav_html, "Radar nav link must still exist"
+    def test_home_protocol_nav_omits_radar(self, home_html):
+        assert 'href="/radar"' not in home_html
+        assert 'href="/api"' in home_html
 
     def test_home_radar_card_no_readonly_badge(self, home_html):
         """FINCO home Radar capability card must not render READ-ONLY badge."""
@@ -65,16 +64,9 @@ class TestRadarReadOnlyBadgeRemoved:
             "FINCO home still renders 'Read-only execution simulation' bullet"
         )
 
-    def test_home_radar_card_execution_analytics_wording(self, home_html):
-        """Radar card must use truthful analytics-only / no-order-submitted execution wording."""
-        lower = home_html.lower()
-        assert (
-            "analytics only" in lower
-            or "no order submitted" in lower
-            or "execution simulation" in lower
-        ), (
-            "Radar card must describe execution simulation as analytics only with no order submitted"
-        )
+    def test_home_highlights_model_workspace(self, home_html):
+        assert "Project Finance Workspace" in home_html
+        assert "execution simulation" not in home_html.lower()
 
     def test_home_arch_radar_card_no_readonly_label(self, home_html):
         """Architecture Radar card must not render READ-ONLY label."""

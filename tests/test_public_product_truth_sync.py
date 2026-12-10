@@ -161,7 +161,8 @@ class TestHomepagePostP5:
         data, so the homepage no longer advertises a NUMBER → LINEAGE → EVIDENCE → MARKET OBSERVATION chain."""
         text = _home_template_text()
         assert "MARKET OBSERVATION" not in text
-        assert "not connected to the market data" in text
+        assert "Project Finance Workspace" in text
+        assert "Tokenized Market Tape" not in text
 
     def test_homepage_architecture_includes_verify(self):
         """Homepage architecture section must include VERIFY surface."""
@@ -186,27 +187,17 @@ class TestHomepagePostP5:
 # PUBLIC_RADAR_CAPABILITIES_ALIGNED
 # ---------------------------------------------------------------------------
 
-class TestRadarCapabilitiesAligned:
-    """PUBLIC_RADAR_CAPABILITIES_ALIGNED — Radar description reflects live state."""
-
-    def test_homepage_radar_card_no_coming_soon_execution(self):
-        """Radar capability card on homepage must not claim execution simulation is coming soon."""
+class TestModelProductSeparation:
+    def test_homepage_has_only_model_product_discovery(self):
         text = _home_template_text()
-        # Check within Radar card section
-        radar_start = text.find("FINCO RADAR")
-        assert radar_start != -1
-        radar_section = text[radar_start:radar_start + 800]
-        assert "coming soon" not in radar_section.lower(), (
-            "Radar capability card still mentions 'coming soon' for execution simulation"
-        )
+        assert "Project Finance Workspace" in text
+        assert 'href="/radar' not in text and "FINCO RADAR" not in text
 
-    def test_api_page_execution_sim_described_correctly(self):
-        """API page must describe execution simulation as read-only analytics."""
+    def test_api_page_describes_model_runs_without_market_endpoints(self):
         text = _api_template_text()
-        assert "Read-only simulation" in text or "analytics" in text.lower(), (
-            "API page must describe execution simulation accurately"
-        )
-        assert "No order submitted" in text
+        assert "/api/v1/model/references/" in text
+        assert "/radar/assets" not in text
+        assert "Execution simulation" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -497,13 +488,15 @@ class TestRwaPositioningAligned:
         """Homepage must present FINCO as connecting real-world assets with tokenized markets."""
         text = _home_template_text()
         lower = text.lower()
-        assert "real-world asset" in lower or "infrastructure economics" in lower
+        assert "infrastructure project finance" in lower
+        assert "tokenized" not in lower
 
     def test_docs_rwa_context_mentioned(self):
         """Docs must mention tokenized real-world asset context."""
         html = _docs_html()
         lower = html.lower()
-        assert "tokenized" in lower
+        assert "finco_verified_asset_v1" in lower
+        assert 'href="/radar' not in lower
 
     def test_roadmap_rwa_expansion_in_future_items(self):
         """Roadmap must include Real-World Asset Expansion in future work."""

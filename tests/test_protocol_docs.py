@@ -67,7 +67,6 @@ def test_docs05_task_first_start_here_content_present():
     html = client.get("/docs").text
     for phrase in (
         "Model an asset",
-        "Read market intelligence",
         "Understand the evidence",
         "Use FINCO programmatically",
         "A first 10-minute walkthrough",
@@ -98,12 +97,12 @@ def test_docs07_model_reference_scope_is_truthful():
     assert "reference view only" in html or "limited/reference scope" in html or "working-copy runtime not released" in html
 
 
-def test_docs08_radar_domains_and_readonly_boundary_present():
+def test_docs08_legacy_market_domains_are_absent():
     html = _client().get("/docs").text
-    for phrase in ("Stocks", "Crypto", "Economy", "Stablecoin", "Perpetual", "Tokenized RWA"):
-        assert phrase in html
-    assert "no order is submitted" in html.lower()
-    assert "No custody, wallet signing or order submission" in html
+    for phrase in ('href="#radar"', 'href="/radar', "<h3>Stocks", "<h3>Crypto", "<h3>Economy",
+                   "Stablecoin", "Perpetual", "/radar/assets"):
+        assert phrase not in html
+    assert "FINCO_VERIFIED_ASSET_V1" in html
 
 
 def test_docs09_verify_not_reintroduced_into_product_nav():
@@ -119,8 +118,6 @@ def test_docs10_api_beta_contract_present():
         "/model/references",
         "/preview",
         "/run",
-        "/radar/assets",
-        "execution-simulation",
     ):
         assert fragment in html
     assert "The API contract is still Beta" in html

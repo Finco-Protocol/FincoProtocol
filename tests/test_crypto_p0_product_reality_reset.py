@@ -252,11 +252,11 @@ def test_finco_token_is_not_in_primary_navigation_but_stays_reachable(home):
     assert home.get("/protocol/finco").status_code == 200
 
 
-def test_primary_navigation_is_compact_and_rlive_first(home):
+def test_primary_navigation_is_model_first(home):
     primary, _ = _nav(home.get("/").text)
     hrefs = re.findall(r'href="([^"]+)"', primary)
-    assert hrefs == ["/radar", "/v2/model-react", "/api", "/docs"]      # Radar opens R-LIVE; Model defaults to React
-    for demoted in ("/yield", "/crypto", "/roadmap", "/verify"):
+    assert hrefs == ["/v2/model-react", "/api", "/docs"]
+    for demoted in ("/radar", "/yield", "/crypto", "/roadmap", "/verify"):
         assert demoted not in primary
 
 
@@ -267,20 +267,20 @@ def test_homepage_carries_no_internal_activation_or_status_copy(home):
         assert forbidden not in text, forbidden
 
 
-def test_rlive_is_the_prominent_public_product_and_reachable(home):
+def test_rlive_is_only_reachable_by_direct_url_in_rollback(home):
     text = home.get("/").text
-    assert 'data-testid="home-primary-message"' in text and "Stock Tokens" in text
-    assert 'href="/radar/r-live" class="proto-cta proto-cta--primary"' in text
-    assert 'data-testid="home-product-rlive"' in text
+    assert 'data-testid="home-primary-message"' in text
+    assert "Stock Tokens" not in text
+    assert 'href="/radar/r-live"' not in text
+    assert 'data-testid="home-product-rlive"' not in text
     assert home.get("/radar/r-live").status_code == 200
 
 
-def test_model_is_reachable_and_not_bound_to_rwa_assets(home):
+def test_home_primary_action_opens_model(home):
     text = home.get("/").text
-    assert 'href="/v2/model-react"' in text and "not connected to the market data" in text
-    assert "R-LIVE" in text.split('data-testid="home-product-rlive"', 1)[1].split("</a>", 1)[0]
-    model_card = text.split('href="/v2/model-react" class="proto-arch__product"', 1)[1].split("</a>", 1)[0]
-    assert "tokenized" not in model_card.lower() or "not connected" in model_card.lower()
+    assert 'href="/v2/model-react" class="proto-cta proto-cta--primary"' in text
+    assert "Project Finance Workspace" in text
+    assert "tokenized" not in text.lower()
 
 
 def test_crypto_status_is_demoted_in_domain_navigation():

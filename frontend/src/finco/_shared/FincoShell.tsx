@@ -126,7 +126,6 @@ export function Shell({ children, crumb = "Project library", mainContentId = "fm
             <a href="/v2/model-react/#guide" data-shell-nav="guide">Guide &amp; Methodology</a>
             <a href="/v2/model-react/#platform" data-shell-nav="platform">API &amp; Verification</a>
             <a href="/v2/model-react/#account" data-shell-nav="account">Account</a>
-            <span className="rx-shell-external-status" data-radar-boundary="unavailable" title="FINCO Radar runs as a separate external deployment.">Radar: separate service</span>
           </nav>
         )}
         <div className="fm-top-right">

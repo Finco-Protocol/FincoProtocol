@@ -7,6 +7,12 @@ underlying documentation routes remain intact.
 """
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -34,6 +40,49 @@ def guide_html():
         name="base.html",
         context={"asset_version": "test"},
     ).body.decode("utf-8")
+
+
+class _AnchorCollector(HTMLParser):
+    """Collect <a href> values from parsed markup; text inside <script>/<style> is never an anchor."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self.hrefs.append(href)
+
+
+def _anchor_hrefs(html: str) -> list[str]:
+    parser = _AnchorCollector()
+    parser.feed(html)
+    return parser.hrefs
+
+
+def _market_product_hrefs(hrefs):
+    prefixes = ("/radar", "/crypto", "/yield")
+    return [h for h in hrefs if h.split("?", 1)[0].split("#", 1)[0].rstrip("/").startswith(prefixes)]
+
+
+def _probe_model_home(mount_radar: str) -> dict:
+    """Fresh interpreter so FINCO_MOUNT_RADAR is evaluated at import, exactly like a real process start."""
+    env = os.environ.copy()
+    env.update({"FINCO_MOUNT_RADAR": mount_radar, "FINCO_RLIVE_WARMING_ENABLED": "0", "PYTHONPATH": str(REPO)})
+    code = (
+        "import json\n"
+        "from fastapi.testclient import TestClient\n"
+        "import main_web\n"
+        "with TestClient(main_web.app) as c:\n"
+        "    r = c.get('/', follow_redirects=False)\n"
+        "    print(json.dumps({'status': r.status_code, 'html': r.text}))\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        env["FINCO_DB_PATH"] = str(Path(tmp) / "probe.db")
+        out = subprocess.check_output([sys.executable, "-c", code], cwd=str(REPO), env=env, text=True)
+    return json.loads(out.strip().splitlines()[-1])
 
 
 def _extract_app_footer(html: str) -> str:
@@ -125,9 +174,25 @@ class TestPrimaryNavigation:
     """Model / Radar / API remain product navigation; Verify is internal."""
 
     def test_protocol_nav_present_on_library_page(self, guide_html):
-        # Shared SSR base.html includes the protocol nav without internal Verify links
-        assert "/radar" in guide_html
-        assert 'href="/verify"' not in guide_html
+        # Shared SSR base.html carries Model-only product navigation without internal Verify links.
+        # Anchors are parsed (not substring-matched) so inert script/CSS text cannot satisfy or break the check.
+        hrefs = _anchor_hrefs(guide_html)
+        assert "/verify" not in hrefs
+        for required in ("/library", "/api", "/docs"):
+            assert required in hrefs, required
+        assert not _market_product_hrefs(hrefs), _market_product_hrefs(hrefs)
+
+    @pytest.mark.parametrize("mount_radar", ["0", "1"])
+    def test_model_home_response_navigation_has_no_market_links_in_either_flag_mode(self, mount_radar):
+        # The real Model landing response exposes Model/API/Docs/Verify and no Radar/Crypto/Yield product link
+        # whichever way the coexistence flag is set; the rollback flag only controls direct legacy routes.
+        out = _probe_model_home(mount_radar)
+        hrefs = _anchor_hrefs(out["html"])
+        assert out["status"] == 200
+        for required in ("/api", "/docs", "/verify"):
+            assert required in hrefs, (mount_radar, required)
+        assert any(h in hrefs for h in ("/library", "/v2/model-react")), mount_radar
+        assert not _market_product_hrefs(hrefs), (mount_radar, _market_product_hrefs(hrefs))
 
     def test_brand_bar_guide_link_preserved(self):
         """Brand bar still carries the Guide shortcut — only footer is changed."""
