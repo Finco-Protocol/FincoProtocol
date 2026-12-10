@@ -83,7 +83,7 @@ def test_roadmap_mobile_390_has_no_horizontal_overflow(roadmap_url, roadmap_brow
     page.goto(f"{roadmap_url}/roadmap")
     page.wait_for_load_state("domcontentloaded")
     assert _overflow_px(page) <= WIDTH_TOLERANCE
-    assert page.get_by_text("FINCO Fair Value", exact=True).count() >= 1
+    assert page.get_by_text("FINCO Proof / Onchain Attestation", exact=True).count() >= 1
     assert page.get_by_text("Portfolio Modelling", exact=True).count() >= 1
     page.close()
 

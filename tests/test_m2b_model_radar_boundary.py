@@ -24,14 +24,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _probe_app_boot(module_name: str, mount_radar: str, block_radar_imports: bool = False) -> dict:
     env = os.environ.copy()
     env["FINCO_MOUNT_RADAR"] = mount_radar
-    env["FINCO_RLIVE_WARMING_ENABLED"] = "0"
+    env["FINCO_RLIVE_WARMING_ENABLED"] = "1" if block_radar_imports else "0"
+    env["FINCO_NONMODEL_PREVIEW"] = "1"
     env["PYTHONPATH"] = str(REPO_ROOT)
     code = (
         "import importlib, json, sys\n"
         f"if {block_radar_imports!r}:\n"
         "    class _Blocker:\n"
         "        def find_spec(self, fullname, path, target=None):\n"
-        "            if fullname in ('finco_radar', 'finco_yield') or fullname.startswith(('finco_radar.', 'finco_yield.')):\n"
+        "            if fullname in ('finco_radar', 'finco_yield') or fullname.startswith(('finco_radar.', 'finco_yield.', 'app.radar_runtime.', 'app.radar_ui.')):\n"
         "                raise ImportError(f'Blocked forbidden import: {fullname}')\n"
         "            return None\n"
         "    sys.meta_path.insert(0, _Blocker())\n"
@@ -45,7 +46,12 @@ def _probe_app_boot(module_name: str, mount_radar: str, block_radar_imports: boo
         "    probe_status['health'] = c.get('/health').status_code\n"
         "    probe_status['supported_today'] = c.get('/api/v1.1/supported-today').status_code\n"
         "else:\n"
-        "    probe_status['root'] = c.get('/').status_code\n"
+        "    for p in ('/', '/api', '/api/openapi.json', '/docs', '/api/v1/meta', '/.well-known/finco/keys.json',"
+        "              '/radar', '/radar/r-live', '/radar/stocks', '/radar/crypto', '/radar/economy',"
+        "              '/yield', '/crypto', '/v2/non-model', '/static/react/finco-nonmodel.js',"
+        "              '/static/radar/r_live_table.js', '/static/react/finco-react.js'):\n"
+        "        probe_status[p] = c.get(p, follow_redirects=False).status_code\n"
+        "    assert all(p.startswith('/api/v1/model/') or p in ('/api/v1/meta', '/api/v1/capabilities') for p in c.get('/api/openapi.json').json()['paths'])\n"
         "print(json.dumps({'paths': paths, 'leaked': leaked, 'probe_status': probe_status}))\n"
     )
     out = subprocess.check_output([sys.executable, "-c", code], cwd=str(REPO_ROOT), env=env, text=True)
@@ -55,7 +61,13 @@ def _probe_app_boot(module_name: str, mount_radar: str, block_radar_imports: boo
 def test_main_web_flag_off_boots_with_import_blocker_and_zero_radar_imports() -> None:
     res = _probe_app_boot("main_web", "0", block_radar_imports=True)
     assert res["leaked"] == [], f"Unexpected Radar/Yield imports with FINCO_MOUNT_RADAR=0: {res['leaked']}"
-    assert res["probe_status"]["root"] == 200
+    status = res["probe_status"]
+    for path in ("/", "/api", "/api/openapi.json", "/docs", "/.well-known/finco/keys.json",
+                 "/static/react/finco-react.js", "/api/v1/meta"):
+        assert status[path] == 200, path
+    for path, code in status.items():
+        if path.startswith(("/radar", "/crypto", "/yield", "/v2/non-model", "/static/radar", "/static/react/finco-nonmodel")):
+            assert code == 404, path
     paths = set(res["paths"])
     assert "/v2" in paths or any(p.startswith("/v2/") for p in paths)
     assert "/radar" not in paths
@@ -69,6 +81,8 @@ def test_main_web_default_flag_on_preserves_coexistence_routes() -> None:
     paths = set(res["paths"])
     assert "/radar" in paths
     assert "/yield" in paths
+    assert res["probe_status"]["/v2/non-model"] == 200
+    assert res["probe_status"]["/static/react/finco-nonmodel.js"] == 200
     assert "/internal/v1/auth/introspect" not in paths
 
 

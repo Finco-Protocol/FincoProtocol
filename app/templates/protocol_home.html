@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FINCO Protocol — Financial Intelligence Infrastructure</title>
+  <title>FINCO Protocol — Financial Modelling</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231a56db'/><text x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-size='18' font-weight='700' fill='white'>F</text></svg>" />
   <link rel="stylesheet" href="/static/tokens.css">
   <link rel="stylesheet" href="/static/css/protocol-shell.css">
@@ -21,17 +21,12 @@
           <div class="proto-home__hero-brand">
             <img src="/static/logo/finco-protocol.png" alt="FINCO Protocol" class="proto-home__hero-logo" height="52">
           </div>
-          <div class="proto-home__eyebrow">Financial Intelligence Infrastructure for Real-World Assets</div>
-          <h1 class="proto-home__title">FINCO<br>Protocol</h1>
-          <p class="proto-home__tagline" data-testid="home-primary-message">Independent market intelligence for Stock Tokens. Track token prices against their economic reference, measure premium and discount, inspect the source evidence and build a permanent dislocation history.</p>
-          <div class="proto-home__proposition">
-            <div class="proto-home__prop-item">R-LIVE — reviewed tokenized-equity market tape with per-leg evidence age.</div>
-            <div class="proto-home__prop-item">Model — deterministic infrastructure economics, from assumptions to returns.</div>
-          </div>
+          <div class="proto-home__eyebrow">Infrastructure project finance</div>
+          <h1 class="proto-home__title">FINCO<br>Model</h1>
+          <p class="proto-home__tagline" data-testid="home-primary-message">Build infrastructure financial models, compare scenarios and review the evidence behind committed runs.</p>
           <p class="proto-home__supporting">AI explains. FINCO calculates.</p>
           <div class="proto-home__ctas">
-            <a href="/radar/r-live" class="proto-cta proto-cta--primary">Open R-LIVE</a>
-            <a href="{% if finco_model_react %}/v2/model-react{% else %}/library{% endif %}" class="proto-cta proto-cta--secondary">Open FINCO Model</a>
+            <a href="{% if finco_model_react %}/v2/model-react{% else %}/library{% endif %}" class="proto-cta proto-cta--primary">Open FINCO Model</a>
           </div>
         </div>
 
@@ -49,19 +44,6 @@
             <a href="{% if finco_model_react %}/v2/model-react{% else %}/library{% endif %}" class="proto-capability-card__cta">Open Model Library →</a>
           </div>
 
-          <div class="proto-capability-card proto-capability-card--dark">
-            <div class="proto-capability-card__label proto-capability-card__label--teal">FINCO RADAR</div>
-            <div class="proto-capability-card__headline">Market Intelligence Terminal</div>
-            <ul class="proto-capability-card__list">
-              <li>Tokenized real-world asset universe</li>
-              <li>Company fundamentals &amp; financial history</li>
-              <li>Reference · Executable · Directional GAP</li>
-              <li>Evidence lineage &amp; source authority</li>
-              <li>Execution simulation (analytics only, no order submitted)</li>
-            </ul>
-            <a href="/radar" class="proto-capability-card__cta proto-capability-card__cta--teal">Open Radar →</a>
-          </div>
-
         </div>
       </div>
     </div>
@@ -77,10 +59,6 @@
           <div class="proto-trust__pillar-sub">Source, snapshot and run lineage stay explicit where evidence is available.</div>
         </div>
         <div class="proto-trust__pillar">
-          <div class="proto-trust__pillar-label">Execution-Aware</div>
-          <div class="proto-trust__pillar-sub">Market state, execution context and directional GAP remain analytical unless an explicitly enabled product boundary says otherwise.</div>
-        </div>
-        <div class="proto-trust__pillar">
           <div class="proto-trust__pillar-label">Reproducible</div>
           <div class="proto-trust__pillar-sub">Open verification corpus — no hidden assumptions</div>
         </div>
@@ -89,38 +67,6 @@
 
     <div class="proto-arch">
       <div class="proto-arch__inner">
-        <div class="proto-arch__header">
-          <div class="proto-arch__eyebrow">Products</div>
-          <h2 class="proto-arch__title">Market evidence and deterministic models.</h2>
-          <p class="proto-arch__brand-strip">R-LIVE · RADAR · MODEL</p>
-        </div>
-
-        <div class="proto-arch__products">
-          <a href="/radar/r-live" class="proto-arch__product proto-arch__product--rlive" data-testid="home-product-rlive">
-            <div class="proto-arch__product-num">01</div>
-            <h3 class="proto-arch__product-name proto-arch__product-name--teal">R-LIVE</h3>
-            <p class="proto-arch__product-headline">Tokenized Market Tape</p>
-            <p class="proto-arch__product-desc">Token price against its economic reference: premium or discount, the age of each evidence leg, and a permanent observation history for a reviewed set of Stock Tokens. Observations are reference evidence, not executable prices.</p>
-            <span class="proto-arch__product-link">Open R-LIVE →</span>
-          </a>
-
-          <a href="/radar" class="proto-arch__product proto-arch__product--radar">
-            <div class="proto-arch__product-num">02</div>
-            <h3 class="proto-arch__product-name proto-arch__product-name--teal">FINCO Radar</h3>
-            <p class="proto-arch__product-headline">Understand the Market</p>
-            <p class="proto-arch__product-desc">Reference-aware market and execution context for tokenized real-world assets: Reference, Executable context, directional GAP and Evidence.</p>
-            <span class="proto-arch__product-link">Open Radar →</span>
-          </a>
-
-          <a href="{% if finco_model_react %}/v2/model-react{% else %}/library{% endif %}" class="proto-arch__product">
-            <div class="proto-arch__product-num">03</div>
-            <h3 class="proto-arch__product-name">FINCO Model</h3>
-            <p class="proto-arch__product-headline">Model the Asset</p>
-            <p class="proto-arch__product-desc">Deterministic infrastructure economics from operating assumptions to cash flow, debt and returns. Solar, Wind, Data Center and EV Charging are supported; Storage remains preview/reference scope. The Model is a separate product line and is not connected to the market data above.</p>
-            <span class="proto-arch__product-link">Open Model Library →</span>
-          </a>
-        </div>
-
         <div class="proto-arch__protocol-layer">
           <div class="proto-arch__protocol-label">Platform · VERIFY · API · DOCS</div>
           <div class="proto-arch__protocol-items">
@@ -130,11 +76,11 @@
             </a>
             <a href="/api" class="proto-arch__protocol-item">
               <strong>API</strong>
-              <span>Programmatic read-only access to Model and Radar data. Read-only; no trading or execution.</span>
+              <span>Programmatic access to Model references, capacity previews and committed run workflows.</span>
             </a>
             <a href="/docs" class="proto-arch__protocol-item">
               <strong>DOCS</strong>
-              <span>Methodology, known limitations and what each product does and does not cover today.</span>
+              <span>Methodology, known limitations and supported modelling workflows.</span>
             </a>
           </div>
         </div>
@@ -146,7 +92,7 @@
         <div class="proto-api-strip__content">
           <span class="proto-api-strip__label">FINCO API</span>
           <span class="proto-api-strip__badge">Beta</span>
-          <span class="proto-api-strip__desc">Programmatic access to Model and Radar.</span>
+          <span class="proto-api-strip__desc">Programmatic access to FINCO Model.</span>
         </div>
         <a href="/api" class="proto-api-strip__cta">Explore API →</a>
       </div>

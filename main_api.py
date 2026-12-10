@@ -1,7 +1,7 @@
 import os
 from fastapi import APIRouter, FastAPI
 from app.api.router import router as api_router
-from app.api.v1.model_router import router as model_v1_router
+from app.api.v1.model_router import meta_router as model_v1_meta_router, router as model_v1_router
 from app.api.v1_1.run_certificate_public_router import router as run_cert_v1_1_router
 import app.api.v1.run_limiter as _run_limiter  # noqa: F401 — initialises semaphore at process start
 from app.internal_auth_introspect import router as internal_auth_router
@@ -47,6 +47,7 @@ else:
             continue
         _model_only_v1_1.routes.append(_route)
     app.include_router(model_v1_router, prefix="/api/v1")
+    app.include_router(model_v1_meta_router, prefix="/api/v1")
     app.include_router(_model_only_v1_1, prefix="/api/v1.1")
     app.include_router(run_cert_v1_1_router, prefix="/api/v1.1")
 

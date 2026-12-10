@@ -26,7 +26,6 @@
       <div class="pdocs-hero-actions" aria-label="Documentation shortcuts">
         <a class="pdocs-button pdocs-button--primary" href="#start-here">Start here</a>
         <a class="pdocs-button" href="/library">Open Model</a>
-        <a class="pdocs-button" href="/radar">Open Radar</a>
         <a class="pdocs-button" href="/api">API Beta</a>
         <a class="pdocs-button" href="/model/methodology">Model Methodology</a>
       </div>
@@ -40,7 +39,6 @@
       <a href="#product-map">Product map</a>
       <a href="#model">Model</a>
       <a href="#outputs">Key outputs</a>
-      <a href="#radar">Radar</a>
       <a href="#trust-stack">Trust stack</a>
       <a href="#verified">Verified Assets</a>
       <a href="#evidence">Evidence & verification</a>
@@ -59,20 +57,15 @@
             <strong>Model an asset</strong>
             <span>Build project economics, financing, tax, cash flow, returns and scenarios.</span>
           </a>
-          <a class="pdocs-task-card" href="/radar">
-            <span class="pdocs-task-card__index">02</span>
-            <strong>Read market intelligence</strong>
-            <span>Explore Stocks, Crypto and Economy without silently changing the model.</span>
-          </a>
           <a class="pdocs-task-card" href="#evidence">
-            <span class="pdocs-task-card__index">03</span>
+            <span class="pdocs-task-card__index">02</span>
             <strong>Understand the evidence</strong>
             <span>See how authority, lineage, freshness and snapshots affect interpretation.</span>
           </a>
           <a class="pdocs-task-card" href="/api">
-            <span class="pdocs-task-card__index">04</span>
+            <span class="pdocs-task-card__index">03</span>
             <strong>Use FINCO programmatically</strong>
-            <span>Call the Model reference and Radar API Beta surfaces.</span>
+            <span>Call the Model reference API.</span>
           </a>
         </div>
 
@@ -82,7 +75,6 @@
             <li><strong>Open Model.</strong> Start with a Solar or Wind reference and create an editable working copy.</li>
             <li><strong>Change one or two assumptions.</strong> Capacity, pricing or a financing input is enough for a first run.</li>
             <li><strong>Run the model.</strong> The run creates the authoritative Last Run output set.</li>
-            <li><strong>Read Radar separately.</strong> Market and company context does not silently rewrite project assumptions.</li>
             <li><strong>Inspect evidence when it matters.</strong> Use lineage, snapshot and freshness information before treating a number as current or comparable.</li>
           </ol>
         </div>
@@ -101,12 +93,11 @@
             <thead><tr><th>Surface</th><th>Primary question</th><th>Current scope</th></tr></thead>
             <tbody>
               <tr><td><strong>Model</strong></td><td>What are the economics of the asset?</td><td>Solar and Wind: mature production workflows. Data Center (A3.1) and EV Charging (A3.2): implemented and supported modelling workflows. Storage: limited release (standalone grid-merchant Storage V1; limited/reference scope for advanced Storage features, no public API).</td></tr>
-              <tr><td><strong>Radar</strong></td><td>What is the market, company or macro context showing?</td><td>Stocks, Crypto, Economy and R-LIVE read-only intelligence surfaces. R-LIVE provides on-chain reference observations for a source-proven approved identity universe; observations are not executable prices. Execution simulation is analytics only; no order submitted.</td></tr>
               <tr><td><strong>Run Integrity</strong></td><td>Is the committed run internally consistent?</td><td>Read-only checks over committed Last Run evidence (Sources &amp; Uses, balance sheet, debt rollforward, debt-service consistency, CFADS/DSCR integrity, DSCR feasibility, unfunded cash, sponsor-flow consistency). Shipped; not economic truth.</td></tr>
               <tr><td><strong>Signed Run</strong></td><td>Did FINCO sign these exact committed bytes?</td><td>Ed25519 <code>FINCO_RUN_CERTIFICATE_V1</code> issued from a committed Last Run only; config-gated, fails closed. Off-chain. Not FINCO Verify; not economic truth.</td></tr>
               <tr><td><strong>Verified Assets</strong></td><td>How does a model run connect to market identity?</td><td>Composed <code>FINCO_VERIFIED_ASSET_V1</code> records: model economics + run certificate + Radar evidence + $FINCO protocol metadata.</td></tr>
               <tr><td><strong>$FINCO</strong></td><td>How do I access protocol capabilities?</td><td>Protocol access and service-entitlement infrastructure is implemented. The $FINCO token is not yet launched. Token access is not a calculation authority and does not change model outputs or evidence truth.</td></tr>
-              <tr><td><strong>API</strong></td><td>How can software read or run FINCO capabilities?</td><td>Beta Model reference/read/preview/run and Radar read/simulation endpoints.</td></tr>
+              <tr><td><strong>API</strong></td><td>How can software read or run FINCO capabilities?</td><td>Beta Model reference, preview and run endpoints.</td></tr>
               <tr><td><strong>Evidence</strong></td><td>What produced this value and how should I interpret its state?</td><td>Source, snapshot, period, lineage, freshness and deterministic verification concepts.</td></tr>
             </tbody>
           </table>
@@ -174,61 +165,6 @@
               <tr><td><strong>Distributions</strong></td><td>Cash available to sponsors after operating, financing, tax and reserve requirements.</td><td>Treating reserves and unrestricted operating cash as the same account.</td></tr>
             </tbody>
           </table>
-        </div>
-      </section>
-
-      <section id="radar" class="pdocs-section">
-        <p class="pdocs-section-kicker">FINCO Radar</p>
-        <h2>Stocks, Crypto and Economy keep their own data semantics.</h2>
-        <div class="pdocs-domain-grid">
-          <article class="pdocs-panel">
-            <h3>Stocks</h3>
-            <p>Company fundamentals, financial history, corporate actions, tokenized-market context and amount-specific execution simulation.</p>
-            <ul>
-              <li>Featured Equities for discovery</li>
-              <li>Company Terminal for canonical asset identity</li>
-              <li>Underlying company context kept separate from token market state</li>
-              <li>Execution Simulation is analytics only; no order is submitted</li>
-              <li>No custody, wallet signing or order submission</li>
-            </ul>
-          </article>
-          <article class="pdocs-panel">
-            <h3>Crypto</h3>
-            <p>Global market state plus focused market-structure views.</p>
-            <ul>
-              <li>Crypto Overview</li>
-              <li>Stablecoin liquidity and supply</li>
-              <li>Perpetual funding, leverage and liquidity context</li>
-              <li>Tokenized RWA market universe and leaders</li>
-            </ul>
-          </article>
-          <article class="pdocs-panel">
-            <h3>Economy</h3>
-            <p>Rates, inflation, inflation expectations, labour and funding conditions with explicit period/freshness handling.</p>
-            <ul>
-              <li>Unavailable evidence is not silently substituted</li>
-              <li>Series are interpreted with their own observation periods</li>
-              <li>Macro context does not automatically rewrite Model assumptions</li>
-            </ul>
-          </article>
-          <article class="pdocs-panel pdocs-panel--note">
-            <h3>R-LIVE</h3>
-            <p>On-chain reference observations for Stock Tokens — a first-class Radar domain, not a sub-feature.</p>
-            <ul>
-              <li>Exact-identity authority: each approved identity is a specific canonical AssetKey / economic_asset_uid / pool reviewed from the official registry — no ticker-based or fuzzy lookup, no LLM fallback</li>
-              <li>300-second on-chain TWAP with oracle conversion; the stablecoin is never assumed to equal USD 1</li>
-              <li>Explicit AVAILABLE / STALE / UNAVAILABLE states — STALE suppresses current numeric output</li>
-              <li>1h / 24h historical ranges with collection-time semantics</li>
-              <li><strong>Reference observations — not tradeable or executable prices</strong>; no order routing</li>
-              <li>Public read-only API; R-LIVE data never flows into the financial engine</li>
-            </ul>
-          </article>
-        </div>
-
-        <div class="pdocs-definition-row">
-          <div><strong>Reference price</strong><span>Observed market/reference value; not automatically executable.</span></div>
-          <div><strong>Executable price</strong><span>Quote bound to direction, size, route, settlement context and time.</span></div>
-          <div><strong>Directional GAP</strong><span>Defined difference between executable quote authority and the relevant Radar reference authority.</span></div>
         </div>
       </section>
 
@@ -357,11 +293,9 @@
 
       <section id="api" class="pdocs-section">
         <p class="pdocs-section-kicker">FINCO API Beta</p>
-        <h2>Programmatic access to Model references and Radar intelligence.</h2>
+        <h2>Programmatic access to Model references.</h2>
         <p>
-          Base path: <code>/api/v1</code>. The public beta exposes Model reference capabilities
-          and Radar data/analytics. Availability in a particular environment still depends on
-          deployment and source configuration.
+          Base path: <code>/api/v1</code>. The public beta exposes Model reference, preview and run capabilities.
         </p>
         <div class="pdocs-api-links">
           <a href="/api">API overview</a>
@@ -376,8 +310,6 @@
               <tr><td><code>GET</code></td><td><code>/model/references/{reference_key}</code></td><td>Read grouped reference assumptions.</td></tr>
               <tr><td><code>POST</code></td><td><code>.../{reference_key}/preview</code></td><td>Capacity-scaled stateless preview; no project and no model run.</td></tr>
               <tr><td><code>POST</code></td><td><code>.../{reference_key}/run</code></td><td>One stateless canonical financial run; no project/workspace persistence.</td></tr>
-              <tr><td><code>GET</code></td><td><code>/radar/assets</code> and sub-resources</td><td>Identity, fundamentals, financial history, corporate actions and evidence.</td></tr>
-              <tr><td><code>POST</code></td><td><code>/radar/assets/{uid}/execution-simulation</code></td><td>Read-only amount/direction execution analytics; no order submitted.</td></tr>
             </tbody>
           </table>
         </div>

@@ -1,14 +1,4 @@
 {# ── Protocol Shell Navigation  (_protocol_nav.html)
-   Shared across FINCO Protocol surfaces:
-   Primary: Radar · Model · API · Docs   Secondary (More): Yield · Account & access · Roadmap · $FINCO
-   Radar is the single global entry to the Radar domain; /radar opens R-LIVE (the default surface) and the
-   Radar domain nav (radar/domain_nav.html) identifies the active sub-surface (R-LIVE · Tokenized · Stocks · Crypto · Economy).
-
-   Context variables used (all optional — nav degrades gracefully):
-     proto_active_page : str  — "home" | "rlive" | "tokenized" | "model" | "radar" | "yield" | "crypto" | "api" | "docs" | "roadmap" | "finco"
-                        ("rlive", "tokenized" and "radar" all mark the global Radar entry active)
-     user              : obj  — the authenticated user (F05 session)
-
    This partial loads protocol-shell.css; the calling page must also
    include tokens.css before this file for the --fo-* tokens to resolve.
 #}
@@ -22,12 +12,14 @@
       <span class="proto-nav__brand-wordmark">FINCO <span>Protocol</span></span>
     </a>
     <div class="proto-nav__links" data-testid="proto-nav-primary">
+      {% if proto_active_page in ('radar', 'rlive', 'tokenized', 'crypto', 'yield') %}
       {% set _radar_active = proto_active_page in ('radar', 'rlive', 'tokenized') %}
       <a href="/radar"
          class="proto-nav__link{% if _radar_active %} proto-nav__link--active{% endif %}"
          {% if _radar_active %}aria-current="page"{% endif %}>
         Radar
       </a>
+      {% endif %}
       <a href="{% if finco_model_react %}/v2/model-react{% else %}/library{% endif %}"
          class="proto-nav__link{% if proto_active_page == 'model' %} proto-nav__link--active{% endif %}"
          {% if proto_active_page == 'model' %}aria-current="page"{% endif %}>
@@ -58,8 +50,10 @@
     <details class="proto-nav__more" data-testid="proto-nav-secondary">
       <summary class="proto-nav__link">More</summary>
       <div class="proto-nav__more-menu">
+        {% if proto_active_page in ('radar', 'rlive', 'tokenized', 'crypto', 'yield') %}
         {% if proto_active_page != 'yield' %}<a href="/yield" class="proto-nav__link">Yield</a>{% endif %}
         {% if proto_active_page != 'crypto' %}<a href="/crypto" class="proto-nav__link">Account &amp; access</a>{% endif %}
+        {% endif %}
         {% if proto_active_page != 'roadmap' %}<a href="/roadmap" class="proto-nav__link">Roadmap</a>{% endif %}
         {% if proto_active_page != 'finco' %}<a href="/protocol/finco" class="proto-nav__link">$FINCO</a>{% endif %}
       </div>

@@ -142,8 +142,7 @@ async def protocol_api_docs(request: Request):
 async def protocol_api_openapi(request: Request):
     """Public OpenAPI schema — /api/v1/** endpoints only.
 
-    Builds the schema from the canonical public v1 router mounted at /api/v1,
-    not from the full main_web app route table.  This guarantees:
+    Builds the schema from the Model v1 router, independent of rollback mounts.  This guarantees:
       - no internal UI routes (library, v2, radar-UI) in paths
       - no internal request-body models in components.schemas
       - schema is self-contained and identical regardless of what other
@@ -151,18 +150,19 @@ async def protocol_api_openapi(request: Request):
     """
     from fastapi import FastAPI
     from fastapi.openapi.utils import get_openapi
-    from app.api.v1.router import router as _public_v1_router
+    from app.api.v1.model_router import meta_router, router as _public_v1_router
 
     _schema_app = FastAPI(
         title="FINCO Model API",
         version="1.0.0",
         description=(
             "Programmatic access to FINCO canonical reference models, "
-            "capacity previews, and Radar equity data. "
-            "All endpoints are read-only. No project is created by any call."
+            "capacity previews and stateless reference runs. "
+            "No project is created by any call."
         ),
     )
     _schema_app.include_router(_public_v1_router, prefix="/api/v1")
+    _schema_app.include_router(meta_router, prefix="/api/v1")
 
     schema = get_openapi(
         title=_schema_app.title,

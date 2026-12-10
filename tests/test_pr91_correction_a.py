@@ -122,17 +122,12 @@ class TestPublicOpenAPIScope:
         "/api/v1/model/references/{reference_key}/opex",
         "/api/v1/model/references/{reference_key}/preview",
         "/api/v1/model/references/{reference_key}/run",
-        "/api/v1/radar/assets",
-        "/api/v1/radar/assets/{economic_asset_uid}",
-        "/api/v1/radar/assets/{economic_asset_uid}/fundamentals",
-        "/api/v1/radar/assets/{economic_asset_uid}/financials",
-        "/api/v1/radar/assets/{economic_asset_uid}/corporate-actions",
-        "/api/v1/radar/assets/{economic_asset_uid}/evidence",
-        "/api/v1/radar/assets/{economic_asset_uid}/execution-simulation",
         "/api/v1/meta",
     }
 
     FORBIDDEN_PATHS = {
+        "/api/v1/radar/assets",
+        "/api/v1/radar/assets/{economic_asset_uid}/execution-simulation",
         "/api/v1/run",
         "/api/v1/validate",
         "/api/v1/project-types",
@@ -208,10 +203,9 @@ class TestPublicOpenAPIComponentScope:
         # Schemas that must exist in the public API
         for expected in (
             "ModelReferenceListEnvelope",
-            "RadarEnvelope",
-            "ExecutionSimulationRequest",
         ):
             assert expected in schemas, f"Expected schema {expected!r} missing"
+        assert {"RadarEnvelope", "ExecutionSimulationRequest"}.isdisjoint(schemas)
 
 
 # ── Section 8: API landing ↔ public schema reconciliation ─────────────────────
@@ -229,13 +223,6 @@ class TestApiLandingSchemaReconciliation:
         "/api/v1/model/references/{reference_key}/opex",
         "/api/v1/model/references/{reference_key}/preview",
         "/api/v1/model/references/{reference_key}/run",
-        "/api/v1/radar/assets",
-        "/api/v1/radar/assets/{economic_asset_uid}",
-        "/api/v1/radar/assets/{economic_asset_uid}/fundamentals",
-        "/api/v1/radar/assets/{economic_asset_uid}/financials",
-        "/api/v1/radar/assets/{economic_asset_uid}/corporate-actions",
-        "/api/v1/radar/assets/{economic_asset_uid}/evidence",
-        "/api/v1/radar/assets/{economic_asset_uid}/execution-simulation",
     ]
 
     def test_all_landing_paths_in_schema(self):

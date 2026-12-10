@@ -235,7 +235,7 @@ class TestVerifiedAssetsSurface:
         nav_start = html.index("proto-nav")
         nav = html[nav_start:html.index("</nav>", nav_start)]
         assert 'href="/verified"' not in nav
-        assert 'href="/crypto"' in nav
+        assert 'href="/crypto"' not in nav
 
     def test_home_page_cta_points_to_verify(self, client):
         _login(client)

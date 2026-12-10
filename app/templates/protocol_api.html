@@ -25,11 +25,10 @@
           <h1 class="papi__title">FINCO API</h1>
           <span class="papi__beta-badge">Beta</span>
         </div>
-        <p class="papi__subtitle">Programmatic access to FINCO Model and Radar.</p>
+        <p class="papi__subtitle">Programmatic access to FINCO Model.</p>
         <p class="papi__desc">
           Build against FINCO's deterministic financial modelling references,
-          capacity previews, tokenized-equity fundamentals and read-only execution
-          simulation.
+          capacity previews and stateless reference runs.
         </p>
         <div class="papi__base-url-row">
           <span class="papi__base-url-label">Base path</span>
@@ -115,104 +114,6 @@
               </div>
             </div>
           </div>
-        </section>
-
-        <!-- ── Radar API Section ── -->
-        <section class="papi__section" aria-labelledby="radar-api-heading">
-          <div class="papi__section-header">
-            <div class="papi__section-eyebrow">Radar API</div>
-            <h2 class="papi__section-title" id="radar-api-heading">Market Intelligence</h2>
-            <p class="papi__section-desc">
-              Tokenized-equity asset universe, fundamentals, financials and execution simulation.
-              All endpoints are read-only.
-            </p>
-          </div>
-
-          <div class="papi__endpoint-table" role="table" aria-label="Radar API endpoints">
-            <div class="papi__endpoint-table-head" role="row">
-              <div role="columnheader">Method</div>
-              <div role="columnheader">Path</div>
-              <div role="columnheader">Description</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets</code></div>
-              <div role="cell" class="papi__endpoint-desc">List all canonical Radar assets from the current registry snapshot.</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span></code></div>
-              <div role="cell" class="papi__endpoint-desc">Return canonical identity for one asset.</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span>/fundamentals</code></div>
-              <div role="cell" class="papi__endpoint-desc">Return latest TTM/quarterly/annual fundamentals and company profile.</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span>/financials</code></div>
-              <div role="cell" class="papi__endpoint-desc">Return multi-period financial history (annual, quarterly, TTM).</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span>/corporate-actions</code></div>
-              <div role="cell" class="papi__endpoint-desc">Return recent dividend and stock split history.</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span>/evidence</code></div>
-              <div role="cell" class="papi__endpoint-desc">Return source lineage and evidence for one asset.</div>
-            </div>
-
-            <div class="papi__endpoint-row" role="row">
-              <div role="cell"><span class="papi__method papi__method--post">POST</span></div>
-              <div role="cell"><code class="papi__path">/api/v1/radar/assets/<span class="papi__path-param">{economic_asset_uid}</span>/execution-simulation</code></div>
-              <div role="cell" class="papi__endpoint-desc">
-                Read-only execution simulation analytics. Returns reference price, executable price and directional GAP.
-                <div class="papi__endpoint-tags">
-                  <span class="papi__tag papi__tag--readonly">Read-only simulation</span>
-                  <span class="papi__tag">No order submitted</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-            <div class="papi__section" style="margin-top:24px;">
-              <h2 class="papi__section-title" id="r-live-api-heading">R-LIVE — On-Chain Reference Observations</h2>
-              <p class="papi__section-desc">Read-only reference observations for the reviewed approved identity universe. Exact canonical identity only — no ticker or fuzzy lookup. Observations are not executable prices. Freshness is fail-closed: states are AVAILABLE, STALE or UNAVAILABLE.</p>
-              <div class="papi__endpoint-row" role="row">
-                <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-                <div role="cell"><code class="papi__path">/api/v1.1/radar/r-live/assets</code></div>
-                <div role="cell" class="papi__endpoint-desc">List approved R-LIVE identities.</div>
-              </div>
-              <div class="papi__endpoint-row" role="row">
-                <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-                <div role="cell"><code class="papi__path">/api/v1.1/radar/r-live/current</code></div>
-                <div role="cell" class="papi__endpoint-desc">Current reference observations for all approved identities (NDJSON).</div>
-              </div>
-              <div class="papi__endpoint-row" role="row">
-                <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-                <div role="cell"><code class="papi__path">/api/v1.1/radar/r-live/{canonical_id}</code></div>
-                <div role="cell" class="papi__endpoint-desc">Current reference observation for one exact canonical identity.</div>
-              </div>
-              <div class="papi__endpoint-row" role="row">
-                <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-                <div role="cell"><code class="papi__path">/api/v1.1/radar/r-live/{canonical_id}/history</code></div>
-                <div role="cell" class="papi__endpoint-desc">Historical observations (read-only).</div>
-              </div>
-              <div class="papi__endpoint-row" role="row">
-                <div role="cell"><span class="papi__method papi__method--get">GET</span></div>
-                <div role="cell"><code class="papi__path">/api/v1.1/radar/r-live/{canonical_id}/history/ranges</code></div>
-                <div role="cell" class="papi__endpoint-desc">1h / 24h historical ranges by collection clock.</div>
-              </div>
-            </div>
         </section>
 
         <!-- ── curl Examples ── -->

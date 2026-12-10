@@ -155,56 +155,35 @@ def test_api14_preview_endpoint_listed(client):
     assert "/preview" in r.text
 
 
-# ── API15: Radar assets endpoint listed ──────────────────────────────────────
-
-def test_api15_radar_assets_listed(client):
-    r = client.get("/api")
-    assert "/api/v1/radar/assets" in r.text
+def test_api15_legacy_path_is_absent(client):
+    assert "/api/v1/radar/assets" not in client.get("/api").text
 
 
-# ── API16: fundamentals endpoint listed ──────────────────────────────────────
-
-def test_api16_fundamentals_listed(client):
-    r = client.get("/api")
-    assert "/fundamentals" in r.text
+def test_api16_legacy_path_is_absent(client):
+    assert "/fundamentals" not in client.get("/api").text
 
 
-# ── API17: financials endpoint listed ────────────────────────────────────────
-
-def test_api17_financials_listed(client):
-    r = client.get("/api")
-    assert "/financials" in r.text
+def test_api17_legacy_path_is_absent(client):
+    assert "/financials" not in client.get("/api").text
 
 
-# ── API18: corporate-actions endpoint listed ─────────────────────────────────
-
-def test_api18_corporate_actions_listed(client):
-    r = client.get("/api")
-    assert "corporate-actions" in r.text
+def test_api18_legacy_path_is_absent(client):
+    assert "corporate-actions" not in client.get("/api").text
 
 
-# ── API19: evidence endpoint listed ──────────────────────────────────────────
-
-def test_api19_evidence_listed(client):
-    r = client.get("/api")
-    assert "/evidence" in r.text
+def test_api19_legacy_path_is_absent(client):
+    assert "/evidence" not in client.get("/api").text
 
 
-# ── API20: execution-simulation endpoint listed ───────────────────────────────
-
-def test_api20_execution_simulation_listed(client):
-    r = client.get("/api")
-    assert "execution-simulation" in r.text
+def test_api20_legacy_path_is_absent(client):
+    assert "execution-simulation" not in client.get("/api").text
 
 
-# ── API21: execution simulation is read-only, no order submitted ───────────────
-
-def test_api21_execution_simulation_readonly(client):
-    r = client.get("/api")
-    html_lower = r.text.lower()
-    # Must say read-only simulation AND no order submitted
-    assert "read-only simulation" in html_lower or "read-only" in html_lower
-    assert "no order submitted" in html_lower
+def test_api21_lists_model_without_market_execution_claims(client):
+    html = client.get("/api").text.lower()
+    assert "stateless reference runs" in html
+    assert "market intelligence" not in html
+    assert "tokenized-equity" not in html
 
 
 # ── API22: Model Run /run endpoint now live ──────────────────────────────────
@@ -350,26 +329,16 @@ def test_api34_home_links_to_api(client):
     assert 'href="/api"' in r.text
 
 
-# ── API35: home describes the two product surfaces ───────────────────────────
+# ── API35: home describes Model and links Verify ───────────────────────────
 
 def test_api35_home_product_surfaces(client):
-    """Superseded by the merged PR #162 product contract: the primary
-    product surfaces are FINCO Model and FINCO Radar, and the canonical
-    verification/trust surface is FINCO Verify at /verify.  The retired
-    Verified Assets surface is NOT a primary product surface and /verified
-    is not promoted anywhere on the homepage (it redirects to /verify)."""
-    r = client.get("/")
-    assert r.status_code == 200
-    html = r.text
-    html_lower = html.lower()
-    # FINCO Model remains present.
-    assert "finco model" in html_lower or "model library" in html_lower
-    # FINCO Radar remains present.
-    assert "finco radar" in html_lower or "open radar" in html_lower
-    # Canonical FINCO Verify trust surface is represented via /verify.
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    assert "project finance workspace" in html.lower()
     assert 'href="/verify"' in html
-    # /verified is not promoted as a primary product surface.
-    assert 'href="/verified"' not in html
+    for legacy in ('href="/verified"', 'href="/radar', 'href="/crypto', 'href="/yield'):
+        assert legacy not in html
 
 
 # ── API36: Model existing nav still works ────────────────────────────────────
@@ -379,11 +348,11 @@ def test_api36_model_nav(client):
     assert 'href="/library"' in r.text
 
 
-# ── API37: Radar existing nav still works ────────────────────────────────────
+# ── API37: API page omits Radar navigation ────────────────────────────────────
 
 def test_api37_radar_nav(client):
     r = client.get("/api")
-    assert 'href="/radar"' in r.text
+    assert 'href="/radar"' not in r.text
 
 
 # ── API38: verification corpus is no longer a product navigation item ────────

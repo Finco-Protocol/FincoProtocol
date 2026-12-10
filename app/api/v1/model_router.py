@@ -34,6 +34,23 @@ from app.product_capability import PRODUCT_CAPABILITIES, as_api_dict
 router = APIRouter()
 
 
+meta_router = APIRouter()
+MODEL_REFERENCE_CAPABILITIES = (
+    "model.references.list",
+    "model.references.template",
+    "model.references.capex",
+    "model.references.opex",
+    "model.references.preview",
+    "model.references.run",
+)
+
+
+@meta_router.get("/meta", response_model=None)
+def get_model_api_meta():
+    """Version and capabilities for the financial modelling API."""
+    return {"api_version": API_VERSION, "capabilities": list(MODEL_REFERENCE_CAPABILITIES)}
+
+
 # ── GET /api/v1/capabilities ──────────────────────────────────────────────────
 
 @router.get("/capabilities")

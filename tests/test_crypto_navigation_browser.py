@@ -54,25 +54,25 @@ def browser():
 
 
 def test_home_architecture_and_shared_nav_are_consistent(live_url, browser):
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    page.goto(f"{live_url}/")
-    page.wait_for_load_state("domcontentloaded")
-    # Product-reality reset: home leads with R-LIVE; Yield / account & access live in the secondary menu.
-    assert "R-LIVE · RADAR · MODEL" in page.inner_text("body")
-    nav = page.locator(".proto-nav")
-    for label, href in (("Radar", "/radar"), ("Model", "/v2/model-react"),
-                        ("API", "/api"), ("Docs", "/docs")):
-        link = nav.locator(f'[data-testid="proto-nav-primary"] a[href="{href}"]')
-        assert link.count() == 1, f"missing primary-nav {label} link"
-        assert label in link.inner_text()
-    for label, href in (("Yield", "/yield"), ("Account", "/crypto")):
-        link = nav.locator(f'[data-testid="proto-nav-secondary"] a[href="{href}"]')
-        assert link.count() == 1, f"missing secondary-nav {label} link"
-        assert label in (link.text_content() or "")      # in the DOM; visible once the menu is opened
-    assert nav.locator('[data-testid="proto-nav-primary"] a[href="/protocol/finco"]').count() == 0
-    # R-LIVE is the default Radar surface: no duplicate global R-LIVE entry.
-    assert nav.locator('[data-testid="proto-nav-primary"] a[href="/radar/r-live"]').count() == 0
-    page.close()
+    for width in (1280, 390):
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        for path in ("/", "/api", "/docs", "/roadmap"):
+            assert page.goto(f"{live_url}{path}").status == 200
+            nav = page.locator(".proto-nav")
+            for label, href in (("Model", "/v2/model-react" if path == "/" else "/library"), ("API", "/api"), ("Docs", "/docs")):
+                link = nav.locator(f'[data-testid="proto-nav-primary"] a[href="{href}"]')
+                assert link.count() == 1, (width, path, label)
+                assert label in link.inner_text()
+            nav.locator("summary").click()
+            assert nav.locator('a[href="/roadmap"]').count() == 1
+            assert nav.locator('a[href="/protocol/finco"]').count() == 1
+            assert page.locator('a[href^="/radar"], a[href^="/crypto"], a[href^="/yield"]').count() == 0
+            assert page.reload().status == 200
+        page.goto(f"{live_url}/")
+        assert "project finance" in page.inner_text("body").lower()
+        assert page.get_by_role("link", name="Open FINCO Model").get_attribute("href") == "/v2/model-react"
+        assert page.locator('a[href="/verify"]').count() == 1
+        page.close()
 
 
 def test_radar_pages_share_one_hierarchy_with_radar_globally_active(live_url, browser):
