@@ -338,14 +338,15 @@ class TestChromeCleanupPreserved:
         )
 
     def test_protocol_home_uses_radar_arch_class(self):
-        """Architecture cell uses proto-arch__product--radar (not --readonly)."""
+        """Model-only home: the architecture section is the real Model/protocol layer; no Radar card or class
+        (hidden or visible) is restored, and the obsolete --readonly class stays gone."""
         html = (REPO / "app/templates/protocol_home.html").read_text()
-        assert "proto-arch__product--radar" in html, (
-            "Home architecture cell must use proto-arch__product--radar class"
-        )
-        assert "proto-arch__product--readonly" not in html, (
-            "Home architecture cell must not use the old --readonly class"
-        )
+        assert 'class="proto-arch"' in html
+        assert "proto-arch__protocol-layer" in html          # Platform · VERIFY · API · DOCS architecture block
+        assert "proto-arch__product--radar" not in html
+        assert "proto-arch__product--readonly" not in html
+        assert 'href="/radar' not in html
+        assert "FINCO Radar" not in html
 
     def test_brand_bar_no_limitations_link(self):
         bar = (REPO / "app/templates/partials/_brand_bar.html").read_text()

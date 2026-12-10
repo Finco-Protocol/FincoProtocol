@@ -34,10 +34,27 @@ def _primary_links(html: str) -> list[tuple[str, str]]:
 
 
 # ── 1-4: navigation hierarchy ────────────────────────────────────────────────────────────────────
+_MARKET_PREFIXES = ("/radar", "/crypto", "/yield")
+
+
+def _all_hrefs(html: str) -> list[str]:
+    return re.findall(r'<a\s+href="([^"]+)"', html)
+
+
+def _secondary_hrefs(html: str) -> list[str]:
+    return _all_hrefs(html.split('data-testid="proto-nav-secondary"', 1)[1])
+
+
 def test_global_nav_has_radar_but_no_duplicate_global_rlive():
-    links = _primary_links(_nav("home"))
-    assert [href for href, _ in links] == ["/radar", "/library", "/api", "/docs"]
-    assert "/radar/r-live" not in {href for href, _ in links}
+    # Owner-approved Model-only hierarchy: no Radar / R-LIVE / Tokenized / Crypto / Yield discovery in the
+    # primary nav or the More menu. Market-local navigation lives only on direct rollback pages (tests below).
+    for page in ("home", "model", "api", "docs", "roadmap", "finco"):
+        html = _nav(page)
+        assert [href for href, _ in _primary_links(html)] == ["/library", "/api", "/docs"], page
+        assert not [h for h in _all_hrefs(html) if h.startswith(_MARKET_PREFIXES)], page
+        assert "R-LIVE" not in html and "Tokenized" not in html, page
+        expected_more = [h for h, current in (("/roadmap", "roadmap"), ("/protocol/finco", "finco")) if current != page]
+        assert _secondary_hrefs(html) == expected_more, page
 
 
 @pytest.mark.parametrize("page", ["radar", "rlive", "tokenized"])
@@ -48,7 +65,10 @@ def test_radar_is_globally_active_on_every_radar_domain_page(page):
 
 
 def test_radar_not_active_outside_the_radar_domain():
-    assert "proto-nav__link--active" not in dict(_primary_links(_nav("model")))["/radar"]
+    links = dict(_primary_links(_nav("model")))
+    assert "/radar" not in links
+    assert "proto-nav__link--active" in links["/library"]
+    assert not any("proto-nav__link--active" in cls for href, cls in links.items() if href != "/library")
 
 
 def test_tokenized_is_not_a_global_or_more_menu_entry():
@@ -209,9 +229,16 @@ def test_account_and_access_uses_the_finco_shell_and_terminal_styles(account):
 def test_account_and_access_is_secondary_navigation_only(account):
     page = account.get("/crypto").text
     assert 'data-testid="proto-nav-current"' in page and "Account &amp; access" in page
-    nav = _nav("home")
-    assert 'href="/crypto"' in nav.split('data-testid="proto-nav-secondary"', 1)[1]
-    assert 'href="/crypto"' not in nav.split('data-testid="proto-nav-secondary"', 1)[0]
+    # The direct legacy account page (rollback flag 1) identifies itself locally; Model navigation never lists it,
+    # neither in the primary links nor in the More menu.
+    for model_page in ("home", "model", "api", "docs", "roadmap", "finco"):
+        nav = _nav(model_page)
+        assert "/crypto" not in _all_hrefs(nav), model_page
+        assert "/crypto" not in _secondary_hrefs(nav), model_page
+        assert "/crypto" not in [href for href, _ in _primary_links(nav)], model_page
+    local = _nav("crypto")
+    assert ('<a href="/crypto" class="proto-nav__link proto-nav__link--active" aria-current="page">'
+            'Account &amp; access</a>') in local.split('data-testid="proto-nav-secondary"', 1)[0]
 
 
 def test_default_account_page_leads_with_user_states_not_entitlement_codes(account):

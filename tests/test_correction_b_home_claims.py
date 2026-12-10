@@ -5,13 +5,15 @@ architecture section) does not claim capabilities not currently exposed
 by the browser product.
 
 Rules:
-- Trust strip and Radar architecture description must NOT claim Liquidity
-  or cross-market as present surfaces.
+- Trust strip and architecture section (Model-only home since RADAR01) must NOT claim Liquidity
+  or cross-market as present surfaces and carry no Radar/market product cell.
 - The illustrative composite MUST remain explicitly marked ILLUSTRATIVE
   so its illustrative values are not confused with live product claims.
 - Non-browser ASGI test: no Playwright / real browser required.
 """
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -52,86 +54,73 @@ def test_p01_trust_strip_no_liquidity_claim(home_html):
     )
 
 
-def test_p01_trust_strip_has_execution_aware_copy(home_html):
-    """Execution-Aware pillar's descriptive subcopy is truthful and specific.
+def _pillar_subcopy(home_html: str, label: str) -> str:
+    """Subcopy of the trust pillar with this exact label (scoped to the pillar, not the whole page)."""
+    idx = home_html.find(f'proto-trust__pillar-label">{label}<')
+    if idx == -1:
+        return ""
+    sub = home_html.find("proto-trust__pillar-sub", idx)
+    start = home_html.find(">", sub) + 1
+    return home_html[start:home_html.find("</div>", start)]
 
-    Scoped to the proto-trust__pillar-sub div that immediately follows the
-    'Execution-Aware' pillar label, so the label text itself cannot satisfy
-    any of the 'execution' / 'market state' / 'directional gap' assertions.
+
+def test_p01_trust_strip_has_evidence_copy_and_no_execution_aware_market_pillar(home_html):
+    """Model-only home. Old node: test_p01_trust_strip_has_execution_aware_copy.
+
+    The market 'Execution-Aware' pillar (market state / directional GAP) is intentionally gone from the Model
+    home; the remaining pillars carry truthful Model/evidence copy and no market-execution wording.
     """
-    # Locate the Execution-Aware pillar label
-    ea_idx = home_html.find("Execution-Aware")
-    assert ea_idx != -1, "Execution-Aware pillar label not found in Home page"
-    # The subcopy div immediately follows the label div in the same pillar
-    sub_start = home_html.find("proto-trust__pillar-sub", ea_idx)
-    assert sub_start != -1, (
-        "proto-trust__pillar-sub element not found after Execution-Aware label"
-    )
-    content_start = home_html.find(">", sub_start) + 1
-    content_end = home_html.find("</div>", content_start)
-    assert content_end > content_start, (
-        "Could not extract Execution-Aware pillar subcopy content"
-    )
-    subcopy = home_html[content_start:content_end]
-    # Positive: subcopy must describe the three required concepts
-    low = subcopy.lower()
-    assert "market state" in low, (
-        f"Execution-Aware subcopy missing 'market state'. Got: {subcopy!r}"
-    )
-    assert "execution" in low, (
-        f"Execution-Aware subcopy missing 'execution'. Got: {subcopy!r}"
-    )
-    assert "directional gap" in low, (
-        f"Execution-Aware subcopy missing 'directional gap'. Got: {subcopy!r}"
-    )
-    # Negative: subcopy must not claim liquidity
-    assert "liquidity" not in low, (
-        f"Execution-Aware subcopy must not claim 'liquidity'. Got: {subcopy!r}"
-    )
+    assert "Execution-Aware" not in home_html
+    trust_block = _between(home_html, 'class="proto-trust"', '</div>\n    </div>')
+    low_block = trust_block.lower()
+    for market_term in ("directional gap", "market state", "execution context", "liquidity"):
+        assert market_term not in low_block, market_term
+    evidence = _pillar_subcopy(home_html, "Evidence-Backed")
+    assert evidence, "Evidence-Backed pillar subcopy not found"
+    low = evidence.lower()
+    assert "source" in low and "snapshot" in low and "run lineage" in low
+    assert "where evidence is available" in low          # evidence claim stays conditional, not absolute
+    assert _pillar_subcopy(home_html, "Deterministic")
+    assert _pillar_subcopy(home_html, "Reproducible")
 
 
-# ── P01-B: Radar architecture description does not claim unsupported surfaces ─
+# ── P01-B: Home architecture section does not claim unsupported surfaces ──────
 
-def test_p01_radar_arch_no_liquidity_claim(home_html):
-    """Radar product description in architecture section must not claim Liquidity."""
-    # proto-arch__product--radar replaces the old proto-arch__product--readonly
-    radar_block = _between(
-        home_html,
-        'proto-arch__product--radar',
-        '</a>',
-    )
-    assert radar_block, "FINCO Radar architecture cell not found (proto-arch__product--radar)"
-    assert "liquidity" not in radar_block.lower(), (
-        "Radar architecture description must not claim 'liquidity' as a current surface"
-    )
+def _architecture_block(home_html: str) -> str:
+    block = _between(home_html, 'class="proto-arch"', '<div class="proto-api-strip">')
+    assert block, "proto-arch architecture section not found"
+    return block
 
 
-def test_p01_radar_arch_no_cross_market_claim(home_html):
-    """Radar architecture description must not claim cross-market as a current surface."""
-    radar_block = _between(
-        home_html,
-        'proto-arch__product--radar',
-        '</a>',
-    )
-    assert radar_block, "FINCO Radar architecture cell not found (proto-arch__product--radar)"
-    assert "cross-market" not in radar_block.lower(), (
-        "Radar architecture description must not claim 'cross-market' as a current surface"
-    )
+def test_p01_home_architecture_no_liquidity_claim(home_html):
+    """Old node: test_p01_radar_arch_no_liquidity_claim. The architecture section must not claim Liquidity."""
+    arch = _architecture_block(home_html)
+    assert "proto-arch__product--radar" not in home_html       # no Radar cell, hidden or visible
+    assert "liquidity" not in arch.lower(), "architecture section must not claim 'liquidity' as a current surface"
 
 
-def test_p01_radar_arch_describes_current_surfaces(home_html):
-    """Radar architecture description must reference actually-exposed surfaces."""
-    radar_block = _between(
-        home_html,
-        'proto-arch__product--radar',
-        '</a>',
-    )
-    assert radar_block, "FINCO Radar architecture cell not found (proto-arch__product--radar)"
-    text = radar_block.lower()
-    for term in ("execution", "gap", "evidence"):
-        assert term in text, (
-            f"Radar architecture description missing expected current surface term '{term}'"
-        )
+def test_p01_home_architecture_no_cross_market_claim(home_html):
+    """Old node: test_p01_radar_arch_no_cross_market_claim."""
+    arch = _architecture_block(home_html)
+    assert "cross-market" not in arch.lower(), "architecture section must not claim 'cross-market' as a current surface"
+
+
+def test_p01_home_architecture_describes_model_platform_layer(home_html):
+    """Old node: test_p01_radar_arch_describes_current_surfaces.
+
+    The architecture section now describes the real Model platform layer (Verify / API / Docs) with truthful
+    scope wording, and carries no Radar, R-LIVE, Yield or Crypto product reference.
+    """
+    arch = _architecture_block(home_html)
+    items = re.findall(r'<a href="([^"]+)" class="proto-arch__protocol-item">\s*<strong>([^<]+)</strong>\s*<span>([^<]+)</span>', arch)
+    assert [(href, name) for href, name, _ in items] == [("/verify", "VERIFY"), ("/api", "API"), ("/docs", "DOCS")]
+    desc = {name: text.lower() for _, name, text in items}
+    assert "run integrity" in desc["VERIFY"] and "signed-run" in desc["VERIFY"]
+    assert "model" in desc["API"]
+    assert "limitations" in desc["DOCS"]
+    for forbidden in ("radar", "r-live", "yield", "crypto", "tokenized", "execution simulation"):
+        assert forbidden not in arch.lower(), forbidden
+    assert "proto-arch__product--readonly" not in home_html
 
 
 # ── P01-C: no demo / illustrative composite on the public home ────────────────
