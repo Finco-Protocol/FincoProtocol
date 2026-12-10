@@ -114,13 +114,8 @@ def test_small_total_only_uses_under_senior_are_the_same_typed_refusal(released)
     w = _ws(record)
     snap = dict(w.draft_snapshot, capex_production_units_keur="500", capex_epc_other_keur="350",
                 capex_epc_contract_keur="0", capex_ops_prep_keur="0")
-    # FINCO53N: each side keeps the rate lineage exactly as stored (the draft holds it JSON-encoded by input_set,
-    # the saved snapshot as a dict); a raw copy of one into the other is a lineage replacement and is refused.
-    saved_snap = dict(snap)
-    if "_finval_interest_rate_origin" in w.saved_snapshot:
-        saved_snap["_finval_interest_rate_origin"] = w.saved_snapshot["_finval_interest_rate_origin"]
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
-                         saved_snapshot=saved_snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+                         saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     _, costs = _costs(env, record)
     assert costs["mode"] == "TOTAL_ONLY" and costs["effective"]["hard_capex_total_keur"] == 850.0, costs["effective"]
     _refused_run(env, record)

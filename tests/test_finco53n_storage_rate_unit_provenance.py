@@ -111,3 +111,56 @@ def test_unproven_legacy_storage_rate_is_refused_without_creating_anything(relea
     assert "RATE_UNIT_PROVENANCE_AMBIGUOUS" in json.dumps(body)
     assert _codes() == codes                                     # no working copy, no partial row
     assert _reference_bytes(ref) == before
+
+
+# ---------------------------------------------------------------- one lineage, two stored encodings (ProjectInputSet.to_snapshot)
+
+ORIGIN = "_finval_interest_rate_origin"
+
+
+def test_discard_after_a_storage_save_restores_the_saved_copy(released, monkeypatch):
+    """The Storage save writes the draft through ``ProjectInputSet.to_snapshot`` (lineage JSON-encoded) while the saved
+    snapshot holds the dict: discarding the draft is the SAME lineage, not a replacement (was HTTP 500)."""
+    from app.persistence.workspace_repository import get_workspace_state
+    from tests.test_fable_pr1_legacy_csrf import _issue
+    from tests.test_finco53g_bess_activation import _legacy_client, _project
+    record = _project(released, name="Discard battery")
+    before = get_workspace_state(USER, record.project_id)
+    assert isinstance(before.draft_snapshot[ORIGIN], str) and isinstance(before.saved_snapshot[ORIGIN], dict)
+    assert before.draft_snapshot != before.saved_snapshot
+    client, _ = _legacy_client(monkeypatch)
+    response = client.post("/scenarios/state/discard", data={
+        "active_project": record.project_code,
+        "csrf_token": _issue(client, record.project_code, "workspace-draft-discard-v1")})
+    assert response.status_code == 200, response.text[:300]
+    after = get_workspace_state(USER, record.project_id)
+    assert after.saved_snapshot == before.saved_snapshot
+    assert after.draft_snapshot[ORIGIN] == before.draft_snapshot[ORIGIN]        # the stored record is never rewritten
+    assert json.loads(after.draft_snapshot[ORIGIN]) == after.saved_snapshot[ORIGIN]
+    assert {**after.draft_snapshot, ORIGIN: None} == {**after.saved_snapshot, ORIGIN: None}
+
+
+@pytest.mark.parametrize("stored_encoded", [False, True])
+@pytest.mark.parametrize("sent_encoded", [False, True])
+def test_the_same_lineage_is_kept_and_a_different_one_is_refused_in_either_encoding(stored_encoded, sent_encoded):
+    from app.input_adapter import RATE_UNIT, RATE_UNIT_KEY, RateUnitProvenanceError, preserve_rate_provenance
+    from app.workbook.input_set import ProjectInputSet
+    lineage = {"version": 1, "source_contract": "canonical_factory_reference_ratio_v0", "source_project_id": "ref",
+               "template_source": "generic_storage_reference"}
+
+    def snap(origin, encoded):
+        value = {"interest_rate_pct": "5.5", RATE_UNIT_KEY: RATE_UNIT, ORIGIN: origin}
+        return ProjectInputSet.from_snapshot(value).to_snapshot() if encoded else value
+
+    stored = snap(lineage, stored_encoded)
+    kept = preserve_rate_provenance(stored, snap(lineage, sent_encoded))
+    assert kept[ORIGIN] == stored[ORIGIN] and kept[RATE_UNIT_KEY] == RATE_UNIT      # stored form kept as it stands
+    # The encoding never reaches the content hash.
+    assert (ProjectInputSet.from_snapshot(kept).content_hash == ProjectInputSet.from_snapshot(stored).content_hash)
+    assert preserve_rate_provenance(stored, {"interest_rate_pct": "5.5"})[ORIGIN] == stored[ORIGIN]  # absent: re-applied
+    for forged in ({**lineage, "source_project_id": "other"}, {**lineage, "extra": 1}, {}):
+        with pytest.raises(RateUnitProvenanceError):
+            preserve_rate_provenance(stored, snap(forged, sent_encoded))
+    for malformed in ("", "not json", "[]", "null"):
+        with pytest.raises(RateUnitProvenanceError):
+            preserve_rate_provenance(stored, {**stored, ORIGIN: malformed})
