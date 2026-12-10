@@ -67,6 +67,20 @@ class RateUnitProvenanceError(SnapshotInputError):
     code = "RATE_UNIT_PROVENANCE_AMBIGUOUS"
 
 
+def _rate_lineage(value):
+    """The lineage record itself: ``ProjectInputSet.to_snapshot`` stores the same record JSON-encoded.
+
+    Only a JSON object is decoded; anything else is compared as it stands, so it never equals a verified lineage."""
+    if isinstance(value, str):
+        import json
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return value
+        return decoded if isinstance(decoded, dict) else value
+    return value
+
+
 def preserve_rate_provenance(existing: dict, incoming: dict) -> dict:
     """Legacy full-form saves retain a verified contract; clients cannot upgrade history.
 
@@ -82,7 +96,7 @@ def preserve_rate_provenance(existing: dict, incoming: dict) -> dict:
         result[RATE_UNIT_KEY] = RATE_UNIT
         origin = existing.get("_finval_interest_rate_origin")
         if origin is not None:
-            if result.get("_finval_interest_rate_origin", origin) != origin:
+            if _rate_lineage(result.get("_finval_interest_rate_origin", origin)) != _rate_lineage(origin):
                 raise RateUnitProvenanceError("Rate source lineage cannot be replaced by a form Save.")
             result["_finval_interest_rate_origin"] = origin
     elif str(existing.get("interest_rate_pct", "")).strip():
