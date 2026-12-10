@@ -19,7 +19,6 @@ from urllib.parse import urlsplit
 
 import pytest
 
-pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from app.auth import COOKIE_NAME, create_session_token  # noqa: E402
