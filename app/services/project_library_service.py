@@ -738,9 +738,12 @@ def _create_working_copy_steps(
     # New-copy normalization is allowed ONLY by an explicit unit contract,
     # or the closed, immutable canonical factory-reference producer contract.
     # Template name or numeric magnitude alone is not provenance.
+    # FINCO53N: the dedicated Storage creator (FINCO53G D6) copies its protected factory reference through this same step,
+    # so it carries the same proof: databases written before the rate-unit contract hold the legacy ratio without a unit.
     if source.template_source in {
         "generic_solar_reference", "generic_wind_reference",
         "generic_data_center_reference", "generic_ev_charging_reference",
+        "generic_storage_reference",
     }:
         from app.persistence.projects_repository import _compute_baseline_snapshot
         from app.input_adapter import RATE_UNIT_KEY, RATE_UNIT, assert_rate_unit, RateUnitProvenanceError

@@ -228,6 +228,12 @@ def _past_the_gate(record, main_web):
     raw = {k: ("" if v is None else str(v)) for k, v in (ws.saved_snapshot or {}).items() if not isinstance(v, (dict, list))}
     raw["active_project"] = record.project_code.lower()
     collected = {k: v for k, v in main_web._collect_form_snapshot(raw).items() if v != ""}
+    # FINCO53N: a new Storage working copy now carries the verified rate contract like every other vertical; the save below
+    # re-applies it (workspace_repository.preserve_rate_provenance), so the snapshot under test must carry it too.
+    from app.input_adapter import RATE_UNIT_KEY
+    for key in (RATE_UNIT_KEY, "_finval_interest_rate_origin"):
+        if key in (ws.saved_snapshot or {}):
+            collected[key] = ws.saved_snapshot[key]
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code,
                          draft_snapshot=ws.draft_snapshot, saved_snapshot=collected,
                          last_runtime_snapshot=ws.last_runtime_snapshot, last_runtime_summary=ws.last_runtime_summary,
