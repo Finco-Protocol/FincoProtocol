@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -32,29 +33,33 @@ def _probe_app_boot(module_name: str, mount_radar: str, block_radar_imports: boo
         f"if {block_radar_imports!r}:\n"
         "    class _Blocker:\n"
         "        def find_spec(self, fullname, path, target=None):\n"
-        "            if fullname in ('finco_radar', 'finco_yield') or fullname.startswith(('finco_radar.', 'finco_yield.', 'app.radar_runtime.', 'app.radar_ui.')):\n"
+        "            if fullname in ('finco_radar', 'finco_yield') or fullname.startswith(('finco_radar.', 'finco_yield.', 'app.radar_runtime.', 'app.radar_ui.', 'app.radar_rwa.')):\n"
         "                raise ImportError(f'Blocked forbidden import: {fullname}')\n"
         "            return None\n"
         "    sys.meta_path.insert(0, _Blocker())\n"
         f"mod = importlib.import_module({module_name!r})\n"
         "from fastapi.testclient import TestClient\n"
         "paths = sorted(mod.app.openapi()['paths'].keys())\n"
-        "leaked = sorted(m for m in sys.modules if m == 'finco_radar' or m.startswith('finco_radar.') or m == 'finco_yield' or m.startswith('finco_yield.'))\n"
-        "c = TestClient(mod.app)\n"
         "probe_status = {}\n"
-        "if 'main_api' == mod.__name__:\n"
-        "    probe_status['health'] = c.get('/health').status_code\n"
-        "    probe_status['supported_today'] = c.get('/api/v1.1/supported-today').status_code\n"
-        "else:\n"
-        "    for p in ('/', '/api', '/api/openapi.json', '/docs', '/api/v1/meta', '/.well-known/finco/keys.json',"
-        "              '/radar', '/radar/r-live', '/radar/stocks', '/radar/crypto', '/radar/economy',"
-        "              '/yield', '/crypto', '/v2/non-model', '/static/react/finco-nonmodel.js',"
-        "              '/static/radar/r_live_table.js', '/static/react/finco-react.js'):\n"
-        "        probe_status[p] = c.get(p, follow_redirects=False).status_code\n"
-        "    assert all(p.startswith('/api/v1/model/') or p in ('/api/v1/meta', '/api/v1/capabilities') for p in c.get('/api/openapi.json').json()['paths'])\n"
+        "with TestClient(mod.app) as c:\n"
+        "    if 'main_api' == mod.__name__:\n"
+        "        probe_status['health'] = c.get('/health').status_code\n"
+        "        probe_status['supported_today'] = c.get('/api/v1.1/supported-today').status_code\n"
+        "    else:\n"
+        "        for p in ('/', '/api', '/api/openapi.json', '/docs', '/api/v1/meta', '/.well-known/finco/keys.json',"
+        "                  '/radar', '/radar/r-live', '/radar/stocks', '/radar/crypto', '/radar/economy',"
+        "                  '/yield', '/crypto', '/v2/non-model', '/static/react/finco-nonmodel.js',"
+        "                  '/static/radar/r_live_table.js', '/static/react/finco-react.js'):\n"
+        "            probe_status[p] = c.get(p, follow_redirects=False).status_code\n"
+        "        assert all(p.startswith('/api/v1/model/') or p in ('/api/v1/meta', '/api/v1/capabilities') for p in c.get('/api/openapi.json').json()['paths'])\n"
+        f"        if {block_radar_imports!r}:\n"
+        "            assert not hasattr(mod.app.state, 'snapshot_warmer_owner')\n"
+        "leaked = sorted(m for m in sys.modules if m == 'finco_radar' or m.startswith('finco_radar.') or m == 'finco_yield' or m.startswith('finco_yield.'))\n"
         "print(json.dumps({'paths': paths, 'leaked': leaked, 'probe_status': probe_status}))\n"
     )
-    out = subprocess.check_output([sys.executable, "-c", code], cwd=str(REPO_ROOT), env=env, text=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        env["FINCO_DB_PATH"] = str(Path(tmp) / "probe.db")
+        out = subprocess.check_output([sys.executable, "-c", code], cwd=str(REPO_ROOT), env=env, text=True)
     return json.loads(out.strip().splitlines()[-1])
 
 
