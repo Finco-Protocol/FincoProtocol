@@ -175,8 +175,13 @@ def test_run_refuses_an_all_equity_snapshot_with_positive_gearing(released):
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     ws = get_workspace_state(USER, record.project_id)
     snap = dict(ws.draft_snapshot, bess_financing_mode="ALL_EQUITY")
+    # FINCO53N: each side keeps the rate lineage exactly as stored (the draft holds it JSON-encoded by input_set,
+    # the saved snapshot as a dict); a raw copy of one into the other is a lineage replacement and is refused.
+    saved_snap = dict(snap)
+    if "_finval_interest_rate_origin" in ws.saved_snapshot:
+        saved_snap["_finval_interest_rate_origin"] = ws.saved_snapshot["_finval_interest_rate_origin"]
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
-                         saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+                         saved_snapshot=saved_snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     from tests.run_clone_csrf import post_valid_csrf
     response = post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
                                data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))

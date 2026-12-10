@@ -474,8 +474,13 @@ def test_coexisting_cost_authority_is_a_typed_run_refusal(released):
     snap = dict(w.draft_snapshot)
     from app.v2.opex_assembly import SNAPSHOT_KEY_TO_OPEX_CODE
     snap[next(iter(SNAPSHOT_KEY_TO_OPEX_CODE))] = "15"        # a per-line OPEX override beside the itemized lines
+    # FINCO53N: each side keeps the rate lineage exactly as stored (the draft holds it JSON-encoded by input_set,
+    # the saved snapshot as a dict); a raw copy of one into the other is a lineage replacement and is refused.
+    saved_snap = dict(snap)
+    if "_finval_interest_rate_origin" in w.saved_snapshot:
+        saved_snap["_finval_interest_rate_origin"] = w.saved_snapshot["_finval_interest_rate_origin"]
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
-                         saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+                         saved_snapshot=saved_snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
     from app.workbook.bess_costs import other_cost_authorities
     assert other_cost_authorities(snap, record.project_id, None) == ["OPEX_PER_LINE_OVERRIDES"]
     response = post_storage_run(env, record.project_code)
