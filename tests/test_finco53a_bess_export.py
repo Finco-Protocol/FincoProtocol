@@ -220,7 +220,9 @@ def test_closing_storage_blocks_legacy_scenario_state_and_investor_writers(relea
     assert created.status_code == 200
     target = next(s for s in list_scenarios(USER, record.project_id) if not s.is_base_case).scenario_id
     state_form = {"active_project": code, "csrf_token": token, "capacity_mw": "7"}
-    assert legacy.post("/scenarios/state/draft", data=state_form).status_code == 200
+    # The legacy form autosave is refused even while open: it would drop the battery contract.
+    refused = legacy.post("/scenarios/state/draft", data=state_form)
+    assert refused.status_code == 409 and refused.json()["code"] == bess_config.LEGACY_FORM_UNSUPPORTED
     stale_investor = agreement_form(2)  # valid CAS at closure: only the release closure can refuse it
 
     monkeypatch.setattr(capabilities, "PRODUCT_CAPABILITIES", tuple(

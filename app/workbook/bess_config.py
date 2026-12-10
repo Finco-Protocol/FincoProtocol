@@ -119,6 +119,29 @@ def legacy_storage_edit_refusal(user_id: str, snapshot: dict) -> StorageV1Closed
     return None
 
 
+LEGACY_FORM_UNSUPPORTED = "LEGACY_FORM_SAVE_STORAGE_UNSUPPORTED"
+
+
+def legacy_form_write_refusal(project_record) -> StorageV1ClosedError | None:
+    """The legacy form Save and draft autosave replace the whole snapshot with the form's fields, which do not carry the battery
+    contract or the run confirmation: always refused for Storage, released or not."""
+    if str(getattr(project_record, "project_type", "") or "").strip().lower() != "storage":
+        return None
+    return storage_edit_refusal(project_record) or StorageV1ClosedError(LEGACY_FORM_UNSUPPORTED, (
+        "Storage projects are edited and saved in the workbook, which keeps the battery contract and the confirmed costs and tax. "
+        "Nothing was saved."))
+
+
+def legacy_storage_form_write_refusal(user_id: str, snapshot: dict) -> StorageV1ClosedError | None:
+    """``legacy_form_write_refusal`` before the form's resolver can initialize a project or workspace."""
+    from app.persistence.projects_repository import get_project_by_code
+
+    if refusal := legacy_storage_edit_refusal(user_id, snapshot):
+        return refusal
+    project_code = str(snapshot.get("active_project") or "").strip().lower()
+    return legacy_form_write_refusal(get_project_by_code(user_id, project_code) if project_code else None)
+
+
 LEGACY_LOAD_UNSUPPORTED = "LEGACY_SCENARIO_LOAD_STORAGE_UNSUPPORTED"
 
 
