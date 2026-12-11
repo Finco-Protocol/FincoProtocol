@@ -66,6 +66,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [status, setStatus] = useState<StatusMessage | null>(null);
   const [inFlight, setInFlight] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  /** The co-investor section stays open once opened (by the user, a draft or a status): finishing its own Save never hides the result. */
+  const [coInvestorsOpen, setCoInvestorsOpen] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("sheet-debt-investors");
   const [shlLocked, setShlLocked] = useUnresolvedLock("sheet-debt-shl-policy");
   const { getLiveState, isUnresolved } = useDirtyTotal();
@@ -182,6 +184,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   }, [data]);
 
   const dirty = !isSame(draft, workingBaseline);
+  useEffect(() => { if (dirty || status) setCoInvestorsOpen(true); }, [dirty, status]);
   useReportDirty("sheet-debt-investors", dirty ? 1 : 0);
   useReportPending("sheet-debt-investors", inFlight || locked);
 
@@ -382,7 +385,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
       {!isHistorical && (
         <>
-          <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="investors" open={dirty || undefined}>
+          <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="investors" open={coInvestorsOpen || undefined}
+            onToggle={(e) => setCoInvestorsOpen(e.currentTarget.open)}>
           <summary className="rcm-h4">Co-investors &amp; ownership allocation <small>— advanced · versioned agreement, saved with its own Save</small> <span className="rcm-badge rcm-badge-input">DRAFT</span></summary>
           <p className="rx-note" data-investors-separate-save="true">The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
           <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
@@ -483,6 +487,22 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         </>
       ) : <p className="rx-empty" role="status" data-investor-evidence-unavailable="true">{data.unavailable}</p>}
 
+
+      <h4 className="rcm-h4" data-sponsor-returns-heading="true">
+        {isHistorical
+          ? `Historical Run sponsor returns — ${histRunLabel}`
+          : "Returns — Project IRR is not Pure Equity IRR is not Total Sponsor IRR"}
+      </h4>
+      <dl className="rcm-facts" data-sponsor-returns="true">{sponsor.returns.map((m) => <Metric key={m.label} m={m} />)}</dl>
+      {sponsor.valuation && sponsor.valuation.length > 0 && (
+        <dl className="rcm-facts" data-sponsor-valuation="true">{sponsor.valuation.map((m) => <Metric key={m.label} m={m} />)}</dl>
+      )}
+      <h4 className="rcm-h4">Not released</h4>
+      <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
+      </details>
+
+      {/* The Run History selector is navigation (it switches the panel to a read-only historical Run): it stays at panel level,
+          outside the collapsed last-Run evidence. */}
       {data.history && data.history.length > 0 && (
         <details className="rcm-details" data-investor-history="true">
           <summary>Immutable investor Run History ({data.history.length})</summary>
@@ -550,19 +570,6 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
           </ul>
         </details>
       )}
-
-      <h4 className="rcm-h4" data-sponsor-returns-heading="true">
-        {isHistorical
-          ? `Historical Run sponsor returns — ${histRunLabel}`
-          : "Returns — Project IRR is not Pure Equity IRR is not Total Sponsor IRR"}
-      </h4>
-      <dl className="rcm-facts" data-sponsor-returns="true">{sponsor.returns.map((m) => <Metric key={m.label} m={m} />)}</dl>
-      {sponsor.valuation && sponsor.valuation.length > 0 && (
-        <dl className="rcm-facts" data-sponsor-valuation="true">{sponsor.valuation.map((m) => <Metric key={m.label} m={m} />)}</dl>
-      )}
-      <h4 className="rcm-h4">Not released</h4>
-      <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
-      </details>
     </section>
   );
 }
@@ -597,7 +604,6 @@ function ShlPolicyReadOnly({
   const [status, setStatus] = useState<StatusMessage | null>(null);
   const registerDiscard = useRegisterDiscard();
   const seenRaw = useRef<string | null>(null);
-  const ownCommit = useRef(false);
 
   const store = useOptionalChanges();
   const staged = store?.get("financing", POLICY_FIELD);
@@ -607,7 +613,8 @@ function ShlPolicyReadOnly({
   );
   const invalid = policy.state === "ready" && policy.raw !== "" && parsed === null;
   const baselineDraft = useMemo(() => draftFromPolicy(parsed), [parsed]);
-  const dirty = policy.state === "ready" && !invalid && !samePolicyDraft(draft, baselineDraft);
+  // B1: the shared store is the authority: the policy is dirty exactly while a policy change (edit or clear) is staged there.
+  const dirty = policy.state === "ready" && Boolean(staged);
 
   useReportDirty("sheet-debt-shl-policy", dirty ? 1 : 0);
   useReportPending("sheet-debt-shl-policy", saving || locked);
@@ -616,19 +623,25 @@ function ShlPolicyReadOnly({
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
-  // B1: the store is the authority for the staged policy: when its edit is gone (saved by the one Save, or undone) the form follows.
+  // B1: with nothing staged (never edited, undone, or committed by the one Save) the form shows the saved policy, including a policy
+  // read again after a Save. While a change is staged the form keeps the user's values; a moved saved policy is flagged, never adopted.
   useEffect(() => {
-    if (staged || !userTouchedRef.current) return;
+    if (policy.state !== "ready" || locked || !store) return;
+    if (staged) {
+      if (seenRaw.current !== null && seenRaw.current !== policy.raw) {
+        setStatus({ tone: "conflict", text: "Saved Valuation & SHL timing policy changed. Your staged change is kept and cannot be saved over it; undo it to see the saved policy." });
+      }
+      seenRaw.current = policy.raw;
+      return;
+    }
+    seenRaw.current = policy.raw;
     userTouchedRef.current = false;
     draftRef.current = baselineDraft;
-    register("sheet-debt-shl-policy", 0);
-    onDirtyChange(false);
     setDraft(baselineDraft);
-  }, [staged]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [policy.state, policy.raw, baselineDraft, staged, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     seenRaw.current = null;
-    ownCommit.current = false;
     userTouchedRef.current = false;
     const empty = { ...EMPTY_POLICY_DRAFT };
     draftRef.current = empty;
@@ -670,38 +683,6 @@ function ShlPolicyReadOnly({
     setStatus(null);
   }), [registerDiscard, baselineDraft, register, onDirtyChange]);
 
-  useEffect(() => {
-    if (policy.state !== "ready") {
-      if (policy.state === "unavailable") ownCommit.current = false;
-      return;
-    }
-    if (ownCommit.current) {
-      ownCommit.current = false;
-      seenRaw.current = policy.raw;
-      userTouchedRef.current = false;
-      draftRef.current = baselineDraft;
-      register("sheet-debt-shl-policy", 0);
-      onDirtyChange(false);
-      setDraft(baselineDraft);
-      return;
-    }
-    if (seenRaw.current === null) {
-      seenRaw.current = policy.raw;
-      if (!userTouchedRef.current) {
-        draftRef.current = baselineDraft;
-        setDraft(baselineDraft);
-      }
-      return;
-    }
-    if (seenRaw.current === policy.raw) return;
-    seenRaw.current = policy.raw;
-    if (!dirty && !userTouchedRef.current && !locked) {
-      draftRef.current = baselineDraft;
-      setDraft(baselineDraft);
-    } else if ((dirty || userTouchedRef.current) && !locked) {
-      setStatus({ tone: "conflict", text: "Saved Valuation & SHL timing policy changed. Your edits are kept; review before saving." });
-    }
-  }, [policy.state, policy.raw, baselineDraft, dirty, locked, register, onDirtyChange]);
 
   if (historical) return null;
   if (policy.state === "loading") return <p className="rx-note" data-shl-policy-panel="loading">Loading Valuation &amp; SHL timing policy…</p>;
@@ -714,7 +695,7 @@ function ShlPolicyReadOnly({
   }
 
   const canEdit = !policy.protectedRef && Boolean(policy.save);
-  const fieldsDisabled = saving || locked || invalid;
+  const fieldsDisabled = saving || locked || invalid || Boolean(staged?.conflict);
 
   const updateDraft = (patch: Partial<ShlPolicyDraft>) => {
     if (fieldsDisabled) return;
@@ -740,7 +721,7 @@ function ShlPolicyReadOnly({
       error = built.ok ? undefined : built.error;
     }
     store.stage({ section: "financing", key: POLICY_FIELD, label: "Valuation, coverage & SHL timing policy", unit: "",
-      baseline: policy.stored ?? policy.raw, value, error,
+      baseline: staged?.baseline ?? policy.stored ?? policy.raw, value, error,
       meta: { displayBaseline: policy.raw ? "Saved policy" : "Not configured", displayValue: clear ? "Cleared — default model SHL timing applies" : "Changed policy" } },
     { coalesce: true });
   }

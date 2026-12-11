@@ -43,8 +43,11 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
   const resetStaged = staged?.value === "" && rawBaseline !== "";
 
   // A new authoritative view re-bases a clean draft; a staged draft stays (the store flags it if its baseline moved).
-  useEffect(() => { if (!store?.get("financing", FIELD)) setDraft(baseline); }, [baseline]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setDraft(baseline); setConfirmReset(false); }, [project]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only a user action stages. Programmatic draft changes (a new saved view, a committed Save, Undo, a project switch) never do.
+  const touched = useRef(false);
+  // With nothing staged (never edited, undone, or committed by the one Save) the form shows the CURRENT saved configuration.
+  useEffect(() => { if (!staged) { touched.current = false; setDraft(baseline); } }, [baseline, staged === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { touched.current = false; setDraft(baseline); setConfirmReset(false); }, [project]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const draftText = serializeBankability(draft);
   const dirty = draftText !== baselineText;
@@ -53,14 +56,19 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
   // Stage / unstage on every draft change (one coalesced Undo step per editing burst). Nothing is sent until the single Save.
   const lastStaged = useRef<string | null>(null);
   useEffect(() => {
-    if (!store || !editable || resetStaged) return;
+    if (!store || !editable || resetStaged || !touched.current) return;
+    const current = store.get("financing", FIELD);
+    // Only a change of the user's draft re-stages. A new authoritative view never does: a staged document keeps the stored text it was
+    // edited against (its baseline) and any conflict marker, so it is never silently re-based onto a configuration saved elsewhere.
+    if (current && draftText === lastStaged.current) return;
+    if (current?.conflict) return;
     if (!dirty) {
-      if (store.get("financing", FIELD) && lastStaged.current !== null) store.revert(EDIT_ID);
+      if (current && lastStaged.current !== null) store.revert(EDIT_ID);
       lastStaged.current = null;
       return;
     }
     lastStaged.current = draftText;
-    store.stage({ section: "financing", key: FIELD, label: "Bankability configuration", unit: "", baseline: rawBaseline, value: draftText,
+    store.stage({ section: "financing", key: FIELD, label: "Bankability configuration", unit: "", baseline: current?.baseline ?? rawBaseline, value: draftText,
       error: problems.length ? problems.join(" ") : undefined,
       meta: { displayBaseline: "Saved configuration", displayValue: bankabilityChangeSummary(baselineText, draftText) } }, { coalesce: true });
   }, [draftText, dirty, problems]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -68,17 +76,17 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
   // The store is the authority: Undo / Discard / a committed Save in the ONE review moves this draft back with it.
   useEffect(() => {
     if (!staged) {
-      if (lastStaged.current !== null) { lastStaged.current = null; setDraft(baseline); }
+      if (lastStaged.current !== null) { lastStaged.current = null; touched.current = false; setDraft(baseline); }
       return;
     }
     if (staged.value === "" || staged.value === lastStaged.current) return;
     try {
       const restored = draftFromView({ ...view, config: JSON.parse(staged.value) });
-      if (serializeBankability(restored) === staged.value) { lastStaged.current = staged.value; setDraft(restored); }
+      if (serializeBankability(restored) === staged.value) { lastStaged.current = staged.value; touched.current = false; setDraft(restored); }
     } catch { /* an unreadable staged value stays flagged by its own error; the form keeps showing the user's draft */ }
   }, [staged?.value]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const set = <K extends keyof BankabilityDraft>(key: K, value: BankabilityDraft[K]) => { setDraft((d) => ({ ...d, [key]: value })); };
+  const set = <K extends keyof BankabilityDraft>(key: K, value: BankabilityDraft[K]) => { touched.current = true; setDraft((d) => ({ ...d, [key]: value })); };
   const periods = view.periods ?? [];
   const periodMode = draft.targetsMode === "periods";
   const rateMode = draft.ratesMode === "periods";
@@ -94,6 +102,7 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
     const text = event.clipboardData.getData("text");
     if (!/[\t\n]/.test(text)) return;                       // a single value pastes normally
     event.preventDefault();
+    touched.current = true;
     const lines = text.replace(/\r/g, "").split("\n").filter((l) => l.trim() !== "");
     const twoColumns = column === "target" && lines.some((l) => l.includes("\t"));
     setDraft((d) => {
@@ -108,14 +117,15 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
       return { ...d, targets, rates, ratesMode: twoColumns ? "periods" : d.ratesMode };   // still drafts: nothing is saved or validated as final
     });
   }
-  const fill = (key: "targets" | "rates", value: string) => { setDraft((d) => ({ ...d, [key]: d[key].map(() => value) })); };
+  const fill = (key: "targets" | "rates", value: string) => { touched.current = true; setDraft((d) => ({ ...d, [key]: d[key].map(() => value) })); };
 
   if (!view.available) {
     return <section className="rx-card" data-bankability-state="unavailable"><h3 className="rcm-h3">Bankability configuration</h3>
       <p className="rx-empty" role="status" data-bankability-reason="true">{view.reason ?? "The bankability editor is unavailable for this project."}</p></section>;
   }
   const cfgFees = view.config?.fees;
-  const disabled = !editable || !store || resetStaged || staged?.conflict?.code === "SCOPE_CHANGED";
+  // A staged document in conflict is read-only until it is undone (the saved configuration moved underneath it).
+  const disabled = !editable || !store || resetStaged || Boolean(staged?.conflict);
   const reserveLocked = !isReleasedReserveMode(baseline.reserveMode);   // a stored unreleased policy is read-only and preserved
 
   return (
@@ -261,7 +271,7 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
         <ul className="rx-status rx-status-error rcm-problems" role="alert" data-bank-problems="true">{problems.map((p) => <li key={p}>{p}</li>)}</ul>
       )}
       <div className="rcm-actions-row">
-        <button type="button" className="rx-button rx-button-secondary" data-bank-discard="true" disabled={!store || !staged} onClick={() => { store?.revert(EDIT_ID); setDraft(baseline); lastStaged.current = null; }}>Undo bankability changes</button>
+        <button type="button" className="rx-button rx-button-secondary" data-bank-discard="true" disabled={!store || !staged} onClick={() => { touched.current = false; store?.revert(EDIT_ID); setDraft(baseline); lastStaged.current = null; }}>Undo bankability changes</button>
         {!confirmReset
           ? <button type="button" className="rx-button rx-button-secondary" data-bank-reset="true" disabled={disabled || Object.keys(view.config ?? {}).length === 0} onClick={() => setConfirmReset(true)}>Reset configuration…</button>
           : <span role="group" aria-label="Confirm reset" data-bank-reset-confirm="true">Stage removal of the whole bankability configuration{reserveLocked ? ", including the stored reserve policy" : ""}?{" "}

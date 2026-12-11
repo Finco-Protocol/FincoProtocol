@@ -75,8 +75,10 @@ def test_pr3b2_atomic_block_and_unchanged_run(live_server,fin_session,width):
     fresh=fields(context,live_server,rec.project_code)
     authoritative=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
     open_advanced(root)
-    for i,p in enumerate(authoritative['bankability']['periods']):
-        assert float(root.locator(f'[data-grid-cell="rate-{i}"]').input_value())==float(p['rate_pct'])
+    # The committed Save re-reads the page (no reload); the grid then shows exactly the authoritative period rates.
+    expected=[float(p['rate_pct']) for p in authoritative['bankability']['periods']]
+    page.wait_for_function("""(exp) => exp.every((v, i) => { const el = document.querySelector(`[data-financing-editing] [data-grid-cell="rate-${i}"]`);
+        return el && Math.abs(parseFloat(el.value) - v) < 1e-9; })""",arg=expected,timeout=60000)
     intended={'debt.senior.gearing_pct','debt.senior.interest_rate_pct'}
     assert {f['field_id']:f['value'] for f in fresh['fields'] if f['binding_label']=='bound' and f['field_id'] not in intended}=={f['field_id']:f['value'] for f in data['fields'] if f['binding_label']=='bound' and f['field_id'] not in intended}
     assert draft(other)==other_before
@@ -154,8 +156,9 @@ def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     assert len(writes)==1
     assert [c['field_id'] for c in writes[0]['cells']]==['debt.senior.interest_rate_pct']
     assert [c['field_id'] for c in writes[0]['document_cells']]==['debt.bankability.configuration']
+    expect(bank.locator('[data-bank="sizing_mode"]')).to_have_value('gearing_cap',timeout=60000)
+    expect(bank.locator('[data-bank-dirty="false"]')).to_have_count(1,timeout=60000)
     page.wait_for_function("() => document.querySelector('[data-financing-editing]').getAttribute('aria-busy') === 'false'")
-    assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     current=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
     assert float(bank.locator('[data-grid-cell="rate-0"]').input_value())==float(current['bankability']['periods'][0]['rate_pct'])
     stored=next(f['value'] for f in fields(context,live_server,rec.project_code)['fields'] if f['field_id']=='debt.bankability.configuration')

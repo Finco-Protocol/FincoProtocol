@@ -218,10 +218,13 @@ def _validate_shape(data: SaveAllInput) -> list:
     cell_ids = [f for f, _v in data.cells]
     if len(cell_ids) != len(set(cell_ids)):
         raise SaveAllInvalid("A field appears twice in one Save.", "SAVE_ALL_DUPLICATE_CELL")
+    # Document bases (the stored text a Financing document was edited against) are strict when supplied: one per document, only
+    # for a document in this Save, and compared in the transaction before any write. The HTTP ``document_cells`` path always
+    # carries one (request validation); a document sent as a plain cell keeps the pre-existing composite-CAS contract unchanged.
     base_ids = [f for f, _b in data.document_bases]
-    if len(base_ids) != len(set(base_ids)) or set(base_ids) != {f for f in cell_ids if f in DOCUMENT_FIELDS}:
-        raise SaveAllInvalid("Every Financing document in a Save carries exactly one base (the stored text it was edited against).",
-                             "SAVE_ALL_DOCUMENT_BASE_REQUIRED", {"section": "financing"})
+    if len(base_ids) != len(set(base_ids)) or not set(base_ids) <= {f for f in cell_ids if f in DOCUMENT_FIELDS}:
+        raise SaveAllInvalid("A Financing document base must name exactly one document in this Save.",
+                             "SAVE_ALL_DOCUMENT_BASE_INVALID", {"section": "financing"})
     for field_id, _value in data.cells:
         if field_id in EXCLUDED_FIELDS:
             raise SaveAllInvalid(

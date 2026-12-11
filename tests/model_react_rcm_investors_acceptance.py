@@ -8,7 +8,7 @@ Not collected by pytest: ``tests/test_model_workspace_consolidation_browser.py``
 tests and fixtures below and supplies ``live_server`` / ``browser`` / ``rcm_react_flag``.  No module-level skip lives here.
 """
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, open_coinvestors, fin_output  # noqa: F401
 
 import json
 import os
@@ -70,6 +70,7 @@ def open_panel(page, base, code):
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
     fin_group(page, "equity")
     page.wait_for_selector("[data-investors-panel='true'], [data-investors-state]", timeout=30000)
+    open_coinvestors(page)          # B1: the co-investor agreement is a collapsed section with its own versioned Save
 
 
 def api(context, base, code):

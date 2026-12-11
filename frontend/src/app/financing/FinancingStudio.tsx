@@ -16,12 +16,13 @@ const INPUT_ALIAS: Readonly<Record<string, FinancingGroup>> = {
   "equity-shl": "equity", investors: "equity",
 };
 /** Aliases that name a subsection of an input group: the canonical subsection is opened (never a second copy of it). */
-export type FinancingTarget = "terms" | "bankability" | "facilities";
-const TARGET_ALIAS: Readonly<Record<string, FinancingTarget>> = { terms: "terms", bankability: "bankability", facilities: "facilities" };
+export type FinancingTarget = "terms" | "bankability" | "facilities" | "investors";
+const TARGET_ALIAS: Readonly<Record<string, FinancingTarget>> = { terms: "terms", bankability: "bankability", facilities: "facilities", investors: "investors" };
 const TARGET_SELECTOR: Readonly<Record<FinancingTarget, string>> = {
   terms: '[data-financing-block="terms"]',
   bankability: 'details[data-fin-target="bankability"]',
   facilities: 'details[data-fin-target="facilities"]',
+  investors: 'details[data-fin-target="investors"]',
 };
 /** Legacy aliases that meant a read-only output; they land on the matching Debt overview section. */
 const OUTPUT_ALIAS: Readonly<Record<string, DebtOverviewSection>> = {

@@ -257,16 +257,17 @@ def test_obviously_invalid_input_is_stopped_before_any_request_and_the_server_st
     modal.locator("[data-review-cancel='true']").click()
     assert posts == [] and draft_of(record)[0].get("bankability_config_json") in (None, "")
     shot(page, "bankability-invalid-1440")
-    # a value the advisory check cannot judge is still refused by the canonical server: period targets without sculpting
+    # a cross-field rule (period targets without sculpting) is also stopped before any request, as on the block Save it replaced
     page.select_option("[data-bank='rates_mode']", "inherit")
     page.select_option("[data-bank='sizing_mode']", "gearing_cap")
     page.select_option("[data-bank='targets_mode']", "periods")
+    assert "DSCR sculpting" in page.locator("[data-bank-problems='true']").inner_text()
     modal = _review(page)
-    modal.locator("[data-review-confirm='true']").click()
-    issue = page.locator("[data-review-issue='true']")
-    issue.wait_for(timeout=30000)
-    assert "DSCR sculpting" in issue.inner_text()
-    assert len(posts) == 1 and draft_of(record)[0].get("bankability_config_json") in (None, "")     # refused: nothing written
+    assert modal.locator(f"[data-change-id='financing:{FIELD}'][data-invalid='true']").count() == 1
+    assert "DSCR sculpting" in modal.inner_text()
+    assert modal.locator("[data-review-confirm='true']").is_disabled()
+    modal.locator("[data-review-cancel='true']").click()
+    assert posts == [] and draft_of(record)[0].get("bankability_config_json") in (None, "")     # stopped before any request
 
 
 def test_a_changed_working_copy_is_refused_and_nothing_is_overwritten(live_server, fin_session):

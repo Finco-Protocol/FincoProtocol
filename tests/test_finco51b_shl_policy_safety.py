@@ -531,6 +531,7 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.6")
 
         # 6. An UNKNOWN Save outcome keeps Run blocked and issues no Run POST even on a programmatic click.
+        page.locator("[data-shl-project-authority='true'], [data-shl-authority='true']").first.fill("FINANCIAL_OWNER:SameTurnLock")
         page.route("**/v2/workbook/save-all", lambda route: route.abort("failed"))
         modal = open_review(page)
         modal.locator("[data-review-confirm='true']").click()

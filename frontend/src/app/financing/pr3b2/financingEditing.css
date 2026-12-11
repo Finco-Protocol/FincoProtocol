@@ -17,3 +17,5 @@
 .pr3b2 summary small{font-weight:400}
 @media(max-width:1100px){.pr3b2-rows{grid-template-columns:1fr}}
 @media(max-width:650px){.pr3b2-row{grid-template-columns:minmax(0,1fr) minmax(5.5rem,7.5rem) minmax(2.5rem,auto)}}
+/* B1: `.pr3b2 input{width:100%}` must not stretch a checkbox / radio (it squeezed the fee checkbox label to one character per line). */
+.pr3b2 input[type=checkbox],.pr3b2 input[type=radio]{width:20px;height:20px;padding:0;flex:0 0 auto}

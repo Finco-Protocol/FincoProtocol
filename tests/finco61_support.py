@@ -68,3 +68,12 @@ def sheet_numeric_fields(page, context, base, record, sheet="project_setup", n=1
             if len(picked) == n:
                 return picked
     raise AssertionError(f"fewer than {n} numeric compact-row fields in {sheet}: {[p['field_id'] for p in picked]}")
+
+
+def open_coinvestors(page):
+    """B1: the co-investor agreement (its own versioned Save) is a collapsed section of the Equity group; open it before editing it.
+    A no-op where the section is not rendered (e.g. a read-only historical view)."""
+    page.wait_for_selector("[data-investors-panel='true'], [data-investors-state]", timeout=30000)
+    section = page.locator("details[data-fin-target='investors']")
+    if section.count() == 1 and section.get_attribute("open") is None:
+        section.locator("> summary").click()

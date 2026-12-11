@@ -283,6 +283,19 @@ def test_a_refused_bankability_document_rolls_back_the_equity_document(client):
     assert _ledger_rows(rec) == 0
 
 
+def test_the_server_still_refuses_period_targets_without_sculpting_through_the_one_save(client):
+    """The client stops this cross-field rule before any request; the canonical server validates it again (client checks are advisory)."""
+    rec = _project("wind")
+    d0, hash0, _s, _r = _state(rec)
+    bad = json.dumps({"version": 1, "sizing_mode": "gearing_cap", "targets": [1.3] * 30, "target_scalar": None})
+    r = client.post(URL, json=_body(client, rec, documents=[(BANK, bad)]))
+    assert r.status_code in (409, 422), r.text[:300]
+    assert "sculpt" in r.text.lower(), r.text[:300]
+    d1, hash1, _s, _r = _state(rec)
+    assert hash1 == hash0 and d1.get("bankability_config_json") == d0.get("bankability_config_json")
+    assert _ledger_rows(rec) == 0
+
+
 def test_document_cells_accept_only_the_two_financing_documents_and_no_duplicates(client):
     rec = _project("solar")
     other = client.post(URL, json=_body(client, rec, documents=[("debt.senior.target_dscr", "1.3", "")]))
@@ -325,9 +338,27 @@ def test_a_document_without_its_base_is_refused(client):
     body = _body(client, rec, documents=[(BANK, _bank_doc())])
     del body["document_cells"][0]["base"]
     assert client.post(URL, json=body).status_code == 422                                      # request validation: base is required
-    plain = client.post(URL, json=_body(client, rec, cells=[(BANK, "")]))                       # a document smuggled as a plain cell
-    assert plain.status_code == 422 and plain.json()["code"] == "SAVE_ALL_DOCUMENT_BASE_REQUIRED"
     assert _ledger_rows(rec) == 0
+
+
+def test_document_bases_are_strict_when_supplied_and_plain_cells_keep_the_existing_contract(client):
+    """Existing supported internal callers (a Financing document sent as a plain cell, guarded by the composite CAS as before B1) keep
+    working; a supplied base must be unique and must name a document of the same Save; nothing is written when refused."""
+    from app.v2.save_all_commands import SaveAllInput, SaveAllInvalid, save_all
+    rec = _project("solar")
+    d0, hash0, scenario, _r = _state(rec)
+    def data(cells, bases):
+        return SaveAllInput(request_id=f"b1-{uuid.uuid4().hex[:16]}", workbook_version=WORKBOOK.version, content_hash=hash0,
+                            scenario_id=scenario, cells=cells, document_bases=bases)
+    for cells, bases in ((((BANK, _bank_doc()),), ((BANK, ""), (BANK, ""))),             # duplicate base
+                         (((BANK, _bank_doc()),), ((VALUATION, ""),)),                     # base for a document not in the Save
+                         ((("debt.senior.target_dscr", "1.3"),), ((BANK, ""),))):          # base without any document
+        with pytest.raises(SaveAllInvalid) as refused:
+            save_all(project_record=rec, user_id=OWNER, data=data(cells, bases))
+        assert refused.value.code == "SAVE_ALL_DOCUMENT_BASE_INVALID"
+        assert _state(rec)[:2] == (d0, hash0) and _ledger_rows(rec) == 0
+    save_all(project_record=rec, user_id=OWNER, data=data(((BANK, _bank_doc(target=1.25)),), ()))  # pre-B1 internal caller contract
+    assert json.loads(_stored(client, rec, BANK))["target_scalar"] == 1.25 and _ledger_rows(rec) == 1
 
 
 def test_document_base_is_part_of_the_idempotency_fingerprint(client):
