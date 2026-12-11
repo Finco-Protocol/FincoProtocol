@@ -74,7 +74,7 @@ def _untimed_capex_line(env, kind):
         item = getattr(capex, CAPEX_CATEGORY_TO_FIELD[sub.parent_category_code])
         if float(item.y0_share) == 0.0 and not item.spending_profile:
             return record, payload, line, sub
-    pytest.skip("template has no untimed CAPEX category")   # pragma: no cover - the generic templates have several
+    pytest.fail(f"{kind} template has no untimed CAPEX category; the CAPEX locator fixture must be rebuilt, not skipped")
 
 
 @pytest.mark.parametrize("kind", ("solar", "wind"))

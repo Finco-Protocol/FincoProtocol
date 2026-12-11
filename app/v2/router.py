@@ -3517,8 +3517,9 @@ async def v2_workbook_run(
         msg = _engine_failure_message(exc, storage=_run_type_lower == "storage")
         # Batch A / PR A: read-only locator for an allow-listed typed refusal (the exact CAPEX line / editor); no recalculation.
         from app.v2.run_failure_locator import locator_for as _rf_locator, reference_code as _rf_code
-        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED", locator=_rf_locator(
-            _rf_code(msg), override, project_record.project_id, _scenario_overrides_for_fold))
+        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED", locator=(_rf_locator(
+            _rf_code(msg), override, project_record.project_id, _scenario_overrides_for_fold)
+            if _ri_reservation is not None else None))   # no reservation -> nothing would disclose it; skip the read
         from app.v2.run_failure_explanation import explain_run_failure
         _ri_failure = (_htmx_error(msg, ws, explain_run_failure(exc, message=msg, ws=ws, pis=pis_draft))
                        if is_htmx else _non_htmx_error(msg))
