@@ -212,13 +212,47 @@ export type RunModelResult =
   /** The server committed (or had already committed) this exact intent and the exact history row was verified. */
   | { ok: true; outcome: "COMMITTED" | "REPLAYED"; historyId: string; snapshotId: string }
   /** Definitive refusal / failure.  `retain` is true only when the same intent may still be resubmitted. */
-  | { ok: false; outcome: RunOutcome | "REJECTED"; message: string; retain: boolean; errorCode?: string; bessConfirmation?: BessConfirmationOffer }
+  | { ok: false; outcome: RunOutcome | "REJECTED"; message: string; retain: boolean; errorCode?: string; bessConfirmation?: BessConfirmationOffer;
+      reasonCode?: string; locator?: RunFailureLocator }
   /** Ambiguous: the intent MUST be kept and retried with its original binding (never a fresh key). */
   | { kind: "unknown"; message: string };
 
 interface RunIntentBody {
   ok?: unknown; outcome?: unknown; history_id?: unknown; runtime_snapshot_id?: unknown; message?: unknown;
-  error_code?: unknown; reference?: unknown; bess_run_confirmation?: unknown;
+  error_code?: unknown; reference?: unknown; bess_run_confirmation?: unknown; reason_code?: unknown; locator?: unknown;
+}
+
+/** Batch A: the bounded pointer the server attaches to an allow-listed refusal (`app/v2/run_failure_locator.py`). Presentation only. */
+export interface RunFailureLocator {
+  kind: "CAPEX_LINES" | "FIELD" | "STORAGE_CONTRACT";
+  editor: { href: string; label: string };
+  categories?: Array<{ category: string; timing_total_pct: number; lines: Array<{ line_id: string; label: string }> }>;
+  label?: string;
+}
+
+const LOCATOR_HREFS = new Set(["#inputs/capex/monthly", "#financing", "#inputs/technical"]);
+
+/** Accept only the documented shape and known in-app destinations; anything else is ignored (the reviewed message still shows). */
+export function asRunFailureLocator(raw: unknown): RunFailureLocator | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  const editor = value.editor as Record<string, unknown> | undefined;
+  if (!editor || typeof editor.href !== "string" || typeof editor.label !== "string" || !LOCATOR_HREFS.has(editor.href)) return undefined;
+  if (value.kind !== "CAPEX_LINES" && value.kind !== "FIELD" && value.kind !== "STORAGE_CONTRACT") return undefined;
+  const text = (v: unknown) => (typeof v === "string" ? v.slice(0, 80) : "");
+  const categories = Array.isArray(value.categories)
+    ? value.categories.slice(0, 20).map((c) => {
+        const cat = (c ?? {}) as Record<string, unknown>;
+        return {
+          category: text(cat.category),
+          timing_total_pct: typeof cat.timing_total_pct === "number" && Number.isFinite(cat.timing_total_pct) ? cat.timing_total_pct : NaN,
+          lines: Array.isArray(cat.lines)
+            ? cat.lines.slice(0, 20).map((l) => ({ line_id: text((l as Record<string, unknown>)?.line_id), label: text((l as Record<string, unknown>)?.label) }))
+            : [],
+        };
+      })
+    : undefined;
+  return { kind: value.kind, editor: { href: editor.href, label: text(editor.label) }, categories, label: text(value.label) || undefined };
 }
 
 /** FINCO53C (closed candidate): the structured Storage cost/tax confirmation offer of a typed Run refusal. */
@@ -335,7 +369,9 @@ export async function runModel(args: RunModelArgs): Promise<RunModelResult> {
         : `Run ${typed.outcome.toLowerCase()}.`);
       return { ok: false, outcome: typed.outcome, retain: false, message: `${reason}${reference}`,
         errorCode: typeof typed.error_code === "string" ? typed.error_code : undefined,
-        bessConfirmation: asBessConfirmationOffer(typed.bess_run_confirmation) };
+        bessConfirmation: asBessConfirmationOffer(typed.bess_run_confirmation),
+        reasonCode: typeof typed.reason_code === "string" && /^[A-Z0-9_]{3,64}$/.test(typed.reason_code) ? typed.reason_code : undefined,
+        locator: asRunFailureLocator(typed.locator) };
     }
   }
 }

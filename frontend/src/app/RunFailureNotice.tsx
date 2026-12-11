@@ -1,4 +1,5 @@
 import { FriendlyError } from "./productLanguage";
+import type { RunFailureLocator } from "./api";
 
 /** How a failed Run is explained.  Presentation only: the server's refusal is never overridden and nothing is retried here. */
 export type RunFailureKind = "SHL" | "TIMELINE" | "FINANCING" | "INPUTS" | "TRANSIENT" | "CONFLICT" | "EXECUTION" | "REFUSED";
@@ -19,13 +20,31 @@ const CHECKS = { href: "#diagnostics", label: "Model checks" } as const;
 const TAX = { href: "#inputs/tax", label: "Tax" } as const;
 const TECHNICAL = { href: "#inputs/technical", label: "Technical (Storage panel)" } as const;
 const NEW_PROJECT = { href: "#new-project", label: "New project" } as const;
+const CAPEX_MONTHLY = { href: "#inputs/capex/monthly", label: "CAPEX · Monthly schedule" } as const;
+
+/** Batch A: allow-listed server reason codes (`app/v2/run_failure_locator.py`) are classified before any text matching. */
+const BY_REASON: Record<string, RunFailureView> = {
+  CAPEX_LINE_TIMING_REQUIRED: { kind: "INPUTS", retryable: false, links: [CAPEX_MONTHLY, INPUTS],
+    guidance: "Give each CAPEX line listed below an explicit construction payment profile in CAPEX · Monthly schedule (or set its amount to 0), save, then Run again. Nothing is spread or normalised automatically. The previous Last Run is preserved." },
+  ZERO_SENIOR_GEARING_NOT_SUPPORTED: { kind: "FINANCING", retryable: false, links: [FINANCING, CHECKS],
+    guidance: "A Solar or Wind project without Senior debt is not a supported structure yet. Set a positive Senior gearing in Financing, save, then Run again. Nothing was calculated or saved." },
+  BESS_MINIMUM_SOH_BREACHED: { kind: "INPUTS", retryable: false, links: [TECHNICAL, CHECKS],
+    guidance: "The battery reaches its minimum state of health before operation ends. Review minimum state of health, degradation, useful life or the dispatch plan in the Storage panel, save, then Run again. The previous Last Run is preserved." },
+  BESS_USEFUL_LIFE_EXCEEDED: { kind: "INPUTS", retryable: false, links: [TECHNICAL, CHECKS],
+    guidance: "Operation continues beyond the battery's useful life without a paid replacement. Review the useful life or operating period in the Storage panel, save, then Run again. The previous Last Run is preserved." },
+  BESS_DISPATCH_SOC_INFEASIBLE: { kind: "INPUTS", retryable: false, links: [TECHNICAL, CHECKS],
+    guidance: "The dispatch plan cannot be delivered within the usable state-of-charge range. Review the daily charge and discharge plan in the Storage panel, save, then Run again. The previous Last Run is preserved." },
+  BESS_TERMINAL_SOC_NOT_MET: { kind: "INPUTS", retryable: false, links: [TECHNICAL, CHECKS],
+    guidance: "The dispatch plan does not end at the closing state of charge you set. Review the plan or the closing energy in the Storage panel, save, then Run again. The previous Last Run is preserved." },
+};
 
 /**
  * Classifies from the typed envelope the server already sends (`error_code` of the Run intent and its user-safe `message`).
  * `error_code` is one of ADMISSION_REFUSED, ENGINE_TIMEOUT, ENGINE_FAILED, FINANCIAL_REFUSED, FINAL_CAS_CONFLICT, CANCELLED; the
  * reviewed refusal wording (shareholder loan, F3 facility rules, period grid) arrives in `message`.
  */
-export function classifyRunFailure(code: string | undefined, message: string): RunFailureView {
+export function classifyRunFailure(code: string | undefined, message: string, reasonCode?: string): RunFailureView {
+  if (reasonCode && Object.prototype.hasOwnProperty.call(BY_REASON, reasonCode)) return BY_REASON[reasonCode];
   const text = `${code || ""} ${message}`;
   if (/R04_PHYSICAL_SHORTFALL_NO_SETTLEMENT_CONTRACT|R04_GLOBAL_P50_CAP_EXCEEDED/i.test(text)) {
     return { kind: "REFUSED", retryable: false, links: [INPUTS, FINANCING, CHECKS],
@@ -79,12 +98,29 @@ export function classifyRunFailure(code: string | undefined, message: string): R
 }
 
 /** Only the server's already-safe typed failure reaches this presentation layer. */
-export function RunFailureNotice({ code, message }: { code?: string; message: string }) {
-  const view = classifyRunFailure(code, message);
-  return <div data-run-failure="true" data-run-failure-kind={view.kind} data-run-failure-retryable={view.retryable ? "true" : "false"}>
+export function RunFailureNotice({ code, message, reasonCode, locator }: { code?: string; message: string; reasonCode?: string; locator?: RunFailureLocator }) {
+  const view = classifyRunFailure(code, message, reasonCode);
+  return <div data-run-failure="true" data-run-failure-kind={view.kind} data-run-failure-retryable={view.retryable ? "true" : "false"}
+              data-run-failure-reason={reasonCode || undefined}>
     <FriendlyError code={code} message={message} />
     <p className="rx-note" data-run-failure-guidance="true">{view.guidance}</p>
+    {locator && <RunFailureLocatorView locator={locator} />}
     <p className="rx-note" data-run-failure-links="true">Review {view.links.map((link, index) =>
       <span key={link.href}>{index > 0 && " · "}<a href={link.href}>{link.label}</a></span>)}.</p>
+  </div>;
+}
+
+/** The exact input(s) the server named for this refusal, with a link to the existing editor. Text is rendered, never HTML. */
+function RunFailureLocatorView({ locator }: { locator: RunFailureLocator }) {
+  return <div className="rx-note" data-run-failure-locator={locator.kind}>
+    {locator.kind === "CAPEX_LINES" && (locator.categories ?? []).map((category, index) =>
+      <p key={`${category.category}-${index}`} data-run-failure-capex-category="true">
+        {category.category}{Number.isFinite(category.timing_total_pct) ? ` (payment timing totals ${category.timing_total_pct} %)` : ""}:{" "}
+        {category.lines.length > 0
+          ? category.lines.map((line, i) => <span key={line.line_id || i} data-run-failure-line-id={line.line_id}>{i > 0 && ", "}{line.label}</span>)
+          : "the category amount itself"}
+      </p>)}
+    {locator.kind === "FIELD" && locator.label && <p data-run-failure-field="true">Input: {locator.label}</p>}
+    <p><a href={locator.editor.href} data-run-failure-editor="true">Open {locator.editor.label}</a></p>
   </div>;
 }
