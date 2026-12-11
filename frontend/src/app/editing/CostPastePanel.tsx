@@ -20,7 +20,8 @@ export interface CostPastePanelProps {
   timingOf?: (targetId: string) => string;
   /** The paste is read-only while the grid cannot stage (read-only project, unresolved command, refresh in progress). */
   disabledReason?: string;
-  onStage: (rows: PreviewRow[]) => void;
+  /** Hands the ready rows to the grid (which stages them and closes the panel); `needCreation` = rows still needing an explicit Add line. */
+  onStage: (rows: PreviewRow[], needCreation: number) => void;
   onClose: () => void;
 }
 
@@ -29,17 +30,13 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
   const [text, setText] = useState("");
   const [unit, setUnit] = useState<PasteUnit | "">("");
   const [mark, setMark] = useState<PasteDecimalMark | "">("");
-  const [staged, setStaged] = useState<string>("");
   const preview: PastePreview = useMemo(
     () => planCostPaste(text, targets, { unit: unit || null, decimalMark: mark || null, knownGroups }),
     [text, targets, unit, mark, knownGroups]);
   const stage = () => {
     if (disabledReason || !preview.canStage) return;
     const ready = preview.rows.filter((r) => r.status === "ready");
-    onStage(ready);
-    const skipped = preview.counts.no_match;
-    setStaged(`${ready.length} amount${ready.length === 1 ? "" : "s"} staged. Nothing is saved yet: review the changes, then Save changes.${skipped ? ` ${skipped} row${skipped === 1 ? "" : "s"} still need${skipped === 1 ? "s" : ""} an explicit Add line.` : ""}`);
-    setText("");
+    onStage(ready, preview.counts.no_match);
   };
   const unitLabel = sheet === "opex" ? "k€ per year" : "k€";
   return (
@@ -49,7 +46,7 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
         <label htmlFor={`${id}-text`} className="fm-field-label">Pasted rows (up to {PASTE_MAX_ROWS} rows)</label>
         <textarea id={`${id}-text`} className="fm-input ci-paste-text" rows={5} spellCheck={false} maxLength={PASTE_MAX_CHARS + 1}
                   data-cost-paste-text="true" value={text} disabled={Boolean(disabledReason)} aria-describedby={`${id}-summary`}
-                  onChange={(e) => { setStaged(""); setText(e.target.value); }} />
+                  onChange={(e) => setText(e.target.value)} />
         <label htmlFor={`${id}-unit`} className="fm-field-label">Unit of the pasted amounts</label>
         <select id={`${id}-unit`} className="fm-input" data-cost-paste-unit="true" value={unit} disabled={Boolean(disabledReason)} onChange={(e) => setUnit(e.target.value as PasteUnit | "")}>
           <option value="">Select the unit…</option>
@@ -86,12 +83,11 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
             </tbody>
           </table>
         </div>)}
-      {staged && <div className="fm-info-note" role="status" data-cost-paste-staged="true">{staged}</div>}
       <div className="fm-toolbar">
         <button type="button" className="fm-btn fm-btn-primary" data-cost-paste-stage="true" disabled={Boolean(disabledReason) || !preview.canStage} aria-describedby={preview.canStage ? undefined : `${id}-why`} onClick={stage}>
           Stage {preview.ready || ""} change{preview.ready === 1 ? "" : "s"}
         </button>
-        <button type="button" className="fm-btn" disabled={text === ""} onClick={() => { setText(""); setStaged(""); }}>Clear</button>
+        <button type="button" className="fm-btn" disabled={text === ""} onClick={() => setText("")}>Clear</button>
         <button type="button" className="fm-btn" data-cost-paste-close="true" onClick={onClose}>Close</button>
         {!preview.canStage && !preview.fatal && <small id={`${id}-why`} className="rx-note">{preview.stageBlockedReason}</small>}
       </div>

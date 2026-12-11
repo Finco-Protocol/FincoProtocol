@@ -960,8 +960,10 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
           knownGroups={Array.from(new Set([...eligibleCodes, ...allLines.map((l) => l.category)]))}
           timingOf={sheet === "capex" ? (id) => { const l = allLines.find((x) => x.sub_line_id === id); return l && profiles ? profileText(profiles, profileKey(l)) : "—"; } : undefined}
           disabledReason={refreshing ? "Updating to the latest saved state… paste is available again in a moment." : cmdLocked || locked ? "A line command or save is unresolved or running. Reload or wait; nothing can be staged now." : undefined}
-          onStage={(rows: PreviewRow[]) => {
+          onStage={(rows: PreviewRow[], needCreation: number) => {
             setStatus(null);
+            setPasteNote(`${rows.length} pasted amount${rows.length === 1 ? "" : "s"} staged. Nothing is saved yet: review the changes, then Save changes.${needCreation ? ` ${needCreation} pasted row${needCreation === 1 ? "" : "s"} matched no saved line and still need${needCreation === 1 ? "s" : ""} an explicit Add line.` : ""}`);
+            setPasteOpen(false);
             changes.stageMany(rows.flatMap((r) => { const l = allLines.find((x) => x.sub_line_id === r.targetId); return l && r.newKeur !== undefined ? [stageInput(l, "amount", r.newKeur)] : []; }));
           }} />)}
       {denseWorkbench && <dialog ref={commentDialog} className="ux-line-inspector" aria-label="Line details and notes"
