@@ -42,6 +42,8 @@ export function saveAllAvailability(capability: SaveAllCapability | null | undef
 }
 
 export interface ScalarCell { field_id: string; value: string }
+/** B1: a whole-document Financing cell carries the stored text it was edited against; the server compares it before any write. */
+export interface DocumentCell extends ScalarCell { base: string }
 export interface CostLineEditWire { kind: "capex" | "opex"; sub_line_id: string; label: string; amount_keur: string; row_version: string; inflation_pct?: string }
 
 /** Wire body of the single Save All request. */
@@ -63,7 +65,7 @@ export interface SaveAllRequest {
   /** O1 token primitive: the persisted profile document the staged draft was authored against (read with it, never derived). */
   profile_base_token?: string;
   /** B1: the bankability / valuation configuration documents (same cell batch, larger value bound). */
-  document_cells?: ScalarCell[];
+  document_cells?: DocumentCell[];
   /** B1: the structured Equity & SHL document, with the server token of the document it was authored against. */
   equity_shl?: EquitySection & { base_token: string };
 }
@@ -90,13 +92,13 @@ export function buildSaveAllRequest(
 
   const cells: ScalarCell[] = [];
   const lines = new Map<string, CostLineEditWire>();
-  const documentCells: ScalarCell[] = [];
+  const documentCells: DocumentCell[] = [];
   let ppaEdits = 0;
   let profileEdits = 0;
   let equityEdits = 0;
   for (const edit of edits) {
     if ((edit.section === "inputs" || edit.section === "financing") && DOCUMENT_CELL_KEYS.includes(edit.key)) {
-      documentCells.push({ field_id: edit.key, value: submitValue(edit) });
+      documentCells.push({ field_id: edit.key, value: submitValue(edit), base: edit.baseline });
     } else if (edit.section === "inputs" || edit.section === "financing") {
       cells.push({ field_id: edit.key, value: submitValue(edit) });
     } else if (edit.section === "equity_shl") {

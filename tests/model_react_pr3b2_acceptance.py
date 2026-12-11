@@ -1,10 +1,17 @@
-"""Synthetic real-browser block Save acceptance; canonical writers and real persistence."""
+"""Synthetic real-browser Financing acceptance; canonical writers and real persistence.
+
+B1: the Financing page has no block Save.  Every edit is staged into the shell store and committed by the ONE header
+Save changes -> review -> single confirmation (one atomic /v2/workbook/save-all).  These tests keep the PR3b2 guarantees
+(one request, exact cells, Run untouched, CAS refusal keeps the draft, unknown outcome replays the identical request,
+bankability draft survives navigation, scenario guard) and assert them through that one Save path."""
 import copy
 import json
 import os
 from pathlib import Path
+import re
 import pytest
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from playwright.sync_api import expect
+from tests.finco61_support import fin_group, fin_output, open_review, save_via_review  # noqa: F401
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow
 
 __all__=('fin_session','test_pr3b2_atomic_block_and_unchanged_run','test_pr3b2_stale_csrf_and_retry_keep_draft','test_pr3b2_unknown_outcome_replays_identical_request','test_pr3b2_bankability_draft_and_original_paths','test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation','test_pr3b2_changed_bankability_keeps_local_draft_until_review','test_pr3b2_investor_discard_keeps_separate_scalar_draft')
@@ -23,6 +30,19 @@ def draft(rec):
     w=get_workspace_state(rec.user_id,rec.project_id)
     return copy.deepcopy(w.draft_snapshot),w.last_runtime_snapshot_id,copy.deepcopy(w.last_runtime_summary)
 
+SAVED_TOAST="[data-save-all-message='ok']"
+
+def open_advanced(root):
+    """B1: the advanced lender terms (bankability) live behind one disclosure on the same page."""
+    adv=root.locator('details[data-fin-target="bankability"]')
+    if adv.get_attribute('open') is None:adv.locator('> summary').click()
+    return root.locator('[data-bankability-editor]')
+
+def no_block_save(root):
+    """B1: no Save / Reset button inside the Financing editing section (the header Save changes is the only commit)."""
+    assert root.get_by_role('button',name=re.compile(r'^(Save|Reset) ')).count()==0
+
+
 @pytest.mark.parametrize('width',[1440,390,320])
 def test_pr3b2_atomic_block_and_unchanged_run(live_server,fin_session,width):
     from tests.model_react_wf1_browser_acceptance import run_canonical
@@ -34,20 +54,27 @@ def test_pr3b2_atomic_block_and_unchanged_run(live_server,fin_session,width):
     other_before=draft(other)
     page.on('request',lambda r:writes.append(json.loads(r.post_data)) if r.method=='POST' and '/workbook/save-all' in r.url else None)
     root=open_inputs(page,live_server,rec.project_code)
+    no_block_save(root)
     assert draft(rec)==before
     data=fields(context,live_server,rec.project_code)
     for fid,value in [('debt.senior.gearing_pct','77'),('debt.senior.interest_rate_pct','4.21')]:
         f=next(f for f in data['fields'] if f['field_id']==fid)
         assert f['binding_label']=='bound'
         root.get_by_label(f['label'],exact=True).fill(value)
-    root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
-    root.get_by_text('Saved and read back:',exact=False).wait_for(timeout=60000)
+    assert writes==[] and draft(rec)==before                       # staging writes nothing
+    modal=open_review(page)
+    assert modal.get_attribute('data-review-count')=='2' and writes==[]
+    modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-modal='true']",state='detached',timeout=60000)
+    page.locator(SAVED_TOAST).wait_for(timeout=60000)
     assert len(writes)==1 and len(writes[0]['cells'])==2
     assert {c['field_id'] for c in writes[0]['cells']}=={'debt.senior.gearing_pct','debt.senior.interest_rate_pct'}
     assert writes[0]['contracts_json'] is None and writes[0]['cost_lines']==[] and 'profile_json' not in writes[0]
+    assert 'equity_shl' not in writes[0] and 'document_cells' not in writes[0]
     after=draft(rec);assert after[1:]==before[1:]
     fresh=fields(context,live_server,rec.project_code)
     authoritative=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
+    open_advanced(root)
     for i,p in enumerate(authoritative['bankability']['periods']):
         assert float(root.locator(f'[data-grid-cell="rate-{i}"]').input_value())==float(p['rate_pct'])
     intended={'debt.senior.gearing_pct','debt.senior.interest_rate_pct'}
@@ -69,9 +96,10 @@ def test_pr3b2_stale_csrf_and_retry_keep_draft(live_server,fin_session):
     def reject(route):
         body=json.loads(route.request.post_data);body['csrf_token']='forged';route.continue_(post_data=json.dumps(body))
     page.route('**/v2/workbook/save-all',reject)
-    root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
-    root.locator('[role="alert"]').first.wait_for(timeout=60000)
+    modal=open_review(page);modal.locator("[data-review-confirm='true']").click()
+    modal.locator("[data-review-issue='true']").wait_for(timeout=60000)
     assert field.input_value()=='4.32' and draft(rec)==before
+    modal.locator("[data-review-cancel='true']").click()
     page.unroute('**/v2/workbook/save-all',reject)
     # A real competing canonical Save after the preflight read forces server CAS refusal.
     def race(route):
@@ -82,14 +110,19 @@ def test_pr3b2_stale_csrf_and_retry_keep_draft(live_server,fin_session):
         assert context.request.post(live_server+'/v2/workbook/save-all',data=competing).status==200
         route.continue_()
     page.route('**/v2/workbook/save-all',race)
-    with page.expect_response(lambda r:'/workbook/save-all' in r.url and r.status==409):root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
+    modal=open_review(page)
+    with page.expect_response(lambda r:'/workbook/save-all' in r.url and r.status==409):modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-issue-kind='stale']",timeout=60000)
     assert field.input_value()=='4.32'
     page.unroute('**/v2/workbook/save-all',race)
+    modal.locator("[data-review-cancel='true']").click()
     root.get_by_role('button',name='Reload saved values',exact=True).click()
     page.wait_for_function("() => document.querySelector('[data-financing-editing]').getAttribute('aria-busy') === 'false'")
-    root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
-    root.get_by_text('Saved and read back:',exact=False).wait_for(timeout=60000)
-    assert float(next(f['value'] for f in fields(context,live_server,rec.project_code)['fields'] if f['field_id']=='debt.senior.gearing_pct'))==73
+    assert field.input_value()=='4.32'
+    save_via_review(page)
+    page.locator(SAVED_TOAST).wait_for(timeout=60000)
+    saved={f['field_id']:f['value'] for f in fields(context,live_server,rec.project_code)['fields']}
+    assert float(saved['debt.senior.gearing_pct'])==73 and float(saved['debt.senior.interest_rate_pct'])==4.32   # the competitor is never overwritten
 
 def test_pr3b2_unknown_outcome_replays_identical_request(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-unknown')
@@ -97,38 +130,53 @@ def test_pr3b2_unknown_outcome_replays_identical_request(live_server,fin_session
     def lose(route):
         bodies.append(route.request.post_data);response=route.fetch();assert response.status==200;route.abort()
     page.route('**/v2/workbook/save-all',lose)
-    root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
-    root.get_by_role('button',name='Check and retry identical Save').wait_for(timeout=60000)
+    modal=open_review(page);modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-issue-kind='unknown']",timeout=60000)
+    assert modal.locator("[data-review-confirm='true']").inner_text().startswith('Retry save')
     page.unroute('**/v2/workbook/save-all',lose)
     page.on('request',lambda r:bodies.append(r.post_data) if r.method=='POST' and '/workbook/save-all' in r.url else None)
-    root.get_by_role('button',name='Check and retry identical Save').click()
-    root.get_by_text('Saved and read back:',exact=False).wait_for(timeout=60000)
+    modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-modal='true']",state='detached',timeout=60000)
+    page.locator(SAVED_TOAST).wait_for(timeout=60000)
     assert len(bodies)==2 and bodies[0]==bodies[1]
+    assert float(next(f['value'] for f in fields(context,live_server,rec.project_code)['fields'] if f['field_id']=='debt.senior.interest_rate_pct'))==4.43
 
 def test_pr3b2_bankability_draft_and_original_paths(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-bank')
+    writes=[]
+    page.on('request',lambda r:writes.append(json.loads(r.post_data)) if r.method=='POST' and '/workbook/save-all' in r.url else None)
     root=open_inputs(page,live_server,rec.project_code)
-    root.get_by_text('Bankability sizing, period rates/targets, fees & reserves',exact=True).click()
-    bank=root.locator('[data-bankability-editor]');bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
+    bank=open_advanced(root);bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
     root.get_by_label('All-in Interest Rate',exact=True).fill('4.21')
-    root.get_by_role('button',name='Save Structure & Terms',exact=True).click()
-    root.get_by_text('Saved and read back:',exact=False).wait_for(timeout=60000)
+    # B1: the scalar and the bankability document are reviewed together and committed by ONE atomic request.
+    save_via_review(page)
+    page.locator(SAVED_TOAST).wait_for(timeout=60000)
+    assert len(writes)==1
+    assert [c['field_id'] for c in writes[0]['cells']]==['debt.senior.interest_rate_pct']
+    assert [c['field_id'] for c in writes[0]['document_cells']]==['debt.bankability.configuration']
     page.wait_for_function("() => document.querySelector('[data-financing-editing]').getAttribute('aria-busy') === 'false'")
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
     current=context.request.get(live_server+'/v2/model-react/financing/studio',params={'project':rec.project_code}).json()
     assert float(bank.locator('[data-grid-cell="rate-0"]').input_value())==float(current['bankability']['periods'][0]['rate_pct'])
-    # FINCO61: Senior and Equity are two groups of ONE mounted page, so moving between them is not leaving the document: no dialog, draft intact.
+    stored=next(f['value'] for f in fields(context,live_server,rec.project_code)['fields'] if f['field_id']=='debt.bankability.configuration')
+    assert json.loads(stored)['sizing_mode']=='gearing_cap'
+    # A new bankability draft: FINCO61 Senior and Equity are two groups of ONE mounted page, so moving between them is not leaving.
+    bank.locator('[data-bank="day_count"]').select_option('act_360')
+    expect(bank.locator('[data-bank-dirty="true"]')).to_have_count(1)
     fin_group(page, "equity")
     assert page.get_by_role('button',name='Stay and keep editing').count()==0 and page.get_by_role('alertdialog').count()==0
-    assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
+    assert bank.locator('[data-bank="day_count"]').input_value()=='act_360'
     # A TRUE leave (another workspace section) still asks: Stay keeps the exact draft, nothing is discarded or written.
     page.evaluate("location.hash='#scenarios'")
     page.get_by_role('button',name='Stay and keep editing').click()
-    assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
-    bank.get_by_role('button',name='Save bankability',exact=True).click()
-    bank.get_by_text('saved and read back',exact=False).wait_for(timeout=60000)
+    assert bank.locator('[data-bank="day_count"]').input_value()=='act_360' and len(writes)==1
+    save_via_review(page)
+    page.locator(SAVED_TOAST).wait_for(timeout=60000)
+    assert len(writes)==2 and 'cells' in writes[1] and writes[1]['cells']==[]
+    stored=json.loads(next(f['value'] for f in fields(context,live_server,rec.project_code)['fields'] if f['field_id']=='debt.bankability.configuration'))
+    assert stored['sizing_mode']=='gearing_cap' and stored['day_count']=='act_360'
     for view,marker in [('terms','[data-financing-block="terms"]'),('overview','[data-debt-metrics],[data-dm-empty]'),('debt-metrics','[data-debt-metrics],[data-dm-empty]'),('bankability','[data-bankability-editor]'),('facilities','[data-capital-stack]'),('sources-uses','[data-sources-uses]'),('equity-shl','[data-investors-panel]'),('investors','[data-investors-panel]')]:
-        page.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing={view}#financing');page.wait_for_selector(marker,timeout=60000)
+        page.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing={view}#financing');page.wait_for_selector(marker,state='attached',timeout=60000)
 
 def test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-scenario')
@@ -159,22 +207,33 @@ def test_pr3b2_scenario_guard_keeps_then_discards_only_on_confirmation(live_serv
 def test_pr3b2_changed_bankability_keeps_local_draft_until_review(live_server,fin_session):
     context,page,rec,errors=fin_session('pr3b2-bank-race')
     root=open_inputs(page,live_server,rec.project_code)
-    root.get_by_text('Bankability sizing, period rates/targets, fees & reserves',exact=True).click()
-    bank=root.locator('[data-bankability-editor]');bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
-    other=context.new_page();other.goto(f'{live_server}/v2/model-react/{rec.project_code}?financing=bankability#financing')
-    other.locator('[data-bank="day_count"]').select_option('act_360')
-    other.get_by_role('button',name='Save bankability',exact=True).click()
-    other.get_by_text('saved and read back',exact=False).wait_for(timeout=60000)
+    bank=open_advanced(root);bank.locator('[data-bank="sizing_mode"]').select_option('gearing_cap')
+    other=context.new_page();other.goto(f'{live_server}/v2/model-react/{rec.project_code}#financing')
+    other.wait_for_selector('[data-financing-editing="true"]',timeout=60000)
+    other.wait_for_function("() => document.querySelector('[data-financing-editing]').getAttribute('aria-busy') === 'false'")
+    obank=open_advanced(other.locator('[data-financing-editing]'))
+    obank.locator('[data-bank="day_count"]').select_option('act_360')
+    save_via_review(other)
+    other.locator(SAVED_TOAST).wait_for(timeout=60000)
     before=draft(rec)
-    bank.get_by_role('button',name='Save bankability',exact=True).click()
-    bank.get_by_text('changed after this view loaded',exact=False).wait_for(timeout=60000)
+    # This page's Save is refused by the composite CAS: nothing written, the draft is kept.
+    modal=open_review(page)
+    with page.expect_response(lambda r:'/workbook/save-all' in r.url and r.status==409):modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-issue-kind='stale']",timeout=60000)
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap' and draft(rec)==before
+    modal.locator("[data-review-cancel='true']").click()
     root.get_by_role('button',name='Reload saved values',exact=True).click()
-    bank.get_by_role('button',name='Keep draft against refreshed configuration').wait_for(timeout=60000)
+    page.wait_for_function("() => document.querySelector('[data-financing-editing]').getAttribute('aria-busy') === 'false'")
+    # The refreshed configuration moved underneath the staged document: FLAGGED, never silently rebased or saved over.
+    bank.locator('[data-bank-conflict="true"]').wait_for(timeout=60000)
     assert bank.locator('[data-bank="sizing_mode"]').input_value()=='gearing_cap'
-    assert bank.get_by_role('button',name='Save bankability',exact=True).is_disabled()
-    bank.get_by_role('button',name='Discard changes',exact=True).click()
-    assert bank.locator('[data-bank="day_count"]').input_value()=='act_360' and draft(rec)==before
+    modal=open_review(page)
+    expect(modal.locator('[data-change-id="financing:debt.bankability.configuration"][data-conflict="CHANGED_ELSEWHERE"]')).to_have_count(1)
+    expect(modal.locator("[data-review-confirm='true']")).to_be_disabled()
+    modal.locator("[data-review-cancel='true']").click()
+    bank.locator('[data-bank-discard="true"]').click()
+    expect(bank.locator('[data-bank="day_count"]')).to_have_value('act_360')
+    assert draft(rec)==before
     other.close()
 
 def test_pr3b2_investor_discard_keeps_separate_scalar_draft(live_server,fin_session):
@@ -182,6 +241,8 @@ def test_pr3b2_investor_discard_keeps_separate_scalar_draft(live_server,fin_sess
     root=open_inputs(page,live_server,rec.project_code);before=draft(rec)
     root.get_by_label('All-in Interest Rate',exact=True).fill('4.64')
     fin_group(page, "equity")
+    inv=page.locator('details[data-fin-target="investors"]')
+    if inv.get_attribute('open') is None:inv.locator('> summary').click()
     page.locator('[data-inv="agreement_id"]').fill('PR3B2-UNSAVED')
     # FINCO61: same-page navigation between the two groups needs no dialog and loses nothing.
     fin_group(page, "senior")
@@ -197,4 +258,9 @@ def test_pr3b2_investor_discard_keeps_separate_scalar_draft(live_server,fin_sess
     assert page.locator('[data-inv="agreement_id"]').input_value()!='PR3B2-UNSAVED'
     assert root.get_by_label('All-in Interest Rate',exact=True).input_value()=='4.64'
     assert draft(rec)==before
-    root.get_by_role('button',name='Reset Structure & Terms',exact=True).click()
+    # The staged scalar is undone in the one review; nothing was ever written.
+    modal=open_review(page)
+    modal.get_by_role('button',name='Undo all Financing changes').click()
+    expect(page.locator("[data-review-modal='true']")).to_have_count(0)
+    assert root.get_by_label('All-in Interest Rate',exact=True).input_value()!='4.64'
+    assert draft(rec)==before

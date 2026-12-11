@@ -1,6 +1,12 @@
-"""FINCO51B — SHL/Valuation policy commit-verification, preservation, and workflow-guard tests."""
+"""FINCO51B — SHL/Valuation policy commit-verification, preservation, and workflow-guard tests.
+
+B1: the policy editor no longer has its own Save. Its edits are staged into the ONE shell store and committed by the header
+Save changes -> review -> single confirmation (one atomic /v2/workbook/save-all, with a server-side base check of the stored
+policy text). These tests keep FINCO51B's guarantees through that path: an unknown or refused outcome never reports success,
+keeps the typed values and blocks Run; a policy saved elsewhere is never overwritten; single flight; leave guards; untouched
+blocks are preserved verbatim; historical isolation; an invalid stored policy fails closed."""
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, fin_output, open_review, save_via_review  # noqa: F401
 
 import json
 import sqlite3
@@ -103,117 +109,97 @@ def _open_policy_editor(page) -> None:
         summary.click()
 
 
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        "unchanged_old_nonempty",
-        "competing_nonempty",
-        "missing_field_on_save",
-        "missing_field_on_clear",
-        "lost_response",
-    ],
-)
+SAVED = "[data-save-all-message='ok']"
+POLICY_CHANGE = "[data-change-id='financing:debt.valuation.configuration']"
+
+
+def _stage_attempt(page) -> None:
+    page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
+    page.locator("[data-shl-project-rate='true']").fill("7.8")
+    page.locator("[data-shl-sponsor-rate='true']").fill("12.1")
+
+
+def _assert_attempt_retained(page) -> None:
+    assert page.locator("[data-shl-timing-basis='true']").input_value() == "COD_RELATIVE"
+    assert page.locator("[data-shl-project-rate='true']").input_value() == "7.8"
+    assert page.locator("[data-shl-sponsor-rate='true']").input_value() == "12.1"
+
+
+def _save_and_wait(page) -> None:
+    save_via_review(page)
+    page.wait_for_selector(SAVED, timeout=30000)
+
+
+@pytest.mark.parametrize("scenario", ["lost_response", "network_failure", "competing_nonempty", "server_refused"])
 def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser, scenario):  # noqa: F811
     context, page, record, errors = session(browser, live_server, f"finco51b-neg-{scenario}", "wind")
     try:
         initial_doc = _rich_policy_doc(project_rate=6.5, sponsor_rate=10.5)
         competing_doc = _rich_policy_doc(shl_timing_basis="COD_RELATIVE", project_rate=9.9, sponsor_rate=14.4)
         _api_write_policy(context, live_server, record.project_code, json.dumps(initial_doc))
+        stored_before = _api_read_policy(context, live_server, record.project_code)
 
         _open_investors(page, live_server, record.project_code, "configured")
         _open_policy_editor(page)
+        _stage_attempt(page)
+        bodies: list[str] = []
+        page.on("request", lambda r: bodies.append(r.post_data or "") if r.method == "POST" and "/v2/workbook/save-all" in r.url else None)
 
-        if scenario in ("missing_field_on_clear",):
-            page.locator("[data-shl-policy-editor='true']").wait_for()
+        if scenario == "lost_response":          # the server commits, the answer is lost
+            page.route("**/v2/workbook/save-all", lambda route: (route.fetch(), route.abort("failed")))
+        elif scenario == "network_failure":      # nothing reaches the server
+            page.route("**/v2/workbook/save-all", lambda route: route.abort("failed"))
+        elif scenario == "competing_nonempty":   # another writer saves the policy after this page read it
+            _api_write_policy(context, live_server, record.project_code, json.dumps(competing_doc))
+        elif scenario == "server_refused":       # a forged request is refused by the server
+            page.route("**/v2/workbook/save-all", lambda route: route.continue_(
+                post_data=json.dumps({**json.loads(route.request.post_data), "csrf_token": "forged"})))
+
+        modal = open_review(page)
+        assert modal.locator(POLICY_CHANGE).count() == 1
+        modal.locator("[data-review-confirm='true']").click()
+        expected_kind = {"lost_response": "unknown", "network_failure": "unknown", "competing_nonempty": "stale",
+                         "server_refused": "rejected"}[scenario]
+        page.wait_for_selector(f"[data-review-issue-kind='{expected_kind}']", timeout=30000)
+        # Never reported as saved; the attempted values are kept; Run stays blocked while the change is pending.
+        assert page.locator(SAVED).count() == 0
+        _assert_attempt_retained(page)
+        expect(page.locator("[data-wf-run='true']")).to_be_disabled()
+        page.unroute_all(behavior="ignoreErrors")
+
+        if expected_kind == "unknown":
+            # Retry re-sends the IDENTICAL request (same request id): committed at most once.
+            assert modal.locator("[data-review-confirm='true']").inner_text().startswith("Retry save")
+            modal.locator("[data-review-confirm='true']").click()
+            page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
+            page.wait_for_selector(SAVED, timeout=30000)
+            assert len(bodies) == 2 and bodies[0] == bodies[1]
+            saved = json.loads(_api_read_policy(context, live_server, record.project_code))
+            assert saved["shl_timing_basis"] == "COD_RELATIVE"
+            assert saved["project"]["discount_rate_pct"] == 7.8 and saved["sponsor"]["discount_rate_pct"] == 12.1
+            assert saved["coverage"] == initial_doc["coverage"]
+        elif expected_kind == "stale":
+            # The competitor is never overwritten. Even once the page has re-read the workspace identity, the server compares the
+            # stored policy text the edit was made against and refuses again: the user must review the newer policy.
+            assert json.loads(_api_read_policy(context, live_server, record.project_code)) == competing_doc
+            page.wait_for_function("() => !document.querySelector(\"[data-review-confirm='true']\")?.disabled", timeout=30000)
+            with page.expect_response(lambda r: "/v2/workbook/save-all" in r.url and r.status == 409) as second:
+                modal.locator("[data-review-confirm='true']").click()
+            assert second.value.json()["code"] in ("DOCUMENT_BASE_STALE", "STALE_CONTENT")
+            assert json.loads(_api_read_policy(context, live_server, record.project_code)) == competing_doc
+            _assert_attempt_retained(page)
         else:
-            page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
-            page.locator("[data-shl-project-rate='true']").fill("7.8")
-            page.locator("[data-shl-sponsor-rate='true']").fill("12.1")
-
-        # Intercept canonical POST/GET AFTER opening so only commit + readback are altered.
-        post_seen = 0
-        fields_calls = 0
-
-        def handle_update_redirect(route):
-            nonlocal post_seen
-            post_seen += 1
-            if scenario == "lost_response":
-                route.abort("failed")
-                return
-            route.fulfill(
-                status=303,
-                headers={"Location": f"{live_server}/v2/model-react/{record.project_code}"},
-            )
-
-        def handle_fields(route):
-            nonlocal fields_calls
-            fields_calls += 1
-            try:
-                resp = route.fetch()
-                data = json.loads(resp.text())
-            except Exception:
-                return
-            if scenario == "unchanged_old_nonempty":
-                pass
-            elif scenario == "competing_nonempty":
-                for f in data.get("fields", []):
-                    if f.get("field_id") == "debt.valuation.configuration":
-                        f["value"] = json.dumps(competing_doc)
-            elif scenario in ("missing_field_on_save", "missing_field_on_clear"):
-                data["fields"] = [f for f in data.get("fields", []) if f.get("field_id") != "debt.valuation.configuration"]
-            try:
-                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
-            except Exception:
-                pass
-
-        page.route("**/v2/workbook/update", handle_update_redirect)
-        if scenario != "lost_response":
-            page.route("**/v2/model-react/fields/project_setup*", handle_fields)
-
-        if scenario == "missing_field_on_clear":
-            page.locator("[data-shl-policy-clear='true']").click()
-        else:
-            page.locator("[data-shl-policy-save='true']").click()
-
-        # Must report UNKNOWN conflict, NEVER ok status.
-        page.wait_for_selector("[data-shl-policy-status='conflict']", timeout=15000)
-        assert page.locator("[data-shl-policy-status='ok']").count() == 0
-        status_text = page.locator("[data-shl-policy-status='conflict']").inner_text().upper()
-        assert "UNKNOWN" in status_text, status_text
-
-        # Unresolved lock must block resubmission and Run.
-        page.wait_for_selector("[data-shl-policy-locked='true']", timeout=15000)
-        assert page.locator("[data-shl-policy-save='true']").is_disabled()
-        if page.locator("[data-shl-policy-clear='true']").count() > 0:
-            assert page.locator("[data-shl-policy-clear='true']").is_disabled()
-        assert page.locator("[data-wf-run='true']").is_disabled()
-
-        # Attempted values must remain retained (never clobbered by stale readback).
-        if scenario != "missing_field_on_clear":
-            assert page.locator("[data-shl-timing-basis='true']").input_value() == "COD_RELATIVE"
-            assert page.locator("[data-shl-project-rate='true']").input_value() == "7.8"
-            assert page.locator("[data-shl-sponsor-rate='true']").input_value() == "12.1"
-
-        # Lock survives switching Financing tabs and returning; only explicit reload clears it.
-        fin_group(page, "senior")
-        # Leave-guard modal must guard navigation when dirty/unresolved!
-        confirm_btn = page.locator("button:has-text('Discard document and continue'), button:has-text('Leave anyway')")
-        if confirm_btn.count() > 0:
-            confirm_btn.first.click()
-        page.wait_for_selector("[data-financing-editing='true']", timeout=15000)
-        fin_group(page, "equity")
-        page.wait_for_selector("[data-shl-policy-locked='true']", timeout=15000)
-        assert page.locator("[data-shl-policy-save='true']").is_disabled()
-
-        # Explicit reload clears the unresolved lock cleanly.
-        page.unroute("**/v2/workbook/update")
-        if scenario != "lost_response":
-            page.unroute("**/v2/model-react/fields/project_setup*")
-        page.reload()
-        page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-        fin_group(page, "equity")
-        page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
-        assert page.locator("[data-shl-policy-locked='true']").count() == 0
+            assert _api_read_policy(context, live_server, record.project_code) == stored_before
+            modal.locator("[data-review-cancel='true']").click()
+            # The staged change survives moving between the groups of the one Financing page.
+            fin_group(page, "senior")
+            fin_group(page, "equity")
+            _assert_attempt_retained(page)
+            # Undo restores the saved policy; nothing was written.
+            page.locator("[data-shl-policy-discard='true']").click()
+            assert page.locator("[data-shl-project-rate='true']").input_value() == "6.5"
+            assert _api_read_policy(context, live_server, record.project_code) == stored_before
+        assert len(context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]) == 0
         assert not [e for e in errors if "Failed to load resource" not in e and "ERR_FAILED" not in e], errors
     finally:
         try:
@@ -226,48 +212,24 @@ def test_finco51b_shl_policy_negative_verification_and_lock(live_server, browser
 def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  # noqa: F811
     context, page, record, errors = session(browser, live_server, "finco51b-guards", "wind")
     try:
-        # Expose Save All as available on /workspace to prove Save All cannot bypass dirty SHL policy!
-        def handle_workspace(route):
-            try:
-                resp = route.fetch()
-                data = json.loads(resp.text())
-            except Exception:
-                return
-            data["save_all"] = {
-                "available": True,
-                "url": "/v2/workbook/save-all",
-                "csrf_token": "synthetic-test-token",
-                "sections": ["inputs", "financing", "capex", "opex", "ppa"],
-            }
-            try:
-                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
-            except Exception:
-                pass
-
-        forbidden_posts: list[str] = []
-
-        def track_forbidden(req):
-            if req.method == "POST" and ("/v2/workbook/run" in req.url or "/v2/workbook/save-all" in req.url):
-                forbidden_posts.append(req.url)
-
-        page.on("request", track_forbidden)
-        page.route("**/v2/model-react/workspace*", handle_workspace)
+        run_posts: list[str] = []
+        save_posts: list[str] = []
+        page.on("request", lambda r: (run_posts if "/v2/workbook/run" in r.url else save_posts if "/v2/workbook/save-all" in r.url else []).append(r.url)
+                if r.method == "POST" else None)
         _open_investors(page, live_server, record.project_code, "unconfigured")
         _open_policy_editor(page)
         page.locator("[data-shl-project-authority='true'], [data-shl-authority='true']").first.fill("FINANCIAL_OWNER:Guard Owner")
         page.locator("[data-shl-project-rate='true']").fill("8.2")
 
-        # 1. Run is blocked while SHL policy edit is dirty.
+        # 1. Run is blocked while the SHL policy change is staged.
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
 
-        # 2. Save All in top bar and Changes drawer is disabled and states SHL policy reason.
-        # FINCO61: the header button only opens the one review; the single confirmation stays disabled and the SHL policy editor is
-        # listed there as saved separately (action required).
-        page.locator("[data-bar-save-all='true']").click()
-        expect(page.locator("[data-save-all='true']")).to_be_disabled()
-        assert "policy" in page.locator("[data-save-all-reason='true']").inner_text().lower()
-        assert page.locator("[data-review-separate='true'] [data-separate-key='sheet-debt-shl-policy']").count() == 1
-        page.locator("[data-review-cancel='true']").click()
+        # 2. The header Save only OPENS the one review; the policy change is listed there with the other Financing changes.
+        modal = open_review(page)
+        assert modal.locator(POLICY_CHANGE).count() == 1
+        assert modal.locator("[data-review-separate='true'] [data-separate-key='sheet-debt-shl-policy']").count() == 0
+        modal.locator("[data-review-cancel='true']").click()
+        assert save_posts == [] and run_posts == []
 
         # 3. FINCO61: leaving the Financing page for the read-only Debt overview prompts leave confirmation instead of silently dropping the edit.
         page.evaluate("() => { location.hash = '#debt-metrics'; }")
@@ -275,32 +237,28 @@ def test_finco51b_shl_single_flight_and_workflow_guards(live_server, browser):  
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
 
-        # 4. Global section navigation (Overview) triggers leave guard naming Valuation & SHL timing policy.
+        # 4. Global section navigation (Overview) triggers the leave guard naming the Valuation & SHL timing policy.
         page.locator("[data-nav='overview'], a[href='#overview'], button:has-text('Overview')").first.click()
         page.wait_for_selector("button:has-text('Stay and keep editing')", timeout=15000)
         assert "valuation & shl timing policy" in page.locator("[role='dialog'], [role='alertdialog']").first.inner_text().lower()
         page.locator("button:has-text('Stay and keep editing')").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "8.2"
-        assert forbidden_posts == []
+        assert save_posts == [] and run_posts == []
 
-        # 4. Single-flight: rapid repeat click during in-flight POST triggers only 1 POST request.
-        post_count = 0
-
+        # 5. Single flight: a double activation of the one confirmation during an in-flight POST sends ONE request.
         def slow_post(route):
-            nonlocal post_count
-            post_count += 1
             page.wait_for_timeout(350)
             route.continue_()
 
-        page.route("**/v2/workbook/update", slow_post)
-        page.evaluate("""() => {
-            const btn = document.querySelector("[data-shl-policy-save='true']");
-            btn.click();
-            btn.click();
-        }""")
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
-        assert post_count == 1, f"Expected single-flight 1 POST, got {post_count}"
-        page.wait_for_selector("[data-saved-indicator='true']", timeout=15000)
+        page.route("**/v2/workbook/save-all", slow_post)
+        modal = open_review(page)
+        modal.locator("[data-review-confirm='true']").dblclick()
+        page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
+        page.wait_for_selector(SAVED, timeout=30000)
+        assert len(save_posts) == 1, f"Expected single-flight 1 POST, got {save_posts}"
+        assert json.loads(_api_read_policy(context, live_server, record.project_code))["project"]["discount_rate_pct"] == 8.2
+        assert run_posts == []
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled(timeout=30000)
         assert not errors, errors
     finally:
         try:
@@ -325,19 +283,17 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
 
         # 1. Edit ONLY shl_timing_basis -> preserve project, coverage, sponsor verbatim (including PERIODIC_COMPOUNDING & dates).
         page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
-
+        _save_and_wait(page)
         saved1 = json.loads(_api_read_policy(context, live_server, record.project_code))
         assert saved1["shl_timing_basis"] == "COD_RELATIVE"
         assert saved1["project"] == rich["project"]
         assert saved1["coverage"] == rich["coverage"]
         assert saved1["sponsor"] == rich["sponsor"]
+        expect(page.locator("[data-shl-timing-basis='true']")).to_have_value("COD_RELATIVE")
 
         # 2. Edit ONLY project discount rate -> sponsor, coverage, and project periodic/date metadata remain preserved.
         page.locator("[data-shl-project-rate='true']").fill("7.125")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
+        _save_and_wait(page)
         saved2 = json.loads(_api_read_policy(context, live_server, record.project_code))
         assert saved2["project"]["discount_rate_pct"] == 7.125
         assert saved2["project"]["authority_label"] == "FINANCIAL_OWNER:Project Desk Alpha"
@@ -346,12 +302,12 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         assert saved2["project"]["explicit_valuation_date"] == "2030-01-15"
         assert saved2["coverage"] == rich["coverage"]
         assert saved2["sponsor"] == rich["sponsor"]
+        expect(page.locator("[data-shl-project-rate='true']")).to_have_value("7.125")
 
         # 3. Edit ONLY sponsor authority & sponsor rate -> project and coverage remain unchanged.
         page.locator("[data-shl-sponsor-authority='true']").fill("FINANCIAL_OWNER:Sponsor Desk Gamma")
         page.locator("[data-shl-sponsor-rate='true']").fill("13.5")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
+        _save_and_wait(page)
         saved3 = json.loads(_api_read_policy(context, live_server, record.project_code))
         assert saved3["sponsor"]["authority_label"] == "FINANCIAL_OWNER:Sponsor Desk Gamma"
         assert saved3["sponsor"]["discount_rate_pct"] == 13.5
@@ -391,10 +347,13 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         page.locator("[data-shl-policy-discard='true']").click()
         assert page.locator("[data-shl-project-rate='true']").input_value() == "7.125"
 
-        # Clear succeeds and persists empty string cleanly.
+        # Clear is staged (nothing written until the one Save), then persists an empty value cleanly.
         page.locator("[data-shl-policy-clear='true']").click()
+        assert _api_read_policy(context, live_server, record.project_code) != ""
+        _save_and_wait(page)
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert _api_read_policy(context, live_server, record.project_code) == ""
+        assert len(context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]) == 1
         assert not errors, errors
     finally:
         try:
@@ -421,15 +380,29 @@ def test_finco51b_invalid_stored_policy_fails_closed_on_save_allows_clear(live_s
         page.route("**/v2/model-react/fields/project_setup*", handle_fields)
         _open_investors(page, live_server, record.project_code, "invalid")
         _open_policy_editor(page)
-        assert page.locator("[data-shl-policy-save='true']").is_disabled()
+        # Fails closed: no typed control can stage an edit on top of an invalid stored policy; only Clear is offered.
+        expect(page.locator("[data-shl-project-rate='true']")).to_be_disabled()
+        expect(page.locator("[data-shl-timing-basis='true']")).to_be_disabled()
         assert not page.locator("[data-shl-policy-clear='true']").is_disabled()
 
-        # Clearing resets against real backend cleanly.
-        page.unroute("**/v2/model-react/fields/project_setup*")
+        # Clearing is staged against the stored text this page read, and committed only by the one Save.
         page.locator("[data-shl-policy-clear='true']").click()
-        page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
+        modal = open_review(page)
+        assert modal.locator(POLICY_CHANGE).count() == 1
+        page.unroute("**/v2/model-react/fields/project_setup*")
+        # The text this page was shown is NOT what the server holds (the test intercepted it): the server's base check refuses the
+        # clear instead of writing over a document the page never saw. Nothing is written.
+        with page.expect_response(lambda r: "/v2/workbook/save-all" in r.url and r.status == 409) as refused:
+            modal.locator("[data-review-confirm='true']").click()
+        assert refused.value.json()["code"] == "DOCUMENT_BASE_STALE"
         assert _api_read_policy(context, live_server, record.project_code) == ""
-        assert not errors, errors
+        assert page.locator(SAVED).count() == 0
+        # A fresh read shows the real (unconfigured) policy.
+        page.reload()
+        page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
+        fin_group(page, "equity")
+        page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
+        assert not [e for e in errors if "Failed to load resource" not in e], errors
     finally:
         try:
             page.unroute_all(behavior="ignoreErrors")
@@ -439,7 +412,8 @@ def test_finco51b_invalid_stored_policy_fails_closed_on_save_allows_clear(live_s
 
 
 def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_server, browser):  # noqa: F811
-    """Adversarial proof: same-turn edit + immediate Run/Save-All/navigation/history click & delayed workspace read never bypass SHL guards."""
+    """Adversarial proof: same-turn edit + immediate Run / Save / navigation / history click & a delayed workspace read never bypass
+    the guards: no Run while a change is staged, nothing is saved without the one explicit confirmation."""
     context, page, record, errors = session(browser, live_server, "finco51c-same-turn", "wind")
     try:
         # First create 1 committed Run so Run History exists, then verify guards with Run enabled initially.
@@ -451,11 +425,14 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
 
         ws_hits = 0
         delayed_ws_resolved = False
-        forbidden_posts: list[str] = []
+        run_posts: list[str] = []
+        save_posts: list[str] = []
 
-        def track_forbidden(req):
-            if req.method == "POST" and ("/v2/workbook/run" in req.url or "/v2/workbook/save-all" in req.url):
-                forbidden_posts.append(req.url)
+        def track(req):
+            if req.method == "POST" and "/v2/workbook/run" in req.url:
+                run_posts.append(req.url)
+            if req.method == "POST" and "/v2/workbook/save-all" in req.url:
+                save_posts.append(req.url)
 
         def handle_workspace(route):
             nonlocal ws_hits, delayed_ws_resolved
@@ -464,21 +441,13 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
             try:
                 if hit >= 2:
                     page.wait_for_timeout(250)
-                resp = route.fetch()
-                data = json.loads(resp.text())
-                data["save_all"] = {
-                    "available": True,
-                    "url": "/v2/workbook/save-all",
-                    "csrf_token": "synthetic-test-token",
-                    "sections": ["inputs", "financing", "capex", "opex", "ppa"],
-                }
-                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
+                route.continue_()
                 if hit >= 2:
                     delayed_ws_resolved = True
             except Exception:
                 pass
 
-        page.on("request", track_forbidden)
+        page.on("request", track)
         page.route("**/v2/model-react/workspace*", handle_workspace)
         _open_investors(page, live_server, record.project_code, "unconfigured")
         _open_policy_editor(page)
@@ -497,9 +466,9 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
         }""")
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.2")
-        assert forbidden_posts == []
+        assert run_posts == []
 
-        # 2. Same-turn immediate Save All click cannot fire POST /v2/workbook/save-all.
+        # 2. Same-turn edit + immediate header Save click only OPENS the review (with that edit in it): nothing is posted.
         page.locator("[data-shl-policy-discard='true']").click()
         expect(page.locator("[data-wf-run='true']")).to_be_enabled()
         page.evaluate("""() => {
@@ -508,10 +477,11 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
             el.dispatchEvent(new Event('input', { bubbles: true }));
             document.querySelector("[data-bar-save-all='true']").click();
         }""")
-        expect(page.locator("[data-save-all='true']")).to_be_disabled()           # the review that the click opened cannot confirm while the policy draft is open
+        page.wait_for_selector("[data-review-modal='true']", timeout=15000)
+        expect(page.locator(f"[data-review-modal='true'] {POLICY_CHANGE}")).to_have_count(1)
         page.locator("[data-review-cancel='true']").click()
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.3")
-        assert forbidden_posts == []
+        assert save_posts == [] and run_posts == []
 
         # 3. FINCO61: same-turn immediate move from the Financing page to the read-only Debt overview opens the leave dialog instead of dropping the draft.
         page.evaluate("""() => {
@@ -560,26 +530,15 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
         _open_policy_editor(page)
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.6")
 
-        # 6. UNKNOWN lock keeps Run blocked and issues 0 forbidden POSTs even on programmatic click.
-        def stale_fields(route):
-            try:
-                resp = route.fetch()
-                data = json.loads(resp.text())
-                for f in data.get("fields", []):
-                    if f.get("field_id") == "debt.valuation.configuration":
-                        f["value"] = ""
-                route.fulfill(status=resp.status, content_type="application/json", body=json.dumps(data))
-            except Exception:
-                pass
-
-        page.route("**/v2/model-react/fields/project_setup*", stale_fields)
-        page.locator("[data-shl-project-authority='true'], [data-shl-authority='true']").first.fill("FINANCIAL_OWNER:SameTurnLock")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='conflict']", timeout=30000)
-        expect(page.locator("[data-shl-policy-locked='true']")).to_have_count(1)
+        # 6. An UNKNOWN Save outcome keeps Run blocked and issues no Run POST even on a programmatic click.
+        page.route("**/v2/workbook/save-all", lambda route: route.abort("failed"))
+        modal = open_review(page)
+        modal.locator("[data-review-confirm='true']").click()
+        page.wait_for_selector("[data-review-issue-kind='unknown']", timeout=30000)
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
         page.evaluate("""() => { document.querySelector("[data-wf-run='true']").click(); }""")
-        assert forbidden_posts == []
+        assert run_posts == [] and len(save_posts) == 1
+        assert _api_read_policy(context, live_server, record.project_code) == ""
         assert not [e for e in errors if "Failed to load resource" not in e and "ERR_FAILED" not in e], errors
     finally:
         try:

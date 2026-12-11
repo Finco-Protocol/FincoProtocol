@@ -357,6 +357,8 @@ class SaveAllDocumentCell(BaseModel):
     same ownership guards) as the scalar cells; only the value bound differs, because the value is a JSON document."""
     field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration"]
     value: str = Field("", max_length=70_000)
+    #: The stored text the editor read ("" when not configured). Compared inside the transaction before the first write.
+    base: str = Field(..., max_length=70_000)
 
 
 class SaveAllEquityShl(BaseModel):
@@ -403,7 +405,7 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
         CapexCommandError, CapexProtectedReferenceError, CapexStaleIdentityError, CapexVersionMismatchError)
     from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError, CostLineEdit
     from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
-    from app.v2.save_all_commands import SaveAllEquityShlStale, SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
+    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
     from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
     from app.capex_profiles.runtime import CapexProfileBindingError
     from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
@@ -421,7 +423,8 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
                          for l in body.cost_lines),
         equity_shl_action=body.equity_shl.action if body.equity_shl else None,
         equity_shl_config_json=body.equity_shl.config_json if body.equity_shl else None,
-        equity_shl_base_token=body.equity_shl.base_token if body.equity_shl else None)
+        equity_shl_base_token=body.equity_shl.base_token if body.equity_shl else None,
+        document_bases=tuple((d.field_id, d.base) for d in body.document_cells))
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
     try:
@@ -430,6 +433,9 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
         return _json({"ok": False, "code": exc.code, "message": str(exc)}, 409)
     except SaveAllEquityShlStale as exc:     # B1: typed, reload:true, nothing saved
         return _json({"ok": False, "code": exc.code, "reload": True, "section": "equity_shl",
+                      "message": f"{exc} Nothing was saved; reload the Financing page and review your changes."}, 409)
+    except SaveAllDocumentStale as exc:     # B1: typed, reload:true, nothing saved, no other writer's document in the answer
+        return _json({"ok": False, "code": exc.code, "reload": True, "section": "financing", "field_id": exc.detail.get("field_id"),
                       "message": f"{exc} Nothing was saved; reload the Financing page and review your changes."}, 409)
     except OpexAnnualExceptionError as exc:
         return _json({"ok": False, "code": exc.code, "message": exc.message}, 422)

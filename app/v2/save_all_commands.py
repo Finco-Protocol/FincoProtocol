@@ -59,6 +59,10 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 EXCLUDED_FIELDS = frozenset({"debt.financing.instruments", "debt.equity_shl.configuration", "revenue.multistream.contracts"})
 
 
+#: B1: whole-document Financing cells. They travel as ``document_cells`` and are compared with the stored text before any write.
+DOCUMENT_FIELDS = frozenset({"debt.bankability.configuration", "debt.valuation.configuration"})
+
+
 class SaveAllError(ValueError):
     """Base: stable ``code`` for the HTTP layer; nothing was written."""
 
@@ -95,6 +99,13 @@ class SaveAllRequestIdReused(SaveAllError):
     code = "SAVE_ALL_REQUEST_ID_REUSED"
 
 
+class SaveAllDocumentStale(SaveAllError):
+    """B1: a whole-document Financing cell (bankability / valuation configuration) was saved elsewhere after this page read it.
+    Verified BEFORE the first mutation; nothing is written. The client must reload and review: a document is never replayed
+    over a newer one, even when the composite CAS token was refreshed in between."""
+    code = "DOCUMENT_BASE_STALE"
+
+
 class SaveAllEquityShlStale(SaveAllError):
     """B1: the stored Equity & SHL document (or its scope) is not the one the editor loaded; nothing was saved."""
     code = "EQUITY_SHL_BASE_TOKEN_STALE"
@@ -125,6 +136,9 @@ class SaveAllInput:
     equity_shl_action: Optional[str] = None
     equity_shl_config_json: Optional[str] = None
     equity_shl_base_token: Optional[str] = None
+    #: B1: (field_id, stored text the editor read) for every whole-document Financing cell in ``cells``. Compared with the stored
+    #: value inside the transaction before the first mutation. Part of the fingerprint ONLY when supplied.
+    document_bases: Sequence[tuple[str, str]] = field(default_factory=tuple)
 
     def canonical_body(self) -> str:
         body = {
@@ -143,6 +157,8 @@ class SaveAllInput:
             body["opex_annual_exceptions_base_token"] = self.opex_annual_exceptions_base_token
         if self.equity_shl_action is not None:
             body["equity_shl"] = [self.equity_shl_action, self.equity_shl_config_json, self.equity_shl_base_token]
+        if self.document_bases:
+            body["document_bases"] = [list(b) for b in self.document_bases]
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -202,6 +218,10 @@ def _validate_shape(data: SaveAllInput) -> list:
     cell_ids = [f for f, _v in data.cells]
     if len(cell_ids) != len(set(cell_ids)):
         raise SaveAllInvalid("A field appears twice in one Save.", "SAVE_ALL_DUPLICATE_CELL")
+    base_ids = [f for f, _b in data.document_bases]
+    if len(base_ids) != len(set(base_ids)) or set(base_ids) != {f for f in cell_ids if f in DOCUMENT_FIELDS}:
+        raise SaveAllInvalid("Every Financing document in a Save carries exactly one base (the stored text it was edited against).",
+                             "SAVE_ALL_DOCUMENT_BASE_REQUIRED", {"section": "financing"})
     for field_id, _value in data.cells:
         if field_id in EXCLUDED_FIELDS:
             raise SaveAllInvalid(
@@ -306,6 +326,20 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                 verify_equity_shl_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.equity_shl_base_token)
             except _EquityShlConflict as exc:
                 raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
+
+        if data.document_bases:
+            # B1: every whole-document Financing cell is compared with the stored text its editor read (the same projection the
+            # fields endpoint serves), before the first mutation of ANY section. A document saved elsewhere meanwhile is refused.
+            import hmac
+            from app.workbook.input_set import ProjectInputSet
+            _pis_pre = ProjectInputSet.from_snapshot(snapshot=json.loads(ws_full["draft_snapshot_json"] or "{}"))
+            for _fid, _base in data.document_bases:
+                _now = _pis_pre.get(_fid)
+                _now_text = "" if _now is None else str(_now)
+                if not hmac.compare_digest(_now_text.encode("utf-8"), str(_base).encode("utf-8")):
+                    raise SaveAllDocumentStale(
+                        "This Financing document was saved elsewhere after this page loaded.", None,
+                        {"section": "financing", "field_id": _fid, "reload": True})
 
         if data.cells:
             from app.workbook.update_service import find_line_owned_cost_fields

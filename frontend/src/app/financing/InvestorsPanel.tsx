@@ -339,8 +339,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         onApplicable={setEqShlApplicable}
       />
 
-      <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="valuation-policy">
-        <summary>Valuation, coverage &amp; SHL timing policy <small>— advanced · staged with your other changes</small></summary>
+      {/* FINCO55: the Valuation & SHL timing policy editor stays directly visible (never collapsed); B1 stages it with the other changes. */}
+      <div data-fin-target="valuation-policy">
       <ShlPolicyReadOnly
         project={project}
         historical={isHistorical}
@@ -353,7 +353,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         discardNonce={shlDiscardNonce}
         onSaved={() => { void load(null); onSaved(); }}
       />
-      </details>
+      </div>
 
       {/* F-17: the derived SHL summary is shown only where editable Equity & SHL terms apply (never a phantom SHL summary for Storage). */}
       {!isHistorical && eqShlApplicable === true && (
@@ -637,6 +637,17 @@ function ShlPolicyReadOnly({
     setDraft(empty);
     setStatus(null);
   }, [project, register, onDirtyChange]);
+
+  // B1: the staged policy carries the stored text it was edited against. Every fresh read re-bases it in the shared store:
+  // a policy saved elsewhere meanwhile is FLAGGED as a conflict there (Save blocked), never overwritten by the one Save.
+  const storeRef = useRef(store); storeRef.current = store;
+  useEffect(() => {
+    const st = storeRef.current;
+    if (policy.state !== "ready" || !st || !st.identity) return;
+    const edit = st.get("financing", POLICY_FIELD);
+    if (!edit) return;
+    st.rebase(st.identity, { [editId("financing", POLICY_FIELD)]: { value: policy.stored ?? policy.raw } });
+  }, [policy.state, policy.stored, policy.raw]);
 
   useEffect(() => {
     if (discardNonce === 0) return;

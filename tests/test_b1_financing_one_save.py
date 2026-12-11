@@ -95,8 +95,18 @@ def _body(client, rec, *, cells=(), equity=None, request_id=None, documents=()):
     if equity is not None:
         body["equity_shl"] = equity
     if documents:
-        body["document_cells"] = [{"field_id": f, "value": v} for f, v in documents]
+        body["document_cells"] = [{"field_id": d[0], "value": d[1], "base": d[2] if len(d) > 2 else _stored(client, rec, d[0])}
+                                  for d in documents]
     return body
+
+
+def _stored(client, rec, field_id):
+    """The stored text of a Financing document exactly as the fields endpoint serves it (what the editor stages against)."""
+    sheet = "debt" if field_id.startswith("debt.bankability") else "project_setup"
+    r = client.get(f"/v2/model-react/fields/{sheet}", params={"project": rec.project_code})
+    assert r.status_code == 200, r.text[:300]
+    value = next(f for f in r.json()["fields"] if f["field_id"] == field_id).get("value")
+    return "" if value is None else str(value)
 
 
 def _equity(client, rec, cfg, action="save", token=None):
@@ -222,6 +232,26 @@ def test_non_base_scenario_writes_its_override_only(client):
 
 
 BANK = "debt.bankability.configuration"
+VALUATION = "debt.valuation.configuration"
+
+
+def _policy_doc(project_rate):
+    """Synthetic FIN_V2_3 valuation / coverage / SHL timing policy (same shape as the FINCO51B browser fixture)."""
+    return json.dumps({
+        "schema_version": "FIN_V2_3_POLICY_V1", "rate_unit": "human_percent_v1", "shl_timing_basis": "ABSOLUTE_INDEX",
+        "project": {"authority_label": "FINANCIAL_OWNER:B1 synthetic", "discount_convention": "PERIODIC_COMPOUNDING",
+                    "periodic_rate_conversion": "AS_QUOTED_PER_MODEL_PERIOD", "periods_per_year": 2,
+                    "first_cashflow_timing": "END_OF_FIRST_PERIOD", "discount_rate_pct": project_rate,
+                    "valuation_date_policy": "EXPLICIT_DATE", "explicit_valuation_date": "2030-01-15"},
+        "coverage": {"authority_label": "FINANCIAL_OWNER:B1 synthetic", "discount_convention": "PERIODIC_COMPOUNDING",
+                     "periodic_rate_conversion": "AS_QUOTED_PER_MODEL_PERIOD", "periods_per_year": 2,
+                     "first_cashflow_timing": "END_OF_FIRST_PERIOD", "discount_rate_pct": 5.5, "cfads_case": "BANK",
+                     "calculation_date_policy": "FIRST_SENIOR_PERIOD_OPENING", "llcr_cashflow_basis": "SENIOR_ELIGIBLE_CFADS",
+                     "plcr_cashflow_basis": "RAW_SELECTED_CFADS", "denominator_basis": "SENIOR_OPENING_BALANCE",
+                     "rolling_loan_life": "CONTRACTUAL_MATURITY"},
+        "sponsor": {"authority_label": "FINANCIAL_OWNER:B1 synthetic", "discount_convention": "ACT_365_FIXED",
+                    "discount_rate_pct": 11.25, "valuation_date_policy": "EXPLICIT_DATE", "explicit_valuation_date": "2029-06-30"},
+    }, sort_keys=True)
 
 
 def _bank_doc(target=1.3, commitment="0.4"):
@@ -253,8 +283,57 @@ def test_a_refused_bankability_document_rolls_back_the_equity_document(client):
 
 def test_document_cells_accept_only_the_two_financing_documents_and_no_duplicates(client):
     rec = _project("solar")
-    other = client.post(URL, json=_body(client, rec, documents=[("debt.senior.target_dscr", "1.3")]))
+    other = client.post(URL, json=_body(client, rec, documents=[("debt.senior.target_dscr", "1.3", "")]))
     assert other.status_code == 422                                  # request validation: only the two document fields
     dup = client.post(URL, json=_body(client, rec, cells=[(BANK, "")], documents=[(BANK, _bank_doc())]))
     assert dup.status_code == 422 and dup.json()["code"] == "SAVE_ALL_DUPLICATE_CELL"
     assert _ledger_rows(rec) == 0
+
+
+def test_a_document_saved_elsewhere_is_refused_even_with_a_fresh_composite_token(client):
+    """Lost-update guard: the composite CAS token alone is not enough for a whole document. A page that re-read the workspace
+    identity (fresh content_hash) but still holds the OLD stored text of the policy / bankability document is refused before
+    any write, so a policy saved elsewhere is never overwritten silently."""
+    rec = _project("wind")
+    for field_id, first, second in (
+        (VALUATION, _policy_doc(6.5), _policy_doc(9.9)),
+        (BANK, _bank_doc(1.3), _bank_doc(1.45)),
+    ):
+        old_base = _stored(client, rec, field_id)
+        ok = client.post(URL, json=_body(client, rec, documents=[(field_id, first, old_base)]))
+        assert ok.status_code == 200, ok.text[:300]
+        d0, hash0, _s, _r = _state(rec)
+        n0 = _ledger_rows(rec)
+        stale = client.post(URL, json=_body(client, rec, cells=[("debt.senior.gearing_pct", "61")],
+                                            documents=[(field_id, second, old_base)]))      # fresh content_hash, stale document base
+        assert stale.status_code == 409, stale.text[:300]
+        body = stale.json()
+        assert body["code"] == "DOCUMENT_BASE_STALE" and body["reload"] is True and body["field_id"] == field_id
+        assert "authority_label" not in stale.text and "sizing_mode" not in stale.text          # no other writer's document in the answer
+        d1, hash1, _s, _r = _state(rec)
+        assert hash1 == hash0 and d1 == d0 and _ledger_rows(rec) == n0                           # nothing written, not even the cell
+        assert json.loads(_stored(client, rec, field_id)) == json.loads(first)
+        fresh = client.post(URL, json=_body(client, rec, documents=[(field_id, second)]))       # re-read base -> accepted
+        assert fresh.status_code == 200, fresh.text[:300]
+        assert json.loads(_stored(client, rec, field_id)) == json.loads(second)
+
+
+def test_a_document_without_its_base_is_refused(client):
+    rec = _project("solar")
+    body = _body(client, rec, documents=[(BANK, _bank_doc())])
+    del body["document_cells"][0]["base"]
+    assert client.post(URL, json=body).status_code == 422                                      # request validation: base is required
+    plain = client.post(URL, json=_body(client, rec, cells=[(BANK, "")]))                       # a document smuggled as a plain cell
+    assert plain.status_code == 422 and plain.json()["code"] == "SAVE_ALL_DOCUMENT_BASE_REQUIRED"
+    assert _ledger_rows(rec) == 0
+
+
+def test_document_base_is_part_of_the_idempotency_fingerprint(client):
+    from app.v2.save_all_commands import SaveAllInput
+    a = SaveAllInput(request_id="b1-fp-000001", workbook_version="v", content_hash="h", scenario_id=None,
+                     cells=((BANK, "x"),), document_bases=((BANK, "old"),))
+    b = SaveAllInput(request_id="b1-fp-000001", workbook_version="v", content_hash="h", scenario_id=None,
+                     cells=((BANK, "x"),), document_bases=((BANK, "older"),))
+    plain = SaveAllInput(request_id="b1-fp-000001", workbook_version="v", content_hash="h", scenario_id=None, cells=(("f", "1"),))
+    assert a.canonical_body() != b.canonical_body()
+    assert "document_bases" not in plain.canonical_body()                                      # earlier bodies keep their fingerprint
