@@ -71,17 +71,40 @@ def _columns(periods: Sequence[Mapping[str, Any]], index_key: str) -> list[dict[
     return columns
 
 
+def _period_id(column: Optional[Mapping[str, Any]], position: int) -> str:
+    """Neutral identifier of a persisted statement column: model index + persisted date (never relabelled)."""
+    if not isinstance(column, Mapping):
+        return f"P{position} · date unavailable"
+    index = column.get("index", position)
+    return f"P{index} · {column.get('date')}" if column.get("date") else f"P{index} · date unavailable"
+
+
 def _balance_check(table: Mapping[str, Any]) -> dict[str, Any]:
     row = next((r for r in table.get("rows", ()) if r["key"] == "balance_check_keur"), None)
-    values = [c["v"] for c in row["cells"] if c["v"] is not None] if row else []
+    cells = list(row["cells"]) if row else []
+    columns = list(table.get("columns") or ())
+    values = [c["v"] for c in cells if c["v"] is not None]
+    # Columns whose Run published no balance check (e.g. staged construction columns without a posted
+    # equity roll-forward) are disclosed by identifier.  They are never treated as zero or as balanced.
+    missing = [_period_id(columns[i] if i < len(columns) else None, i) for i, c in enumerate(cells) if c["v"] is None]
     if not values:
-        return {"state": "UNAVAILABLE", "label": "Balance check not persisted by this Run"}
+        return {"state": "UNAVAILABLE", "label": "Balance check not persisted by this Run",
+                "unavailable_periods": missing}
     worst = max(abs(v) for v in values)
     ok = worst <= BALANCE_TOLERANCE_KEUR
+    coverage = (f"in all {len(values)} persisted periods" if not missing else
+                f"in the {len(values)} of {len(cells)} balance-sheet periods with a persisted check")
+    gap = ("" if not missing else
+           f"; {len(missing)} period(s) have no persisted balance check (incomplete balance sheet, not verified): "
+           + ", ".join(missing))
+    breaks = [_period_id(columns[i] if i < len(columns) else None, i) for i, c in enumerate(cells)
+              if c["v"] is not None and abs(c["v"]) > BALANCE_TOLERANCE_KEUR]
     return {"state": "OK" if ok else "BREAK", "max_abs_keur": worst, "periods": len(values),
-            "label": (f"Balance check within ±{BALANCE_TOLERANCE_KEUR:g} kEUR in all {len(values)} persisted periods "
-                      f"(largest {worst:,.4f})" if ok else
-                      f"Balance check outside ±{BALANCE_TOLERANCE_KEUR:g} kEUR (largest {worst:,.4f} kEUR)")}
+            "total_periods": len(cells), "unavailable_periods": missing, "break_periods": breaks,
+            "label": (f"Balance check within ±{BALANCE_TOLERANCE_KEUR:g} kEUR {coverage} "
+                      f"(largest {worst:,.4f}){gap}" if ok else
+                      f"Balance check outside ±{BALANCE_TOLERANCE_KEUR:g} kEUR (largest {worst:,.4f} kEUR) in "
+                      + ", ".join(breaks) + gap)}
 
 
 def _by_index(periods: Optional[Sequence[Any]], index_key: str) -> dict[int, Mapping[str, Any]]:
