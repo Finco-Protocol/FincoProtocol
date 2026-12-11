@@ -8,7 +8,7 @@ from tests.model_react_wf06b_acceptance import _costlines, _open_sheet, vertical
 
 def _unique_active_lines(lines, count):
     labels = [l["label"] for l in lines]
-    picked = [l for l in lines if l["active"] and labels.count(l["label"]) == 1 and l["amount_keur"] is not None]
+    picked = [l for l in lines if l["active"] and labels.count(l["label"]) == 1 and l["amount_keur"] is not None and float(l["amount_keur"]) > 0 and float(l["amount_keur"]) != 1234.5]
     assert len(picked) >= count, "the generic reference has fewer uniquely-named active lines than the body needs"
     return picked[:count]
 
