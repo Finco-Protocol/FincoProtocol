@@ -21,6 +21,11 @@ never touched; a persisted change leaves the Last Run STALE through the canonica
 
 Idempotency: ``(user, project, request_id)`` is unique.  The same id with the same canonical body returns the stored
 outcome without writing; the same id with a different body is refused.  F3 financing collections are outside Save All.
+
+B1 (Financing one-Save): the structured Equity & SHL document joins the same transaction through its ONE existing writer body
+(``react_equity_shl.apply_equity_shl_in_tx``), after the scalar cells; its document token is verified before the first mutation
+of any section, exactly like the PPA / profile / annual-OPEX documents.  The raw ``debt.equity_shl.configuration`` cell stays
+excluded: the document is only accepted through the typed section.
 """
 from __future__ import annotations
 
@@ -90,6 +95,11 @@ class SaveAllRequestIdReused(SaveAllError):
     code = "SAVE_ALL_REQUEST_ID_REUSED"
 
 
+class SaveAllEquityShlStale(SaveAllError):
+    """B1: the stored Equity & SHL document (or its scope) is not the one the editor loaded; nothing was saved."""
+    code = "EQUITY_SHL_BASE_TOKEN_STALE"
+
+
 @dataclass(frozen=True)
 class SaveAllInput:
     request_id: str
@@ -109,6 +119,12 @@ class SaveAllInput:
     #: FINCO38: canonical annual OPEX exceptions document and its CAS base token.
     opex_annual_exceptions_json: Optional[str] = None
     opex_annual_exceptions_base_token: Optional[str] = None
+    #: B1: the ONE structured Equity & SHL document writer (``react_equity_shl.apply_equity_shl_in_tx``) inside this transaction.
+    #: ``action`` is save / clear / inherit; ``config_json`` is the document (save only); ``base_token`` is the document CAS token the
+    #: editor read. Part of the fingerprint ONLY when supplied, so every earlier body keeps its fingerprint.
+    equity_shl_action: Optional[str] = None
+    equity_shl_config_json: Optional[str] = None
+    equity_shl_base_token: Optional[str] = None
 
     def canonical_body(self) -> str:
         body = {
@@ -125,6 +141,8 @@ class SaveAllInput:
         if self.opex_annual_exceptions_json is not None:
             body["opex_annual_exceptions_json"] = self.opex_annual_exceptions_json
             body["opex_annual_exceptions_base_token"] = self.opex_annual_exceptions_base_token
+        if self.equity_shl_action is not None:
+            body["equity_shl"] = [self.equity_shl_action, self.equity_shl_config_json, self.equity_shl_base_token]
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -135,6 +153,15 @@ class SaveAllResult:
     replayed: bool = False
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
 def _validate_shape(data: SaveAllInput) -> list:
     if not _REQUEST_ID.match(data.request_id or ""):
         raise SaveAllInvalid("A request id of 8-64 letters, digits, '-' or '_' is required.", "SAVE_ALL_REQUEST_ID_INVALID")
@@ -142,9 +169,10 @@ def _validate_shape(data: SaveAllInput) -> list:
     n_contracts = 1 if data.contracts_json is not None else 0
     n_profile = 1 if data.profile_json is not None else 0
     n_opex_ann = 1 if data.opex_annual_exceptions_json is not None else 0
+    n_equity = 1 if data.equity_shl_action is not None else 0
     if n_profile and not profile_enabled():
         raise SaveAllProfileNotEnabled("Saving the CAPEX profile together with other sections is not enabled; save the profile in the CAPEX planner.")
-    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann
+    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity
     if total < 1:
         raise SaveAllInvalid("There is nothing to save.", "SAVE_ALL_EMPTY")
     if total > MAX_ITEMS:
@@ -159,6 +187,21 @@ def _validate_shape(data: SaveAllInput) -> list:
         raise SaveAllInvalid("The CAPEX profile document is too large.", "SAVE_ALL_PROFILE_TOO_LARGE")
     if data.opex_annual_exceptions_json is not None and len(data.opex_annual_exceptions_json.encode("utf-8")) > MAX_PROFILE_BYTES:
         raise SaveAllInvalid("The annual OPEX exceptions document is too large.", "SAVE_ALL_OPEX_ANNUAL_TOO_LARGE")
+    if n_equity:
+        from app.workbook.equity_shl_config import MAX_BYTES as _EQUITY_MAX_BYTES
+        if data.equity_shl_action not in ("save", "clear", "inherit"):
+            raise SaveAllInvalid("The Equity & SHL action must be save, clear or inherit.", "EQUITY_SHL_ACTION_INVALID", {"section": "equity_shl"})
+        if (data.equity_shl_action == "save") != (data.equity_shl_config_json is not None):
+            raise SaveAllInvalid("An Equity & SHL document is sent with a save, and only with a save.", "EQUITY_SHL_CONFIG_REQUIRED",
+                                 {"section": "equity_shl"})
+        if data.equity_shl_config_json is not None and len(data.equity_shl_config_json.encode("utf-8")) > _EQUITY_MAX_BYTES:
+            raise SaveAllInvalid("The Equity & SHL document is too large.", "SAVE_ALL_EQUITY_SHL_TOO_LARGE", {"section": "equity_shl"})
+        if not data.equity_shl_base_token:
+            raise SaveAllInvalid("The Equity & SHL document token is required; reload the Financing page.", "EQUITY_SHL_BASE_TOKEN_REQUIRED",
+                                 {"section": "equity_shl"})
+    cell_ids = [f for f, _v in data.cells]
+    if len(cell_ids) != len(set(cell_ids)):
+        raise SaveAllInvalid("A field appears twice in one Save.", "SAVE_ALL_DUPLICATE_CELL")
     for field_id, _value in data.cells:
         if field_id in EXCLUDED_FIELDS:
             raise SaveAllInvalid(
@@ -189,6 +232,18 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         counts["profile"] = 1
     if data.opex_annual_exceptions_json is not None:
         counts["opex_annual_exceptions"] = 1
+    if data.equity_shl_action is not None:
+        counts["equity_shl"] = 1
+        from app.workbook.equity_shl_config import ADMITTED_TECHNOLOGIES as _EQUITY_TECH
+        if str(getattr(project_record, "project_type", "") or "").strip().lower() not in _EQUITY_TECH:
+            raise SaveAllInvalid("Editable Equity & SHL terms apply to Solar and Wind projects only.", "UNSUPPORTED_VERTICAL",
+                                 {"section": "equity_shl"})
+    equity_config: Any = None
+    if data.equity_shl_config_json is not None:
+        try:
+            equity_config = json.loads(data.equity_shl_config_json, object_pairs_hook=_no_duplicate_keys)
+        except ValueError as exc:
+            raise SaveAllInvalid(f"The Equity & SHL document is not valid JSON: {exc}", "EQUITY_SHL_INVALID_JSON", {"section": "equity_shl"}) from exc
 
     conn = get_connection()
     conn.execute("BEGIN EXCLUSIVE")
@@ -244,6 +299,14 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                 from app.workbook.update_service import StaleContentError
                 raise StaleContentError("STALE_OPEX_ANNUAL_EXCEPTIONS")
 
+        if data.equity_shl_action is not None:
+            # B1: the Equity & SHL document version is verified before the first mutation of ANY section too.
+            from app.v2.react_equity_shl import _EquityShlConflict, verify_equity_shl_token_in_tx
+            try:
+                verify_equity_shl_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.equity_shl_base_token)
+            except _EquityShlConflict as exc:
+                raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
+
         if data.cells:
             from app.workbook.update_service import find_line_owned_cost_fields
             _owned = find_line_owned_cost_fields(project_id, [f for f, _v in data.cells], cur=cur)
@@ -257,6 +320,16 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                 cur, user_id=user_id, project_id=project_id, expected_workspace_id=ws_full["workspace_id"],
                 expected_scenario_id=data.scenario_id, expected_content_hash=data.content_hash,
                 expected_workbook_version=data.workbook_version, updates=[(f, v) for f, v in data.cells], skip_cas=True)
+        if data.equity_shl_action is not None:
+            # After the scalar cells, so the effective financing stack is validated against the final combined inputs.
+            from app.v2.react_equity_shl import _EquityShlConflict, apply_equity_shl_in_tx
+            try:
+                apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config)
+            except _EquityShlConflict as exc:
+                raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
+            except (ValueError, TypeError) as exc:
+                msg = str(exc)
+                raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
         if data.contracts_json is not None:
             save_contracts_in_tx(cur, owner=user_id, project_id=project_id, expected_hash=data.content_hash,
                                  raw=data.contracts_json, skip_cas=True, check_token=False)
@@ -348,4 +421,4 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
 
 
 __all__ = ["MAX_ITEMS", "MAX_CELLS", "MAX_CONTRACTS_BYTES", "MAX_PROFILE_BYTES", "SaveAllError", "SaveAllInvalid", "SaveAllProfileNotEnabled",
-           "SaveAllRequestIdReused", "SaveAllInput", "SaveAllResult", "profile_enabled", "save_all"]
+           "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "save_all"]

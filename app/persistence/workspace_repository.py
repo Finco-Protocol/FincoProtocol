@@ -1571,11 +1571,19 @@ def v2_apply_batch_draft_update_in_tx(
         cfg = parse_config(candidate.get("debt.bankability.configuration"))
         if cfg.get("fees") is not None:
             ws = WorkspaceStateRecord.from_row(row)
+            # B1: the fee-authority read (scenario, CAPEX sub-lines, contingency) runs on THIS transaction's connection.
+            # A second connection cannot read while the caller holds BEGIN EXCLUSIVE ("database is locked"); the same
+            # authority is evaluated, now on the exact in-transaction state.
+            from app.persistence.db import _LIFECYCLE_TRANSACTION
+            _shared = _LIFECYCLE_TRANSACTION.set(cur.connection) if _LIFECYCLE_TRANSACTION.get() is None else None
             try:
                 if not workspace_fees_editable(candidate.to_projectinputs(), ws):
                     raise ValueError("Materialized CAPEX or explicit construction pricing owns fees.")
             except ValueError as exc:
                 raise FieldValidationError(str(exc)) from exc
+            finally:
+                if _shared is not None:
+                    _LIFECYCLE_TRANSACTION.reset(_shared)
 
     # FINCO53E: Save All never writes an inactive total-only Storage cost input while ITEMIZED is active.
     from app.workbook.bess_costs import refuse_inactive_cost_write

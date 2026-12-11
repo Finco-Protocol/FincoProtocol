@@ -2,22 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportAmount } from "../reportFormatting";
 import { useReportPrecision } from "../ReportPrecision";
 import { friendlyMessage } from "../productLanguage";
-import {
-  StatusNote,
-  useDirtyTotal,
-  useRegisterDiscard,
-  useReportDirty,
-  useReportPending,
-  useSingleFlight,
-  useUnresolvedLock,
-  type StatusMessage,
-} from "../workflow/workflowShared";
+import { useOptionalChanges } from "../editing/ChangesProvider";
+import { useReportDirty } from "../workflow/workflowShared";
 import {
   fetchEquityShl,
-  saveEquityShl,
-  type EquityShlConfigDoc,
   type EquityShlGetPayload,
-  type EquityShlProjection,
   type ShlConstructionInterestMethod,
   type ShlDayCountConvention,
   type ShlRepaymentMethod,
@@ -25,38 +14,10 @@ import {
   type SponsorFundingMode,
   type SponsorFundingTimingPolicy,
 } from "./equityShlApi";
-
-interface EquityShlDraft {
-  sponsorFundingMode: SponsorFundingMode;
-  shareCapitalKeur: string;
-  sharePremiumKeur: string;
-  otherEquityBeforeShlKeur: string;
-  sponsorFundingTimingPolicy: SponsorFundingTimingPolicy;
-  annualCouponPct: string;
-  dayCountConvention: ShlDayCountConvention;
-  constructionPikEnabled: boolean;
-  constructionInterestMethod: ShlConstructionInterestMethod;
-  repaymentMethod: ShlRepaymentMethod;
-  timingBasis: ShlTimingBasis;
-  principalEligibilityStartPeriod: string;
-  maturityPeriodIndex: string;
-}
-
-const EMPTY_DRAFT: EquityShlDraft = {
-  sponsorFundingMode: "SHARE_CAPITAL_THEN_SHL",
-  shareCapitalKeur: "0",
-  sharePremiumKeur: "0",
-  otherEquityBeforeShlKeur: "0",
-  sponsorFundingTimingPolicy: "PRO_RATA_CONSTRUCTION",
-  annualCouponPct: "0",
-  dayCountConvention: "PERIOD_AXIS_ACTUAL_YEAR",
-  constructionPikEnabled: false,
-  constructionInterestMethod: "SIMPLE",
-  repaymentMethod: "CASH_SWEEP",
-  timingBasis: "COD_RELATIVE",
-  principalEligibilityStartPeriod: "",
-  maturityPeriodIndex: "",
-};
+import {
+  draftFromEdits, draftFromProjection, EQUITY_FIELDS, EQUITY_SECTION, equityStageInputs, fieldApplies, fieldError, shlDiscardSummary,
+  stagedDocument, type EquityAction, type EquityShlDraft, type StagedDocument,
+} from "./equityShlDoc";
 
 const SCOPE_LABELS: Record<string, string> = {
   CONFIGURED_BASE: "Configured · Base Case",
@@ -65,192 +26,56 @@ const SCOPE_LABELS: Record<string, string> = {
   LEGACY_DEFAULT: "Model Default",
 };
 
-export function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
-  const cfg = proj?.config;
-  if (!cfg) return { ...EMPTY_DRAFT };
-  const shl = cfg.shl;
-  const cal = proj?.calendar;
-  const startPeriod =
-    shl?.principal_eligibility_start_period ?? cal?.default_cod_relative_start_index ?? null;
-  const matPeriod =
-    shl?.maturity_period_index ?? cal?.default_cod_relative_maturity_index ?? null;
-  return {
-    sponsorFundingMode: cfg.sponsor_funding_mode,
-    shareCapitalKeur: String(cfg.share_capital_keur ?? 0),
-    sharePremiumKeur: String(cfg.share_premium_keur ?? 0),
-    otherEquityBeforeShlKeur: String(cfg.other_equity_before_shl_keur ?? 0),
-    sponsorFundingTimingPolicy: cfg.sponsor_funding_timing_policy,
-    // Batch A / PR B: no saved SHL terms -> the coupon stays blank and must be entered explicitly (missing != zero, never 0 %).
-    annualCouponPct: shl ? String(shl.annual_coupon_pct) : "",
-    dayCountConvention: shl?.day_count_convention ?? "PERIOD_AXIS_ACTUAL_YEAR",
-    constructionPikEnabled: Boolean(shl?.construction_pik_enabled),
-    constructionInterestMethod: shl?.construction_interest_method ?? "SIMPLE",
-    repaymentMethod: shl?.repayment_method ?? "CASH_SWEEP",
-    timingBasis: shl?.timing_basis ?? "COD_RELATIVE",
-    principalEligibilityStartPeriod: startPeriod !== null ? String(startPeriod) : "",
-    maturityPeriodIndex: matPeriod !== null ? String(matPeriod) : "",
-  };
-}
-
-/** Batch A / PR B: the saved SHL terms an equity-only Save would discard (the V1 contract stores no dormant SHL terms), else null. */
-export function shlDiscardSummary(proj: EquityShlProjection | null): string[] | null {
-  const shl = proj?.config?.shl;
-  if (!shl || proj?.config?.sponsor_funding_mode !== "SHARE_CAPITAL_THEN_SHL") return null;
-  return [
-    `annual coupon ${shl.annual_coupon_pct} %`,
-    `day count ${shl.day_count_convention}`,
-    `construction PIK ${shl.construction_pik_enabled ? `on (${shl.construction_interest_method})` : "off"}`,
-    `repayment ${shl.repayment_method}`,
-    `timing ${shl.timing_basis}${shl.timing_basis === "ABSOLUTE_INDEX" ? ` (periods ${shl.principal_eligibility_start_period}–${shl.maturity_period_index})` : ""}`,
-  ];
-}
-
-function sameDraft(a: EquityShlDraft, b: EquityShlDraft): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function parseNonNegNumber(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return { ok: false, error: `${label} is required. Enter 0 explicitly if zero.` };
-  }
-  const n = Number(trimmed);
-  if (!Number.isFinite(n) || n < 0) {
-    return { ok: false, error: `${label} must be a finite number of zero or more.` };
-  }
-  return { ok: true, value: n };
-}
-
-function parseIntPeriod(raw: string, label: string): { ok: true; value: number } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (trimmed === "" || !/^-?\d+$/.test(trimmed)) {
-    return { ok: false, error: `${label} must be selected from the operating period schedule.` };
-  }
-  return { ok: true, value: Number.parseInt(trimmed, 10) };
-}
-
-export function buildConfigDoc(
-  draft: EquityShlDraft,
-): { ok: true; doc: EquityShlConfigDoc } | { ok: false; error: string } {
-  const sc = parseNonNegNumber(draft.shareCapitalKeur, "Share Capital (kEUR)");
-  if (!sc.ok) return sc;
-  const sp = parseNonNegNumber(draft.sharePremiumKeur, "Share Premium (kEUR)");
-  if (!sp.ok) return sp;
-  const otherEq = parseNonNegNumber(draft.otherEquityBeforeShlKeur, "Other Committed Equity (kEUR)");
-  if (!otherEq.ok) return otherEq;
-
-  if (draft.sponsorFundingMode === "EQUITY_ONLY") {
-    return {
-      ok: true,
-      doc: {
-        schema_version: "EQUITY_SHL_CONFIG_V1",
-        amount_unit: "kEUR",
-        rate_unit: "human_percent_v1",
-        sponsor_funding_mode: "EQUITY_ONLY",
-        share_capital_keur: sc.value,
-        share_premium_keur: sp.value,
-        other_equity_before_shl_keur: otherEq.value,
-        sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
-        shl: null,
-      },
-    };
-  }
-
-  const coupon = parseNonNegNumber(draft.annualCouponPct, "SHL Annual Coupon (%)");
-  if (!coupon.ok) return coupon;
-  if (coupon.value > 100) {
-    return { ok: false, error: "SHL Annual Coupon (%) must be between 0% and 100%." };
-  }
-
-  let startIdx: number | null = null;
-  let matIdx: number | null = null;
-  if (draft.timingBasis === "ABSOLUTE_INDEX") {
-    const startParsed = parseIntPeriod(draft.principalEligibilityStartPeriod, "Principal eligibility start period");
-    if (!startParsed.ok) return startParsed;
-    const matParsed = parseIntPeriod(draft.maturityPeriodIndex, "SHL maturity period");
-    if (!matParsed.ok) return matParsed;
-    if (matParsed.value < startParsed.value) {
-      return { ok: false, error: "SHL maturity period cannot precede principal eligibility start period." };
-    }
-    startIdx = startParsed.value;
-    matIdx = matParsed.value;
-  }
-
-  return {
-    ok: true,
-    doc: {
-      schema_version: "EQUITY_SHL_CONFIG_V1",
-      amount_unit: "kEUR",
-      rate_unit: "human_percent_v1",
-      sponsor_funding_mode: "SHARE_CAPITAL_THEN_SHL",
-      share_capital_keur: sc.value,
-      share_premium_keur: sp.value,
-      other_equity_before_shl_keur: otherEq.value,
-      sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
-      shl: {
-        annual_coupon_pct: coupon.value,
-        day_count_convention: draft.dayCountConvention,
-        construction_pik_enabled: draft.constructionPikEnabled,
-        construction_interest_method: draft.constructionPikEnabled
-          ? draft.constructionInterestMethod
-          : "SIMPLE",
-        repayment_method: draft.repaymentMethod,
-        priority: "SUBORDINATED_AFTER_SENIOR",
-        timing_basis: draft.timingBasis,
-        principal_eligibility_start_period: startIdx,
-        maturity_period_index: matIdx,
-      },
-    },
-  };
-}
+export { draftFromProjection, shlDiscardSummary, buildConfigDoc } from "./equityShlDoc";
 
 export function EquityShlEditor({
   project,
   reloadKey,
   historical,
-  onSaved,
   onDirtyChange,
   discardNonce = 0,
+  onApplicable,
 }: {
   project: string;
   reloadKey: number;
   historical: boolean;
-  onSaved: () => void;
+  /** Kept for callers; B1 never saves here (the one Save changes does), so nothing is reported as saved by this editor. */
+  onSaved?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   discardNonce?: number;
+  /** Whether editable Equity & SHL terms apply to this project (null while unknown). */
+  onApplicable?: (applicable: boolean | null) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (v: number | null | undefined) => (v == null ? "—" : reportAmount(v, precision));
-  const { register } = useDirtyTotal();
-  const registerDiscard = useRegisterDiscard();
-  const singleFlight = useSingleFlight();
-  const [locked, setLocked] = useUnresolvedLock("sheet-debt-equity-shl");
-
+  const store = useOptionalChanges();
   const [payload, setPayload] = useState<EquityShlGetPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<StatusMessage | null>(null);
-  const [draft, setDraft] = useState<EquityShlDraft>(EMPTY_DRAFT);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-
-  const draftRef = useRef<EquityShlDraft>(EMPTY_DRAFT);
-  const userTouchedRef = useRef(false);
-  const ownCommitRef = useRef(false);
-  const seenTokenRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
   const projData = payload?.equity_shl ?? null;
   const baselineDraft = useMemo(() => draftFromProjection(projData), [projData]);
-  const dirty = Boolean(projData?.applicable && !projData.parse_error && !sameDraft(draft, baselineDraft));
+  const discard = useMemo(() => shlDiscardSummary(projData), [projData]);
+  // B1: the store is the ONE draft authority. The form shows the saved terms overlaid with the staged edits of this section.
+  const mine = useMemo(() => store?.edits.filter((e) => e.section === EQUITY_SECTION) ?? [], [store?.edits]);
+  const stagedDoc = useMemo<StagedDocument | null>(() => {
+    const raw = store?.state.documents.equity_shl;
+    try { return raw ? JSON.parse(raw) as StagedDocument : null; } catch { return null; }
+  }, [store?.state.documents.equity_shl]);
+  // Staged edits are read against the baseline they were authored on (never re-applied to a different saved document).
+  const authoredOn = stagedDoc?.baseline ?? baselineDraft;
+  const { draft, confirmed, action } = useMemo(() => draftFromEdits(authoredOn, mine), [authoredOn, mine]);
+  const dirty = mine.length > 0;
+  const baseToken = payload?.save.base_token ?? "";
+  const sourceToken = store?.state.documentSources.equity_shl?.baseToken;
+  const movedUnderneath = dirty && (!!stagedDoc && JSON.stringify(stagedDoc.baseline) !== JSON.stringify(baselineDraft)
+    || (sourceToken !== undefined && sourceToken !== baseToken));
 
-  useReportDirty("sheet-debt-equity-shl", !historical && dirty ? 1 : 0);
-  useReportPending("sheet-debt-equity-shl", saving || locked);
-
-  useEffect(() => {
-    onDirtyChange?.(!historical && dirty);
-  }, [dirty, historical, onDirtyChange]);
+  useReportDirty("sheet-debt-equity-shl", !historical ? mine.length : 0);
+  useEffect(() => { onApplicable?.(projData ? Boolean(projData.applicable) : null); }, [projData, onApplicable]);
+  useEffect(() => { onDirtyChange?.(!historical && dirty); }, [dirty, historical, onDirtyChange]);
 
   const loadData = useCallback(async () => {
     if (historical) return;
@@ -272,81 +97,35 @@ export function EquityShlEditor({
     setLoading(false);
   }, [project, historical]);
 
-  useEffect(() => {
-    loadSeqRef.current += 1;
-    seenTokenRef.current = null;
-    ownCommitRef.current = false;
-    userTouchedRef.current = false;
-    draftRef.current = EMPTY_DRAFT;
-    setDraft(EMPTY_DRAFT);
-    setPayload(null);
-    setLoadError(null);
-    setStatus(null);
-    register("sheet-debt-equity-shl", 0);
-  }, [project, register]);
-
+  useEffect(() => { loadSeqRef.current += 1; setPayload(null); setLoadError(null); }, [project]);
   useEffect(() => {
     if (historical) return;
     void loadData();
-    return () => {
-      abortRef.current?.abort();
-    };
+    return () => { abortRef.current?.abort(); };
   }, [loadData, reloadKey, historical]);
 
-  useEffect(() => {
-    if (!projData || !projData.applicable) return;
-    const token = `${projData.base_token ?? ""}:${projData.authority_state ?? ""}:${projData.raw_json ?? ""}:${JSON.stringify(baselineDraft)}`;
-    if (ownCommitRef.current) {
-      ownCommitRef.current = false;
-      seenTokenRef.current = token;
-      userTouchedRef.current = false;
-      draftRef.current = baselineDraft;
-      register("sheet-debt-equity-shl", 0);
-      setDraft(baselineDraft);
-      return;
-    }
-    if (seenTokenRef.current === null) {
-      seenTokenRef.current = token;
-      if (!userTouchedRef.current) {
-        draftRef.current = baselineDraft;
-        setDraft(baselineDraft);
-      }
-      return;
-    }
-    if (seenTokenRef.current === token) return;
-    seenTokenRef.current = token;
-    if (!userTouchedRef.current && !locked) {
-      draftRef.current = baselineDraft;
-      setDraft(baselineDraft);
-    } else if (userTouchedRef.current && !locked) {
-      setStatus({
-        tone: "conflict",
-        text: "Saved Equity & SHL terms changed outside this editor. Your edits remain visible; review or reload before saving.",
-      });
-    }
-  }, [projData, baselineDraft, locked, register]);
+  const identity = store?.identity ?? null;
+  const sameVersion = !!payload && !!identity && identity.projectId === project && payload.save.content_hash === identity.contentHash;
+  /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
+  const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
+    if (!store || !identity || !payload) return;
+    const inputs = equityStageInputs(authoredOn, next, { discard: stagedDoc?.discard ?? discard, confirmed: ctx.confirmed, action: ctx.action });
+    store.replaceSection(EQUITY_SECTION, inputs);
+    store.setDocument(EQUITY_SECTION, inputs.length ? stagedDocument(authoredOn, stagedDoc?.discard ?? discard) : null,
+      inputs.length ? { projectId: identity.projectId, activeScenario: identity.activeScenario, contentHash: identity.contentHash,
+        baseToken: sourceToken ?? baseToken } : undefined);
+  }, [store, identity, payload, authoredOn, stagedDoc, discard, sourceToken, baseToken]);
 
+  // A reload of the SAME saved document under a newer workbook version (another section was saved) re-binds the staged terms to it;
+  // a different saved document is never re-bound: the staged edits stay flagged until the user undoes or re-enters them.
   useEffect(() => {
-    if (discardNonce === 0) return;
-    userTouchedRef.current = false;
-    draftRef.current = baselineDraft;
-    register("sheet-debt-equity-shl", 0);
-    setDraft(baselineDraft);
-    setStatus(null);
-  }, [discardNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!store || !identity || !payload || !dirty || movedUnderneath || !sameVersion) return;
+    const src = store.state.documentSources.equity_shl;
+    if (src && src.contentHash === identity.contentHash && src.activeScenario === identity.activeScenario) return;
+    restage(draft, { confirmed, action });
+  }, [payload, identity?.contentHash]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(
-    () =>
-      registerDiscard((keys) => {
-        if (!keys.includes("sheet-debt-equity-shl")) return;
-        userTouchedRef.current = false;
-        draftRef.current = baselineDraft;
-        register("sheet-debt-equity-shl", 0);
-        setDraft(baselineDraft);
-        setStatus(null);
-      }),
-    [registerDiscard, baselineDraft, register],
-  );
+  useEffect(() => { if (discardNonce !== 0) store?.revertSection(EQUITY_SECTION); }, [discardNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (historical) return null;
 
@@ -379,107 +158,35 @@ export function EquityShlEditor({
 
   const protectedRef = Boolean(projData.protected_reference);
   const parseError = Boolean(projData.parse_error);
-  const disabled = protectedRef || saving || locked || parseError;
+  const scopeChanged = mine.some((e) => e.conflict?.code === "SCOPE_CHANGED");
+  const disabled = protectedRef || parseError || !store || !sameVersion || scopeChanged || action !== "save";
   const lastRun = projData.last_run;
   const cal = projData.calendar;
   const opPeriods = cal?.operating_periods ?? [];
   const scope = projData.scope;
   const authBadge = SCOPE_LABELS[projData.authority_state ?? "LEGACY_DEFAULT"] ?? "Model Default";
+  const errorOf = (key: keyof EquityShlDraft) => {
+    const meta = EQUITY_FIELDS.find((m) => m.key === key);
+    return meta && fieldApplies(meta, draft) && (dirty || draft.sponsorFundingMode !== baselineDraft.sponsorFundingMode) ? fieldError(meta, draft) : null;
+  };
 
   const updateDraft = (patch: Partial<EquityShlDraft>) => {
     if (disabled) return;
-    userTouchedRef.current = true;
-    const next: EquityShlDraft = { ...draftRef.current, ...patch };
+    const next: EquityShlDraft = { ...draft, ...patch };
     if (patch.timingBasis === "ABSOLUTE_INDEX") {
       if (!next.principalEligibilityStartPeriod && opPeriods.length > 0) {
-        next.principalEligibilityStartPeriod = String(
-          cal?.default_cod_relative_start_index ?? opPeriods[0].period_index,
-        );
+        next.principalEligibilityStartPeriod = String(cal?.default_cod_relative_start_index ?? opPeriods[0].period_index);
       }
       if (!next.maturityPeriodIndex && opPeriods.length > 0) {
-        next.maturityPeriodIndex = String(
-          cal?.default_cod_relative_maturity_index ?? opPeriods[opPeriods.length - 1].period_index,
-        );
+        next.maturityPeriodIndex = String(cal?.default_cod_relative_maturity_index ?? opPeriods[opPeriods.length - 1].period_index);
       }
     }
-    draftRef.current = next;
-    setConfirmDiscard(false);
-    const nextDirty = !sameDraft(next, baselineDraft);
-    register("sheet-debt-equity-shl", nextDirty ? 1 : 0);
-    setDraft(next);
-    setStatus(null);
+    restage(next, { confirmed: next.sponsorFundingMode === "EQUITY_ONLY" ? confirmed : false, action: "save" });
   };
-
-  async function submitAction(action: "save" | "clear" | "inherit") {
-    if (!payload || saving || locked || protectedRef) return;
-    let doc: EquityShlConfigDoc | undefined;
-    if (action === "save") {
-      if (parseError) {
-        setStatus({ tone: "error", text: "Stored configuration is invalid. Reset to default before saving new terms." });
-        return;
-      }
-      const discarded = shlDiscardSummary(projData);
-      if (draftRef.current.sponsorFundingMode === "EQUITY_ONLY" && discarded && !confirmDiscard) {
-        setStatus({ tone: "error", text: "Saving equity only removes the saved shareholder-loan terms. Tick the confirmation below to proceed. Nothing was saved." });
-        return;
-      }
-      const built = buildConfigDoc(draftRef.current);
-      if (!built.ok) {
-        setStatus({ tone: "error", text: built.error });
-        return;
-      }
-      doc = built.doc;
-    }
-
-    await singleFlight(async () => {
-      setSaving(true);
-      setStatus(null);
-      try {
-        const res = await saveEquityShl({
-          saveUrl: payload.save.url,
-          project,
-          csrfToken: payload.save.csrf_token,
-          contentHash: payload.save.content_hash,
-          workbookVersion: payload.save.workbook_version,
-          baseToken: payload.save.base_token,
-          scenarioId: scope?.scenario_id ?? null,
-          action,
-          config: doc,
-        });
-        if (!res.ok) {
-          if (res.kind === "unknown") {
-            setLocked(true);
-            setStatus({ tone: "conflict", text: res.message });
-            return;
-          }
-          setStatus({
-            tone: res.status === 409 ? "conflict" : "error",
-            text: friendlyMessage(res.code, res.message, "Could not save Equity & SHL terms. Nothing was changed."),
-          });
-          if (res.reload || res.status === 409) {
-            void loadData();
-          }
-          return;
-        }
-        ownCommitRef.current = true;
-        userTouchedRef.current = false;
-        register("sheet-debt-equity-shl", 0);
-        await loadData();
-        setStatus({
-          tone: "ok",
-          text:
-            action === "save"
-              ? "Equity & SHL terms saved. Results are now out of date until you press Run."
-              : action === "inherit"
-                ? "Scenario override cleared — inheriting Base Case Equity & SHL terms. Press Run to update results."
-                : "Equity & SHL terms reset to model defaults. Press Run to update results.",
-        });
-        onSaved();
-      } finally {
-        setSaving(false);
-      }
-    });
-  }
+  const stageAction = (next: EquityAction) => {
+    if (protectedRef || !store || !sameVersion) return;
+    restage(authoredOn, { confirmed: false, action: next });
+  };
 
   return (
     <div className="ux-eq-shl-top" data-equity-shl-panel="ready" data-equity-shl-state={projData.authority_state}>
@@ -493,9 +200,20 @@ export function EquityShlEditor({
         Configure paid-in equity (Share Capital, Share Premium), residual SHL funding, coupon rate, construction PIK, and repayment terms. Saving updates working inputs only — press <strong>Run</strong> to compute new schedules and returns.
       </p>
 
-      {locked && (
-        <p className="rx-status rx-status-conflict" role="alert" data-eqshl-locked="true">
-          A previous Equity &amp; SHL Save has an unknown outcome. Reload the workspace to reconcile before editing again.
+      {!sameVersion && !protectedRef && (
+        <p className="rx-status rx-status-conflict" role="status" data-eqshl-version="true">
+          These terms were read from a different saved version of the project. Reload the page before editing them.
+        </p>
+      )}
+      {movedUnderneath && (
+        <p className="rx-status rx-status-conflict" role="alert" data-eqshl-moved="true">
+          The saved Equity &amp; SHL terms changed after you staged edits. Your staged terms are kept but cannot be saved over the new ones:
+          undo them (below or in the review) and re-enter them.
+        </p>
+      )}
+      {action !== "save" && (
+        <p className="rx-status rx-status-conflict" role="status" data-eqshl-action-staged={action}>
+          {action === "clear" ? "Reset to model defaults" : "Inherit from Base Case"} is staged. Save changes to apply it, or undo it.
         </p>
       )}
       {parseError && (
@@ -505,8 +223,8 @@ export function EquityShlEditor({
       )}
 
       {lastRun?.available && (
-        <div style={{ marginBottom: "0.75rem" }}>
-          <h5 className="rcm-h5">Last Run Funding &amp; Valuation Summary (Read-only)</h5>
+        <details style={{ marginBottom: "0.75rem" }} data-eqshl-lastrun-details="true">
+          <summary className="rcm-h5">Last Run funding &amp; valuation <small>— LAST RUN · READ ONLY · not the inputs above</small></summary>
           <dl className="rcm-facts" data-eqshl-lastrun="true">
             <div><dt>Senior Debt</dt><dd>{money(lastRun.senior_debt_keur)} kEUR</dd></div>
             <div><dt>Total Uses</dt><dd>{money(lastRun.total_uses_keur)} kEUR</dd></div>
@@ -518,10 +236,10 @@ export function EquityShlEditor({
             <div><dt>Pure Equity NPV</dt><dd>{money(lastRun.pure_equity_npv_keur)} kEUR</dd></div>
             <div><dt>Total Sponsor NPV</dt><dd>{money(lastRun.sponsor_npv_keur)} kEUR</dd></div>
           </dl>
-        </div>
+        </details>
       )}
 
-      <fieldset className="rcm-fieldset" data-equity-shl-editor="true" disabled={protectedRef || saving || locked}>
+      <fieldset className="rcm-fieldset" data-equity-shl-editor="true" disabled={disabled}>
         <legend>Sponsor Capital Stack &amp; SHL Terms</legend>
         <div className="rcm-grid3">
           <label className="rcm-field">
@@ -591,12 +309,12 @@ export function EquityShlEditor({
           </p>
         )}
 
-        {draft.sponsorFundingMode === "EQUITY_ONLY" && shlDiscardSummary(projData) && (
+        {draft.sponsorFundingMode === "EQUITY_ONLY" && discard && (
           <label className="rx-note" style={{ display: "block", marginTop: "0.4rem" }} data-eqshl-discard-confirm="true">
-            <input type="checkbox" checked={confirmDiscard} disabled={disabled}
-                   onChange={(e) => setConfirmDiscard(e.target.checked)} data-eqshl-field="confirm_discard_shl_terms" />{" "}
+            <input type="checkbox" checked={confirmed} disabled={disabled}
+                   onChange={(e) => restage(draft, { confirmed: e.target.checked, action: "save" })} data-eqshl-field="confirm_discard_shl_terms" />{" "}
             Saving equity only removes these saved shareholder-loan terms; they cannot be restored automatically:{" "}
-            {(shlDiscardSummary(projData) ?? []).join("; ")}. Note them before you save if you may switch back.
+            {discard.join("; ")}. Note them before you save if you may switch back. Save changes stays blocked until this is ticked.
           </label>
         )}
 
@@ -732,55 +450,43 @@ export function EquityShlEditor({
           </p>
         )}
 
+        {(() => {
+          const problems = (EQUITY_FIELDS.map((m) => m.key)).map((k) => errorOf(k)).filter((x): x is string => !!x);
+          return problems.length ? <ul className="rx-status rx-status-error" role="alert" data-eqshl-problems="true">{problems.map((p) => <li key={p}>{p}</li>)}</ul> : null;
+        })()}
         <div className="rcm-actions-row">
           <button
             type="button"
-            className="rx-button"
-            disabled={protectedRef || saving || locked || parseError || !dirty}
-            data-eqshl-save="true"
-            onClick={() => void submitAction("save")}
-          >
-            {saving ? "Saving…" : "Save terms"}
-          </button>
-          <button
-            type="button"
             className="rx-button rx-button-secondary"
-            disabled={protectedRef || saving || locked || !dirty}
+            disabled={!dirty || !store}
             data-eqshl-discard="true"
-            onClick={() => {
-              userTouchedRef.current = false;
-              draftRef.current = baselineDraft;
-              register("sheet-debt-equity-shl", 0);
-              setDraft(baselineDraft);
-              setStatus(null);
-            }}
+            onClick={() => store?.revertSection(EQUITY_SECTION)}
           >
-            Discard edits
+            Undo equity &amp; SHL changes
           </button>
           {Boolean(projData.raw_json || parseError) && (
             <button
               type="button"
               className="rx-button rx-button-secondary"
-              disabled={protectedRef || saving || locked}
+              disabled={protectedRef || !store || !sameVersion || action === "clear"}
               data-eqshl-clear="true"
-              onClick={() => void submitAction("clear")}
+              onClick={() => stageAction("clear")}
             >
-              Reset to default
+              Reset to default…
             </button>
           )}
           {Boolean(scope && !scope.is_base_case && scope.overridden_in_scenario) && (
             <button
               type="button"
               className="rx-button rx-button-secondary"
-              disabled={protectedRef || saving || locked}
+              disabled={protectedRef || !store || !sameVersion || action === "inherit"}
               data-eqshl-inherit="true"
-              onClick={() => void submitAction("inherit")}
+              onClick={() => stageAction("inherit")}
             >
               Inherit from Base
             </button>
           )}
         </div>
-        <StatusNote status={status} />
       </fieldset>
     </div>
   );

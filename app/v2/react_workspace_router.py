@@ -43,6 +43,7 @@ from fastapi.responses import JSONResponse
 
 from app.auth import generate_csrf_token, resolve_request_session
 from app.v2.react_poc_router import REACT_ASSET_VERSION
+from app.v2.save_all_commands import EXCLUDED_FIELDS as _SAVE_ALL_EXCLUDED_FIELDS
 
 router = APIRouter()
 
@@ -293,7 +294,10 @@ async def react_workspace_shell(request: Request, project: str):
                          {"available": True, "url": "/v2/workbook/save-all",
                           "csrf_token": _issue_csrf_token(request, project, purpose="model-save-all-v1"),
                           "sections": ["cells", "contracts", "cost_lines"], "max_items": 200,
-                          "excluded": ["debt.financing.instruments"]}),
+                          # B1: typed documents written inside the same transaction by their one existing writer.
+                          "documents": ["equity_shl"],
+                          # B1: the server's own exclusion list (one source), so no client offers a cell Save All refuses.
+                          "excluded": sorted(_SAVE_ALL_EXCLUDED_FIELDS)}),
             "integrity_available": integrity_state == "AVAILABLE",
             "status_dimensions": None,
             "engine": {"persisted_version": None, "current_version": None,

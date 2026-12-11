@@ -140,7 +140,7 @@ const run = (state, ...actions) => actions.reduce(S.pendingReducer, state);
 test('staging records old/new, counts per section, and equal-to-baseline clears the edit', () => {
   let s = S.initialState(identity);
   s = run(s, { type: 'stage', edit: stageIn('a#amount', '150') }, { type: 'stage', edit: { ...stageIn('f1', '2', '1'), section: 'inputs' } });
-  assert.deepEqual(S.countBySection(s), { inputs: 1, ppa: 0, capex: 1, opex: 0, financing: 0 });
+  assert.deepEqual(S.countBySection(s), { inputs: 1, ppa: 0, capex: 1, opex: 0, financing: 0, profile: 0, equity_shl: 0 });
   assert.equal(S.totalCount(s), 2);
   s = run(s, { type: 'stage', edit: stageIn('a#amount', '100') });
   assert.equal(S.totalCount(s), 1);

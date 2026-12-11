@@ -35,7 +35,8 @@ const toIdentity = (c: WorkspaceExtensionContext): EditIdentity => ({
 /** Scalar fields are shared between the assumption grid and the sheet editors (one field = one pending edit), so discarding any of those
  *  editors clears the scalar sections; the other sections map one-to-one. */
 const sectionsOfDirtyKey = (key: string): EditSection[] =>
-  key === "input-grid" || key.startsWith("sheet-project_setup") || key.startsWith("sheet-debt") ? ["inputs", "financing"]
+  key === "sheet-debt-equity-shl" ? ["equity_shl"]
+  : key === "input-grid" || key.startsWith("sheet-project_setup") || key.startsWith("sheet-debt") ? ["inputs", "financing"]
     : key === "revenue-ppa" ? ["ppa"]
       : key === "cost-lines-capex" ? ["capex"]
         : key === "cost-lines-opex" ? ["opex"]
@@ -70,10 +71,11 @@ function useSaveAllCapability(project: string, contentHash: string): SaveAllCapa
   return capability;
 }
 
-/** Editors whose staged documents are written by their OWN typed writers.  They are never part of the one atomic Save All request. */
-const STORE_COVERED_KEYS_EXCLUDED = new Set(["sheet-debt-shl-policy"]);
+/** Editors whose staged documents are written by their OWN typed writers.  They are never part of the one atomic Save All request.
+ *  B1: the Valuation & SHL timing policy is staged into the store (a Financing document cell), so none is excluded today. */
+const STORE_COVERED_KEYS_EXCLUDED = new Set<string>([]);
 const isStoreCovered = (key: string) => sectionsOfDirtyKey(key).length > 0 && !STORE_COVERED_KEYS_EXCLUDED.has(key);
-const isBlockingSeparate = (key: string) => key === "sheet-debt-shl-policy" || key === "bess-contract" || key.startsWith("cost-contingency-");
+const isBlockingSeparate = (key: string) => key === "bess-contract" || key.startsWith("cost-contingency-");
 const NOT_AN_EDITOR = new Set(["run", "changes-store-conflict"]);
 const SEPARATE_HINT = "Open this editor on its page and use its own Save or Cancel. It is not saved by this review.";
 
@@ -148,10 +150,10 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
         ? "The Storage battery and dispatch inputs have unsaved or unresolved changes. Save or discard them in the Storage panel first."
         : blockingSeparate.key.startsWith("cost-contingency-")
           ? "Cost contingency percentage has unsaved or unresolved changes. Save, discard, or reconcile it first."
-          : blockingSeparate.key === "sheet-debt-shl-policy"
-            ? "Valuation & SHL timing policy has unsaved or unresolved changes. Save or discard it first."
-            : `${blockingSeparate.name} has an unsaved or unresolved change in its own editor. Save or discard it first.`)
+          : `${blockingSeparate.name} has an unsaved or unresolved change in its own editor. Save or discard it first.`)
     : availability.state === "blocked" ? availability.reason
+    : changes.edits.some((e) => e.section === "equity_shl") && !capability?.documents?.includes("equity_shl")
+      ? "Equity & SHL terms cannot be saved together with other changes on this server. Undo them in this review or reload the page."
     : changes.blocking
     ?? (balancing.state === "proven" ? BALANCING_CHOOSE_ONE : null);
 

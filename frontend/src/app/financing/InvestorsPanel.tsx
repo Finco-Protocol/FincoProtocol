@@ -2,8 +2,10 @@ import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, reportEvidence } from "../reportFormatting";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-financing.css";
-import { fetchSheetFields, saveWorkbookField } from "../api";
+import { fetchSheetFields } from "../api";
 import type { SheetFieldsPayload } from "../types";
+import { useOptionalChanges } from "../editing/ChangesProvider";
+import { editId } from "../editing/pendingEdits";
 import { StatusNote, useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
 import { EquityShlEditor } from "./EquityShlEditor";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
@@ -13,8 +15,6 @@ import {
   EMPTY_POLICY_DRAFT,
   parseFinV23Policy,
   samePolicyDraft,
-  verifyCommittedPolicy,
-  type FinV23PolicyDoc,
   type ShlPolicyDraft,
   type ShlTimingBasis,
 } from "./shlPolicy";
@@ -75,6 +75,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
     shlDirtyRef.current = d;
     setShlDirty(d);
   }, []);
+  const [eqShlApplicable, setEqShlApplicable] = useState<boolean | null>(null);
   const [eqShlDirty, setEqShlDirty] = useState(false);
   const eqShlDirtyRef = useRef(false);
   const onEqShlDirtyChange = useCallback((d: boolean) => {
@@ -87,6 +88,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
   const [shlPolicy, setShlPolicy] = useState<{
     state: "loading" | "ready" | "unavailable";
     raw: string;
+    /** B1: the exact stored field text (the staged edit's baseline; the store compares baselines with this text). */
+    stored?: string;
     save: SheetFieldsPayload["save"] | null;
     protectedRef: boolean;
   }>({ state: "loading", raw: "", save: null, protectedRef: true });
@@ -153,6 +156,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       setShlPolicy({
         state: "ready",
         raw: String(field?.value ?? "").trim(),
+        stored: String(field?.value ?? ""),
         save: res.save,
         protectedRef: Boolean(res.project.protected_reference),
       });
@@ -283,8 +287,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       data-investor-scope={data.identity.scope || (isHistorical ? "HISTORICAL" : "CURRENT")}
       aria-labelledby="rcm-inv-title"
     >
-      <h3 id="rcm-inv-title" className="rcm-h3">Equity, SHL &amp; Valuation <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span></h3>
-      <p className="rx-note">Residual common equity, shareholder-loan effective terms, valuation rates &amp; SHL timing policy, and co-investor allocation.</p>
+      <h3 id="rcm-inv-title" className="rcm-h3">Sponsor equity &amp; shareholder loan <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span></h3>
       <p className="rx-status rx-status-conflict" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>
       {loadingSelection && (
         <p className="rx-note" role="status" data-investor-loading="true">Loading selected Run view…</p>
@@ -333,8 +336,11 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         onSaved={() => { void load(null); onSaved(); }}
         onDirtyChange={onEqShlDirtyChange}
         discardNonce={eqShlDiscardNonce}
+        onApplicable={setEqShlApplicable}
       />
 
+      <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="valuation-policy">
+        <summary>Valuation, coverage &amp; SHL timing policy <small>— advanced · staged with your other changes</small></summary>
       <ShlPolicyReadOnly
         project={project}
         historical={isHistorical}
@@ -347,10 +353,12 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         discardNonce={shlDiscardNonce}
         onSaved={() => { void load(null); onSaved(); }}
       />
+      </details>
 
-      {!isHistorical && (
-        <div className="ux-eq-shl-top">
-          <h4 className="rcm-h4">Sponsor funding &amp; shareholder loan <span className="rcm-badge rcm-badge-derived">EFFECTIVE SUMMARY · READ ONLY</span></h4>
+      {/* F-17: the derived SHL summary is shown only where editable Equity & SHL terms apply (never a phantom SHL summary for Storage). */}
+      {!isHistorical && eqShlApplicable === true && (
+        <details className="ux-eq-shl-top rcm-advanced" data-sponsor-summary="true">
+          <summary className="rcm-h4">Effective sponsor funding summary <span className="rcm-badge rcm-badge-derived">DERIVED · READ ONLY</span></summary>
           <p className="rx-note" data-shl-readonly="true">Effective sponsor structure and shareholder-loan terms for the current inputs and last Run. Edit capital stack and SHL parameters in the editor above.</p>
           <dl className="rcm-facts" data-sponsor-facts="true">
             <div><dt>Funding mode</dt><dd>{sponsor.mode}</dd></div>
@@ -360,7 +368,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
             <div><dt>Principal eligibility starts (period)</dt><dd>{sponsor.eligibility ?? "—"}</dd></div>
             <div><dt>SHL maturity (period)</dt><dd>{sponsor.maturity ?? "—"}</dd></div>
           </dl>
-        </div>
+        </details>
       )}
 
       {isHistorical && (
@@ -374,7 +382,9 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
       {!isHistorical && (
         <>
-          <h4 className="rcm-h4">Common-equity investor agreement &amp; co-investor allocation <span className="rcm-badge rcm-badge-input">DRAFT</span></h4>
+          <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="investors" open={dirty || undefined}>
+          <summary className="rcm-h4">Co-investors &amp; ownership allocation <small>— advanced · versioned agreement, saved with its own Save</small> <span className="rcm-badge rcm-badge-input">DRAFT</span></summary>
+          <p className="rx-note" data-investors-separate-save="true">The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
           <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
           <fieldset className="rcm-fieldset" disabled={disabled}>
             <legend>Agreement &amp; holders</legend>
@@ -437,6 +447,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
                 <button type="button" className="rx-button rx-button-secondary" onClick={() => setConfirmRemove(false)}>Keep</button></span>)}
           </div>
           <StatusNote status={status} />
+          </details>
         </>
       )}
 
@@ -446,6 +457,8 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
             <tbody>{data.funding.map((f) => <tr key={f.date}><td className="rcm-left">{f.date}</td><td>{money(f.paid_in_keur)}</td></tr>)}</tbody></table></details>
       )}
 
+      <details className="rcm-advanced" data-fin-lastrun="true" open={isHistorical || undefined}>
+      <summary className="rcm-h4">{isHistorical ? "Historical Run evidence" : "Last Run investor evidence & sponsor returns"} <small>— LAST RUN · READ ONLY · full results on Debt overview</small></summary>
       <h4 className="rcm-h4" data-investor-evidence-heading="true">
         {isHistorical
           ? `Historical investor evidence — Run ${histRunLabel}`
@@ -549,43 +562,45 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       )}
       <h4 className="rcm-h4">Not released</h4>
       <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
+      </details>
     </section>
   );
 }
+
+const POLICY_FIELD = "debt.valuation.configuration";
 
 function ShlPolicyReadOnly({
   project,
   historical,
   policy,
   locked,
-  setLocked,
   saving,
-  setSaving,
   onDirtyChange,
   discardNonce,
-  onSaved,
 }: {
   project: string;
   historical: boolean;
-  policy: { state: "loading" | "ready" | "unavailable"; raw: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
+  policy: { state: "loading" | "ready" | "unavailable"; raw: string; stored?: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
   locked: boolean;
-  setLocked: (locked: boolean) => void;
+  /** Kept for callers; B1 stages instead of saving here. */
+  setLocked?: (locked: boolean) => void;
   saving: boolean;
-  setSaving: (saving: boolean) => void;
+  setSaving?: (saving: boolean) => void;
   onDirtyChange: (dirty: boolean) => void;
   discardNonce: number;
-  onSaved: () => void;
+  onSaved?: () => void;
 }) {
   const { register } = useDirtyTotal();
   const [draft, setDraft] = useState<ShlPolicyDraft>({ ...EMPTY_POLICY_DRAFT });
   const draftRef = useRef<ShlPolicyDraft>({ ...EMPTY_POLICY_DRAFT });
   const userTouchedRef = useRef(false);
   const [status, setStatus] = useState<StatusMessage | null>(null);
-  const singleFlight = useSingleFlight();
   const registerDiscard = useRegisterDiscard();
   const seenRaw = useRef<string | null>(null);
   const ownCommit = useRef(false);
 
+  const store = useOptionalChanges();
+  const staged = store?.get("financing", POLICY_FIELD);
   const parsed = useMemo(
     () => (policy.state === "ready" && policy.raw ? parseFinV23Policy(policy.raw) : null),
     [policy.state, policy.raw],
@@ -601,6 +616,16 @@ function ShlPolicyReadOnly({
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
+  // B1: the store is the authority for the staged policy: when its edit is gone (saved by the one Save, or undone) the form follows.
+  useEffect(() => {
+    if (staged || !userTouchedRef.current) return;
+    userTouchedRef.current = false;
+    draftRef.current = baselineDraft;
+    register("sheet-debt-shl-policy", 0);
+    onDirtyChange(false);
+    setDraft(baselineDraft);
+  }, [staged]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     seenRaw.current = null;
     ownCommit.current = false;
@@ -615,6 +640,7 @@ function ShlPolicyReadOnly({
 
   useEffect(() => {
     if (discardNonce === 0) return;
+    if (store?.get("financing", POLICY_FIELD)) store.revert(editId("financing", POLICY_FIELD));
     userTouchedRef.current = false;
     draftRef.current = baselineDraft;
     register("sheet-debt-shl-policy", 0);
@@ -689,73 +715,23 @@ function ShlPolicyReadOnly({
     onDirtyChange(nextDirty);
     setDraft(next);
     setStatus(null);
+    stagePolicy(nextDirty ? next : null);
   };
 
-  async function savePolicy(clear: boolean) {
-    if (!policy.save || saving || locked) return;
-    if (!clear && invalid) {
-      setStatus({ tone: "error", text: "Stored policy is invalid or unsupported. Clear policy before saving a new configuration." });
-      return;
+  /** B1: stage the policy document (or its removal) as ONE Financing edit; the one Save changes writes it. Nothing is sent here. */
+  function stagePolicy(next: ShlPolicyDraft | null, clear = false) {
+    if (!store) return;
+    if (!clear && next === null) { if (staged) store.revert(editId("financing", POLICY_FIELD)); return; }
+    let value = "", error: string | undefined;
+    if (!clear && next) {
+      const built = buildNextPolicyDoc(parsed, next);
+      value = built.ok ? JSON.stringify(built.doc) : JSON.stringify({ invalid_draft: true, ...next });
+      error = built.ok ? undefined : built.error;
     }
-
-    let expectedDoc: FinV23PolicyDoc | null = null;
-    let payloadValue = "";
-    if (!clear) {
-      const built = buildNextPolicyDoc(parsed, draftRef.current);
-      if (!built.ok) {
-        setStatus({ tone: "error", text: built.error });
-        return;
-      }
-      expectedDoc = built.doc;
-      payloadValue = JSON.stringify(expectedDoc);
-    }
-
-    await singleFlight(async () => {
-      if (!policy.save) return;
-      setSaving(true);
-      setStatus(null);
-      try {
-        const saveCfg = policy.save;
-        let freshRawAfterVerify: string | null = null;
-        const result = await saveWorkbookField({
-          updateUrl: saveCfg.url,
-          project,
-          fieldId: "debt.valuation.configuration",
-          value: payloadValue,
-          sheetId: "project_setup",
-          workbookVersion: saveCfg.workbook_version,
-          contentHash: saveCfg.content_hash,
-          csrfToken: saveCfg.csrf_token,
-          financingCsrfToken: saveCfg.financing_csrf_token,
-          verifyCommitted: async () => {
-            const fresh = await fetchSheetFields(project, "project_setup");
-            if (fresh.ok !== true) return false;
-            const field = fresh.fields.find((f) => f.field_id === "debt.valuation.configuration");
-            freshRawAfterVerify = String(field?.value ?? "").trim();
-            return verifyCommittedPolicy(fresh.fields, expectedDoc);
-          },
-        });
-        if ("kind" in result) {
-          setLocked(true);
-          setStatus({ tone: "conflict", text: result.message });
-          return;
-        }
-        if (result.ok) {
-          ownCommit.current = freshRawAfterVerify !== null && freshRawAfterVerify !== policy.raw;
-          setStatus({
-            tone: "ok",
-            text: clear
-              ? "Valuation & SHL timing policy cleared. Results are now out of date (STALE); the model was not run."
-              : "Valuation & SHL timing policy saved. Results are now out of date (STALE); the model was not run.",
-          });
-          onSaved();
-        } else {
-          setStatus({ tone: "error", text: result.message });
-        }
-      } finally {
-        setSaving(false);
-      }
-    });
+    store.stage({ section: "financing", key: POLICY_FIELD, label: "Valuation, coverage & SHL timing policy", unit: "",
+      baseline: policy.stored ?? policy.raw, value, error,
+      meta: { displayBaseline: policy.raw ? "Saved policy" : "Not configured", displayValue: clear ? "Cleared — default model SHL timing applies" : "Changed policy" } },
+    { coalesce: true });
   }
 
   return (
@@ -865,15 +841,13 @@ function ShlPolicyReadOnly({
             </label>
           </div>
           <div className="rcm-controls-actions" style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <button type="button" className="rx-button" disabled={fieldsDisabled} data-shl-policy-save="true" onClick={() => void savePolicy(false)}>
-              {saving ? "Saving…" : "Save policy"}
-            </button>
             <button
               type="button"
               className="rx-button rx-button-secondary"
-              disabled={!dirty || saving || locked}
+              disabled={!staged}
               data-shl-policy-discard="true"
               onClick={() => {
+                if (staged) store?.revert(editId("financing", POLICY_FIELD));
                 userTouchedRef.current = false;
                 draftRef.current = baselineDraft;
                 register("sheet-debt-shl-policy", 0);
@@ -882,11 +856,11 @@ function ShlPolicyReadOnly({
                 setStatus(null);
               }}
             >
-              Discard policy edits
+              Undo policy changes
             </button>
             {(Boolean(parsed) || invalid) && (
-              <button type="button" className="rx-button rx-button-secondary" disabled={saving || locked} data-shl-policy-clear="true" onClick={() => void savePolicy(true)}>
-                Clear policy
+              <button type="button" className="rx-button rx-button-secondary" disabled={!store || (staged?.value === "")} data-shl-policy-clear="true" onClick={() => { userTouchedRef.current = true; stagePolicy(null, true); }}>
+                Clear policy…
               </button>
             )}
           </div>

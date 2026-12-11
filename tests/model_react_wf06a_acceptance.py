@@ -34,7 +34,12 @@ def check_save_scope_guide_matches_server_capability(browser, base):
     try:
         capability = api(context, base, "workspace", record.project_code).get("save_all") or {}
         assert capability.get("available") is True and set(capability.get("sections", [])) == {"cells", "contracts", "cost_lines"}
-        assert capability.get("excluded") == ["debt.financing.instruments"]
+        # B1: the capability publishes the server's own exclusion list (it previously omitted the Equity & SHL document,
+        # so a cell that Save All refuses was offered as an editable scalar).
+        from app.v2.save_all_commands import EXCLUDED_FIELDS
+        assert capability.get("excluded") == sorted(EXCLUDED_FIELDS)
+        assert "debt.equity_shl.configuration" in capability["excluded"]
+        assert capability.get("documents") == ["equity_shl"]
         open_section(page, base, record.project_code, "inputs")
         settle_inputs(page)
         guide = page.locator("[data-save-scope-guide]")
