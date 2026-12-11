@@ -119,7 +119,11 @@ test('header row is honoured only by explicit names; columns can be reordered by
   const p = plan('Amount\tDescription\tGroup\n7\tSecurity Monitoring\tB.06\n');
   assert.equal(p.headerRow, true);
   assert.equal(p.rows[0].targetId, 'd');
-  assert.equal(p.rows[0].newKeur, '7' === p.rows[0].oldKeur ? p.rows[0].newKeur : '7');
+  assert.equal(p.rows[0].oldKeur, '7');
+  assert.equal(p.rows[0].newKeur, '7');
+  assert.equal(p.rows[0].status, 'unchanged');
+  const moved = plan('Amount\tDescription\tGroup\n8\tSecurity Monitoring\tB.06\n');
+  assert.equal(moved.rows[0].newKeur, '8');
   const noHeader = plan('Wind Turbines\t1\n');
   assert.equal(noHeader.headerRow, false);
 });
@@ -157,4 +161,62 @@ test('mixed block: ready + unchanged + blank + no_match stage only the ready row
   assert.deepEqual(status(p), ['ready', 'unchanged', 'blank', 'no_match']);
   assert.equal(p.ready, 1);
   assert.equal(p.canStage, true);
+});
+
+test('a wrong declared number format is refused, never silently scaled (review finding 1)', () => {
+  const bad = [['12,5', '.'], ['1,5', '.'], ['1.5', ','], ['1.234,5', '.'], ['1,234.5', ','], ['1,23', '.'], ['5.', '.'], ['1.5e3', '.']];
+  for (const [text, mark] of bad) {
+    const p = plan(`Wind Turbines\t${text}\n`, { decimalMark: mark });
+    assert.equal(p.rows[0].status, 'invalid', `${text} with ${mark}`);
+    assert.match(p.rows[0].message, /declared number format/);
+    assert.equal(p.canStage, false);
+  }
+  const good = [['1,234.5', '.', '1234.5'], ['1.234,5', ',', '1234.5'], ['12.5', '.', '12.5'], ['12,5', ',', '12.5'], ['1 234,5', ',', '1234.5'], ['1,234,567', '.', '1234567']];
+  for (const [text, mark, keur] of good) assert.equal(plan(`Wind Turbines\t${text}\n`, { decimalMark: mark }).rows[0].newKeur, keur, `${text} with ${mark}`);
+});
+
+test('a unit written inside the cell must agree with the declared unit (review finding 2)', () => {
+  assert.equal(plan('Wind Turbines\t100 EUR\n', { unit: 'kEUR' }).rows[0].status, 'invalid');
+  assert.equal(plan('Wind Turbines\t100 k€\n', { unit: 'EUR' }).rows[0].status, 'invalid');
+  assert.equal(plan('Wind Turbines\t100 €\n', { unit: 'kEUR' }).rows[0].status, 'invalid');
+  assert.equal(plan('Wind Turbines\t100 k€\n', { unit: 'kEUR' }).rows[0].newKeur, '100');
+  assert.equal(plan('Wind Turbines\t100000 €\n', { unit: 'EUR' }).rows[0].newKeur, '100');
+  assert.match(plan('Wind Turbines\t100 EUR\n', { unit: 'kEUR' }).rows[0].message, /declared unit/);
+});
+
+test('an unsaved edit is neither silently kept nor silently dropped (review finding 4)', () => {
+  const staged = [{ ...TARGETS[0], staged: '1500' }, ...TARGETS.slice(1)];
+  const run = (text) => C.planCostPaste(text, staged, opts());
+  const same = run('Wind Turbines\t1000\n');                     // 1000 is the SAVED amount, 1500 is pending
+  assert.equal(same.rows[0].status, 'ready');
+  assert.match(same.rows[0].message, /Reverts your unsaved edit \(1500\)/);
+  assert.equal(run('Wind Turbines\t1500\n').rows[0].status, 'unchanged');
+  assert.match(run('Wind Turbines\t1500\n').rows[0].message, /Already staged/);
+  assert.match(run('Wind Turbines\t2000\n').rows[0].message, /Replaces your unsaved edit \(1500\)/);
+});
+
+test('undeclared rows are not reported as ready or totalled (review finding 5)', () => {
+  const p = plan('Wind Turbines\t5\n', { unit: null, decimalMark: null });
+  assert.equal(p.rows[0].status, 'undeclared');
+  assert.equal(p.ready, 0);
+  assert.equal(p.totals, null);
+  assert.equal(p.canStage, false);
+});
+
+test('delimiter and blank rows (review finding 6): title line, blank separator rows, and ; only without a tab', () => {
+  const titled = plan('Costs\nWind Turbines\t1100\n');
+  assert.equal(titled.delimiter, 'tab');
+  assert.deepEqual(status(titled), ['blank', 'ready']);
+  const gaps = plan('Wind Turbines\t1100\n\n\t\nSite Civil Works\t300\n');
+  assert.deepEqual(status(gaps), ['ready', 'ready']);
+  assert.equal(plan('Wind Turbines;5\n').delimiter, ';');
+});
+
+test('a retired line and a re-added line with the same name: the single active one is the target (review finding 7)', () => {
+  const both = [T('old', 'Study', 'C.01', '3', false), T('new', 'Study', 'C.01', '4', true)];
+  const p = C.planCostPaste('Study\t9\tC.01\n', both, opts());
+  assert.equal(p.rows[0].status, 'ready');
+  assert.equal(p.rows[0].targetId, 'new');
+  const twoActive = [T('a1', 'Study', 'C.01', '3'), T('a2', 'Study', 'C.01', '4')];
+  assert.equal(C.planCostPaste('Study\t9\tC.01\n', twoActive, opts()).rows[0].status, 'ambiguous');
 });

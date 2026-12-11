@@ -56,6 +56,7 @@ def check_paste_rows_preview_stage_and_one_global_save(browser, base, kind, shee
         # Stage: the cells show the pasted amounts, still nothing saved or created.
         stage.click()
         panel.wait_for(state="detached")                                       # the panel closes: the grid's note reports the staging
+        assert page.evaluate("document.activeElement && document.activeElement.hasAttribute('data-cost-paste-open')"), "focus must return to the opener"
         note = grid.locator("[data-paste-note]").inner_text()
         assert "2 pasted amounts staged" in note and "Nothing is saved yet" in note and "1 pasted row matched no saved line" in note, note
         row = grid.locator(f"tr[data-line='{first['sub_line_id']}']")

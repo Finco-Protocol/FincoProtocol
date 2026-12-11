@@ -32,11 +32,13 @@ export interface PasteTarget {
   amount: string;
   /** Active, project writable and not locked. */
   editable: boolean;
+  /** An unsaved (staged) amount for this line, if the user already typed or pasted one.  The preview compares against it, never silently drops it. */
+  staged?: string;
 }
 
 export type PasteRowStatus =
   | "ready" | "unchanged" | "blank" | "invalid" | "unknown_group"
-  | "ambiguous" | "duplicate" | "no_match" | "not_editable";
+  | "ambiguous" | "duplicate" | "no_match" | "not_editable" | "undeclared";
 
 /** Statuses that stop the whole paste from being staged. */
 export const BLOCKING_STATUS: ReadonlySet<PasteRowStatus> = new Set(["invalid", "unknown_group", "ambiguous", "duplicate", "not_editable"]);
@@ -104,16 +106,15 @@ export function parseDelimited(text: string, delimiter: string): string[][] {
   return rows;
 }
 
-/** Deterministic delimiter choice: a tab anywhere wins (Excel clipboard), else `;`, else `,`.  The first non-empty line decides. */
+/** Deterministic delimiter choice: a tab anywhere wins (Excel clipboard), else `;` if any line has one, else `,`. */
 export function detectDelimiter(text: string): "tab" | ";" | "," {
-  const firstLine = text.split(/\r\n|\r|\n/).find((l) => l.trim() !== "") ?? "";
-  if (firstLine.includes("\t")) return "tab";
-  if (firstLine.includes(";")) return ";";
-  return ",";
+  if (text.includes("\t")) return "tab";
+  const firstLine = text.split(/\r\n|\r|\n/).find((l) => l.includes(";")) ?? "";
+  return firstLine ? ";" : ",";
 }
 
 const emptyCounts = (): Record<PasteRowStatus, number> => ({
-  ready: 0, unchanged: 0, blank: 0, invalid: 0, unknown_group: 0, ambiguous: 0, duplicate: 0, no_match: 0, not_editable: 0,
+  ready: 0, unchanged: 0, blank: 0, invalid: 0, unknown_group: 0, ambiguous: 0, duplicate: 0, no_match: 0, not_editable: 0, undeclared: 0,
 });
 
 function emptyPreview(fatal: string | null, declared: boolean, delimiter: PastePreview["delimiter"] = "tab"): PastePreview {
@@ -133,6 +134,26 @@ export interface PlanOptions {
   decimalMark: PasteDecimalMark | null;
   /** Group codes that exist on this sheet (so an unknown group is distinguishable from an empty one). */
   knownGroups: ReadonlyArray<string>;
+}
+
+/** The pasted figure must follow the DECLARED number format: the other mark may only group thousands (exactly 3 digits per group).  Anything else would silently scale the amount. */
+export function matchesDeclaredMark(raw: string, mark: PasteDecimalMark): boolean {
+  let t = raw.trim().replace(/^[€$£]\s*|\s*(k€|keur|€|eur)$/i, "").replace(/[\s\u00a0\u202f]/g, "");
+  const paren = /^\((.*)\)$/.exec(t);
+  if (paren) t = paren[1];
+  t = t.replace(/^[-+\u2212]/, "");
+  const grouping = mark === "." ? "," : ".";
+  if (!t.includes(grouping) && !t.includes(mark)) return true;
+  const esc = (c: string) => `\\${c}`;
+  return new RegExp(`^(\\d+|\\d{1,3}(${esc(grouping)}\\d{3})+)(${esc(mark)}\\d+)?$`).test(t);
+}
+
+/** An explicit unit written INSIDE the cell must agree with the declared unit (it is never silently overridden). */
+export function cellUnit(raw: string): PasteUnit | null {
+  const t = raw.trim();
+  if (/(k€|keur)$/i.test(t)) return "kEUR";
+  if (/(€|eur)$/i.test(t)) return "EUR";
+  return null;
 }
 
 const negate = (text: string): string => (text.startsWith("-") ? text.slice(1) : `-${text}`);
@@ -162,7 +183,7 @@ export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>,
     columns = { label: li, amount: ai, group: gi };
     start = 1;
   }
-  const data = grid.slice(start);
+  const data = grid.slice(start).filter((r) => r.some((c) => c.trim() !== ""));
   if (data.length === 0) return emptyPreview("Only a header row was pasted.", declared, delimiter);
   if (data.length > PASTE_MAX_ROWS) return emptyPreview(`Too many rows (${data.length}; limit ${PASTE_MAX_ROWS}). Nothing was read.`, declared, delimiter);
   const widest = Math.max(...data.map((r) => r.length));
@@ -188,12 +209,17 @@ export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>,
     if (columns.group < 0 && cells.length > 2) return { ...base, status: "invalid", message: "Extra columns without a group header. Use: description, amount, group code." };
     if (group !== null && !known.has(group)) return { ...base, status: "unknown_group", message: `Group ${group} does not exist on this sheet.` };
     if (amountText === "") return { ...base, status: "blank", message: "Amount is missing. A blank amount is not treated as 0, so this row is skipped." };
-    if (!validator || !options.unit) return { ...base, message: "Declare the unit and number format to read the amount." };
+    if (!validator || !options.unit || !options.decimalMark) return { ...base, status: "undeclared", message: "Choose the unit and number format to read this amount." };
+    const written = cellUnit(amountText);
+    if (written !== null && written !== options.unit) return { ...base, status: "invalid", message: `The cell says ${written === "kEUR" ? "k€" : "€"} but the declared unit is ${options.unit === "kEUR" ? "k€" : "€"}. Fix the cell or the unit.` };
+    if (!matchesDeclaredMark(amountText, options.decimalMark)) return { ...base, status: "invalid", message: `Does not match the declared number format (${options.decimalMark === "." ? "1,234.56" : "1.234,56"}).` };
     const verdict = validator(amountText);
     if (!verdict.ok) return { ...base, status: "invalid", message: verdict.message };
     const newKeur = toKeur(verdict.value, options.unit);
     if (!(Number(newKeur) <= PASTE_MAX_KEUR)) return { ...base, status: "invalid", message: "Amount is outside the plausible range for a paste. Check the unit." };
-    const candidates = (byLabel.get(normaliseLabel(label)) ?? []).filter((t) => group === null || normaliseGroup(t.group) === group);
+    let candidates = (byLabel.get(normaliseLabel(label)) ?? []).filter((t) => group === null || normaliseGroup(t.group) === group);
+    // A retired line and a re-added line may share a name: the single active one is the unambiguous target.
+    if (candidates.length > 1 && candidates.filter((t) => t.editable).length === 1) candidates = candidates.filter((t) => t.editable);
     if (candidates.length === 0) {
       return { ...base, status: "no_match", newKeur, message: "No saved line has this description" + (group ? ` in ${group}` : "") + ". Not staged: add the line explicitly first (adding is a separate, immediately saved action)." };
     }
@@ -202,14 +228,17 @@ export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>,
     }
     const target = candidates[0];
     if (!target.editable) return { ...base, status: "not_editable", targetId: target.id, oldKeur: target.amount, newKeur, message: "This line is deactivated or the project is read-only." };
-    if (sameAmount(target.amount, newKeur)) return { ...base, status: "unchanged", targetId: target.id, oldKeur: target.amount, newKeur, message: "Same as the saved amount." };
-    return { ...base, status: "ready", targetId: target.id, oldKeur: target.amount, newKeur, message: "Will be staged; nothing is saved until you review and save." };
+    const hasStaged = target.staged !== undefined && !sameAmount(target.staged, target.amount);
+    if (hasStaged && sameAmount(target.staged as string, newKeur)) return { ...base, status: "unchanged", targetId: target.id, oldKeur: target.amount, newKeur, message: "Already staged with this amount." };
+    if (!hasStaged && sameAmount(target.amount, newKeur)) return { ...base, status: "unchanged", targetId: target.id, oldKeur: target.amount, newKeur, message: "Same as the saved amount." };
+    const note = hasStaged ? (sameAmount(target.amount, newKeur) ? `Reverts your unsaved edit (${target.staged}) to the saved amount.` : `Replaces your unsaved edit (${target.staged}).`) : "Will be staged; nothing is saved until you review and save.";
+    return { ...base, status: "ready", targetId: target.id, oldKeur: target.amount, newKeur, message: note };
   });
 
   // Duplicates: two pasted rows that address the same saved line (or the same proposed new line) are both refused.
   const seen = new Map<string, number[]>();
   rows.forEach((r, i) => {
-    if (r.status === "invalid" || r.status === "unknown_group" || r.status === "blank") return;
+    if (r.status === "invalid" || r.status === "unknown_group" || r.status === "blank" || r.status === "undeclared") return;
     const key = r.targetId ?? `new:${normaliseLabel(r.label)}|${r.group ?? ""}`;
     const list = seen.get(key);
     if (list) list.push(i); else seen.set(key, [i]);

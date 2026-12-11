@@ -9,7 +9,7 @@ import { PASTE_MAX_CHARS, PASTE_MAX_ROWS, planCostPaste, type PasteDecimalMark, 
 
 const STATUS_TEXT: Record<PasteRowStatus, string> = {
   ready: "Will stage", unchanged: "Unchanged", blank: "Missing amount", invalid: "Invalid", unknown_group: "Unknown group",
-  ambiguous: "Ambiguous", duplicate: "Duplicate", no_match: "Needs creation", not_editable: "Not editable",
+  ambiguous: "Ambiguous", duplicate: "Duplicate", no_match: "Needs creation", not_editable: "Not editable", undeclared: "Declare unit",
 };
 
 export interface CostPastePanelProps {
@@ -30,9 +30,12 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
   const [text, setText] = useState("");
   const [unit, setUnit] = useState<PasteUnit | "">("");
   const [mark, setMark] = useState<PasteDecimalMark | "">("");
+  // The parent rebuilds these arrays every render: key the (up to 100k-character) parse on their content instead.
+  const targetsKey = JSON.stringify(targets), groupsKey = knownGroups.join("|");
   const preview: PastePreview = useMemo(
     () => planCostPaste(text, targets, { unit: unit || null, decimalMark: mark || null, knownGroups }),
-    [text, targets, unit, mark, knownGroups]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [text, targetsKey, unit, mark, groupsKey]);
   const stage = () => {
     if (disabledReason || !preview.canStage) return;
     const ready = preview.rows.filter((r) => r.status === "ready");
@@ -63,6 +66,7 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
       {disabledReason && <p className="fm-info-note" role="status">{disabledReason}</p>}
       <div id={`${id}-summary`} className="fm-info-note" role="status" data-cost-paste-summary="true">
         {preview.fatal ? preview.fatal : <>
+          {!preview.declared && <strong>Choose the unit and the number format to read the amounts. </strong>}
           {preview.rows.length} row{preview.rows.length === 1 ? "" : "s"} read ({preview.delimiter === "tab" ? "tab" : preview.delimiter}-separated{preview.headerRow ? ", header recognised" : ""}) · {preview.ready} will stage · {preview.counts.unchanged} unchanged · {preview.counts.blank} missing · {preview.counts.no_match} need creation · {preview.blocking} blocking.
           {preview.totals && <> Affected lines: {preview.totals.before} → {preview.totals.after} k€ (change {preview.totals.delta}). Saved lines only; calculated groups and timing are not included.</>}
         </>}
@@ -84,8 +88,8 @@ export function CostPastePanel({ sheet, targets, knownGroups, timingOf, disabled
           </table>
         </div>)}
       <div className="fm-toolbar">
-        <button type="button" className="fm-btn fm-btn-primary" data-cost-paste-stage="true" disabled={Boolean(disabledReason) || !preview.canStage} aria-describedby={preview.canStage ? undefined : `${id}-why`} onClick={stage}>
-          Stage {preview.ready || ""} change{preview.ready === 1 ? "" : "s"}
+        <button type="button" className="fm-btn fm-btn-primary" data-cost-paste-stage="true" disabled={Boolean(disabledReason) || !preview.canStage} aria-describedby={preview.canStage || preview.fatal ? undefined : `${id}-why`} onClick={stage}>
+          {preview.ready ? `Stage ${preview.ready} change${preview.ready === 1 ? "" : "s"}` : "Stage changes"}
         </button>
         <button type="button" className="fm-btn" disabled={text === ""} onClick={() => setText("")}>Clear</button>
         <button type="button" className="fm-btn" data-cost-paste-close="true" onClick={onClose}>Close</button>
