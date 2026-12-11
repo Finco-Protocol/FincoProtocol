@@ -12,7 +12,9 @@ Synthetic disposable working copies only.  Pins:
 from __future__ import annotations
 
 import json
+import subprocess
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -337,3 +339,12 @@ def test_document_base_is_part_of_the_idempotency_fingerprint(client):
     plain = SaveAllInput(request_id="b1-fp-000001", workbook_version="v", content_hash="h", scenario_id=None, cells=(("f", "1"),))
     assert a.canonical_body() != b.canonical_body()
     assert "document_bases" not in plain.canonical_body()                                      # earlier bodies keep their fingerprint
+
+
+def test_client_staging_rules_cannot_bypass_the_discard_confirmation_or_default_the_coupon():
+    """B1 client rules on the real sources (node): the global Save cannot bypass the #518 acknowledgement or send a blank required
+    coupon, document cells carry their base, and a moved policy is a conflict (frontend/src/app/__tests__/b1OneSave.test.mjs)."""
+    root = Path(__file__).resolve().parent.parent
+    proc = subprocess.run(["node", "--test", str(root / "frontend/src/app/__tests__/b1OneSave.test.mjs")], cwd=root / "frontend",
+                          capture_output=True, text=True, timeout=180)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]

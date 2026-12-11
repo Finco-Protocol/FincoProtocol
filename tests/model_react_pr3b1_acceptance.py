@@ -139,7 +139,7 @@ def test_pr3b1_protected_reference_keeps_existing_read_only_views(live_server,fi
     assert page.locator('[data-financing-editing] [data-financing-block] input, [data-financing-editing] [data-financing-block] select').count()==0
     page.goto(f'{live_server}/v2/model-react/{reference.project_code}?financing=bankability#financing')
     page.wait_for_selector('[data-bank-readonly="true"]')
-    assert page.locator('[data-bank-save]').is_disabled()
+    assert page.locator('[data-bank="sizing_mode"]').is_disabled() and page.locator('[data-bank-reset]').is_disabled()
 
 
 @pytest.mark.parametrize('kind',['project','scenario'])

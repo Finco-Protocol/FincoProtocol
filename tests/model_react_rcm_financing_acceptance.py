@@ -161,24 +161,37 @@ def test_financing_workspace_has_the_six_sections_with_authority_and_closed_stru
 
 # ── serializer contract in the React editor ───────────────────────────────
 
+def _review(page):
+    """B1: the header Save changes only OPENS the one review; its single confirmation is the only commit."""
+    page.locator("[data-bar-save-all]").click()
+    page.wait_for_selector("[data-review-modal='true']", timeout=15000)
+    return page.locator("[data-review-modal='true']")
+
+
+def _bank_document(body: str) -> str:
+    cells = json.loads(body)["document_cells"]
+    assert [c["field_id"] for c in cells] == [FIELD]
+    return cells[0]["value"]
+
+
 def test_react_and_legacy_editors_send_byte_identical_configuration_documents(live_server, fin_session):
     context, page, record, errors = fin_session("rcm-fin-parity")
     n = len(studio(context, live_server, record.project_code)["bankability"]["periods"])
     assert n >= 10
     react_bodies = []
-    page.route("**/v2/workbook/update", lambda route: (react_bodies.append(route.request.post_data), route.abort("connectionreset")))
+    page.route("**/v2/workbook/save-all", lambda route: (react_bodies.append(route.request.post_data), route.abort("connectionreset")))
     open_tab(page, live_server, record.project_code, "bankability")
     drive_react(page, n)
-    page.locator("[data-bank-save='true']").click()
+    _review(page).locator("[data-review-confirm='true']").click()
     for _ in range(80):
         if react_bodies:
             break
         page.wait_for_timeout(100)
     assert react_bodies, "the React form did not submit"
-    react_value = captured_value(react_bodies[0])
+    react_value = _bank_document(react_bodies[0])
     parsed = json.loads(react_value)
     assert parsed["rates_pct"] == [float(x) for x in plan(n)["rates"]] and parsed["reserve"]["mode"] == "cash_fixed"
-    assert parse_qs(react_bodies[0])["field_id"] == [FIELD]
+    assert json.loads(react_bodies[0])["cells"] == []
 
 
 # ── real Save, read-back, STALE ────────────────────────────────────────────
@@ -190,18 +203,22 @@ def test_bankability_save_reads_back_and_makes_the_last_run_stale_without_runnin
     open_tab(page, live_server, record.project_code, "bankability")
     before_draft, before_snapshot = draft_of(record)
     posts = []
-    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/v2/workbook/update") else None)
-    assert page.locator("[data-bank-save='true']").is_disabled()                 # nothing to save yet
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and ("/v2/workbook/save-all" in r.url or r.url.endswith("/v2/workbook/update")) else None)
+    assert page.locator("[data-bank-dirty]").get_attribute("data-bank-dirty") == "false"            # nothing staged yet
+    assert page.locator("[data-bank-discard='true']").is_disabled()
     page.select_option("[data-bank='day_count']", "act_365")
     page.select_option("[data-bank='rates_mode']", "periods")
     for i in range(n):
         page.fill(f"[data-grid-cell='rate-{i}']", "6.25")
     assert page.locator("[data-bank-dirty]").get_attribute("data-bank-dirty") == "true"
+    assert posts == [] and draft_of(record)[0].get("bankability_config_json") == before_draft.get("bankability_config_json")
     shot(page, "bankability-edited-1440")
-    page.locator("[data-bank-save='true']").click()
-    page.wait_for_selector("[data-wf-status='ok']", timeout=60000)
-    assert "saved and read back" in page.locator("[data-wf-status='ok']").inner_text()
-    assert len(posts) == 1
+    modal = _review(page)
+    assert modal.locator(f"[data-change-id='financing:{FIELD}']").count() == 1
+    modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
+    assert "Saved. Run model to update results." in page.locator("[data-save-all-message='ok']").inner_text()
+    assert len(posts) == 1 and "/v2/workbook/save-all" in posts[0]
     api = studio(context, live_server, record.project_code)
     assert api["bankability"]["config"] == {"version": 1, "day_count": "act_365", "rates_pct": [6.25] * n}
     assert api["freshness"] == "STALE" and api["senior_pricing_mode"] == "WORKING_CONFIG"
@@ -210,39 +227,49 @@ def test_bankability_save_reads_back_and_makes_the_last_run_stale_without_runnin
     assert json.loads(after_draft["bankability_config_json"]) == {"version": 1, "day_count": "act_365", "rates_pct": [6.25] * n}
     page.wait_for_selector("[data-workflow-bar='true'][data-bar-freshness='STALE']", timeout=30000)
     page.wait_for_function("() => document.querySelector('[data-bank-dirty]')?.getAttribute('data-bank-dirty') === 'false'", timeout=15000)      # the saved view is re-read, then the draft is clean
-    # reset removes the whole configuration after an explicit confirmation
+    # reset removes the whole configuration after an explicit confirmation, staged, then committed by the one Save
     page.locator("[data-bank-reset='true']").click()
     page.locator("[data-bank-reset-yes='true']").click()
+    page.wait_for_selector("[data-bank-reset-staged='true']", timeout=15000)
+    assert studio(context, live_server, record.project_code)["bankability"]["config"] != {}         # staging writes nothing
+    _review(page).locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
     page.wait_for_function("() => document.querySelector(\"[data-bank-reset='true']\") && document.querySelector(\"[data-bank-reset='true']\").disabled", timeout=60000)
     assert studio(context, live_server, record.project_code)["bankability"]["config"] == {}
+    assert draft_of(record)[1] == before_snapshot and len(posts) == 2
     assert unexpected(errors) == []
 
 
 def test_obviously_invalid_input_is_stopped_before_any_request_and_the_server_still_validates(live_server, fin_session):
     context, page, record, errors = fin_session("rcm-fin-invalid")
     posts = []
-    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/v2/workbook/update") else None)
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and ("/v2/workbook/save-all" in r.url or r.url.endswith("/v2/workbook/update")) else None)
     open_tab(page, live_server, record.project_code, "bankability")
     page.select_option("[data-bank='rates_mode']", "periods")
     page.fill("[data-grid-cell='rate-0']", "25")
     page.fill("[data-grid-cell='rate-1']", "abc")
-    page.locator("[data-bank-save='true']").click()
     problems = page.locator("[data-bank-problems='true']")
     problems.wait_for()
     assert "between 0 and 20" in problems.inner_text() and "plain number" in problems.inner_text()
+    modal = _review(page)
+    assert modal.locator(f"[data-change-id='financing:{FIELD}'][data-invalid='true']").count() == 1
+    assert modal.locator("[data-review-confirm='true']").is_disabled()               # the one Save cannot send an invalid document
+    modal.locator("[data-review-cancel='true']").click()
     assert posts == [] and draft_of(record)[0].get("bankability_config_json") in (None, "")
     shot(page, "bankability-invalid-1440")
     # a value the advisory check cannot judge is still refused by the canonical server: period targets without sculpting
     page.select_option("[data-bank='rates_mode']", "inherit")
     page.select_option("[data-bank='sizing_mode']", "gearing_cap")
     page.select_option("[data-bank='targets_mode']", "periods")
-    page.locator("[data-bank-save='true']").click()
-    assert "DSCR sculpting" in page.locator("[data-bank-problems='true']").inner_text()
-    assert posts == []
+    modal = _review(page)
+    modal.locator("[data-review-confirm='true']").click()
+    issue = page.locator("[data-review-issue='true']")
+    issue.wait_for(timeout=30000)
+    assert "DSCR sculpting" in issue.inner_text()
+    assert len(posts) == 1 and draft_of(record)[0].get("bankability_config_json") in (None, "")     # refused: nothing written
 
 
 def test_a_changed_working_copy_is_refused_and_nothing_is_overwritten(live_server, fin_session):
-    from tests.bankability_refusal import bankability_refusal_valid
     context, page, record, errors = fin_session("rcm-fin-stale")
     open_tab(page, live_server, record.project_code, "bankability")
     page.select_option("[data-bank='day_count']", "act_365")
@@ -257,24 +284,27 @@ def test_a_changed_working_copy_is_refused_and_nothing_is_overwritten(live_serve
     assert json.loads(authoritative[0]["bankability_config_json"]) == {"version": 1, "day_count": "act_360"}
     posts = []
     page.on("request", lambda request: posts.append(request.url) if request.method == "POST" else None)
-    page.locator("[data-bank-save='true']").click()
-    page.wait_for_selector("[data-wf-status='conflict']", timeout=30000)
-    # Readback pumps the async refresh that can replace the preflight warning.
+    modal = _review(page)
+    with page.expect_response(lambda r: "/v2/workbook/save-all" in r.url and r.status == 409):
+        modal.locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-issue-kind='stale']", timeout=30000)
+    assert draft_of(record) == authoritative                                     # the other writer's document is not overwritten
+    assert page.locator("[data-bank='day_count']").input_value() == "act_365"     # the local draft is kept
+    # A second attempt after the page re-read the workspace identity is refused by the document base check: still nothing written.
+    page.wait_for_function("() => !document.querySelector(\"[data-review-confirm='true']\")?.disabled", timeout=30000)
+    with page.expect_response(lambda r: "/v2/workbook/save-all" in r.url and r.status == 409) as second:
+        modal.locator("[data-review-confirm='true']").click()
+    assert second.value.json()["code"] in ("DOCUMENT_BASE_STALE", "STALE_CONTENT")
+    assert draft_of(record) == authoritative
+    assert [p for p in posts if "/v2/workbook/update" in p] == []
+    # Independent canonical CAS probe, deliberately outside the page: the same old identity is refused by the update writer too.
     fresh = context.request.get(f"{live_server}/v2/model-react/fields/debt", params={"project": record.project_code}).json()["save"]
     assert fresh["content_hash"] != tokens["content_hash"]
-    # Independent canonical CAS probe, deliberately outside the page: the same old
-    # identity must be rejected with the server's typed workbook-field-error event.
-    # This event uses conflict:true (NOT a fabricated FieldErrorClass/code).
     refused = context.request.post(f"{live_server}/v2/workbook/update", max_redirects=0,
                                    headers={"HX-Request": "true"}, form={**form, "value": json.dumps({"version": 1, "day_count": "act_365"})})
     event = json.loads(refused.headers.get("hx-trigger", "{}"))
-    assert bankability_refusal_valid(
-        status=refused.status, event=event,
-        tone=page.locator("[data-wf-status='conflict']").get_attribute("data-wf-status"),
-        warning=page.locator("[data-wf-status='conflict']").inner_text(),
-        before=authoritative, after=draft_of(record), posts=posts,
-        local_day_count=page.locator("[data-bank='day_count']").input_value())
-    assert unexpected(errors) == []
+    assert event and draft_of(record) == authoritative
+    assert unexpected(errors, allow=(409,)) == []
 
 
 def test_a_lost_save_response_is_unknown_never_retried_and_applied_once(live_server, fin_session):
@@ -283,19 +313,26 @@ def test_a_lost_save_response_is_unknown_never_retried_and_applied_once(live_ser
     calls = []
 
     def lose(route):
-        calls.append(1)
+        calls.append(route.request.post_data)
         route.fetch()
         route.abort("connectionreset")
 
-    page.route("**/v2/workbook/update", lose)
+    page.route("**/v2/workbook/save-all", lose)
     page.select_option("[data-bank='day_count']", "act_365")
-    page.locator("[data-bank-save='true']").click()
-    page.wait_for_selector("[data-bank-locked='true']", timeout=30000)
-    assert "UNKNOWN" in page.locator("[data-wf-status='conflict']").inner_text()
-    assert page.locator("[data-bank-save='true']").is_disabled()
+    _review(page).locator("[data-review-confirm='true']").click()
+    page.wait_for_selector("[data-review-issue-kind='unknown']", timeout=30000)
+    assert page.locator("[data-save-all-message='ok']").count() == 0                 # never reported as saved
+    assert page.locator("[data-review-confirm='true']").inner_text().startswith("Retry save")
     page.wait_for_timeout(800)
-    assert len(calls) == 1
+    assert len(calls) == 1                                                          # never retried on its own
     assert json.loads(draft_of(record)[0]["bankability_config_json"]) == {"version": 1, "day_count": "act_365"}   # committed exactly once
+    page.unroute("**/v2/workbook/save-all")
+    sent = []
+    page.on("request", lambda r: sent.append(r.post_data) if r.method == "POST" and "/v2/workbook/save-all" in r.url else None)
+    page.locator("[data-review-confirm='true']").click()                             # the explicit retry is the IDENTICAL request
+    page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
+    assert sent == calls
+    assert json.loads(draft_of(record)[0]["bankability_config_json"]) == {"version": 1, "day_count": "act_365"}
     assert unexpected(errors, net=("ERR_CONNECTION_RESET",)) == []
 
 
@@ -308,7 +345,8 @@ def test_reference_models_show_the_bankability_view_read_only(live_server, fin_s
     ref = get_reference_by_template_source("generic_solar_reference")
     open_tab(page, live_server, ref.project_code, "bankability")
     assert page.locator("[data-bank-readonly='true']").count() == 1
-    assert page.locator("[data-bank-save='true']").is_disabled() and page.locator("[data-bank='sizing_mode']").is_disabled()
+    assert page.locator("[data-bank-reset='true']").is_disabled() and page.locator("[data-bank='sizing_mode']").is_disabled()
+    assert page.locator("[data-bank-discard='true']").is_disabled()
     assert unexpected(errors, allow=(409,)) == []
 
 
