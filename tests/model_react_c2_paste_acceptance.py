@@ -1,0 +1,107 @@
+"""Batch C2 real-Chromium body: "Paste rows" on the CAPEX / OPEX grid (review before staging, one global Save, no create, no POST on paste)."""
+from __future__ import annotations
+
+from tests.finco61_support import save_via_review
+from tests.model_react_overnight_b_acceptance import horizontal_overflow
+from tests.model_react_wf06b_acceptance import _costlines, _open_sheet, vertical_session
+
+
+def _unique_active_lines(lines, count):
+    labels = [l["label"] for l in lines]
+    picked = [l for l in lines if l["active"] and labels.count(l["label"]) == 1 and l["amount_keur"] is not None]
+    assert len(picked) >= count, "the generic reference has fewer uniquely-named active lines than the body needs"
+    return picked[:count]
+
+
+def _by_id(context, base, code, sheet):
+    return {l["sub_line_id"]: l for l in _costlines(context, base, code, sheet)["lines"]}
+
+
+def check_paste_rows_preview_stage_and_one_global_save(browser, base, kind, sheet="capex"):
+    context, page, record, errors = vertical_session(browser, base, f"c2-paste-{sheet}-{kind}", kind)
+    try:
+        grid = _open_sheet(page, base, record.project_code, sheet)
+        before = _by_id(context, base, record.project_code, sheet)
+        first, second = _unique_active_lines(list(before.values()), 2)
+        writes: list[str] = []
+        page.on("request", lambda r: writes.append(f"{r.method} {r.url}") if r.method != "GET" else None)
+
+        grid.locator(f"[data-cost-paste-open='{sheet}']").click()
+        panel = page.locator(f"[data-cost-paste='{sheet}']")
+        panel.wait_for(state="visible")
+        text = f"{first['label']}\t1234.5\n{second['label']}\t0\nBrand New Standard Line\t40\n"
+        panel.locator("[data-cost-paste-text]").fill(text)
+
+        # Nothing can be staged until the unit and the number format are DECLARED (no guessing).
+        stage = panel.locator("[data-cost-paste-stage]")
+        assert stage.is_disabled()
+        panel.locator("[data-cost-paste-unit]").select_option("kEUR")
+        assert stage.is_disabled()
+        panel.locator("[data-cost-paste-mark]").select_option(".")
+        assert stage.is_enabled()
+        statuses = panel.locator("tr[data-paste-status]").evaluate_all("rows => rows.map(r => r.dataset.pasteStatus)")
+        assert statuses == ["ready", "ready", "no_match"], statuses
+        summary = panel.locator("[data-cost-paste-summary]").inner_text()
+        assert "2 will stage" in summary and "1 need creation" in summary, summary
+        assert "Needs creation" in panel.locator("tr[data-paste-status='no_match']").inner_text()
+        assert writes == [], f"pasting and previewing must send nothing: {writes}"
+        assert _by_id(context, base, record.project_code, sheet) == before, "preview changed saved data"
+
+        # Layout: the open panel never causes horizontal page overflow at the supported widths.
+        for width in (320, 390, 768, 1024, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert not horizontal_overflow(page), f"horizontal overflow at {width}px"
+        page.set_viewport_size({"width": 1440, "height": 1000})
+
+        # Stage: the cells show the pasted amounts, still nothing saved or created.
+        stage.click()
+        assert panel.locator("[data-cost-paste-staged]").is_visible()
+        row = grid.locator(f"tr[data-line='{first['sub_line_id']}']")
+        assert float(row.locator("input[data-c='1']").input_value().replace(",", "")) == 1234.5
+        assert writes == [], f"staging must not write: {writes}"
+        assert _by_id(context, base, record.project_code, sheet) == before
+
+        # One global review + one atomic save; the proposed new line was NOT created.
+        save_via_review(page)
+        after = _by_id(context, base, record.project_code, sheet)
+        assert set(after) == set(before), "paste must not create or remove lines"
+        assert float(after[first["sub_line_id"]]["amount_keur"]) == 1234.5
+        assert float(after[second["sub_line_id"]]["amount_keur"]) == 0.0           # explicit 0 is a value
+        untouched = [i for i in before if i not in (first["sub_line_id"], second["sub_line_id"])]
+        assert all(after[i]["amount_keur"] == before[i]["amount_keur"] and after[i]["label"] == before[i]["label"] for i in untouched)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def check_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(browser, base, kind, sheet="capex"):
+    context, page, record, errors = vertical_session(browser, base, f"c2-block-{sheet}-{kind}", kind)
+    try:
+        grid = _open_sheet(page, base, record.project_code, sheet)
+        before = _by_id(context, base, record.project_code, sheet)
+        first, second = _unique_active_lines(list(before.values()), 2)
+        grid.locator(f"[data-cost-paste-open='{sheet}']").click()
+        panel = page.locator(f"[data-cost-paste='{sheet}']")
+        panel.locator("[data-cost-paste-unit]").select_option("kEUR")
+        panel.locator("[data-cost-paste-mark]").select_option(".")
+        box, stage = panel.locator("[data-cost-paste-text]"), panel.locator("[data-cost-paste-stage]")
+        cases = {
+            "invalid": f"{first['label']}\tabc\n",
+            "negative": f"{first['label']}\t-3\n",
+            "duplicate": f"{first['label']}\t1\n{first['label']}\t2\n",
+            "unknown_group": f"{first['label']}\t1\tZ.99\n",
+        }
+        for name, text in cases.items():
+            box.fill(text)
+            assert stage.is_disabled(), name
+        # blank is missing, not 0: skipped, nothing to stage
+        box.fill(f"{first['label']}\t\n")
+        assert stage.is_disabled()
+        assert panel.locator("tr[data-paste-status='blank']").count() == 1
+        # a mixed block with one bad row stages nothing at all (all-or-nothing)
+        box.fill(f"{first['label']}\t5\n{second['label']}\tabc\n")
+        assert stage.is_disabled()
+        assert _by_id(context, base, record.project_code, sheet) == before
+        assert not errors, errors
+    finally:
+        context.close()

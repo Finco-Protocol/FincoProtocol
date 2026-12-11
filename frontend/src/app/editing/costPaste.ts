@@ -1,0 +1,239 @@
+// Batch C2 — "Paste rows" planning for the CAPEX / OPEX line grid (pure, framework-free, no network).
+//
+// Reads bounded clipboard text (TSV, or `;` / `,` separated), maps every pasted row onto an EXISTING editable saved line
+// by its exact (normalised) description - optionally narrowed by a stable group code - and returns a PREVIEW.  It never
+// saves, never creates a line, never runs the model and never guesses:
+//   * the money unit and the decimal mark must be DECLARED by the user (`null` = not declared yet: nothing can be staged);
+//   * a blank amount is MISSING, never 0 (an explicit `0` is a value);
+//   * a row that matches no saved line is listed as "needs explicit creation" and is never staged (row creation is a separate,
+//     separately versioned command that cannot join the atomic Save All batch);
+//   * ambiguous, duplicated, invalid, unknown-group and read-only rows BLOCK staging as a whole (all-or-nothing, like cell paste).
+// Staging itself goes through the existing pending-change store; the existing atomic cost-line writer re-validates every value
+// server-side on Save.  Timing is never touched here.
+import { formatDecimal, parseDecimal, shift, sumDecimals, type DecimalSeparator } from "./decimal";
+import { numberValidator } from "./grid";
+
+export const PASTE_MAX_CHARS = 100_000;
+export const PASTE_MAX_ROWS = 200;
+export const PASTE_MAX_CELL_CHARS = 200;
+/** Paste-only sanity guard (kEUR): a larger figure is almost certainly a unit or typing error.  Not a financial rule; the server still validates every value. */
+export const PASTE_MAX_KEUR = 1e12;
+
+export type PasteUnit = "kEUR" | "EUR";
+export type PasteDecimalMark = "." | ",";
+
+/** A saved line the paste may address (the grid builds these from the server payload; nothing here is invented). */
+export interface PasteTarget {
+  id: string;
+  label: string;
+  /** Stable group code, e.g. `C.01` / `B.02`. */
+  group: string;
+  /** Exact saved amount text in kEUR. */
+  amount: string;
+  /** Active, project writable and not locked. */
+  editable: boolean;
+}
+
+export type PasteRowStatus =
+  | "ready" | "unchanged" | "blank" | "invalid" | "unknown_group"
+  | "ambiguous" | "duplicate" | "no_match" | "not_editable";
+
+/** Statuses that stop the whole paste from being staged. */
+export const BLOCKING_STATUS: ReadonlySet<PasteRowStatus> = new Set(["invalid", "unknown_group", "ambiguous", "duplicate", "not_editable"]);
+
+export interface PreviewRow {
+  /** 1-based position among the pasted data rows. */
+  index: number;
+  label: string;
+  group: string | null;
+  /** The text as pasted. */
+  amountText: string;
+  status: PasteRowStatus;
+  message: string;
+  targetId?: string;
+  /** Saved and proposed amounts in kEUR (plain decimal text). */
+  oldKeur?: string;
+  newKeur?: string;
+}
+
+export interface PastePreview {
+  /** `null` when the text itself could not be read (empty / too large / too many rows / too many columns). */
+  fatal: string | null;
+  rows: PreviewRow[];
+  delimiter: "tab" | ";" | ",";
+  headerRow: boolean;
+  /** Both the unit and the decimal mark have been declared. */
+  declared: boolean;
+  counts: Record<PasteRowStatus, number>;
+  blocking: number;
+  ready: number;
+  /** Exact totals over the rows that would change (kEUR), display-only. */
+  totals: { before: string; after: string; delta: string } | null;
+  /** Staging is allowed: declared, nothing blocking, at least one row ready. */
+  canStage: boolean;
+  /** Short reason staging is not available (for the disabled button). */
+  stageBlockedReason: string;
+}
+
+export const normaliseLabel = (text: string): string => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+export const normaliseGroup = (text: string): string => text.normalize("NFKC").toUpperCase().replace(/\s+/g, "").trim();
+
+const HEADER_LABEL = new Set(["label", "description", "line", "name", "line item", "item"]);
+const HEADER_AMOUNT = new Set(["amount", "value", "cost", "keur", "eur"]);
+const HEADER_GROUP = new Set(["group", "group code", "code", "category"]);
+
+/** RFC-4180-style delimited reader (quoted cells may hold the delimiter, quotes and line breaks). */
+export function parseDelimited(text: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false, started = false;
+  const pushCell = () => { row.push(cell); cell = ""; started = false; };
+  const pushRow = () => { pushCell(); rows.push(row); row = []; };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false; }
+      else cell += ch;
+    } else if (ch === '"' && !started && cell === "") { quoted = true; started = true; }
+    else if (ch === delimiter) pushCell();
+    else if (ch === "\r") { if (text[i + 1] === "\n") i += 1; pushRow(); }
+    else if (ch === "\n") pushRow();
+    else { cell += ch; started = true; }
+  }
+  if (cell !== "" || row.length > 0 || started) pushRow();
+  while (rows.length > 0 && rows[rows.length - 1].every((c) => c.trim() === "")) rows.pop();
+  return rows;
+}
+
+/** Deterministic delimiter choice: a tab anywhere wins (Excel clipboard), else `;`, else `,`.  The first non-empty line decides. */
+export function detectDelimiter(text: string): "tab" | ";" | "," {
+  const firstLine = text.split(/\r\n|\r|\n/).find((l) => l.trim() !== "") ?? "";
+  if (firstLine.includes("\t")) return "tab";
+  if (firstLine.includes(";")) return ";";
+  return ",";
+}
+
+const emptyCounts = (): Record<PasteRowStatus, number> => ({
+  ready: 0, unchanged: 0, blank: 0, invalid: 0, unknown_group: 0, ambiguous: 0, duplicate: 0, no_match: 0, not_editable: 0,
+});
+
+function emptyPreview(fatal: string | null, declared: boolean, delimiter: PastePreview["delimiter"] = "tab"): PastePreview {
+  return { fatal, rows: [], delimiter, headerRow: false, declared, counts: emptyCounts(), blocking: 0, ready: 0, totals: null, canStage: false, stageBlockedReason: fatal ?? "Paste rows first." };
+}
+
+/** kEUR text for a canonical plain-decimal amount typed in `unit` (exact decimal shift; no floating point). */
+export function toKeur(canonical: string, unit: PasteUnit): string {
+  if (unit === "kEUR") return canonical;
+  const parsed = parseDecimal(canonical, ".");
+  if (!parsed.ok) return canonical;
+  return formatDecimal({ negative: parsed.negative, ...shift(parsed.integer, parsed.fraction, -3) });
+}
+
+export interface PlanOptions {
+  unit: PasteUnit | null;
+  decimalMark: PasteDecimalMark | null;
+  /** Group codes that exist on this sheet (so an unknown group is distinguishable from an empty one). */
+  knownGroups: ReadonlyArray<string>;
+}
+
+const negate = (text: string): string => (text.startsWith("-") ? text.slice(1) : `-${text}`);
+
+const sameAmount = (a: string, b: string): boolean => {
+  const x = parseDecimal(a, "."), y = parseDecimal(b, ".");
+  if (!x.ok || !y.ok) return a.trim() === b.trim();
+  return formatDecimal(x) === formatDecimal(y);
+};
+
+/** Builds the review table for a pasted block against the saved lines.  Pure and deterministic: same input, same preview. */
+export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>, options: PlanOptions): PastePreview {
+  const declared = options.unit !== null && options.decimalMark !== null;
+  if (text.trim() === "") return emptyPreview("Paste rows from your spreadsheet: description, amount and (optionally) a group code.", declared);
+  if (text.length > PASTE_MAX_CHARS) return emptyPreview(`The pasted text is too large (limit ${PASTE_MAX_CHARS.toLocaleString("en-US")} characters). Nothing was read.`, declared);
+  const delimiter = detectDelimiter(text);
+  const grid = parseDelimited(text, delimiter === "tab" ? "\t" : delimiter);
+  if (grid.length === 0) return emptyPreview("Nothing to read.", declared, delimiter);
+
+  // Optional header row: recognised only by explicit column names, never inferred from the data.
+  let columns = { label: 0, amount: 1, group: 2 };
+  let start = 0;
+  const first = grid[0].map((c) => c.trim().toLowerCase());
+  const li = first.findIndex((c) => HEADER_LABEL.has(c)), ai = first.findIndex((c) => HEADER_AMOUNT.has(c));
+  if (li >= 0 && ai >= 0 && li !== ai) {
+    const gi = first.findIndex((c) => HEADER_GROUP.has(c));
+    columns = { label: li, amount: ai, group: gi };
+    start = 1;
+  }
+  const data = grid.slice(start);
+  if (data.length === 0) return emptyPreview("Only a header row was pasted.", declared, delimiter);
+  if (data.length > PASTE_MAX_ROWS) return emptyPreview(`Too many rows (${data.length}; limit ${PASTE_MAX_ROWS}). Nothing was read.`, declared, delimiter);
+  const widest = Math.max(...data.map((r) => r.length));
+  if (widest > 12) return emptyPreview("Too many columns. Paste three columns: description, amount, optional group code. Nothing was read.", declared, delimiter);
+  if (data.some((r) => r.some((c) => c.length > PASTE_MAX_CELL_CHARS))) return emptyPreview(`A cell is longer than ${PASTE_MAX_CELL_CHARS} characters. Nothing was read.`, declared, delimiter);
+
+  const validator = options.decimalMark ? numberValidator({ allowNegative: false, separator: options.decimalMark as DecimalSeparator }) : null;
+  const known = new Set(options.knownGroups.map(normaliseGroup));
+  const byLabel = new Map<string, PasteTarget[]>();
+  for (const t of targets) {
+    const key = normaliseLabel(t.label);
+    const list = byLabel.get(key);
+    if (list) list.push(t); else byLabel.set(key, [t]);
+  }
+
+  const rows: PreviewRow[] = data.map((cells, i) => {
+    const label = (cells[columns.label] ?? "").trim();
+    const amountText = (cells[columns.amount] ?? "").trim();
+    const groupText = columns.group >= 0 ? (cells[columns.group] ?? "").trim() : "";
+    const group = groupText === "" ? null : normaliseGroup(groupText);
+    const base: PreviewRow = { index: i + 1, label, group, amountText, status: "ready", message: "" };
+    if (label === "") return { ...base, status: "invalid", message: "Description is missing." };
+    if (columns.group < 0 && cells.length > 2) return { ...base, status: "invalid", message: "Extra columns without a group header. Use: description, amount, group code." };
+    if (group !== null && !known.has(group)) return { ...base, status: "unknown_group", message: `Group ${group} does not exist on this sheet.` };
+    if (amountText === "") return { ...base, status: "blank", message: "Amount is missing. A blank amount is not treated as 0, so this row is skipped." };
+    if (!validator || !options.unit) return { ...base, message: "Declare the unit and number format to read the amount." };
+    const verdict = validator(amountText);
+    if (!verdict.ok) return { ...base, status: "invalid", message: verdict.message };
+    const newKeur = toKeur(verdict.value, options.unit);
+    if (!(Number(newKeur) <= PASTE_MAX_KEUR)) return { ...base, status: "invalid", message: "Amount is outside the plausible range for a paste. Check the unit." };
+    const candidates = (byLabel.get(normaliseLabel(label)) ?? []).filter((t) => group === null || normaliseGroup(t.group) === group);
+    if (candidates.length === 0) {
+      return { ...base, status: "no_match", newKeur, message: "No saved line has this description" + (group ? ` in ${group}` : "") + ". Not staged: add the line explicitly first (adding is a separate, immediately saved action)." };
+    }
+    if (candidates.length > 1) {
+      return { ...base, status: "ambiguous", newKeur, message: `${candidates.length} saved lines have this description (${candidates.map((c) => c.group).join(", ")}). Add the group code column to choose one.` };
+    }
+    const target = candidates[0];
+    if (!target.editable) return { ...base, status: "not_editable", targetId: target.id, oldKeur: target.amount, newKeur, message: "This line is deactivated or the project is read-only." };
+    if (sameAmount(target.amount, newKeur)) return { ...base, status: "unchanged", targetId: target.id, oldKeur: target.amount, newKeur, message: "Same as the saved amount." };
+    return { ...base, status: "ready", targetId: target.id, oldKeur: target.amount, newKeur, message: "Will be staged; nothing is saved until you review and save." };
+  });
+
+  // Duplicates: two pasted rows that address the same saved line (or the same proposed new line) are both refused.
+  const seen = new Map<string, number[]>();
+  rows.forEach((r, i) => {
+    if (r.status === "invalid" || r.status === "unknown_group" || r.status === "blank") return;
+    const key = r.targetId ?? `new:${normaliseLabel(r.label)}|${r.group ?? ""}`;
+    const list = seen.get(key);
+    if (list) list.push(i); else seen.set(key, [i]);
+  });
+  for (const idxs of seen.values()) {
+    if (idxs.length < 2) continue;
+    for (const i of idxs) rows[i] = { ...rows[i], status: "duplicate", message: `Pasted ${idxs.length} times (rows ${idxs.map((n) => n + 1).join(", ")}). Remove the duplicates.` };
+  }
+
+  const counts = emptyCounts();
+  for (const r of rows) counts[r.status] += 1;
+  const blocking = rows.filter((r) => BLOCKING_STATUS.has(r.status)).length;
+  const ready = counts.ready;
+  const changing = rows.filter((r) => r.status === "ready");
+  let totals: PastePreview["totals"] = null;
+  if (changing.length) {
+    const before = sumDecimals(changing.map((r) => r.oldKeur ?? "0"));
+    const after = sumDecimals(changing.map((r) => r.newKeur ?? "0"));
+    const delta = sumDecimals([...changing.map((r) => r.newKeur ?? "0"), ...changing.map((r) => negate(r.oldKeur ?? "0"))]);
+    if (before !== null && after !== null && delta !== null) totals = { before, after, delta };
+  }
+  let stageBlockedReason = "";
+  if (!declared) stageBlockedReason = "Choose the unit and the number format first.";
+  else if (blocking) stageBlockedReason = `${blocking} row${blocking === 1 ? "" : "s"} must be fixed before anything can be staged.`;
+  else if (ready === 0) stageBlockedReason = "No row would change a saved amount.";
+  return { fatal: null, rows, delimiter, headerRow: start === 1, declared, counts, blocking, ready, totals, canStage: stageBlockedReason === "", stageBlockedReason };
+}
