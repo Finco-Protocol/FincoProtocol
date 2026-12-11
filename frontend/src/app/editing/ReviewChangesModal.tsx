@@ -12,7 +12,7 @@ import { balancingConflictKeys, BALANCING_CHOOSE_ONE } from "./balancingBasis";
 /** Review-level wording for each domain (the store's own labels stay for other uses). */
 const DOMAIN_LABEL: Record<EditSection, string> = {
   inputs: "Project, technical & revenue", ppa: "Revenue & PPA contracts", capex: "CAPEX", opex: "OPEX", financing: "Financing",
-  profile: "CAPEX monthly profile",
+  equity_shl: "Sponsor equity & shareholder loan", profile: "CAPEX monthly profile",
 };
 
 export interface SeparateEditor { key: string; name: string; count: number; blocking: boolean; hint: string }
@@ -143,9 +143,9 @@ export function ReviewChangesModal(props: ReviewChangesModalProps) {
                     <div className="ws2-change-main">
                       <span className="ws2-change-label">{edit.label}</span>
                       <span className="ws2-change-values">
-                        <del aria-label="Saved value">{valueText(edit.baseline, edit.unit)}</del>
+                        <del aria-label="Saved value">{valueText(edit.meta?.displayBaseline ?? edit.baseline, edit.unit)}</del>
                         <span aria-hidden="true"> → </span>
-                        <ins aria-label="New value">{valueText(edit.value, edit.unit)}</ins>
+                        <ins aria-label="New value">{valueText(edit.meta?.displayValue ?? edit.value, edit.unit)}</ins>
                       </span>
                       {conflictKeys.has(edit.key) && <span className="ws2-change-flag" role="note">Conflicts with the other balancing method. Set one to 0.</span>}
                       {edit.error && <span className="ws2-change-flag" role="note">Invalid: {edit.error}</span>}

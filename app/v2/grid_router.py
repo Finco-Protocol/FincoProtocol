@@ -352,6 +352,22 @@ class SaveAllCostLine(BaseModel):
     notes: Optional[str] = Field(None, max_length=2000)
 
 
+class SaveAllDocumentCell(BaseModel):
+    """B1: a whole-document Financing cell (bankability / valuation configuration). Joins the SAME cell batch (same validators,
+    same ownership guards) as the scalar cells; only the value bound differs, because the value is a JSON document."""
+    field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration"]
+    value: str = Field("", max_length=70_000)
+    #: The stored text the editor read ("" when not configured). Compared inside the transaction before the first write.
+    base: str = Field(..., max_length=70_000)
+
+
+class SaveAllEquityShl(BaseModel):
+    """B1: the structured Equity & SHL document, written by its one existing writer inside the Save All transaction."""
+    action: Literal["save", "clear", "inherit"]
+    config_json: Optional[str] = Field(None, max_length=70_000)
+    base_token: str = Field(..., min_length=1, max_length=128)
+
+
 class SaveAllBody(BaseModel):
     project: str
     csrf_token: str
@@ -367,6 +383,8 @@ class SaveAllBody(BaseModel):
     opex_annual_exceptions_json: Optional[str] = Field(None, max_length=70_000)
     opex_annual_exceptions_base_token: Optional[str] = Field(None, max_length=128)
     cost_lines: list[SaveAllCostLine] = Field(default_factory=list, max_length=200)
+    equity_shl: Optional[SaveAllEquityShl] = None
+    document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=2)
 
 
 @router.post("/workbook/save-all")
@@ -387,27 +405,38 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
         CapexCommandError, CapexProtectedReferenceError, CapexStaleIdentityError, CapexVersionMismatchError)
     from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError, CostLineEdit
     from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
-    from app.v2.save_all_commands import SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
+    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
     from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
     from app.capex_profiles.runtime import CapexProfileBindingError
     from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
 
     data = SaveAllInput(
         request_id=body.request_id, workbook_version=body.workbook_version, content_hash=body.content_hash,
-        scenario_id=body.scenario_id, cells=tuple((c.field_id, c.value) for c in body.cells),
+        scenario_id=body.scenario_id,
+        cells=tuple((c.field_id, c.value) for c in body.cells) + tuple((d.field_id, d.value) for d in body.document_cells),
         contracts_json=body.contracts_json, contracts_base_token=body.contracts_base_token,
         profile_json=body.profile_json, profile_base_token=body.profile_base_token,
         opex_annual_exceptions_json=body.opex_annual_exceptions_json,
         opex_annual_exceptions_base_token=body.opex_annual_exceptions_base_token,
         cost_lines=tuple(CostLineEdit(kind=l.kind, sub_line_id=l.sub_line_id, label=l.label, amount_keur=l.amount_keur,
                                       row_version=l.row_version, inflation_pct=l.inflation_pct, notes=l.notes)
-                         for l in body.cost_lines))
+                         for l in body.cost_lines),
+        equity_shl_action=body.equity_shl.action if body.equity_shl else None,
+        equity_shl_config_json=body.equity_shl.config_json if body.equity_shl else None,
+        equity_shl_base_token=body.equity_shl.base_token if body.equity_shl else None,
+        document_bases=tuple((d.field_id, d.base) for d in body.document_cells))
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
     try:
         result = save_all(project_record=record, user_id=user.user_id, data=data)
     except SaveAllRequestIdReused as exc:
         return _json({"ok": False, "code": exc.code, "message": str(exc)}, 409)
+    except SaveAllEquityShlStale as exc:     # B1: typed, reload:true, nothing saved
+        return _json({"ok": False, "code": exc.code, "reload": True, "section": "equity_shl",
+                      "message": f"{exc} Nothing was saved; reload the Financing page and review your changes."}, 409)
+    except SaveAllDocumentStale as exc:     # B1: typed, reload:true, nothing saved, no other writer's document in the answer
+        return _json({"ok": False, "code": exc.code, "reload": True, "section": "financing", "field_id": exc.detail.get("field_id"),
+                      "message": f"{exc} Nothing was saved; reload the Financing page and review your changes."}, 409)
     except OpexAnnualExceptionError as exc:
         return _json({"ok": False, "code": exc.code, "message": exc.message}, 422)
     except SaveAllError as exc:

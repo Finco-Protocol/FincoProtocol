@@ -1,6 +1,6 @@
 """FINCO51 / FINCO51A Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, fin_output, save_via_review  # noqa: F401
 
 import pytest
 
@@ -118,8 +118,8 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
         page.locator("[data-shl-authority='true']").fill("FINANCIAL_OWNER:FINCO51A acceptance")
         page.locator("[data-shl-project-rate='true']").fill("7.5")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
+        save_via_review(page)   # B1: staged policy is written by the ONE header Save changes (no own Save button)
+        page.wait_for_selector("[data-save-all-message='ok']", timeout=30000)
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         assert "7.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
@@ -145,7 +145,10 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         page.locator("[data-shl-policy-editor='true']").wait_for(timeout=15000)
         page.locator("[data-shl-policy-clear='true']").click()
+        assert page.locator("[data-shl-policy-panel='configured']").count() == 1   # clearing is staged, nothing written yet
+        save_via_review(page)
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
+        assert len(context.request.get(f"{live_server}/v2/model-react/runs?project={record.project_code}").json()["runs"]) == 1
         assert not errors, errors
     finally:
         context.close()

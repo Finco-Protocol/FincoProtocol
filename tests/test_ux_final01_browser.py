@@ -46,20 +46,23 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
     page.wait_for_selector("[data-financing-page='single']", timeout=30000)
     assert page.locator("[role='tablist']").count() == 0                       # FINCO61: no tab strip, no nested tabs
-    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
+    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-row", timeout=30000)
     # Check plain NOT_RUN banner on Term Sheet & Run Compare too
     fin_output(page)                                                           # Debt overview is the read-only output; before a Run it says so plainly
     assert "No committed Run yet" in page.locator("[data-dm-empty]").inner_text()
     page.evaluate("() => { location.hash = '#financing'; }")
-    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
+    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-row", timeout=30000)
     fin_group(page, "senior")
-    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-cap", timeout=30000)
-    # every Financing input shows its unit on the same line as its label (the caption is one flex row of at most a wrapped pair, never a stacked row)
-    caps = page.locator("[data-financing-editing='true'] .pr3b2-cap")
-    assert caps.count() >= 3
-    for i in range(caps.count()):
-        label_h = caps.nth(i).evaluate("(el) => el.getBoundingClientRect().height")
-        assert label_h < 48, f"caption {i} is {label_h}px tall"
+    page.wait_for_selector("[data-financing-editing='true'] .pr3b2-row", timeout=30000)
+    # every Financing input shows its unit on the same line as its label (B1 compact rows: label | value | unit in one grid row;
+    # the label is at most a wrapped pair and the unit is never stacked below it)
+    rows = page.locator("[data-financing-editing='true'] .pr3b2-row")
+    assert rows.count() >= 3
+    for i in range(rows.count()):
+        geo = rows.nth(i).evaluate("""(row) => { const r = (s) => row.querySelector(s).getBoundingClientRect();
+            const l = r('.pr3b2-label'), u = r('.pr3b2-unit'); return {lh: l.height, lt: l.top, lb: l.bottom, ut: u.top, ub: u.bottom, uw: u.width}; }""")
+        assert geo["lh"] < 48, f"label {i} is {geo['lh']}px tall"
+        assert geo["uw"] > 0 and geo["ut"] < geo["lb"] and geo["ub"] > geo["lt"], f"unit {i} is not on its label's line: {geo}"
     # the project bar keeps Reload, Save changes and Run model reachable at touch size on phones
     for selector in ("[data-wf-reload]", "[data-bar-save-all]", "[data-wf-run]"):
         box = page.locator(selector).bounding_box()

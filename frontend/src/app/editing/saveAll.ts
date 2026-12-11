@@ -6,6 +6,11 @@
 // that endpoint is not released, reports the feature as BLOCKED instead of pretending.
 
 import { F3_LIMIT_MESSAGE, orderedEdits, sameSource, submitValue, unsupported, type EditIdentity, type PendingState } from "./pendingEdits";
+import { buildEquityShlSection, type EquitySection } from "../financing/equityShlDoc";
+
+/** B1: whole-document Financing cells.  They join the same atomic cell batch, through the typed `document_cells` list (a document is
+ *  longer than a scalar cell may be).  The server accepts exactly these two field ids there. */
+export const DOCUMENT_CELL_KEYS: readonly string[] = ["debt.bankability.configuration", "debt.valuation.configuration"];
 
 /** Server capability descriptor.  Absent or `available: false` means Save All is gated. */
 export interface SaveAllCapability {
@@ -14,6 +19,10 @@ export interface SaveAllCapability {
   csrf_token?: string;
   /** Section ids the server will accept in one transaction. */
   sections?: string[];
+  /** B1: typed documents written inside the same transaction by their one writer (e.g. `equity_shl`). */
+  documents?: string[];
+  /** Field ids the server refuses as Save All cells (their own editor or typed section owns them). */
+  excluded?: string[];
   reason?: string;
 }
 
@@ -33,6 +42,8 @@ export function saveAllAvailability(capability: SaveAllCapability | null | undef
 }
 
 export interface ScalarCell { field_id: string; value: string }
+/** B1: a whole-document Financing cell carries the stored text it was edited against; the server compares it before any write. */
+export interface DocumentCell extends ScalarCell { base: string }
 export interface CostLineEditWire { kind: "capex" | "opex"; sub_line_id: string; label: string; amount_keur: string; row_version: string; inflation_pct?: string }
 
 /** Wire body of the single Save All request. */
@@ -53,6 +64,10 @@ export interface SaveAllRequest {
   profile_json?: string;
   /** O1 token primitive: the persisted profile document the staged draft was authored against (read with it, never derived). */
   profile_base_token?: string;
+  /** B1: the bankability / valuation configuration documents (same cell batch, larger value bound). */
+  document_cells?: DocumentCell[];
+  /** B1: the structured Equity & SHL document, with the server token of the document it was authored against. */
+  equity_shl?: EquitySection & { base_token: string };
 }
 
 export type BuildResult = { ok: true; request: SaveAllRequest } | { ok: false; reason: string };
@@ -77,11 +92,17 @@ export function buildSaveAllRequest(
 
   const cells: ScalarCell[] = [];
   const lines = new Map<string, CostLineEditWire>();
+  const documentCells: DocumentCell[] = [];
   let ppaEdits = 0;
   let profileEdits = 0;
+  let equityEdits = 0;
   for (const edit of edits) {
-    if (edit.section === "inputs" || edit.section === "financing") {
+    if ((edit.section === "inputs" || edit.section === "financing") && DOCUMENT_CELL_KEYS.includes(edit.key)) {
+      documentCells.push({ field_id: edit.key, value: submitValue(edit), base: edit.baseline });
+    } else if (edit.section === "inputs" || edit.section === "financing") {
       cells.push({ field_id: edit.key, value: submitValue(edit) });
+    } else if (edit.section === "equity_shl") {
+      equityEdits += 1;
     } else if (edit.section === "ppa") {
       ppaEdits += 1;
     } else if (edit.section === "profile") {
@@ -113,6 +134,18 @@ export function buildSaveAllRequest(
   if (profileEdits > 0 && !sameSource(state.documentSources.profile, identity)) {
     return { ok: false, reason: "The CAPEX monthly profile was prepared against an older saved version and cannot be saved over the current one. Reload the profile section and re-enter the changes." };
   }
+  // B1: the Equity & SHL document is derived from its staged baseline + edits, for the exact identity and server token it was read with.
+  let equity: (EquitySection & { base_token: string }) | null = null;
+  if (equityEdits > 0) {
+    if (!sameSource(state.documentSources.equity_shl, identity)) {
+      return { ok: false, reason: "The Equity & SHL changes were prepared against an older saved version. Reopen the Financing page, review them and stage them again." };
+    }
+    const token = state.documentSources.equity_shl?.baseToken;
+    if (!token) return { ok: false, reason: "The Equity & SHL terms have no server token; reload the Financing page and try again." };
+    const built = buildEquityShlSection(state.documents.equity_shl, edits);
+    if (!built.ok) return { ok: false, reason: built.reason };
+    equity = { ...built.section, base_token: token };
+  }
   const profileToken = state.documentSources.profile?.baseToken;
   if (profileEdits > 0 && !profileToken) {
     return { ok: false, reason: "The CAPEX monthly profile has no server token; reload the profile section and try again." };
@@ -127,6 +160,8 @@ export function buildSaveAllRequest(
       ...(ppaEdits > 0 && state.documentSources.ppa?.baseToken ? { contracts_base_token: state.documentSources.ppa.baseToken } : {}),
       ...(profileEdits > 0 && profile !== null ? { profile_json: profile } : {}),
       ...(profileEdits > 0 && profile !== null && profileToken ? { profile_base_token: profileToken } : {}),
+      ...(documentCells.length ? { document_cells: documentCells } : {}),
+      ...(equity ? { equity_shl: equity } : {}),
     },
   };
 }

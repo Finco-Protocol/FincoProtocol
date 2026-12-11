@@ -1,102 +1,95 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import "../../styles/rcm-financing.css";
-import { fetchSheetFields, saveWorkbookField } from "../api";
-import { StatusNote, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
-import { fetchFinancingStudio } from "./financingApi";
+import { useOptionalChanges } from "../editing/ChangesProvider";
+import { editId } from "../editing/pendingEdits";
 import {
   advisoryProblems, configText, draftFromView, isReleasedReserveMode, RELEASED_RESERVE_MODES, RESERVE_MODE_LABEL, serializeBankability, type BankabilityDraft, type RatesMode, type ReserveMode, type TargetsMode,
 } from "./serializeBankability";
 import type { BankabilityView } from "./types";
 
 const FIELD = "debt.bankability.configuration";
+const EDIT_ID = editId("financing", FIELD);
+const KEY_LABEL: Record<string, string> = {
+  sizing_mode: "sizing method", lender_case: "lender case", day_count: "day count", targets: "DSCR targets", target_scalar: "DSCR target",
+  rates_pct: "period all-in rates", fees: "construction fees", reserve: "reserve policy",
+};
+
+/** What changed, in words (the review shows this instead of the JSON document; the document itself is what is sent). */
+export function bankabilityChangeSummary(savedText: string, draftText: string): string {
+  if (draftText === "") return "Reset: remove the whole configuration";
+  let saved: Record<string, unknown> = {}, next: Record<string, unknown> = {};
+  try { saved = savedText ? JSON.parse(savedText) : {}; next = JSON.parse(draftText); } catch { return "Configuration changed"; }
+  const keys = Array.from(new Set([...Object.keys(saved), ...Object.keys(next)])).filter((k) => k !== "version"
+    && JSON.stringify(saved[k]) !== JSON.stringify(next[k]));
+  return keys.length ? `Changed: ${Array.from(new Set(keys.map((k) => KEY_LABEL[k] ?? k))).join(", ")}` : "Configuration changed";
+}
 
 /** Typed editor for the canonical bankability configuration (sizing, lender case, rates, DSCR targets, fees, reserve).
- *  It serialises the form exactly like the Legacy editor and saves through the canonical per-field writer
- *  (composite-hash CAS, CSRF, rate/fee/reserve authority gates).  The server stays the only validator. */
-export function BankabilityEditor({ project, view, editable, identityHash, onSaved, onChanged }: {
-  project: string; view: BankabilityView; editable: boolean; identityHash: string;
-  onSaved: () => void; onChanged: () => void;
+ *  It serialises the form exactly like the Legacy editor. B1: it no longer saves on its own — the serialised document is staged as ONE
+ *  Financing edit in the shell's pending-change store and is written by the single Save (same cell batch, same server validators,
+ *  composite-hash CAS, CSRF). The server stays the only validator. */
+export function BankabilityEditor({ project, view, editable, rawBaseline }: {
+  project: string; view: BankabilityView; editable: boolean;
+  /** The stored field text the document is staged against (the store compares baselines with exactly this text on reload). */
+  rawBaseline: string;
 }) {
+  const store = useOptionalChanges();
+  const staged = store?.get("financing", FIELD);
   const baseline = useMemo(() => draftFromView(view), [view]);
   const baselineText = useMemo(() => configText(view), [view]);
   const [draft, setDraft] = useState<BankabilityDraft>(baseline);
-  const [status, setStatus] = useState<StatusMessage | null>(null);
-  const [problems, setProblems] = useState<string[]>([]);
-  const [inFlight, setInFlight] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [staleDraft, setStaleDraft] = useState(false);
-  const [locked, setLocked] = useUnresolvedLock("sheet-debt-bankability");
-  const singleFlight = useSingleFlight();
   const grid = useRef<HTMLTableElement>(null);
+  const resetStaged = staged?.value === "" && rawBaseline !== "";
 
-  // A new authoritative view replaces the draft (a draft whose baseline moved underneath it is never silently rebased).
-  const seen = useRef(baselineText);
-  const ownCommit = useRef(false);
-  useEffect(() => {
-    if (ownCommit.current || serializeBankability(draft) === seen.current) {
-      ownCommit.current=false;seen.current=baselineText;setDraft(baseline);setStaleDraft(false);setProblems([]);
-    } else {
-      // Inherited (disabled, non-submitted) vectors follow the server projection;
-      // actively edited period vectors and every serialized document input survive.
-      setDraft(d => ({ ...d, rates: d.ratesMode === 'inherit' ? baseline.rates : d.rates,
-        targets: d.targetsMode !== 'periods' ? baseline.targets : d.targets }));
-      if (seen.current !== baselineText) {
-        setStaleDraft(true);setStatus({ tone: 'conflict', text: 'Saved configuration changed. Your draft is retained; review the refreshed values before saving.' });
-      }
-      seen.current = baselineText;
-    }
-  }, [baseline, baselineText]);
-  // Only a different project resets the editor; a reload after a Save keeps its success message (the baseline effect above re-bases a clean draft).
-  useEffect(() => { setDraft(baseline); setStatus(null); setProblems([]); setConfirmReset(false);setStaleDraft(false); }, [project]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A new authoritative view re-bases a clean draft; a staged draft stays (the store flags it if its baseline moved).
+  // Only a user action stages. Programmatic draft changes (a new saved view, a committed Save, Undo, a project switch) never do.
+  const touched = useRef(false);
+  // With nothing staged (never edited, undone, or committed by the one Save) the form shows the CURRENT saved configuration.
+  useEffect(() => { if (!staged) { touched.current = false; setDraft(baseline); } }, [baseline, staged === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { touched.current = false; setDraft(baseline); setConfirmReset(false); }, [project]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const draftText = serializeBankability(draft);
   const dirty = draftText !== baselineText;
-  useReportDirty("sheet-debt-bankability", dirty ? 1 : 0);
-  useReportPending("sheet-debt-bankability", inFlight || locked);
+  const problems = useMemo(() => (dirty ? advisoryProblems(draft, view) : []), [dirty, draft, view]);
 
-  const set = <K extends keyof BankabilityDraft>(key: K, value: BankabilityDraft[K]) => { setDraft((d) => ({ ...d, [key]: value })); setStatus(null); setProblems([]); };
+  // Stage / unstage on every draft change (one coalesced Undo step per editing burst). Nothing is sent until the single Save.
+  const lastStaged = useRef<string | null>(null);
+  useEffect(() => {
+    if (!store || !editable || resetStaged || !touched.current) return;
+    const current = store.get("financing", FIELD);
+    // Only a change of the user's draft re-stages. A new authoritative view never does: a staged document keeps the stored text it was
+    // edited against (its baseline) and any conflict marker, so it is never silently re-based onto a configuration saved elsewhere.
+    if (current && draftText === lastStaged.current) return;
+    if (current?.conflict) return;
+    if (!dirty) {
+      if (current && lastStaged.current !== null) store.revert(EDIT_ID);
+      lastStaged.current = null;
+      return;
+    }
+    lastStaged.current = draftText;
+    store.stage({ section: "financing", key: FIELD, label: "Bankability configuration", unit: "", baseline: current?.baseline ?? rawBaseline, value: draftText,
+      error: problems.length ? problems.join(" ") : undefined,
+      meta: { displayBaseline: "Saved configuration", displayValue: bankabilityChangeSummary(baselineText, draftText) } }, { coalesce: true });
+  }, [draftText, dirty, problems]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The store is the authority: Undo / Discard / a committed Save in the ONE review moves this draft back with it.
+  useEffect(() => {
+    if (!staged) {
+      if (lastStaged.current !== null) { lastStaged.current = null; touched.current = false; setDraft(baseline); }
+      return;
+    }
+    if (staged.value === "" || staged.value === lastStaged.current) return;
+    try {
+      const restored = draftFromView({ ...view, config: JSON.parse(staged.value) });
+      if (serializeBankability(restored) === staged.value) { lastStaged.current = staged.value; touched.current = false; setDraft(restored); }
+    } catch { /* an unreadable staged value stays flagged by its own error; the form keeps showing the user's draft */ }
+  }, [staged?.value]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const set = <K extends keyof BankabilityDraft>(key: K, value: BankabilityDraft[K]) => { touched.current = true; setDraft((d) => ({ ...d, [key]: value })); };
   const periods = view.periods ?? [];
   const periodMode = draft.targetsMode === "periods";
   const rateMode = draft.ratesMode === "periods";
-
-  const save = useCallback(async (value: string, label: string) => {
-    await singleFlight(async () => {
-      setInFlight(true); setStatus(null);
-      try {
-        const tokenRead = await fetchSheetFields(project, "debt");
-        if (!("ok" in tokenRead) || tokenRead.ok !== true) { setStatus({ tone: "error", text: "The save tokens could not be read. Nothing was saved. Reload and try again." }); return; }
-        if (tokenRead.save.content_hash !== identityHash) {
-          setStatus({ tone: "conflict", text: "The project changed after this view loaded. Nothing was saved — reload to see the current values." });
-          onChanged();
-          return;
-        }
-        const result = await saveWorkbookField({
-          updateUrl: tokenRead.save.url, project, fieldId: FIELD, value, workbookVersion: tokenRead.save.workbook_version,
-          contentHash: tokenRead.save.content_hash, csrfToken: tokenRead.save.csrf_token, sheetId: "debt",
-          verifyCommitted: async () => {
-            const fresh = await fetchFinancingStudio(project);
-            if (!fresh.ok) return false;
-            const expected = value === "" ? {} : JSON.parse(value);
-            return JSON.stringify(fresh.bankability.config ?? {}) === JSON.stringify(expected)
-              || JSON.stringify(sortKeys(fresh.bankability.config ?? {})) === JSON.stringify(sortKeys(expected));
-          },
-        });
-        if ("kind" in result) { setLocked(true); setStatus({ tone: "conflict", text: result.message }); return; }
-        if (!result.ok) { setStatus({ tone: "error", text: `${result.message} Nothing was changed.` }); return; }
-        ownCommit.current = true;
-        setStaleDraft(false);
-        setStatus({ tone: "ok", text: `${label} saved and read back. The Last Run, if any, is now Results outdated — press Run when ready.` });
-        onSaved();
-      } finally { setInFlight(false); setConfirmReset(false); }
-    });
-  }, [project, identityHash, singleFlight, setLocked, onSaved, onChanged]);
-
-  function submit() {
-    const found = advisoryProblems(draft, view);
-    setProblems(found);
-    if (found.length) { setStatus({ tone: "error", text: "Fix the highlighted problems before saving. Nothing was saved." }); return; }
-    void save(draftText, "Bankability configuration");
-  }
 
   // Excel-like grid: arrow keys move between rows of a column, Enter moves down, TSV paste fills downward (still a draft until Save)
   function moveFocus(event: KeyboardEvent<HTMLInputElement>, row: number, column: "target" | "rate") {
@@ -109,6 +102,7 @@ export function BankabilityEditor({ project, view, editable, identityHash, onSav
     const text = event.clipboardData.getData("text");
     if (!/[\t\n]/.test(text)) return;                       // a single value pastes normally
     event.preventDefault();
+    touched.current = true;
     const lines = text.replace(/\r/g, "").split("\n").filter((l) => l.trim() !== "");
     const twoColumns = column === "target" && lines.some((l) => l.includes("\t"));
     setDraft((d) => {
@@ -122,25 +116,26 @@ export function BankabilityEditor({ project, view, editable, identityHash, onSav
       });
       return { ...d, targets, rates, ratesMode: twoColumns ? "periods" : d.ratesMode };   // still drafts: nothing is saved or validated as final
     });
-    setStatus(null);
   }
-  const fill = (key: "targets" | "rates", value: string) => { setDraft((d) => ({ ...d, [key]: d[key].map(() => value) })); setStatus(null); };
+  const fill = (key: "targets" | "rates", value: string) => { touched.current = true; setDraft((d) => ({ ...d, [key]: d[key].map(() => value) })); };
 
   if (!view.available) {
     return <section className="rx-card" data-bankability-state="unavailable"><h3 className="rcm-h3">Bankability configuration</h3>
       <p className="rx-empty" role="status" data-bankability-reason="true">{view.reason ?? "The bankability editor is unavailable for this project."}</p></section>;
   }
   const cfgFees = view.config?.fees;
-  const disabled = !editable || locked || inFlight;
+  // A staged document in conflict is read-only until it is undone (the saved configuration moved underneath it).
+  const disabled = !editable || !store || resetStaged || Boolean(staged?.conflict);
   const reserveLocked = !isReleasedReserveMode(baseline.reserveMode);   // a stored unreleased policy is read-only and preserved
 
   return (
-    <section className="rx-card rcm-fin" data-bankability-editor="true" aria-labelledby="rcm-bank-title" aria-busy={inFlight}
-      data-state={inFlight ? 'saving' : staleDraft || locked ? 'stale' : status?.tone === 'error' ? 'error' : dirty ? 'dirty' : status?.tone === 'ok' ? 'saved' : 'clean'}>
-      <h3 id="rcm-bank-title" className="rcm-h3">Bankability configuration <span className="rcm-badge" data-bank-dirty={dirty}>{dirty ? "UNSAVED CHANGES" : "SAVED"}</span></h3>
-      <p className="rx-note">Working inputs, project-owned across scenarios. The Last Run stays unchanged until you Run. Save writes only this configuration; the server validates every value.</p>
+    <section className="rx-card rcm-fin" data-bankability-editor="true" aria-labelledby="rcm-bank-title"
+      data-state={staged?.conflict ? 'stale' : problems.length ? 'error' : staged ? 'dirty' : 'clean'}>
+      <h3 id="rcm-bank-title" className="rcm-h3">Bankability configuration <span className="rcm-badge" data-bank-dirty={!!staged}>{staged ? "UNSAVED CHANGES" : "SAVED"}</span></h3>
+      <p className="rx-note">Working inputs, project-owned across scenarios. Changes are staged and written by the one <strong>Save changes</strong>; the Last Run stays unchanged until you Run. The server validates every value.</p>
       {!editable && <p className="rx-status rx-status-conflict" role="status" data-bank-readonly="true">Read-only: templates cannot be edited. Start a project from this template to change financing terms.</p>}
-      {locked && <p className="rx-status rx-status-conflict" role="alert" data-bank-locked="true">A previous save has an unknown outcome. Reload the workspace to reconcile before editing again.</p>}
+      {staged?.conflict && <p className="rx-status rx-status-conflict" role="alert" data-bank-conflict="true">{staged.conflict.message} Your staged configuration is kept; review it, then undo it in the review or re-enter it.</p>}
+      {resetStaged && <p className="rx-status rx-status-conflict" role="status" data-bank-reset-staged="true">Reset of the whole configuration is staged. Save changes to apply it, or undo it in the review.</p>}
 
       <fieldset className="rcm-fieldset" disabled={disabled}>
         <legend>B · Lender base case &amp; debt sizing</legend>
@@ -275,24 +270,14 @@ export function BankabilityEditor({ project, view, editable, identityHash, onSav
       {problems.length > 0 && (
         <ul className="rx-status rx-status-error rcm-problems" role="alert" data-bank-problems="true">{problems.map((p) => <li key={p}>{p}</li>)}</ul>
       )}
-      {staleDraft && <p role="alert">Your draft differs from the refreshed saved configuration. <button type="button" disabled={disabled} onClick={() => setStaleDraft(false)}>Keep draft against refreshed configuration</button></p>}
       <div className="rcm-actions-row">
-        <button type="button" className="rx-button" data-bank-save="true" disabled={disabled || !dirty || staleDraft} aria-busy={inFlight} onClick={submit}>{inFlight ? "Saving…" : "Save bankability"}</button>
-        <button type="button" className="rx-button rx-button-secondary" data-bank-discard="true" disabled={disabled || !dirty} onClick={() => { setDraft(baseline); setProblems([]); setStatus(null);setStaleDraft(false); }}>Discard changes</button>
+        <button type="button" className="rx-button rx-button-secondary" data-bank-discard="true" disabled={!store || !staged} onClick={() => { touched.current = false; store?.revert(EDIT_ID); setDraft(baseline); lastStaged.current = null; }}>Undo bankability changes</button>
         {!confirmReset
           ? <button type="button" className="rx-button rx-button-secondary" data-bank-reset="true" disabled={disabled || Object.keys(view.config ?? {}).length === 0} onClick={() => setConfirmReset(true)}>Reset configuration…</button>
-          : <span role="group" aria-label="Confirm reset" data-bank-reset-confirm="true">Remove the whole bankability configuration{reserveLocked ? ", including the stored reserve policy" : ""}?{" "}
-            <button type="button" className="rx-button" data-bank-reset-yes="true" disabled={inFlight} onClick={() => void save("", "Reset")}>Reset</button>{" "}
+          : <span role="group" aria-label="Confirm reset" data-bank-reset-confirm="true">Stage removal of the whole bankability configuration{reserveLocked ? ", including the stored reserve policy" : ""}?{" "}
+            <button type="button" className="rx-button" data-bank-reset-yes="true" onClick={() => { lastStaged.current = ""; store?.stage({ section: "financing", key: FIELD, label: "Bankability configuration", unit: "", baseline: rawBaseline, value: "", meta: { displayBaseline: "Saved configuration", displayValue: bankabilityChangeSummary(baselineText, "") } }); setConfirmReset(false); }}>Stage reset</button>{" "}
             <button type="button" className="rx-button rx-button-secondary" onClick={() => setConfirmReset(false)}>Keep</button></span>}
       </div>
-      <StatusNote status={status} />
     </section>
   );
-}
-
-/** Stable key order, so an unchanged config compares equal however the server ordered its keys. */
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, sortKeys(v)]));
-  return value;
 }

@@ -99,6 +99,110 @@ def _save_envelope(request: Request, project_code: str, content_hash: str, base_
     }
 
 
+def _scope_rows_in_tx(cur: Any, *, owner: str, project_id: str) -> tuple[Any, dict[str, Any], Any, bool, dict[str, Any]]:
+    """The workspace row, its draft, the active scenario row (or None), whether it is the Base case and its overrides."""
+    cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?", (owner, project_id))
+    ws_row = cur.fetchone()
+    if ws_row is None:
+        raise _EquityShlConflict("Workspace no longer exists; reload.", code="WORKSPACE_NOT_FOUND")
+    draft = json.loads(ws_row["draft_snapshot_json"] or "{}")
+    active_scenario_id = ws_row["active_scenario_id"]
+    scenario_row = None
+    is_base_case = True
+    scenario_overrides: dict[str, Any] = {}
+    if active_scenario_id:
+        cur.execute(
+            "SELECT * FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
+            (active_scenario_id, owner, project_id),
+        )
+        scenario_row = cur.fetchone()
+        if scenario_row is None:
+            raise _EquityShlConflict("Active scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
+        is_base_case = bool(scenario_row["is_base_case"])
+        if not is_base_case:
+            scenario_overrides = json.loads(scenario_row["overrides_json"] or "{}")
+    return ws_row, draft, scenario_row, is_base_case, scenario_overrides
+
+
+def verify_equity_shl_token_in_tx(cur: Any, *, owner: str, project_id: str, base_token: str | None) -> None:
+    """Document CAS: the stored Equity & SHL document (in the active scope) must be the one the editor loaded.
+
+    Runs on the caller's exclusive transaction BEFORE any mutation. Raises ``_EquityShlConflict`` (nothing written)."""
+    ws_row, draft, _scenario_row, is_base_case, scenario_overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
+    scope, scope_state = stored_equity_shl_scope_and_state(
+        draft,
+        scenario_overrides if not is_base_case else None,
+        ws_row["active_scenario_id"],
+        is_base_case,
+    )
+    try:
+        verify_equity_shl_base_token(
+            expected_token=base_token,
+            project_id=project_id,
+            scope=scope,
+            state=scope_state,
+            require=True,
+        )
+    except ValueError as exc:
+        msg_tok = str(exc)
+        tok_code = msg_tok.split(":", 1)[0].strip() if ":" in msg_tok else "EQUITY_SHL_BASE_TOKEN_STALE"
+        raise _EquityShlConflict(msg_tok, code=tok_code) from exc
+
+
+def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any) -> dict[str, Any]:
+    """The ONE Equity & SHL document writer body, on the caller's exclusive transaction (no CAS, no commit, no identity).
+
+    Used by the standalone endpoint and by the atomic Save All. Writes the Base draft (returned) or the active non-base
+    scenario override; validates the effective financing stack of the resulting scope. Raises ValueError / _EquityShlConflict."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    if action not in ("save", "clear", "inherit"):
+        raise ValueError("INVALID_ACTION: action must be 'save', 'clear', or 'inherit'.")
+    _ws_row, draft, scenario_row, is_base_case, scenario_overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
+    if action == "inherit" and is_base_case:
+        raise ValueError("BASE_CANNOT_INHERIT: Base Case cannot inherit from another scenario.")
+
+    if action == "save":
+        if not isinstance(config, Mapping):
+            raise ValueError("EQUITY_SHL_CONFIG_REQUIRED: 'config' object is required.")
+        canonical_val = canonical_json(json.dumps(config, allow_nan=False))
+    else:
+        canonical_val = ""
+
+    if not is_base_case and scenario_row is not None:
+        new_overrides = dict(scenario_overrides)
+        if action == "inherit":
+            new_overrides.pop(SNAPSHOT_KEY, None)
+        elif canonical_val == "":
+            if str(draft.get(SNAPSHOT_KEY) or "").strip() != "":
+                new_overrides[SNAPSHOT_KEY] = ""
+            else:
+                new_overrides.pop(SNAPSHOT_KEY, None)
+        else:
+            new_overrides[SNAPSHOT_KEY] = canonical_val
+        effective = resolve_scenario_snapshot(draft, new_overrides)
+        pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
+        validate_effective_financing_stack(pi_eff)
+        cur.execute(
+            "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
+            (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
+        )
+        return draft
+    new_draft = dict(draft)
+    if canonical_val == "":
+        new_draft.pop(SNAPSHOT_KEY, None)
+    else:
+        new_draft[SNAPSHOT_KEY] = canonical_val
+    pis_new = ProjectInputSet.from_snapshot(new_draft)
+    pi_eff = pis_new.to_projectinputs()
+    validate_effective_financing_stack(pi_eff)
+    draft = pis_new.to_snapshot()
+    cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
+                (_to_json(draft), _now_utc().isoformat(), owner, project_id))
+    return draft
+
+
 @router.get("/model-react/financing/equity-shl")
 async def react_equity_shl_get(request: Request, project: str = ""):
     from app.v2.react_workspace_router import _identity_tokens, _pis_or_503, _resolve_project, _workspace_or_404
@@ -147,7 +251,6 @@ async def react_equity_shl_get(request: Request, project: str = ""):
 @router.post("/model-react/financing/equity-shl")
 async def react_equity_shl_save(request: Request):
     from app.persistence.records import ProjectRecord
-    from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.persistence.workspace_repository import get_workspace_state
     from app.ui.protected_reference_service import is_protected_reference
     from app.v2.react_workspace_router import _is_protected, _resolve_project
@@ -248,79 +351,8 @@ async def react_equity_shl_save(request: Request):
                 code="STALE_CONTENT_HASH",
             )
 
-        scenario_row = None
-        is_base_case = True
-        scenario_overrides: dict[str, Any] = {}
-        if active_scenario_id:
-            cur.execute(
-                "SELECT * FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
-                (active_scenario_id, owner, record.project_id),
-            )
-            scenario_row = cur.fetchone()
-            if scenario_row is None:
-                raise _EquityShlConflict("Active scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
-            is_base_case = bool(scenario_row["is_base_case"])
-            if not is_base_case:
-                scenario_overrides = json.loads(scenario_row["overrides_json"] or "{}")
-
-        scope, scope_state = stored_equity_shl_scope_and_state(
-            draft,
-            scenario_overrides if not is_base_case else None,
-            active_scenario_id,
-            is_base_case,
-        )
-        try:
-            verify_equity_shl_base_token(
-                expected_token=base_token,
-                project_id=record.project_id,
-                scope=scope,
-                state=scope_state,
-                require=True,
-            )
-        except ValueError as exc:
-            msg_tok = str(exc)
-            tok_code = msg_tok.split(":", 1)[0].strip() if ":" in msg_tok else "EQUITY_SHL_BASE_TOKEN_STALE"
-            raise _EquityShlConflict(msg_tok, code=tok_code) from exc
-
-        if action == "inherit" and is_base_case:
-            raise ValueError("BASE_CANNOT_INHERIT: Base Case cannot inherit from another scenario.")
-
-        if action == "save":
-            cfg_obj = body.get("config")
-            if not isinstance(cfg_obj, Mapping):
-                raise ValueError("EQUITY_SHL_CONFIG_REQUIRED: 'config' object is required.")
-            canonical_val = canonical_json(json.dumps(cfg_obj, allow_nan=False))
-        else:
-            canonical_val = ""
-
-        if not is_base_case and scenario_row is not None:
-            new_overrides = dict(scenario_overrides)
-            if action == "inherit":
-                new_overrides.pop(SNAPSHOT_KEY, None)
-            elif canonical_val == "":
-                if str(draft.get(SNAPSHOT_KEY) or "").strip() != "":
-                    new_overrides[SNAPSHOT_KEY] = ""
-                else:
-                    new_overrides.pop(SNAPSHOT_KEY, None)
-            else:
-                new_overrides[SNAPSHOT_KEY] = canonical_val
-            effective = resolve_scenario_snapshot(draft, new_overrides)
-            pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
-            validate_effective_financing_stack(pi_eff)
-            cur.execute(
-                "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
-                (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
-            )
-        else:
-            new_draft = dict(draft)
-            if canonical_val == "":
-                new_draft.pop(SNAPSHOT_KEY, None)
-            else:
-                new_draft[SNAPSHOT_KEY] = canonical_val
-            pis_new = ProjectInputSet.from_snapshot(new_draft)
-            pi_eff = pis_new.to_projectinputs()
-            validate_effective_financing_stack(pi_eff)
-            draft = pis_new.to_snapshot()
+        verify_equity_shl_token_in_tx(cur, owner=owner, project_id=record.project_id, base_token=base_token)
+        draft = apply_equity_shl_in_tx(cur, owner=owner, project_id=record.project_id, action=action, config=body.get("config"))
 
         new_identity = assemble_transactional(draft_snapshot_json=_to_json(draft), **identity_args)
         cur.execute(

@@ -1,6 +1,6 @@
 """FINCO41-42 multi-viewport Chromium browser acceptance (no skips; screenshots when FINCO41_42_SCREENSHOT_DIR is set)."""
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, open_coinvestors, fin_output  # noqa: F401
 
 import json
 import os
@@ -231,6 +231,7 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             page.goto(f"{server}/v2/model-react/{rec.project_code}?financing=equity-shl#financing")
             page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
             fin_group(page, "equity")
+            open_coinvestors(page)
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
 
             # Before first Run: Save agreement with paid-in row -> SAVED_NOT_RUN + NOT_RUN (UNVERIFIED_NO_LAST_RUN) advisory (never runs model)
@@ -260,6 +261,7 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             page.reload()
             page.wait_for_selector("[data-fin-group='equity']", timeout=30000)
             fin_group(page, "equity")
+            open_coinvestors(page)
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
 
             page.fill("[data-inv='agreement_id']", "AGR-RET")
@@ -297,6 +299,7 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             page.reload()
             page.wait_for_selector("[data-fin-group='equity']", timeout=30000)
             fin_group(page, "equity")
+            open_coinvestors(page)
             page.wait_for_selector("[data-investor-funding-advisory='STALE']", timeout=30000)
             _save_shot(page, "finco41_inv_1440_stale")
 
@@ -309,6 +312,7 @@ def test_investor_f4_react_five_viewports_historical_isolation_race_and_dirty_dr
             page.reload()
             page.wait_for_selector("[data-fin-group='equity']", timeout=30000)
             fin_group(page, "equity")
+            open_coinvestors(page)
             page.wait_for_selector("[data-investors-panel='true']", timeout=30000)
             page.locator("[data-investor-history='true'] summary").click()
             page.locator(f"[data-inv-history-id='{hid_run2}']").click()

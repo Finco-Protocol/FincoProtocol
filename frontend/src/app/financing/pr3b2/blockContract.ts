@@ -6,9 +6,13 @@ import { validateSheetField } from '../../workflow/SheetFieldsEditor';
 export type EditingWorkspace = WorkspacePayload & { save_all?: SaveAllCapability & { excluded?: string[] } };
 export type Block = 'terms' | 'repayment' | 'funding';
 export const BLOCKS: ReadonlyArray<{ id: Block; label: string }> = [
-  { id: 'terms', label: 'Structure & Terms' }, { id: 'repayment', label: 'Repayment & Covenants' }, { id: 'funding', label: 'Facilities / Funding' },
+  { id: 'terms', label: 'Gearing & pricing' }, { id: 'repayment', label: 'Tenor, sizing target & covenants' }, { id: 'funding', label: 'Other funding' },
 ];
-export const structured = (id: string) => id === 'debt.financing.instruments' || id === 'debt.bankability.configuration';
+/** Whole-document fields: each has exactly ONE structured editor on the Financing page (never a raw text row). */
+export const STRUCTURED_FIELDS: readonly string[] = [
+  'debt.financing.instruments', 'debt.bankability.configuration', 'debt.equity_shl.configuration', 'debt.valuation.configuration',
+];
+export const structured = (id: string) => STRUCTURED_FIELDS.includes(id);
 /** Grouping is presentation only. Eligibility is always the server's binding + capability. */
 export function blockOf(f: SheetFieldPayload): Block {
   if (/sponsor|equity|shareholder|junior|financing\.instruments/.test(f.field_id)) return 'funding';

@@ -133,3 +133,9 @@
 .dm-evidence { display: grid; gap: 10px; margin-top: 12px; }
 .dm-evidence > details > summary { cursor: pointer; font-weight: 600; }
 .dm-head .dm-link { margin-left: auto; }
+
+/* B1 — progressive disclosure: advanced / read-only sections are collapsed, one per line, with a readable summary. */
+.rcm-advanced { margin: 8px 0; border-top: 1px solid #e3e8ee; padding-top: 6px; }
+.rcm-advanced > summary { cursor: pointer; font-weight: 600; min-height: 32px; display: list-item; }
+.rcm-advanced > summary small { font-weight: 400; color: #5d6470; }
+.rcm-advanced > summary.rcm-h4 { display: list-item; margin: 0; }

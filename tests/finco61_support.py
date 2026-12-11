@@ -68,3 +68,22 @@ def sheet_numeric_fields(page, context, base, record, sheet="project_setup", n=1
             if len(picked) == n:
                 return picked
     raise AssertionError(f"fewer than {n} numeric compact-row fields in {sheet}: {[p['field_id'] for p in picked]}")
+
+
+def open_coinvestors(page):
+    """B1: the co-investor agreement (its own versioned Save) is a collapsed section of the Equity group; open it before editing it.
+    A no-op where the section is not rendered (e.g. a read-only historical view)."""
+    page.wait_for_selector("[data-investors-panel='true'], [data-investors-state]", timeout=30000)
+    section = page.locator("details[data-fin-target='investors']")
+    if section.count() == 1 and section.get_attribute("open") is None:
+        section.locator("> summary").click()
+
+
+def open_last_run(page):
+    """B1: Last Run evidence is a read-only output, collapsed by default on the Financing page; open it before reading it."""
+    section = page.locator("details[data-fin-lastrun='true']")
+    section.wait_for(state="attached", timeout=30000)
+    if section.get_attribute("open") is None:
+        section.locator("> summary").click()
+    expect_open = section.get_attribute("open")
+    assert expect_open is not None

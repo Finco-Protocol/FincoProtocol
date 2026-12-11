@@ -3,7 +3,7 @@
 Synthetic Wind & Solar fixtures only; serves real committed bundles without route mocks for assets.
 """
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import fin_group, fin_output, open_review, save_via_review  # noqa: F401
 
 import pytest
 
@@ -98,8 +98,15 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
         page.locator("[data-shl-authority='true']").fill("FINANCIAL_OWNER:FINCO55 browser")
         page.locator("[data-shl-project-rate='true']").fill("8.0")
-        page.locator("[data-shl-policy-save='true']").click()
-        page.wait_for_selector("[data-shl-policy-status='ok']", timeout=30000)
+        # B1: the policy is staged (no own Save); the ONE header Save changes -> review -> confirmation writes it.
+        modal = open_review(page)
+        assert modal.locator("[data-change-id='financing:debt.valuation.configuration']").count() == 1
+        modal.locator("[data-review-confirm='true']").click()
+        page.wait_for_selector("[data-review-modal='true']", state="detached", timeout=60000)
+        page.wait_for_selector("[data-save-all-message='ok']", timeout=30000)
+        stored = next(f for f in context.request.get(f"{live_server}/v2/model-react/fields/project_setup",
+                      params={"project": record.project_code}).json()["fields"] if f["field_id"] == "debt.valuation.configuration")
+        assert '"COD_RELATIVE"' in str(stored.get("value") or "")
         runs0 = context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]
         assert len(runs0) == 0, "Saving SHL policy must not execute the model"
 
@@ -118,7 +125,7 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         fin_group(page, "senior")
         page.wait_for_selector("[data-bar-freshness='CURRENT']", timeout=30000)
         page.get_by_label("All-in Interest Rate", exact=True).fill("4.85")
-        page.get_by_role("button", name="Save Structure & Terms", exact=True).click()
+        save_via_review(page)
         page.wait_for_selector("[data-bar-freshness='STALE']", timeout=30000)
         runs_after_save = context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]
         assert len(runs_after_save) == 1
