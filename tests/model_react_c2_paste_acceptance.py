@@ -105,3 +105,23 @@ def check_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(browser, b
         assert not errors, errors
     finally:
         context.close()
+
+
+def check_paste_panel_has_no_serious_or_critical_axe_violations(browser, base, axe_path, kind="solar", sheet="capex"):
+    """Open panel with a populated mixed preview (ready / no_match / invalid): WCAG 2 A/AA, no serious or critical violation; controls are labelled."""
+    context, page, record, errors = vertical_session(browser, base, f"c2-axe-{kind}", kind)
+    try:
+        grid = _open_sheet(page, base, record.project_code, sheet)
+        first, = _unique_active_lines(_costlines(context, base, record.project_code, sheet)["lines"], 1)
+        grid.locator(f"[data-cost-paste-open='{sheet}']").click()
+        panel = page.locator(f"[data-cost-paste='{sheet}']")
+        panel.locator("[data-cost-paste-text]").fill(f"{first['label']}\t12\nNo Such Line\t3\n{first['label']} x\tabc\n")
+        panel.locator("[data-cost-paste-unit]").select_option("kEUR")
+        panel.locator("[data-cost-paste-mark]").select_option(".")
+        for control in ("[data-cost-paste-text]", "[data-cost-paste-unit]", "[data-cost-paste-mark]"):
+            assert panel.locator(control).evaluate("el => el.labels && el.labels.length === 1"), control      # a real <label for>, not a placeholder
+        page.add_script_tag(path=axe_path)
+        out = page.evaluate("async () => (await axe.run(document.querySelector('[data-cost-paste]'), {runOnly: ['wcag2a', 'wcag2aa']})).violations.map(v => ({id: v.id, impact: v.impact, n: v.nodes.length}))")
+        assert not [v for v in out if v["impact"] in ("serious", "critical")], out
+    finally:
+        context.close()

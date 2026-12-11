@@ -34,3 +34,13 @@ def test_paste_rows_preview_stage_and_one_global_save(live_server, browser, rcm_
 def test_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(live_server, browser, rcm_react_flag, kind):
     from tests.model_react_c2_paste_acceptance import check_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group
     check_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(browser, live_server, kind)
+
+
+@pytest.mark.parametrize("sheet", ["capex", "opex"])
+def test_paste_panel_axe_no_serious_or_critical(live_server, browser, rcm_react_flag, sheet):
+    import os
+    axe = os.environ.get("FINCO_AXE_CORE_PATH")
+    if not axe:
+        pytest.skip("set FINCO_AXE_CORE_PATH to a local axe-core build to run the accessibility audit")
+    from tests.model_react_c2_paste_acceptance import check_paste_panel_has_no_serious_or_critical_axe_violations
+    check_paste_panel_has_no_serious_or_critical_axe_violations(browser, live_server, axe, "solar", sheet)
