@@ -65,7 +65,7 @@ const SCOPE_LABELS: Record<string, string> = {
   LEGACY_DEFAULT: "Model Default",
 };
 
-function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
+export function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
   const cfg = proj?.config;
   if (!cfg) return { ...EMPTY_DRAFT };
   const shl = cfg.shl;
@@ -80,7 +80,8 @@ function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
     sharePremiumKeur: String(cfg.share_premium_keur ?? 0),
     otherEquityBeforeShlKeur: String(cfg.other_equity_before_shl_keur ?? 0),
     sponsorFundingTimingPolicy: cfg.sponsor_funding_timing_policy,
-    annualCouponPct: String(shl?.annual_coupon_pct ?? 0),
+    // Batch A / PR B: no saved SHL terms -> the coupon stays blank and must be entered explicitly (missing != zero, never 0 %).
+    annualCouponPct: shl ? String(shl.annual_coupon_pct) : "",
     dayCountConvention: shl?.day_count_convention ?? "PERIOD_AXIS_ACTUAL_YEAR",
     constructionPikEnabled: Boolean(shl?.construction_pik_enabled),
     constructionInterestMethod: shl?.construction_interest_method ?? "SIMPLE",
@@ -89,6 +90,19 @@ function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
     principalEligibilityStartPeriod: startPeriod !== null ? String(startPeriod) : "",
     maturityPeriodIndex: matPeriod !== null ? String(matPeriod) : "",
   };
+}
+
+/** Batch A / PR B: the saved SHL terms an equity-only Save would discard (the V1 contract stores no dormant SHL terms), else null. */
+export function shlDiscardSummary(proj: EquityShlProjection | null): string[] | null {
+  const shl = proj?.config?.shl;
+  if (!shl || proj?.config?.sponsor_funding_mode !== "SHARE_CAPITAL_THEN_SHL") return null;
+  return [
+    `annual coupon ${shl.annual_coupon_pct} %`,
+    `day count ${shl.day_count_convention}`,
+    `construction PIK ${shl.construction_pik_enabled ? `on (${shl.construction_interest_method})` : "off"}`,
+    `repayment ${shl.repayment_method}`,
+    `timing ${shl.timing_basis}${shl.timing_basis === "ABSOLUTE_INDEX" ? ` (periods ${shl.principal_eligibility_start_period}–${shl.maturity_period_index})` : ""}`,
+  ];
 }
 
 function sameDraft(a: EquityShlDraft, b: EquityShlDraft): boolean {
@@ -115,7 +129,7 @@ function parseIntPeriod(raw: string, label: string): { ok: true; value: number }
   return { ok: true, value: Number.parseInt(trimmed, 10) };
 }
 
-function buildConfigDoc(
+export function buildConfigDoc(
   draft: EquityShlDraft,
 ): { ok: true; doc: EquityShlConfigDoc } | { ok: false; error: string } {
   const sc = parseNonNegNumber(draft.shareCapitalKeur, "Share Capital (kEUR)");
@@ -218,6 +232,7 @@ export function EquityShlEditor({
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<StatusMessage | null>(null);
   const [draft, setDraft] = useState<EquityShlDraft>(EMPTY_DRAFT);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const draftRef = useRef<EquityShlDraft>(EMPTY_DRAFT);
   const userTouchedRef = useRef(false);
@@ -388,6 +403,7 @@ export function EquityShlEditor({
       }
     }
     draftRef.current = next;
+    setConfirmDiscard(false);
     const nextDirty = !sameDraft(next, baselineDraft);
     register("sheet-debt-equity-shl", nextDirty ? 1 : 0);
     setDraft(next);
@@ -400,6 +416,11 @@ export function EquityShlEditor({
     if (action === "save") {
       if (parseError) {
         setStatus({ tone: "error", text: "Stored configuration is invalid. Reset to default before saving new terms." });
+        return;
+      }
+      const discarded = shlDiscardSummary(projData);
+      if (draftRef.current.sponsorFundingMode === "EQUITY_ONLY" && discarded && !confirmDiscard) {
+        setStatus({ tone: "error", text: "Saving equity only removes the saved shareholder-loan terms. Tick the confirmation below to proceed. Nothing was saved." });
         return;
       }
       const built = buildConfigDoc(draftRef.current);
@@ -504,15 +525,15 @@ export function EquityShlEditor({
         <legend>Sponsor Capital Stack &amp; SHL Terms</legend>
         <div className="rcm-grid3">
           <label className="rcm-field">
-            Sponsor funding mode
+            Sponsor funding (equity and shareholder loan; Senior debt is set separately)
             <select
               value={draft.sponsorFundingMode}
               disabled={disabled}
               data-eqshl-field="sponsor_funding_mode"
               onChange={(e) => updateDraft({ sponsorFundingMode: e.target.value as SponsorFundingMode })}
             >
-              <option value="SHARE_CAPITAL_THEN_SHL">Pure Equity + Residual SHL</option>
-              <option value="EQUITY_ONLY">100% Pure Equity (No SHL)</option>
+              <option value="SHARE_CAPITAL_THEN_SHL">Share capital, then shareholder loan (SHL) for the rest</option>
+              <option value="EQUITY_ONLY">Sponsor equity only, no shareholder loan (Senior debt unchanged)</option>
             </select>
           </label>
           <label className="rcm-field">
@@ -567,6 +588,22 @@ export function EquityShlEditor({
         {projData.capabilities?.solar_wind_zero_senior_note && (
           <p className="rx-note" style={{ marginTop: "0.4rem" }}>
             {projData.capabilities.solar_wind_zero_senior_note}
+          </p>
+        )}
+
+        {draft.sponsorFundingMode === "EQUITY_ONLY" && shlDiscardSummary(projData) && (
+          <label className="rx-note" style={{ display: "block", marginTop: "0.4rem" }} data-eqshl-discard-confirm="true">
+            <input type="checkbox" checked={confirmDiscard} disabled={disabled}
+                   onChange={(e) => setConfirmDiscard(e.target.checked)} data-eqshl-field="confirm_discard_shl_terms" />{" "}
+            Saving equity only removes these saved shareholder-loan terms; they cannot be restored automatically:{" "}
+            {(shlDiscardSummary(projData) ?? []).join("; ")}. Note them before you save if you may switch back.
+          </label>
+        )}
+
+        {draft.sponsorFundingMode === "SHARE_CAPITAL_THEN_SHL" && projData.config?.sponsor_funding_mode === "EQUITY_ONLY" && (
+          <p className="rx-note" style={{ marginTop: "0.4rem" }} data-eqshl-shl-terms-not-saved="true">
+            No shareholder-loan terms are saved for this scope (equity only was saved). Enter and check every SHL term below;
+            nothing is restored from earlier settings and the coupon has no default.
           </p>
         )}
 
