@@ -236,7 +236,8 @@ def annotate_balance_check_row(rows: Optional[List[Dict]]) -> Optional[List[Dict
     Adds 'balance_check_ok' (bool), 'css_class' (str), and 'status_title' (str)
     to the balance_check_keur row so Jinja performs no numeric comparison.
     The threshold is ±1 kEUR.  All other rows are returned unchanged.
-    Values of None are treated as 0 for threshold purposes only.
+    Values of None are never compared with the threshold and never counted as balanced:
+    the status title discloses how many periods carry no persisted balance check.
     """
     if rows is None:
         return None
@@ -251,11 +252,16 @@ def annotate_balance_check_row(rows: Optional[List[Dict]]) -> Optional[List[Dict
             for v in values
             if v is not None
         )
+        missing = sum(1 for v in values if v is None)
+        title = "Balanced within ±1 kEUR" if not warn else "Balance sheet does not balance"
+        if missing:
+            title += (f" ({len(values) - missing} of {len(values)} periods checked; "
+                      f"{missing} period(s) have no persisted balance check)")
         result.append({
             **row,
             "balance_check_ok": not warn,
             "css_class": "v2-bs-balance-check-ok" if not warn else "v2-bs-balance-check-warn",
-            "status_title": "Balanced within ±1 kEUR" if not warn else "Balance sheet does not balance",
+            "status_title": title,
         })
     return result
 
@@ -326,8 +332,10 @@ def aggregate_to_annual(
     """Aggregate model-period rows to annual rows and annual labels.
 
     Flow items (is_stock=False): annual value = sum of all model periods in year.
-    Stock items (is_stock=True):  annual value = last model period in year.
-    None values are treated as 0 for flow summation; last-value for stock.
+    Stock items (is_stock=True):  annual value = the year's LAST model period (closing balance).
+    A missing year-end stock stays missing: an earlier period's balance is never
+    substituted as the year-end closing balance.
+    None values are treated as 0 for flow summation.
 
     Returns (annual_rows, annual_labels) where annual_labels are the year strings
     in ascending order.  Returns (None, []) when rows is None.
@@ -361,12 +369,8 @@ def aggregate_to_annual(
             indices = year_to_indices[yr]
             period_vals = [vals[i] for i in indices if i < len(vals)]
             if is_stock:
-                # year-end: last non-None value; None if all None
-                val = None
-                for v in period_vals:
-                    if v is not None:
-                        val = v
-                annual_vals.append(val)
+                # year-end closing balance: the year's last period, None when that period is missing
+                annual_vals.append(period_vals[-1] if period_vals else None)
             else:
                 # flow: sum; None if all None
                 non_none = [v for v in period_vals if v is not None]
