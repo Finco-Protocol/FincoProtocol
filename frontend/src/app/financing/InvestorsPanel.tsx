@@ -576,6 +576,21 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
 const POLICY_FIELD = "debt.valuation.configuration";
 
+/** The form values of a staged policy document: a complete document maps back through the parser; an incomplete draft was staged
+ *  verbatim (marked ``invalid_draft``) so the user's values survive a remount. A staged clear (empty) has no form values. */
+function draftFromStaged(value: string): ShlPolicyDraft | null {
+  if (!value) return null;
+  try {
+    const obj = JSON.parse(value) as Record<string, unknown>;
+    if (obj && obj.invalid_draft === true) {
+      const { invalid_draft: _marker, ...rest } = obj;
+      return { ...EMPTY_POLICY_DRAFT, ...(rest as Partial<ShlPolicyDraft>) };
+    }
+    const parsed = parseFinV23Policy(value);
+    return parsed ? draftFromPolicy(parsed) : null;
+  } catch { return null; }
+}
+
 function ShlPolicyReadOnly({
   project,
   historical,
@@ -623,11 +638,31 @@ function ShlPolicyReadOnly({
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
+  // A project switch starts from an empty form. Declared BEFORE the sync below: effects run in order, so on mount (or a project
+  // switch) the saved / staged policy read afterwards always wins over this reset.
+  useEffect(() => {
+    seenRaw.current = null;
+    userTouchedRef.current = false;
+    const empty = { ...EMPTY_POLICY_DRAFT };
+    draftRef.current = empty;
+    register("sheet-debt-shl-policy", 0);
+    onDirtyChange(false);
+    setDraft(empty);
+    setStatus(null);
+  }, [project, register, onDirtyChange]);
+
   // B1: with nothing staged (never edited, undone, or committed by the one Save) the form shows the saved policy, including a policy
   // read again after a Save. While a change is staged the form keeps the user's values; a moved saved policy is flagged, never adopted.
   useEffect(() => {
     if (policy.state !== "ready" || locked || !store) return;
     if (staged) {
+      if (seenRaw.current === null && !userTouchedRef.current) {
+        // First read after (re)mounting while a policy change is staged: the form shows the STAGED values, never an empty or saved
+        // draft that the next keystroke would silently re-stage over the user's change.
+        const restored = draftFromStaged(staged.value) ?? baselineDraft;
+        draftRef.current = restored;
+        setDraft(restored);
+      }
       if (seenRaw.current !== null && seenRaw.current !== policy.raw) {
         setStatus({ tone: "conflict", text: "Saved Valuation & SHL timing policy changed. Your staged change is kept and cannot be saved over it; undo it to see the saved policy." });
       }
@@ -639,17 +674,6 @@ function ShlPolicyReadOnly({
     draftRef.current = baselineDraft;
     setDraft(baselineDraft);
   }, [policy.state, policy.raw, baselineDraft, staged, locked]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    seenRaw.current = null;
-    userTouchedRef.current = false;
-    const empty = { ...EMPTY_POLICY_DRAFT };
-    draftRef.current = empty;
-    register("sheet-debt-shl-policy", 0);
-    onDirtyChange(false);
-    setDraft(empty);
-    setStatus(null);
-  }, [project, register, onDirtyChange]);
 
   // B1: the staged policy carries the stored text it was edited against. Every fresh read re-bases it in the shared store:
   // a policy saved elsewhere meanwhile is FLAGGED as a conflict there (Save blocked), never overwritten by the one Save.

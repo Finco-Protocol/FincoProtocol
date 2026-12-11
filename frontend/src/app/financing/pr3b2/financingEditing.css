@@ -19,3 +19,4 @@
 @media(max-width:650px){.pr3b2-row{grid-template-columns:minmax(0,1fr) minmax(5.5rem,7.5rem) minmax(2.5rem,auto)}}
 /* B1: `.pr3b2 input{width:100%}` must not stretch a checkbox / radio (it squeezed the fee checkbox label to one character per line). */
 .pr3b2 input[type=checkbox],.pr3b2 input[type=radio]{width:20px;height:20px;padding:0;flex:0 0 auto}
+@media(max-width:480px){.pr3b2-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"l u" "v v";row-gap:.2rem}.pr3b2-label{grid-area:l}.pr3b2-unit{grid-area:u;text-align:right}.pr3b2-value{grid-area:v}.pr3b2-msg{grid-column:1/-1}}

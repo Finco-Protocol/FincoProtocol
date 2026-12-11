@@ -95,6 +95,10 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
             {e?.error && <small className="pr3b2-msg" role="alert">{e.error}</small>}
           </div>;
         })}</div>
+        {pending.length > 0 && <div className="pr3b2-actions" data-block-actions={block.id}>
+          <button type="button" onClick={() => { pending.forEach(e => store?.revert(e.id)); }}>Reset {block.label}</button>
+          {pending.some(e => e.conflict) && !pending.some(e => e.conflict?.code === 'SCOPE_CHANGED') && <button type="button" onClick={() => { pending.forEach(e => { const f = fs.find(f => f.field_id === e.key)!; store?.revert(e.id); store?.stage({ section: 'financing', key: e.key, label: e.label, unit: e.unit, baseline: String(f.value ?? ''), value: e.value }); }); }}>Keep my draft against these saved values</button>}
+        </div>}
       </fieldset>;
     })}
     {read.studio.multisenior?.active && (

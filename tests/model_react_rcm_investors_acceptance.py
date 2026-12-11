@@ -155,6 +155,8 @@ def test_save_reload_run_gives_run_bound_evidence_and_the_same_numbers_as_the_ad
     page.reload()
     page.wait_for_selector("[data-investor-workflow='INCORPORATED']", timeout=30000)
     api_rows = api(context, live_server, record.project_code)["evidence"]["investors"]
+    from tests.finco61_support import open_last_run
+    open_last_run(page)
     assert page.get_by_label("Report precision", exact=True).input_value() == "0"
     for mine in api_rows:
         cells = page.locator(f"[data-evidence-row='{mine['investor_id']}'] td").all_inner_texts()

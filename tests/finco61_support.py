@@ -77,3 +77,13 @@ def open_coinvestors(page):
     section = page.locator("details[data-fin-target='investors']")
     if section.count() == 1 and section.get_attribute("open") is None:
         section.locator("> summary").click()
+
+
+def open_last_run(page):
+    """B1: Last Run evidence is a read-only output, collapsed by default on the Financing page; open it before reading it."""
+    section = page.locator("details[data-fin-lastrun='true']")
+    section.wait_for(state="attached", timeout=30000)
+    if section.get_attribute("open") is None:
+        section.locator("> summary").click()
+    expect_open = section.get_attribute("open")
+    assert expect_open is not None
