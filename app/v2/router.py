@@ -2699,11 +2699,69 @@ _ENGINE_FAIL_CLOSED_MESSAGES = (
      "shareholder-loan terms and run again. Your edits are saved; the previous "
      "Last Run is unchanged."),
 )
+# Batch A / PR A: reviewed wording for precise typed causes (``app.v2.run_failure_locator`` allow-list). Nothing is spread,
+# normalised, clamped or defaulted; the refusal itself is unchanged.
+_PRECISE_CAUSE_MESSAGES = {
+    "CAPEX_LINE_TIMING_REQUIRED": (
+        "A CAPEX line has an amount but its construction payment timing is missing or does not add up to 100 %, so the "
+        "model cannot place that cost in the construction periods. Nothing is spread or normalised automatically. Open "
+        "CAPEX -> Monthly schedule and give each listed line an explicit payment profile (or set its amount to 0), then "
+        "run again. No Run was saved; the previous Last Run is unchanged. (Reference: CAPEX_LINE_TIMING_REQUIRED)"),
+    "BESS_MINIMUM_SOH_BREACHED": (
+        "The battery's state of health falls below the minimum you set before the modelled operation ends (end-of-life "
+        "capacity). Capacity is never clamped and no replacement is invented. Review the minimum state of health, "
+        "degradation, useful life or the dispatch plan in the Storage panel, then run again. No Run was saved; the "
+        "previous Last Run is unchanged. (Reference: BESS_MINIMUM_SOH_BREACHED)"),
+    "BESS_USEFUL_LIFE_EXCEEDED": (
+        "The modelled operation continues beyond the battery's useful life and no paid replacement is scheduled. "
+        "Review the useful life or the operating period in the Storage panel, then run again. No Run was saved; the "
+        "previous Last Run is unchanged. (Reference: BESS_USEFUL_LIFE_EXCEEDED)"),
+    "BESS_DISPATCH_SOC_INFEASIBLE": (
+        "The dispatch plan cannot be delivered with the energy the battery holds: in at least one hour it would "
+        "discharge more than is stored, or charge above the usable state-of-charge range after degradation. Energy is "
+        "never discarded or invented. Review the charge and discharge plan so every day stays within the usable "
+        "state-of-charge range, then run again. No Run was saved; the previous Last Run is unchanged. "
+        "(Reference: BESS_DISPATCH_SOC_INFEASIBLE)"),
+    "BESS_TERMINAL_SOC_NOT_MET": (
+        "The dispatch plan does not end at the closing state of charge you set; no final charge or discharge is "
+        "added. Review the plan or the closing energy in the Storage panel, then run again. No Run was saved; the "
+        "previous Last Run is unchanged. (Reference: BESS_TERMINAL_SOC_NOT_MET)"),
+}
 _ENGINE_FAIL_CLOSED_GENERIC = (
     "The model's integrity checks stopped this run for the current inputs, so no "
     "result was produced. Review your recent changes and run again. Your edits "
     "are saved; the previous Last Run is unchanged."
 )
+
+
+ZERO_SENIOR_PRE_RUN_MESSAGE = (
+    "This Working Copy has a Senior gearing of 0 %. A Solar or Wind project without Senior debt is not a supported "
+    "structure yet, so the model was not run. Set a positive Senior gearing in Financing, save it, then run again. "
+    "Nothing was calculated or saved; the previous Last Run is unchanged. (Reference: ZERO_SENIOR_GEARING_NOT_SUPPORTED)"
+)
+
+
+def _zero_senior_pre_run_refusal(override, runtime_project_key: str) -> "dict | None":
+    """Typed pre-Run refusal body for an explicit, non-positive Senior gearing on the plain Solar/Wind structure, else ``None``.
+
+    Read-only over the effective ``ProjectInputs`` the Run would execute. A missing gearing is not zero and is left to the
+    existing path; explicit multi-facility (F3 / Junior) structures own their commitments and are not judged here."""
+    if runtime_project_key not in ("Solar", "Wind"):
+        return None
+    from finco_core.inputs.junior_debt import JuniorProjectInputs
+    from finco_core.inputs.multisenior import MultiSeniorProjectInputs
+    if isinstance(override, (JuniorProjectInputs, MultiSeniorProjectInputs)):
+        return None
+    gearing = getattr(getattr(override, "financing", None), "gearing_ratio", None)
+    try:
+        if gearing is None or float(gearing) > 0.0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return {"ok": False, "outcome": "REFUSED", "error_code": "ZERO_SENIOR_GEARING_NOT_SUPPORTED",
+            "reason_code": "ZERO_SENIOR_GEARING_NOT_SUPPORTED", "message": ZERO_SENIOR_PRE_RUN_MESSAGE,
+            "locator": {"kind": "FIELD", "field_id": "debt.senior.gearing_pct", "label": "Senior gearing",
+                        "editor": {"href": "#financing", "label": "Financing"}}}
 
 
 def _engine_failure_message(exc: BaseException, *, storage: bool = False) -> str:
@@ -2717,6 +2775,12 @@ def _engine_failure_message(exc: BaseException, *, storage: bool = False) -> str
             getattr(exc, "reason_code", ""), getattr(exc, "detail", ""), getattr(exc, "message", ""), exc,
         ) if part
     )
+    # Batch A / PR A: a precise typed CAUSE wins over a prefix added from the input SHAPE (e.g. DEBT_TENOR_EXCEEDS_HORIZON is
+    # prefixed whenever horizon <= tenor, even when the hourly Storage kernel refused the dispatch). Wording only; same refusal.
+    from app.v2.run_failure_locator import classify as _classify_cause
+    _cause = _classify_cause(evidence)
+    if _cause in _PRECISE_CAUSE_MESSAGES:
+        return _PRECISE_CAUSE_MESSAGES[_cause]
     if "DUAL_BALANCING_COST_BASIS_FORBIDDEN" in evidence:
         return (
             "Both percentage merchant balancing (% of spot sales) and per-MWh balancing cost are nonzero. "
@@ -3314,6 +3378,15 @@ async def v2_workbook_run(
         import logging
         logging.getLogger(__name__).info("v2_workbook_run: ON-08 SHL indices %s -> %s project=%s", _on08_outcome.before, _on08_outcome.after, project)
 
+    # Batch A / PR A: a persisted 0 % Senior gearing on Solar/Wind (every Save path already refuses it; it can only come from
+    # older or imported state) is the unsupported zero-senior structure. Refuse it here, typed, before any reservation, engine
+    # call or write, with the same policy as Save. No no-senior mode is activated and nothing is defaulted.
+    _zs_refusal = _zero_senior_pre_run_refusal(override, runtime_project_key)
+    if _zs_refusal is not None:
+        if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            return JSONResponse(_zs_refusal, status_code=409, headers={"Cache-Control": "no-store"})
+        return _htmx_error(_zs_refusal["message"], ws) if is_htmx else _non_htmx_error(_zs_refusal["message"])
+
     # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX, variable O&M and CIT/tax
     # inputs the user confirmed for THIS scope (base case or the active scenario). The digest is computed from the SAME
     # `override` the engine receives; a missing/stale confirmation is a typed refusal before any reservation, engine call or
@@ -3442,7 +3515,10 @@ async def v2_workbook_run(
         import logging
         logging.getLogger(__name__).exception("v2_workbook_run: engine failure")
         msg = _engine_failure_message(exc, storage=_run_type_lower == "storage")
-        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED")
+        # Batch A / PR A: read-only locator for an allow-listed typed refusal (the exact CAPEX line / editor); no recalculation.
+        from app.v2.run_failure_locator import locator_for as _rf_locator, reference_code as _rf_code
+        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED", locator=_rf_locator(
+            _rf_code(msg), override, project_record.project_id, _scenario_overrides_for_fold))
         from app.v2.run_failure_explanation import explain_run_failure
         _ri_failure = (_htmx_error(msg, ws, explain_run_failure(exc, message=msg, ws=ws, pis=pis_draft))
                        if is_htmx else _non_htmx_error(msg))

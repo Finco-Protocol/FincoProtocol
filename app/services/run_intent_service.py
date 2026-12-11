@@ -201,7 +201,7 @@ _log = logging.getLogger(__name__)
 
 # User-safe reason of a failure THIS process just recorded, keyed by the ledger reservation id and read once by ``payload`` for the typed
 # JSON outcome of the same request.  In-memory, bounded, never persisted and never returned for any other request.
-_FAILURE_REASONS: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
+_FAILURE_REASONS: "OrderedDict[str, tuple]" = OrderedDict()
 _FAILURE_REASONS_LOCK = threading.Lock()
 _FAILURE_REASONS_MAX = 512
 _CODE_REASONS = {
@@ -228,15 +228,21 @@ def _safe_failure_reason(code: str, exc: BaseException | None) -> str:
     return "The model stopped this Run and no result was produced. Nothing was saved; the previous Last Run is unchanged."
 
 
-def mark_failed(reservation: Reservation | None, code: str) -> None:
-    """Terminal same-intent failure; never raises into the user response path."""
+def mark_failed(reservation: Reservation | None, code: str, *, locator: dict | None = None) -> None:
+    """Terminal same-intent failure; never raises into the user response path.
+
+    ``locator`` (Batch A / PR A) is an already-bounded, presentation-only pointer to the input that caused a typed refusal
+    (``app.v2.run_failure_locator``); it is disclosed once, to this request only, exactly like the reason."""
     if reservation is None:
         return
     try:
         exc = sys.exc_info()[1]                       # called from the route's ``except`` block: the failure being handled
         reason = _safe_failure_reason(code, exc)
+        from app.v2.run_failure_locator import reference_code
+        reason_code = reference_code(reason) if code not in _CODE_REASONS else None
+        extra = {"reason_code": reason_code, "locator": locator if reason_code and isinstance(locator, dict) else None}
         with _FAILURE_REASONS_LOCK:
-            _FAILURE_REASONS[reservation.reservation_id] = (code, reason)
+            _FAILURE_REASONS[reservation.reservation_id] = (code, reason, extra)
             while len(_FAILURE_REASONS) > _FAILURE_REASONS_MAX:
                 _FAILURE_REASONS.popitem(last=False)
         # The reservation id is the ledger key (``model_run_intents``): the same reference the browser shows.
@@ -280,8 +286,13 @@ def payload(decision: Decision, outcome: str | None = None) -> dict[str, Any]:
             with _FAILURE_REASONS_LOCK:
                 recorded = _FAILURE_REASONS.pop(row.reservation_id, None) if row is not None else None
             if recorded is not None:
-                body["error_code"], body["message"] = recorded
+                body["error_code"], body["message"] = recorded[0], recorded[1]
                 body["reference"] = row.reservation_id[:8]
+                extra = recorded[2] if len(recorded) > 2 else {}
+                if extra.get("reason_code"):
+                    body["reason_code"] = extra["reason_code"]
+                if extra.get("locator"):
+                    body["locator"] = extra["locator"]
         except Exception:  # noqa: BLE001 - keep the released payload when the reason cannot be read
             pass
     return body
