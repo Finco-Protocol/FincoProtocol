@@ -1,0 +1,396 @@
+"""WF06C — explicit, user-confirmed addition of missing STANDARD cost lines (Solar / Wind), planner + real HTTP.
+
+Strict synthetic cases only. Proves: the planner classifies every catalogue row (nothing guessed), the preview writes nothing, the apply
+creates only the intended zero-amount lines, repeats are idempotent, existing rows/UUIDs/versions/amounts/custom lines are untouched, CSRF
+/ CAS / scope / protected-reference guards hold, and the engine-facing OPEX fold is numerically identical before and after.
+"""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from app.cost_line_ledger import ledger_rows, ledger_sha256, LEDGER_SHA256, RowKind
+from app.cost_line_ledger.standard_additions import (
+    ADD, BLOCKED_FIELD_BASE_RETAINED, LABEL_EXISTS_IN_GROUP, PRESENT, SUPPORTED_TECHNOLOGIES, plan_standard_additions,
+)
+from app.persistence import db
+from tests.model_mutation_csrf import post_valid_mutation
+from tests.test_model_react_wf2_projections_v1 import OWNER, cas, costlines, env, make_scenario, overrides  # noqa: F401  (shared real-app fixture)
+
+#: Groups the Solar/Wind reference seed never materialises (no reference OPEX item exists for them).
+EMPTY_SEED_OPEX_GROUPS = {"B.03", "B.04", "B.05", "B.08", "B.09", "B.10", "B.11", "B.12"}
+URL = "/v2/model-react/costlines/standard-additions"
+
+
+def _rows(table, project_id):
+    with db.get_cursor() as cur:
+        cur.execute(f"SELECT * FROM {table} WHERE project_id=? ORDER BY id", (project_id,))
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _preview(env, record, sheet="opex", client=None):
+    r = (client or env.client).get(URL, params={"project": record.project_code, "sheet": sheet})
+    return r
+
+
+def _apply(env, record, codes, *, sheet="opex", payload=None, client=None, **over):
+    pv = _preview(env, record, sheet, client).json()
+    body = {"project": record.project_code, "sheet": sheet, "codes": codes, "confirm": "1",
+            "csrf_token": pv["apply"]["csrf_token"], "content_hash": pv["apply"]["content_hash"],
+            "workbook_version": pv["apply"]["workbook_version"]}
+    body.update(over)
+    return (client or env.client).post(URL, json=body)
+
+
+def _opex_fold_total(record):
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+    from app.workbook.service import WorkbookService
+
+    ws = get_workspace_state(OWNER, record.project_id)
+    pi = WorkbookService.to_projectinputs(WorkbookService.build_draft_input_set_from_workspace(ws))
+    folded = apply_user_sub_lines_to_opex(pi.opex, project_id=record.project_id, scenario_overrides=None)
+    return tuple((i.name, float(i.y1_amount_keur), float(i.annual_inflation)) for i in folded)
+
+
+def _capex_fold_total(record):
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.workbook.service import WorkbookService
+
+    ws = get_workspace_state(OWNER, record.project_id)
+    pi = WorkbookService.to_projectinputs(WorkbookService.build_draft_input_set_from_workspace(ws))
+    return float(apply_user_sub_lines_replacing_base(pi.capex, project_id=record.project_id, scenario_overrides=None).total_capex)
+
+
+# ── catalogue / planner (pure) ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_ledger_pin_is_untouched_and_offered_rows_are_signed_off_stable_codes():
+    assert ledger_sha256() == LEDGER_SHA256
+    for tech in SUPPORTED_TECHNOLOGIES:
+        for sheet in ("capex", "opex"):
+            plan = plan_standard_additions(tech, sheet, [])
+            ledger = {r.finco_display_code: r for r in ledger_rows(tech) if r.sheet == sheet}
+            for row in plan["rows"]:
+                led = ledger[row["code"]]
+                assert led.row_kind == RowKind.EDITABLE_RUN_BOUND.value and led.taxonomy_signed_off
+                assert row["template_line_id"] == led.template_line_id and row["amount_keur"] == 0.0
+                assert ".U" not in row["code"], "the user-line namespace is never used"
+            codes = [r["code"] for r in plan["rows"]]
+            assert len(codes) == len(set(codes))
+    # unresolved / derived / contingency groups are never offered
+    all_codes = {r["code"] for t in SUPPORTED_TECHNOLOGIES for s in ("capex", "opex") for r in plan_standard_additions(t, s, [])["rows"]}
+    for forbidden in ("C.04.01", "C.05.01", "C.08.01", "C.11.01", "C.13.01", "B.13.01", "C.17", "C.18"):
+        assert forbidden not in all_codes
+
+
+def test_planner_statuses_exact_label_and_blocked_field_rules():
+    existing = [
+        {"business_code": "B.03.01", "category": "B.03", "label": "Vegetation Management", "active": False},   # inactive: still PRESENT
+        {"business_code": "B.03.U001", "category": "B.03", "label": "  pest  CONTROL ", "active": True},     # custom line, same label
+    ]
+    rows = {r["code"]: r for r in plan_standard_additions("solar", "opex", existing)["rows"]}
+    assert rows["B.03.01"]["status"] == PRESENT and not rows["B.03.01"]["addable"]
+    assert rows["B.03.03"]["status"] == LABEL_EXISTS_IN_GROUP and not rows["B.03.03"]["addable"]
+    assert rows["B.03.02"]["status"] == ADD and rows["B.03.02"]["addable"]
+    # CAPEX: a field with no ACTIVE line would have its base replaced by the first (even zero) line -> blocked, never added
+    capex = {r["code"]: r for r in plan_standard_additions("wind", "capex", [])["rows"]}
+    assert capex and all(r["status"] == BLOCKED_FIELD_BASE_RETAINED and not r["addable"] for r in capex.values())
+    seeded = [{"business_code": "C.02.01", "category": "C.02", "label": "Engineering, Procurement and Construction", "active": True}]
+    capex2 = {r["code"]: r for r in plan_standard_additions("wind", "capex", seeded)["rows"]}
+    assert capex2["C.02.02"]["status"] == ADD and capex2["C.03.01"]["status"] == BLOCKED_FIELD_BASE_RETAINED
+
+
+def test_cross_group_same_label_is_flagged_not_merged():
+    rows = {r["code"]: r for r in plan_standard_additions("solar", "opex", [])["rows"]}
+    assert rows["B.09.01"]["label"] == "Regulatory Inspections" and "B.02" in (rows["B.09.01"]["overlap_note"] or "")
+    assert rows["B.05.02"]["label"] == "HSE Prevention Plan" and "B.02" in (rows["B.05.02"]["overlap_note"] or "")
+    assert rows["B.09.01"]["addable"], "an overlap warning never silently drops or merges the line"
+
+
+def test_unsupported_technology_yields_an_empty_unsupported_plan():
+    plan = plan_standard_additions("storage", "opex", [])
+    assert plan["supported"] is False and plan["rows"] == []
+
+
+# ── seeded Solar / Wind projects: the real gap, read-only preview ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_preview_lists_exactly_the_empty_seed_groups_and_writes_nothing(env, kind):
+    record = env.create(kind)
+    before = {t: _rows(t, record.project_id) for t in ("opex_sub_lines", "capex_sub_lines")}
+    ws_before = db.get_connection().execute("SELECT draft_content_hash, dirty FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()
+    pv = _preview(env, record).json()
+    assert pv["ok"] and pv["can_apply"] and pv["refusal"] is None
+    adds = [r for r in pv["plan"]["rows"] if r["status"] == ADD]
+    assert {r["parent_group"] for r in adds} == EMPTY_SEED_OPEX_GROUPS and len(adds) == 18
+    assert all(r["amount_keur"] == 0.0 and r["inflation_pct"] == 0.0 for r in adds)
+    # every other OPEX catalogue row the seed did create is PRESENT; B.13 (contingency) is never offered
+    assert {r["status"] for r in pv["plan"]["rows"]} == {ADD, PRESENT}
+    cap = _preview(env, record, "capex").json()
+    assert cap["plan"]["counts"][ADD] == 0 and not cap["can_apply"]
+    assert before == {t: _rows(t, record.project_id) for t in before}, "preview is read-only"
+    ws_after = db.get_connection().execute("SELECT draft_content_hash, dirty FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()
+    assert tuple(ws_before) == tuple(ws_after)
+    assert pv["apply"]["url"] == URL and "csrf_token" in pv["apply"] and "STAGED" not in str(pv).upper().replace("STAGED SAVE", "")
+
+
+# ── apply: creates only the intended zero lines, preserves everything else ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_apply_adds_only_requested_zero_lines_and_preserves_everything_else(env, kind):
+    record = env.create(kind)
+    # a custom user line must survive untouched and keep its code
+    pre = costlines(env, record, "opex")
+    add = post_valid_mutation(env.client, "/v2/opex/line/add", data={
+        "project": record.project_code, "parent_group_code": "B.03", "label": "Custom site line", "amount_keur": "12.5",
+        "inflation_pct": "2", "notes": "", **cas(pre)}, follow_redirects=False)
+    assert add.status_code == 303
+    before_rows = _rows("opex_sub_lines", record.project_id)
+    capex_before = _rows("capex_sub_lines", record.project_id)
+    fold_before, capex_fold_before = _opex_fold_total(record), _capex_fold_total(record)
+
+    res = _apply(env, record, ["B.03.01", "B.08.02", "B.12.01"])
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] and body["changed"] and [c["code"] for c in body["created"]] == ["B.03.01", "B.08.02", "B.12.01"]
+
+    after_rows = _rows("opex_sub_lines", record.project_id)
+    assert after_rows[:len(before_rows)] == before_rows, "no existing row (UUID, version, label, amount, source) changes"
+    new = after_rows[len(before_rows):]
+    assert [r["business_code"] for r in new] == ["B.03.01", "B.08.02", "B.12.01"]
+    assert all(r["amount_keur"] == 0.0 and r["inflation_pct"] == 0.0 and r["is_active"] == 1 and r["source"] == "standard_addition" for r in new)
+    assert _rows("capex_sub_lines", record.project_id) == capex_before
+    # engine-facing fold: the same items/amounts/inflation plus exactly the three explicit zero items
+    fold_after = _opex_fold_total(record)
+    from collections import Counter
+    extra = Counter(fold_after) - Counter(fold_before)
+    assert not (Counter(fold_before) - Counter(fold_after)), "every engine-facing item is unchanged"
+    assert sorted(extra) == [("B.03.01", 0.0, 0.0), ("B.08.02", 0.0, 0.0), ("B.12.01", 0.0, 0.0)] and sum(extra.values()) == 3
+    assert math.fsum(a for _, a, _ in fold_after) == math.fsum(a for _, a, _ in fold_before)
+    assert _capex_fold_total(record) == capex_fold_before
+    # the Add-line projection recognises them as ledger template rows (stable id), not as user or unverified lines
+    proj = {l["finco_display_code"]: l for l in costlines(env, record, "opex")["projection"]["lines"]}
+    assert proj["B.03.01"]["lineage"] == "template" and proj["B.03.01"]["template_line_id"].endswith(":B.03.01")
+    assert proj["B.03.U001"]["lineage"] == "user"
+
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_repeat_is_idempotent_and_does_not_dirty_or_rotate_the_hash(env, kind):
+    record = env.create(kind)
+    first = _apply(env, record, ["B.04.01", "B.04.02"]).json()
+    assert first["changed"] and len(first["created"]) == 2
+    rows_after_first = _rows("opex_sub_lines", record.project_id)
+    h = first["save"]["content_hash"]
+    second = _apply(env, record, ["B.04.01", "B.04.02"]).json()      # fresh tokens, same request
+    assert second["ok"] and second["changed"] is False and second["created"] == []
+    assert sorted(second["already_present"]) == ["B.04.01", "B.04.02"]
+    assert second["save"]["content_hash"] == h
+    assert _rows("opex_sub_lines", record.project_id) == rows_after_first
+    # the preview now reports them present and the count of ADD rows dropped by exactly two
+    pv = _preview(env, record).json()
+    assert pv["plan"]["counts"][ADD] == 16 and pv["plan"]["counts"][PRESENT] == 19 + 2
+
+
+def test_lost_response_replay_with_the_old_hash_is_refused_without_a_duplicate(env):
+    record = env.create("solar")
+    pv = _preview(env, record).json()["apply"]
+    body = {"project": record.project_code, "sheet": "opex", "codes": ["B.05.01"], "confirm": "1", **{
+        "csrf_token": pv["csrf_token"], "content_hash": pv["content_hash"], "workbook_version": pv["workbook_version"]}}
+    assert env.client.post(URL, json=body).status_code == 200
+    n = len(_rows("opex_sub_lines", record.project_id))
+    replay = env.client.post(URL, json=body)
+    assert replay.status_code == 409 and replay.json()["code"] == "STALE_WORKBOOK"
+    assert len(_rows("opex_sub_lines", record.project_id)) == n
+
+
+def test_a_deactivated_standard_line_is_never_re_added_or_reactivated(env):
+    record = env.create("solar")
+    assert _apply(env, record, ["B.10.01"]).status_code == 200
+    line = next(l for l in costlines(env, record, "opex")["lines"] if l["category"] == "B.10")
+    pre = costlines(env, record, "opex")
+    off = post_valid_mutation(env.client, "/v2/opex/line/deactivate", data={
+        "project": record.project_code, "sub_line_id": line["sub_line_id"], "row_version": line["row_version"], **cas(pre)}, follow_redirects=False)
+    assert off.status_code == 303
+    rows = {r["code"]: r for r in _preview(env, record).json()["plan"]["rows"]}
+    assert rows["B.10.01"]["status"] == PRESENT
+    again = _apply(env, record, ["B.10.01"]).json()
+    assert again["changed"] is False and again["created"] == []
+    assert next(r for r in _rows("opex_sub_lines", record.project_id) if r["business_code"] == "B.10.01")["is_active"] == 0
+
+
+# ── refusals: nothing is written ────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_refusals_change_nothing(env):
+    record = env.create("solar")
+    snapshot = _rows("opex_sub_lines", record.project_id)
+    pv = _preview(env, record).json()["apply"]
+    good = {"project": record.project_code, "sheet": "opex", "codes": ["B.03.01"], "confirm": "1",
+            "csrf_token": pv["csrf_token"], "content_hash": pv["content_hash"], "workbook_version": pv["workbook_version"]}
+
+    def code_of(resp):
+        return resp.status_code, resp.json().get("code")
+
+    assert code_of(env.client.post(URL, json={**good, "csrf_token": "forged"})) == (403, "CSRF_INVALID")
+    assert code_of(env.client.post(URL, json={k: v for k, v in good.items() if k != "csrf_token"})) == (403, "CSRF_INVALID")
+    assert code_of(env.client.post(URL, json={**good, "confirm": ""})) == (422, "CONFIRMATION_REQUIRED")
+    assert code_of(env.client.post(URL, json={**good, "content_hash": "0" * 64})) == (409, "STALE_WORKBOOK")
+    assert code_of(env.client.post(URL, json={**good, "workbook_version": "stale"})) == (409, "STALE_WORKBOOK")
+    assert code_of(env.client.post(URL, json={**good, "codes": []})) == (422, "NO_LINES_SELECTED")
+    assert code_of(env.client.post(URL, json={**good, "codes": [1, 2]})) == (422, "INVALID_CODES")
+    assert _rows("opex_sub_lines", record.project_id) == snapshot
+    for bad in (["B.03.U001"], ["B.13.01"], ["C.01.01"], ["B.99.01"], ["B.03.01; DROP TABLE"], ["B.03.01", "B.04.99"]):
+        fresh = _preview(env, record).json()["apply"]
+        resp = env.client.post(URL, json={**good, "codes": bad, "csrf_token": fresh["csrf_token"], "content_hash": fresh["content_hash"]})
+        assert resp.status_code in (409, 422) and resp.json()["ok"] is False, bad
+    assert _rows("opex_sub_lines", record.project_id) == snapshot
+    assert env.client.post(URL, json={**good, "sheet": "bogus"}).status_code == 404
+    assert env.client.post(URL, json={**good, "codes": [f"B.03.{i:02d}" for i in range(65)]}).status_code in (409, 422)
+
+
+def test_scenario_overrides_are_untouched_and_the_lines_are_base_project_rows(env):
+    record = env.create("solar")
+    child, _ = make_scenario(env, record)
+    before = overrides(env.client, record, child["scenario_id"]).json()
+    res = _apply(env, record, ["B.03.04", "B.11.01"])
+    assert res.status_code == 200 and len(res.json()["created"]) == 2
+    after = overrides(env.client, record, child["scenario_id"]).json()
+    assert after["fields"] == before["fields"] and after["unsupported_override_keys"] == before["unsupported_override_keys"]
+
+
+def test_form_encoded_post_with_repeated_codes_is_equivalent_to_json(env):
+    record = env.create("wind")
+    pv = _preview(env, record).json()["apply"]
+    res = env.client.post(URL, data={"project": record.project_code, "sheet": "opex", "confirm": "1", "codes": ["B.09.01", "B.09.02"],
+                                     "csrf_token": pv["csrf_token"], "content_hash": pv["content_hash"], "workbook_version": pv["workbook_version"]})
+    assert res.status_code == 200 and [c["code"] for c in res.json()["created"]] == ["B.09.01", "B.09.02"]
+
+
+def test_wrong_scope_stranger_and_unauthenticated_cannot_preview_or_apply(env):
+    record = env.create("solar")
+    pv = _preview(env, record).json()["apply"]
+    body = {"project": record.project_code, "sheet": "opex", "codes": ["B.03.01"], "confirm": "1", **{
+        k: pv[k] for k in ("csrf_token", "content_hash", "workbook_version")}}
+    assert env.stranger.get(URL, params={"project": record.project_code, "sheet": "opex"}).status_code == 404
+    assert env.stranger.post(URL, json=body).status_code == 404
+    from fastapi.testclient import TestClient
+    anon = TestClient(env.client.app)
+    assert anon.get(URL, params={"project": record.project_code, "sheet": "opex"}).status_code == 401
+    assert anon.post(URL, json=body).status_code == 401
+    assert len(_rows("opex_sub_lines", record.project_id)) == 19
+
+
+def test_protected_reference_is_read_only_for_everyone(env):
+    from app.services.reference_seed_service import get_reference_by_template_source
+
+    reference = get_reference_by_template_source("generic_solar_reference")
+    if reference is None:
+        from app.services.reference_seed_service import ensure_reference_models
+        ensure_reference_models()
+        reference = get_reference_by_template_source("generic_solar_reference")
+    r = env.client.get(URL, params={"project": reference.project_code, "sheet": "opex"})
+    assert r.status_code == 200 and r.json()["can_apply"] is False and "read-only" in r.json()["refusal"].lower()
+    assert r.json()["apply"]["csrf_token"] == ""
+    before = _rows("opex_sub_lines", reference.project_id)
+    forged = env.client.post(URL, json={"project": reference.project_code, "sheet": "opex", "codes": ["B.03.01"], "confirm": "1",
+                                        "csrf_token": "x", "content_hash": "x", "workbook_version": "x"})
+    assert forged.status_code in (403, 409) and _rows("opex_sub_lines", reference.project_id) == before
+
+
+def test_storage_and_other_verticals_are_unsupported(env):
+    from app.services.reference_seed_service import create_reference_seeded_project
+
+    dc = create_reference_seeded_project(user_id=OWNER, requested_name="DC", template_source="generic_data_center_reference", capacity_mw=16)
+    r = env.client.get(URL, params={"project": dc.project_code, "sheet": "opex"})
+    assert r.status_code == 200 and r.json()["can_apply"] is False and r.json()["plan"]["supported"] is False
+    blocked = _apply(env, dc, ["B.03.01"]) if r.json()["apply"]["csrf_token"] else None
+    assert blocked is None, "no token is issued where the action is unavailable"
+
+
+def test_capex_apply_refuses_a_block_that_would_replace_a_saved_base(env):
+    record = env.create("wind")
+    # the seed carries every signed-off CAPEX line, so there is nothing to add; a code that is not ADD is refused as a whole
+    pv = _preview(env, record, "capex").json()
+    assert pv["plan"]["counts"][ADD] == 0 and all(r["status"] == PRESENT for r in pv["plan"]["rows"])
+    resp = env.client.post(URL, json={"project": record.project_code, "sheet": "capex", "codes": ["C.11.01"], "confirm": "1",
+                                      "csrf_token": pv["apply"]["csrf_token"], "content_hash": pv["apply"]["content_hash"],
+                                      "workbook_version": pv["apply"]["workbook_version"]})
+    assert resp.status_code == 422 and resp.json()["code"] == "UNKNOWN_STANDARD_LINE"
+
+
+# Run identity/timestamps plus the INPUT-IDENTITY hashes: adding lines legitimately rotates the composite workbook hash (the saved line set
+# changed) and the digest that binds to it. Every economic number is still compared with exact equality; the measured differences are
+# exactly these three identity leaves (acquisition_source_candidate_v1.binding.composite_hash / .digest, financing_evidence.run_binding.composite_hash).
+_VOLATILE = {"snapshot_id", "run_id", "timestamp", "executed_at", "computed_at", "composite_hash", "digest"}
+
+
+def _economic(value):
+    """Drop run identity / timestamps only; every economic number must match exactly (no tolerance)."""
+    if isinstance(value, dict):
+        return {k: _economic(v) for k, v in value.items() if k not in _VOLATILE and not k.endswith("_at")}
+    if isinstance(value, list):
+        return [_economic(v) for v in value]
+    return value
+
+
+def _login(user_id):
+    from app.auth import COOKIE_NAME, create_session_token
+    from fastapi.testclient import TestClient
+    import main_web
+
+    client = TestClient(main_web.app, raise_server_exceptions=True)
+    client.cookies.set(COOKIE_NAME, create_session_token(user_id=user_id, username="admin"))
+    return client
+
+
+# ── the real model: Last Run untouched by the addition, identical inputs reproduce identical results ─────────────────
+
+
+@pytest.mark.parametrize("template", ["generic_solar_reference", "generic_wind_reference"])
+def test_real_run_before_and_after_standard_additions_is_economically_identical(tmp_path, monkeypatch, template):
+    from app.persistence.workspace_repository import get_workspace_state
+    from tests.model_react_test_helpers import react_workspace_payload
+    from tests.run_clone_csrf import post_valid_csrf
+
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "wf06c.db"))
+    db.init_db()
+    from app.services.reference_seed_service import create_reference_seeded_project
+
+    uid = "wf06c-run-owner"
+    record = create_reference_seeded_project(user_id=uid, template_source=template, requested_name="WF06C run", capacity_mw=40.0)
+    client = _login(uid)
+    try:
+        def tokens():
+            ws = react_workspace_payload(client, record.project_code)
+            return ws["workbook"]["composite_hash"], str(ws["workbook"]["version"])
+
+        def run():
+            h, v = tokens()
+            r = post_valid_csrf(client, "/v2/workbook/run", headers={"HX-Request": "true"},
+                                data={"project": record.project_code, "content_hash": h, "workbook_version": v})
+            assert r.status_code == 200
+            ws = get_workspace_state(uid, record.project_id)
+            return ws.last_runtime_snapshot_id, _economic(ws.last_runtime_summary)
+
+        run_id_1, summary_1 = run()
+        assert react_workspace_payload(client, record.project_code)["freshness"]["state"] == "CURRENT"
+        pv = client.get(URL, params={"project": record.project_code, "sheet": "opex"}).json()
+        codes = [r["code"] for r in pv["plan"]["rows"] if r["addable"]]
+        assert len(codes) == 18
+        res = client.post(URL, json={"project": record.project_code, "sheet": "opex", "codes": codes, "confirm": "1",
+                                     **{k: pv["apply"][k] for k in ("csrf_token", "content_hash", "workbook_version")}})
+        assert res.status_code == 200 and len(res.json()["created"]) == 18
+        ws = get_workspace_state(uid, record.project_id)
+        assert ws.last_runtime_snapshot_id == run_id_1, "adding lines never changes or replaces the Last Run"
+        assert react_workspace_payload(client, record.project_code)["freshness"]["state"] == "STALE"
+        run_id_2, summary_2 = run()
+        assert run_id_2 != run_id_1
+        assert summary_2 == summary_1, "zero standard lines change no engine-facing number (exact equality, no tolerance)"
+    finally:
+        from app.runtime import model_execution as me
+        me.reset_model_executor_for_tests(None)

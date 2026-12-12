@@ -1096,6 +1096,122 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
     })
 
 
+def _standard_additions_context(request: Request, project: str, sheet: str):
+    """(user, record, owner, plan, can_apply, reason) or a ready JSONResponse — shared by the preview and the apply."""
+    if sheet not in ("capex", "opex"):
+        return _json({"ok": False, "code": "SHEET_UNKNOWN"}, 404)
+    user, record, owner, failure = _resolve_project(request, project)
+    if failure is not None:
+        return failure
+    return user, record, owner
+
+
+@router.get("/model-react/costlines/standard-additions")
+async def react_standard_additions_preview(request: Request, sheet: str = "opex", project: str = ""):
+    """READ-ONLY preview of the standard catalogue lines this project does not carry yet.
+
+    Nothing is written. The plan is the pure ``plan_standard_additions`` over the saved rows; the apply is the separate, explicitly
+    confirmed ``POST`` below (own CSRF operation, composite CAS) and is never part of the staged Save.
+    """
+    ctx = _standard_additions_context(request, project, sheet)
+    if isinstance(ctx, JSONResponse):
+        return ctx
+    user, record, owner = ctx
+    from app.v2.standard_additions_commands import preview_standard_additions
+    from app.workbook import bess_config
+
+    technology = str(getattr(record, "project_type", "") or "").strip().lower()
+    storage_refusal = bess_config.storage_edit_refusal(record)
+    protected = _is_protected(record)
+    tokens, failure = _identity_tokens(record, owner)
+    if failure is not None:
+        return failure
+    try:
+        plan = preview_standard_additions(record, sheet)
+    except Exception:  # noqa: BLE001 - fail closed, never fabricate a plan
+        return _json({"ok": False, "code": "STANDARD_ADDITIONS_UNAVAILABLE",
+                      "message": "The standard-line preview could not be built. Reload to refresh."}, 503)
+    reason = None
+    if technology not in _CONTINGENCY_SUPPORTED_VERTICALS:
+        reason = "Standard lines are available for Solar and Wind projects only."
+    elif protected:
+        reason = "Reference projects are read-only; create a working copy to add lines."
+    elif storage_refusal:
+        reason = storage_refusal.message
+    can_apply = reason is None and bool(plan["counts"]["ADD"])
+    return _json({
+        "ok": True,
+        "sheet": sheet,
+        "plan": plan,
+        "can_apply": can_apply,
+        "refusal": reason,
+        "apply": {
+            "url": "/v2/model-react/costlines/standard-additions",
+            "method": "form",
+            "csrf_token": "" if reason else mutation_token(request, project, "standard-additions-add"),
+            "content_hash": tokens["content_hash"],
+            "workbook_version": tokens["workbook_version"],
+        },
+        "disclosure": ("Adding lines is a separate saved action: it is not part of the staged Save Changes, it never runs the model, and it "
+                       "marks the Last Run out of date."),
+    })
+
+
+@router.post("/model-react/costlines/standard-additions")
+async def react_standard_additions_apply(request: Request):
+    """Explicit, user-confirmed creation of missing standard lines at an explicit 0 (see ``standard_additions_commands``)."""
+    from app.v2.standard_additions_commands import StandardAdditionError, add_standard_lines
+    from app.workbook.mutation_csrf import validate_mutation_token
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "Invalid JSON body."}, 400)
+        if not isinstance(body, Mapping):
+            return _json({"ok": False, "code": "INVALID_JSON", "message": "JSON object expected."}, 400)
+        raw_codes = body.get("codes")
+    else:
+        body = await request.form()
+        raw_codes = body.getlist("codes") if hasattr(body, "getlist") else body.get("codes")
+    project = str(body.get("project") or "").strip()
+    sheet = str(body.get("sheet") or "").strip().lower()
+    ctx = _standard_additions_context(request, project, sheet)
+    if isinstance(ctx, JSONResponse):
+        return ctx
+    user, record, owner = ctx
+    if not validate_mutation_token(request, project, body.get("csrf_token"), "standard-additions-add"):
+        return _json({"ok": False, "code": "CSRF_INVALID", "message": "Invalid mutation CSRF token."}, 403)
+    if str(body.get("confirm") or "").strip().lower() not in ("1", "true", "yes"):
+        return _json({"ok": False, "code": "CONFIRMATION_REQUIRED",
+                      "message": "Adding standard lines needs an explicit confirmation. Nothing was changed."}, 422)
+    if _is_protected(record):
+        return _json({"ok": False, "code": "PROTECTED_REFERENCE", "message": "Reference projects are read-only."}, 403)
+    if isinstance(raw_codes, str):
+        raw_codes = [c for c in raw_codes.replace(",", " ").split() if c]
+    if not isinstance(raw_codes, (list, tuple)) or not all(isinstance(c, str) for c in raw_codes):
+        return _json({"ok": False, "code": "INVALID_CODES", "message": "codes must be a list of standard line codes."}, 422)
+    try:
+        result = add_standard_lines(
+            project_record=record, user_id=owner, sheet=sheet, codes=list(raw_codes),
+            workbook_version=str(body.get("workbook_version") or "").strip(),
+            expected_content_hash=str(body.get("content_hash") or "").strip())
+    except StandardAdditionError as exc:
+        message = str(exc)
+        return _json({"ok": False, "code": exc.code,
+                      "message": message if message.endswith("Nothing was changed.") else message + " Nothing was changed."}, exc.status)
+    tokens, failure = _identity_tokens(record, owner)
+    if failure is not None:
+        return failure
+    return _json({
+        "ok": True, "sheet": sheet, "changed": result["changed"], "created": result["created"],
+        "already_present": result["already_present"],
+        "save": {"content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
+                 "csrf_token": mutation_token(request, project or record.project_code, "standard-additions-add")},
+    })
+
+
 @router.post("/model-react/costlines/contingency")
 async def react_costlines_contingency_set(request: Request):
     """Set or clear the typed C.13 (capex) or B.13 (opex) contingency %."""
