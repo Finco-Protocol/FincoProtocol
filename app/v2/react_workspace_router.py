@@ -1139,7 +1139,7 @@ def _standard_additions_group_bases(record, owner: str) -> Optional[list[dict[st
         try:
             amount = float(b["value"]) if b["value"] != "" else 0.0
         except ValueError:
-            continue
+            return None   # an unreadable base is "unavailable", never silently "no base"
         if b["used_by_run"] and amount != 0.0:
             out.append({"group": b["group"], "field_id": b["field_id"], "value": b["value"]})
     return out

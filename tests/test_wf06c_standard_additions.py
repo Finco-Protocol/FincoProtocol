@@ -457,6 +457,19 @@ def test_preview_names_a_non_zero_group_base_the_run_adds_to_the_group_lines(env
     assert not (Counter(before) - Counter(after)) and sum(a for _, a, _ in after) == sum(a for _, a, _ in before)
 
 
+def test_unreadable_group_base_is_unavailable_never_read_as_none(env, monkeypatch):
+    record = env.create("solar")
+    from app.cost_line_ledger import opex_bases as ob
+    real = ob.opex_bases
+    def garbled(*a, **kw):
+        rows = real(*a, **kw)
+        rows[0] = {**rows[0], "value": "not-a-number"}
+        return rows
+    monkeypatch.setattr(ob, "opex_bases", garbled)
+    pv = _preview(env, record).json()
+    assert pv["group_bases"] == [] and pv["group_bases_unavailable"] is True
+
+
 def test_archived_project_is_refused_without_a_write(env):
     record = env.create("solar")
     pv = _preview(env, record).json()["apply"]

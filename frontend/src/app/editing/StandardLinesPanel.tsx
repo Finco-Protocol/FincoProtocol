@@ -42,6 +42,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
       if (!alive) return;
       if (res.ok !== true) { setLoadError(res.message || "The standard-line preview could not be loaded. Nothing was changed."); return; }
       setData(res);
+      setConfirmed(false);   // a re-read can change the offered set: the explicit confirmation never carries over
       setSelected(new Set(res.plan.rows.filter((r) => r.addable).map((r) => r.code)));   // everything addable is ticked; the user confirms explicitly below
     });
     return () => { alive = false; };
