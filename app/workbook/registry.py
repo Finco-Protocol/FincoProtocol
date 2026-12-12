@@ -201,7 +201,7 @@ _ps_technical = _section("technical", "Technical Parameters", _PS, order=1, fiel
        scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.DISPLAY_ONLY,
        editable=False,
        unit="%", decimals=1, min_value=0, max_value=100,
-       description="Computed: p50_hours / (8760 × capacity_mw). Stored in snapshot for display; engine recomputes from p50_hours.",
+       description="Computed on every read: P50 hours / 8,760 h (P50 hours are full-load hours per MW, so capacity cancels). Display only; the engine uses P50 hours.",
        dependencies=(f"{_PS}.technical.capacity_mw", f"{_PS}.technical.p50_hours"),
        order=2),
 
