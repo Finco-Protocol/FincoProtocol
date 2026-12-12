@@ -808,9 +808,9 @@ def create_sub_line(
     if business_code is None:
         existing = list_business_codes_for_project(cur, project_id)
         business_code = generate_next_business_code(existing, parent_category_code)
-    elif source == "reference_seed" and _REFERENCE_DETAIL_CODE_RE.match(business_code):
-        # Public generic seeded detail rows have the stable C.xx.xx taxonomy.
-        # User-created rows remain restricted to the C.xx.Uxxx namespace.
+    elif source in ("reference_seed", "standard_addition") and _REFERENCE_DETAIL_CODE_RE.match(business_code) and business_code.startswith(parent_category_code + "."):
+        # Public generic seeded detail rows (and the explicit, user-confirmed "add missing standard line" action, WF06C) have the
+        # stable C.xx.xx taxonomy.  User-created rows remain restricted to the C.xx.Uxxx namespace.
         pass
     else:
         validate_business_code(business_code)

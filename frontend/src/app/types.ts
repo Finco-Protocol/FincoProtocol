@@ -445,6 +445,8 @@ export interface CostLinesPayload {
   lines: CostLinePayload[];
   /** WF-06B additive ledger classification and saved group subtotals; `null` when unavailable (never fabricated). */
   projection?: CostLinesProjection | null;
+  /** WF06C: read-only scope guidance over the SAVED group totals (never an amount change); empty when nothing applies. */
+  advisories?: Array<{ code: string; severity: "info"; groups: string[]; message: string }>;
   /** FINCO56: typed C.13 / B.13 percentage contingency authority (pure metadata; mutation command lives under save.contingency). */
   contingency?: CostLineContingencyInfo | null;
   save: {
