@@ -3360,12 +3360,13 @@ async def v2_workbook_run(
             override = apply_profiles(override, pis_draft.snapshot_origin.get(capex_profile_key),
                                       project_id=project_record.project_id, scenario_overrides=_scenario_overrides_for_fold)
         except CapexProfileBindingError as exc:
-            # Batch E (E1): same fail-closed refusal, now typed for JSON clients and worded by the reviewed table (never the raw exception).
-            from app.v2.run_failure_locator import capex_profile_refusal
-            _profile_refusal = capex_profile_refusal(exc)
+            # Batch E (E1): the same fail-closed refusal, now typed for JSON clients (reviewed wording + locator). The HTMX / form paths are unchanged
+            # (they keep the binder's own specific code and text, which the existing lifecycle tests assert).
             if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
-                return JSONResponse(_profile_refusal, status_code=409, headers={"Cache-Control": "no-store"})
-            return _htmx_error(_profile_refusal["message"], ws) if is_htmx else _non_htmx_error(_profile_refusal["message"])
+                from app.v2.run_failure_locator import capex_profile_refusal
+                return JSONResponse(capex_profile_refusal(exc), status_code=409, headers={"Cache-Control": "no-store"})
+            msg = str(exc)
+            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
 
     # ON-08 OD-1(A): after the LAST geometry-affecting replacement of ``override`` and BEFORE the D-029 fingerprint, re-derive only the two
     # generic-SHL period indices for a persisted, factory-generic Solar/Wind Working Copy. Not eligible = same object, byte-for-byte unchanged.

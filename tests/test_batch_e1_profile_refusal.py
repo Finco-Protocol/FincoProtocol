@@ -91,7 +91,7 @@ def test_unbindable_saved_profile_is_a_typed_refusal_with_the_profile_editor_and
     assert get_workspace_state(record.user_id, record.project_id).draft_snapshot == snapshot
 
 
-def test_browser_form_and_htmx_clients_get_the_reviewed_wording_not_the_raw_exception(env):
+def test_browser_form_and_htmx_clients_keep_the_binders_specific_refusal_unchanged(env):
     from urllib.parse import unquote_plus
     from app.workbook.financing_csrf import issue_token
     from types import SimpleNamespace
@@ -106,9 +106,9 @@ def test_browser_form_and_htmx_clients_get_the_reviewed_wording_not_the_raw_exce
     form = env.client.post("/v2/workbook/run", data=data, follow_redirects=False)
     assert form.status_code == 303
     flash = unquote_plus(form.headers["location"])
-    assert "(Reference: CAPEX_PROFILE_NOT_BINDABLE)" in flash and "weights for" not in flash
+    assert "CAPEX_PROFILE_PERIOD_COUNT_MISMATCH" in flash
     htmx = env.client.post("/v2/workbook/run", data=data, headers={"HX-Request": "true"})
-    assert "(Reference: CAPEX_PROFILE_NOT_BINDABLE)" in htmx.text and "weights for" not in htmx.text
+    assert "CAPEX_PROFILE_PERIOD_COUNT_MISMATCH" in htmx.text
 
 
 def test_removing_the_profile_or_using_a_shape_profile_lets_the_same_inputs_run(env):
