@@ -961,7 +961,40 @@ def _costlines_contingency_info(
         "editable": editable,
         "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
         "scenario_id": str(scenario_id) if scenario_id else None,
+        "derived": _capex_contingency_derived(record, ws, pis, scenario_overrides, pct) if sheet == "capex" and not scenario_blocked else None,
     }
+
+
+def _capex_contingency_derived(
+    record: Any, ws: Any, pis: Any, scenario_overrides: Optional[Mapping[str, Any]], pct: Optional[float],
+) -> Optional[dict[str, Any]]:
+    """Batch E (E2): the derived C.13 amount the Run adds, read from the SAME fold the Run uses.
+
+    The saved draft is folded by ``apply_user_sub_lines_replacing_base`` (REPLACE semantics: a category with active lines is owned by them, one
+    without keeps its base amount; the typed percentage is applied last, exactly as the Run does). The basis is the canonical eligible sum
+    (``capex_basis_keur``: C.01-C.12 and C.14-C.16, never C.13 / C.17 / C.18), the amount is the folded C.13, the all-in is the folded total.
+    Read-only; not a line, not editable and not a Run result. ``None`` (never zero) when the fold cannot be built."""
+    try:
+        from app.contingency_authority import capex_basis_keur
+        from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+        from app.workbook.service import WorkbookService
+
+        if pis is None and ws is not None:
+            pis = WorkbookService.build_draft_input_set_from_workspace(ws)
+        if pis is None:
+            return None
+        capex = WorkbookService.to_projectinputs(pis).capex
+        folded = apply_user_sub_lines_replacing_base(capex, project_id=record.project_id, scenario_overrides=scenario_overrides)
+        basis = float(capex_basis_keur(folded))
+        amount = float(folded.contingencies.amount_keur)
+        if not all(math.isfinite(v) for v in (basis, amount)):
+            return None
+        if pct is None:
+            return {"mode": "reference_amount", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": None}
+        # all-in = the hard CAPEX the Run reports (C.01-C.16): the eligible basis plus the derived C.13 (financing/reserve groups are calculated, not lines)
+        return {"mode": "percentage", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": basis + amount}
+    except Exception:  # noqa: BLE001 - guidance only; never a guessed figure
+        return None
 
 
 def _costlines_advisories(sheet: str, projection: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:

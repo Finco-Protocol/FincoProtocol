@@ -35,6 +35,7 @@ NO_ENGINE_RUN = {
     "app/capex_profiles/service.py": "Save validation (materialises, never runs the engine)",
     "app/services/run_service.py": "legacy /run routes: refused through the guarded snapshot builder (main_web)",
     "app/v2/react_opex_projection.py": "read-only Phase 2A operating-model OPEX preview (no construction/financing CAPEX profile solve)",
+    "app/v2/react_workspace_router.py": "Batch E2: read-only C.13 contingency amount shown in the cost grid (folds saved lines to display the Run's basis; never runs the engine)",
 }
 
 

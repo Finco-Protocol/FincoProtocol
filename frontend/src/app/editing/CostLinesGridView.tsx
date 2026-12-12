@@ -1100,6 +1100,12 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                       ? `Unset (reference rule: ${contingency.reference_pct}%)`
                       : "Unset (reference amount)"}
               </span>
+              {contingency.derived?.mode === "percentage" && contingency.derived.amount_keur !== null && (
+                <span className="rx-note" data-contingency-derived={sheet} data-derived-amount={String(contingency.derived.amount_keur)}>
+                  {" "}= {fmtKeur(contingency.derived.amount_keur)} {unit} on {fmtKeur(contingency.derived.basis_keur)} {unit} of eligible saved CAPEX
+                  {contingency.derived.all_in_total_keur !== null ? `; all-in saved CAPEX ${fmtKeur(contingency.derived.all_in_total_keur)} ${unit}` : ""}.
+                  {" "}Derived by the model, not a line; unsaved line edits are not included.
+                </span>)}
             </span>
             <span className="ci-contingency-controls">
               <input

@@ -224,7 +224,7 @@ interface RunIntentBody {
 
 /** Batch A: the bounded pointer the server attaches to an allow-listed refusal (`app/v2/run_failure_locator.py`). Presentation only. */
 export interface RunFailureLocator {
-  kind: "CAPEX_LINES" | "FIELD" | "STORAGE_CONTRACT";
+  kind: "CAPEX_LINES" | "FIELD" | "STORAGE_CONTRACT" | "CAPEX_PROFILE";
   editor: { href: string; label: string };
   categories?: Array<{ category: string; timing_total_pct: number; lines: Array<{ line_id: string; label: string }> }>;
   label?: string;
@@ -238,7 +238,7 @@ export function asRunFailureLocator(raw: unknown): RunFailureLocator | undefined
   const value = raw as Record<string, unknown>;
   const editor = value.editor as Record<string, unknown> | undefined;
   if (!editor || typeof editor.href !== "string" || typeof editor.label !== "string" || !LOCATOR_HREFS.has(editor.href)) return undefined;
-  if (value.kind !== "CAPEX_LINES" && value.kind !== "FIELD" && value.kind !== "STORAGE_CONTRACT") return undefined;
+  if (value.kind !== "CAPEX_LINES" && value.kind !== "FIELD" && value.kind !== "STORAGE_CONTRACT" && value.kind !== "CAPEX_PROFILE") return undefined;
   const text = (v: unknown) => (typeof v === "string" ? v.slice(0, 80) : "");
   const categories = Array.isArray(value.categories)
     ? value.categories.slice(0, 20).map((c) => {

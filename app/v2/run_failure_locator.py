@@ -39,8 +39,12 @@ _EXISTING_TOKENS: tuple[str, ...] = (
     "F3_MATURITY_NOT_ON_OPERATING_BOUNDARY", "F3_DRAW_OUTSIDE_CONSTRUCTION", "F3_GRACE_EXCEEDS_MATURITY",
 )
 
+#: Batch E (E1): a SAVED monthly CAPEX profile that can no longer be bound to the saved inputs (for example an explicit percentage list that
+#: no longer matches a changed construction duration). The refusal is raised before any reservation, engine call or write.
+CAPEX_PROFILE_NOT_BINDABLE = "CAPEX_PROFILE_NOT_BINDABLE"
+
 #: The complete allow-list. A JSON client never receives a ``reason_code`` outside this set.
-REASON_CODES: frozenset[str] = frozenset({code for _, code in _CAUSE_TOKENS} | set(_EXISTING_TOKENS))
+REASON_CODES: frozenset[str] = frozenset({code for _, code in _CAUSE_TOKENS} | set(_EXISTING_TOKENS) | {CAPEX_PROFILE_NOT_BINDABLE})
 
 CAPEX_TIMING_EDITOR = {"href": "#inputs/capex/monthly", "label": "CAPEX · Monthly schedule"}
 STORAGE_EDITOR = {"href": "#inputs/technical", "label": "Technical (Storage panel)"}
@@ -156,3 +160,33 @@ def locator_for(code: Optional[str], pi: Any, project_id: str, scenario_override
     if code is not None and code.startswith("BESS_"):
         return storage_locator()
     return None
+
+
+# Reviewed, bounded explanations of WHY a stored profile cannot be bound (keyed by the typed code the binder raised). Never the exception text.
+_PROFILE_REASONS: dict[str, str] = {
+    "CAPEX_PROFILE_PERIOD_COUNT_MISMATCH": "an explicit monthly percentage list no longer has one entry per construction month",
+    "CAPEX_PROFILE_MILESTONE_MONTH_INVALID": "a single-month milestone lies outside the construction months",
+    "CAPEX_PROFILE_LEAF_UNKNOWN": "a profiled line no longer exists, is switched off or carries no amount",
+    "CAPEX_PROFILE_LEAF_CATEGORY_MISMATCH": "a profiled line no longer belongs to its CAPEX group",
+    "CAPEX_BINDING_FINANCING_STRUCTURE_UNSUPPORTED": "this financing structure owns its own construction timeline",
+    "CAPEX_BINDING_EXPLICIT_CONSTRUCTION_UNSUPPORTED": "the project already carries an explicit construction schedule",
+    "CAPEX_BINDING_MANUAL_FINANCING_COSTS_UNSUPPORTED": "manual financing costs are entered, so a monthly profile would count them twice",
+}
+_PROFILE_CODE = re.compile(r"^(CAPEX_PROFILE|CAPEX_BINDING)_[A-Z0-9_]{2,48}$")
+
+
+def capex_profile_refusal(exc: BaseException) -> dict:
+    """Typed pre-Run refusal body for a stored monthly CAPEX profile that cannot bind (never the exception text).
+
+    The Run is refused exactly as before - nothing is approximated, rescaled, re-timed or defaulted, nothing is reserved or saved and the
+    previous Last Run is unchanged - but a JSON client now receives the allow-listed code, a bounded reason and the existing profile editor
+    instead of an opaque redirect to a legacy page."""
+    code = str(getattr(exc, "code", "") or "")
+    detail = code if _PROFILE_CODE.match(code) else ""
+    reason = _PROFILE_REASONS.get(detail, "the saved timing, lines or financing structure no longer fit a monthly profile")
+    from app.v2.router import _PRECISE_CAUSE_MESSAGES        # the reviewed wording lives with the other reviewed refusals
+    message = _PRECISE_CAUSE_MESSAGES[CAPEX_PROFILE_NOT_BINDABLE]
+    return {"ok": False, "outcome": "REFUSED", "error_code": CAPEX_PROFILE_NOT_BINDABLE, "reason_code": CAPEX_PROFILE_NOT_BINDABLE,
+            "message": message,
+            "locator": {"kind": "CAPEX_PROFILE", "editor": dict(CAPEX_TIMING_EDITOR), "label": _label(reason),
+                        **({"detail_code": detail} if detail else {})}}
