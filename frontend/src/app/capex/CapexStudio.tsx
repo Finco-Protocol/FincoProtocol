@@ -7,7 +7,7 @@ import { formatMoneyText } from "../units";
 import { useReportPrecision } from "../ReportPrecision";
 import { parsePercentages } from "./profileImport";
 import { takeProfileFocus } from "./profileFocus";
-import { emptyProfileRow, sameDraftRow, SHAPE_LABEL } from "./profileDraft";
+import { emptyProfileRow, sameDraftRow, SHAPE_LABEL, type ProfileDraftRow } from "./profileDraft";
 import { EnsureCapexProfileDraft, useCapexProfileDraft } from "./ProfileDraftProvider";
 import { ProfileRowEditor, ProfileShapeSelect, ProfileDraftActions, ProfileDraftNotice } from "./ProfileRowEditor";
 
@@ -79,6 +79,7 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
         {binding.saved && !binding.bound && `A saved profile exists but cannot be applied (${binding.code}). The Run will refuse to execute until it is corrected or removed.`}
         {" "}Construction: {data.months} months ({data.timeline.available ? data.timeline.source : data.timeline.reason}). Save writes only this profile and never runs the model. {data.semantics.idc_and_sources_uses}
       </p>
+      <DurationDisclosure months={data.months} saved={saved} draft={draft} />
       {orphans.length > 0 && (
         <div className="rx-banner rx-banner-stale" role="status" data-capex-orphans={orphans.length}>
           <strong>Saved profile for {orphans.length === 1 ? "a line that is" : `${orphans.length} lines that are`} not active:</strong>{" "}
@@ -215,5 +216,31 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
       </div>
 
     </section>
+  );
+}
+
+/** Batch E follow-up (E1b): how each SAVED / staged shape reacts to a change of the construction duration. Presentation only — it reads the
+ *  shapes already held by the draft and states the binder's existing rules (``app/capex_profiles/contract.py::build_weights``); nothing is
+ *  computed, rescaled, re-timed or saved here. */
+function DurationDisclosure({ months, saved, draft }: { months: number; saved: Record<string, ProfileDraftRow>; draft: Record<string, ProfileDraftRow> }) {
+  const count = (rows: Record<string, ProfileDraftRow>, shape: string) => Object.values(rows).filter((r) => r.shape === shape).length;
+  const savedExplicit = count(saved, "EXPLICIT"), savedMilestone = count(saved, "MILESTONE");
+  const stagedExplicit = count(draft, "EXPLICIT"), stagedMilestone = count(draft, "MILESTONE");
+  const staged = stagedExplicit !== savedExplicit || stagedMilestone !== savedMilestone;
+  const items = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+  return (
+    <details className="rx-note" data-capex-duration-disclosure="true" data-capex-saved-explicit={savedExplicit} data-capex-saved-milestone={savedMilestone}>
+      <summary>If the construction duration changes ({months} months now)</summary>
+      <ul>
+        <li>{SHAPE_LABEL.UNIFORM ?? "Uniform"}, {SHAPE_LABEL.FRONT_LOADED ?? "Front-loaded"} and {SHAPE_LABEL.BACK_LOADED ?? "Back-loaded"} shapes follow the saved duration: their monthly weights are recalculated from it at Preview and at Run.</li>
+        <li>{SHAPE_LABEL.EXPLICIT ?? "Explicit"} monthly percentages need exactly one entry per construction month. They are never stretched, cut or rescaled: after any duration change the Run is refused until you correct them here.</li>
+        <li>A milestone (one month) keeps its month number. It is not moved; if it falls after the last construction month the Run is refused until you correct it.</li>
+      </ul>
+      <p data-capex-duration-counts="true">
+        Saved profile: {items(savedExplicit)} with explicit percentages, {items(savedMilestone)} with a milestone.
+        {staged ? ` Unsaved draft: ${items(stagedExplicit)} explicit, ${items(stagedMilestone)} milestone.` : ""}
+        {" "}Nothing here changes the profile; a change takes effect only when you save, and the model runs only when you Run.
+      </p>
+    </details>
   );
 }

@@ -259,7 +259,7 @@ export function OpexLineYears({ project, reloadKey, onMutated }: { project: stri
                   {d.values.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}
                 </tr>)),
             ])}
-            <tr data-opex-lines-row="contingency"><th scope="row">Applied contingency ({data.contingency.rate_pct.toFixed(1)}%)</th><td />{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
+            <tr data-opex-lines-row="contingency"><th scope="row" title="Contingency on these line items only. The Run applies the B.13 percentage to all OPEX of the same period, including the group base amounts: see the OPEX projection studio.">Contingency on these line items ({data.contingency.rate_pct.toFixed(1)}%)</th><td />{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
             <tr data-opex-lines-row="total"><th scope="row">Total of line items</th><td />{data.totals.including_contingency.map((v, i) => <td key={i} className="fm-num"><strong>{cell(v)}</strong></td>)}</tr>
           </tbody>
         </table>

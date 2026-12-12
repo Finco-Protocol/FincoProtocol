@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import time
 from typing import Any, Mapping, Optional
 
@@ -197,6 +198,53 @@ def _runtime_project_admitted(project_type_raw: str) -> bool:
         except Exception:  # noqa: BLE001
             return False
     return False
+
+
+#: Batch E (E2b): states of the read-only B.13 breakdown. Only ``CALCULATED`` carries figures; every other state carries none (never a zero).
+B13_CALCULATED = "CALCULATED"
+B13_NOT_APPLIED = "NOT_APPLIED"
+B13_UNSUPPORTED = "UNSUPPORTED"
+
+
+def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, authority_pct, authority_source: str) -> dict[str, Any]:
+    """How the canonical period OPEX of THIS preview splits into the B.13 contingency and its same-period basis.
+
+    No formula of its own: the engine evaluates ``opex_year(t) = S(t) + p * S(t)`` (``finco_core.opex.projections``; S = every fixed OPEX
+    item of that operating year, B.13 excluded) and both period mappings it uses (legacy ``annual x day_fraction`` and the dated sub-period
+    split) are sums of ``opex_year`` times a weight. So every canonical period amount is exactly ``(1 + p) x basis`` and its B.13 part is
+    ``amount x p / (1 + p)``. That identity holds only for ONE percentage item over plain fixed items, so anything else is refused (no
+    figures): the hierarchical OPEX engine, Storage (native dispatch costs are added to period OPEX outside the B.13 basis), several
+    percentage items, a fixed-amount contingency item, or a typed percentage that the folded inputs do not carry. Returns the
+    ``factor`` (``p / (1 + p)``) applied by the caller to the engine's own period amounts; read-only, nothing is written or run."""
+    from app.contingency_authority import OPEX_BASIS_SAME_PERIOD, OPEX_CONTINGENCY_ITEM_NAME
+
+    base = {"basis_mode": OPEX_BASIS_SAME_PERIOD, "source": authority_source, "pct": None, "factor": None, "reason": None,
+            "formula": "B.13[period] = p x OPEX excluding B.13 [same period]; all-in = basis + B.13"}
+
+    def refused(reason: str) -> dict[str, Any]:
+        return {**base, "status": B13_UNSUPPORTED, "reason": reason}
+
+    if str(project_type or "").strip().lower() == "storage":
+        return refused("Storage projects: the native dispatch costs are added to period OPEX outside the B.13 basis, so no split is shown.")
+    if hierarchical:
+        return refused("This project uses the hierarchical OPEX model; its contingency is not a single same-period percentage.")
+    pct_items = [i for i in opex_items if float(getattr(i, "percentage_of_opex", 0.0) or 0.0) > 0]
+    fixed_contingency = [i for i in opex_items if getattr(i, "name", "") == OPEX_CONTINGENCY_ITEM_NAME
+                         and float(getattr(i, "percentage_of_opex", 0.0) or 0.0) <= 0 and float(getattr(i, "y1_amount_keur", 0.0) or 0.0) != 0]
+    if len(pct_items) > 1:
+        return refused("The model inputs carry more than one percentage contingency item.")
+    if fixed_contingency:
+        return refused("The model inputs carry a fixed contingency amount, not a percentage.")
+    p = float(pct_items[0].percentage_of_opex) if pct_items else 0.0
+    if not math.isfinite(p) or p > 1.0:
+        return refused("The model inputs carry an invalid contingency percentage.")
+    if authority_pct is not None and abs(float(authority_pct) / 100.0 - p) > 1e-12:
+        return refused("The saved contingency percentage and the model inputs disagree.")
+    if not pct_items and authority_pct is None:
+        return {**base, "status": B13_NOT_APPLIED,
+                "reason": "No contingency percentage is set, so the Run adds no B.13 contingency (a reference rate, if shown elsewhere, is for information only)."}
+    return {**base, "status": B13_CALCULATED, "pct": p * 100.0, "factor": p / (1.0 + p),
+            "source": authority_source if authority_pct is not None else "reference_rule"}
 
 
 def build_operating_preview(
@@ -396,6 +444,14 @@ def build_operating_preview(
                 ),
             )
 
+        # Batch E (E2b): the B.13 split of THIS preview's own canonical period amounts (same fold and same authority as the Run; no engine call).
+        from app.services.capex_sub_lines_integration import _load_contingency_pct
+        b13_pct, b13_source = _load_contingency_pct(snap_before.record.project_id, scenario_overrides, "opex")
+        b13 = b13_decomposition(
+            override.opex, project_type=getattr(snap_before.record, "project_type", ""),
+            hierarchical=getattr(override, "hierarchical_opex_capability", None) is not None,
+            authority_pct=b13_pct, authority_source=b13_source)
+
         snap_mid = _capture_opex_read_snapshot(owner, snap_before.record.project_id)
         if (
             snap_mid.token != snap_before.token
@@ -433,6 +489,7 @@ def build_operating_preview(
             freshness_info=freshness_info,
         )
 
+    b13_factor = b13["factor"] if b13["status"] == B13_CALCULATED else None
     periods_out: list[dict[str, Any]] = []
     cal_map: dict[int, dict[str, Any]] = {}
     op_map: dict[int, dict[str, Any]] = {}
@@ -442,6 +499,7 @@ def build_operating_preview(
         rev = float(p.revenue_keur)
         opex = float(p.opex_keur)
         ebitda = float(p.ebitda_keur)
+        b13_part = opex * b13_factor if b13_factor is not None else None
         periods_out.append({
             "period_index": int(p.period_index),
             "period_start": p.period_start.isoformat(),
@@ -452,6 +510,8 @@ def build_operating_preview(
             "is_operation": bool(p.is_operation),
             "day_fraction": float(p.day_fraction),
             "operating_expenses_keur": opex,
+            "contingency_b13_keur": b13_part,
+            "opex_excl_contingency_keur": None if b13_part is None else opex - b13_part,
             "revenue_keur": rev,
             "ebitda_keur": ebitda,
         })
@@ -461,10 +521,15 @@ def build_operating_preview(
                 "calendar_year": cal_year,
                 "has_operation": False,
                 "operating_expenses_keur": 0.0,
+                "contingency_b13_keur": None if b13_factor is None else 0.0,
+                "opex_excl_contingency_keur": None if b13_factor is None else 0.0,
                 "revenue_keur": 0.0,
                 "ebitda_keur": 0.0,
             },
         )
+        if b13_part is not None:
+            c_row["contingency_b13_keur"] += b13_part
+            c_row["opex_excl_contingency_keur"] += opex - b13_part
         c_row["has_operation"] = bool(c_row["has_operation"] or p.is_operation)
         c_row["operating_expenses_keur"] += opex
         c_row["revenue_keur"] += rev
@@ -513,6 +578,12 @@ def build_operating_preview(
         "calendar_years": cal_years,
         "operating_years": op_years,
         "kpis": kpis,
+        "contingency": {
+            "status": b13["status"], "pct": b13["pct"], "source": b13["source"], "basis_mode": b13["basis_mode"],
+            "formula": b13["formula"], "reason": b13["reason"],
+            "period_convention": ("Canonical model periods; calendar-year figures are sums of those periods, so the first and last "
+                                  "operating calendar years are partial (actual days), not annualised."),
+        },
         "scope_note": (
             "Calculated from the pre-financing canonical operating model (Phase 2A) over the current saved inputs, "
             "prorated by actual period dates/day-fractions. Depreciation, EBIT, tax, financing, DSCR and SHL require "
