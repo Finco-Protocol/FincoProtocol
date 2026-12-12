@@ -188,6 +188,8 @@ export type AmountCell = { ok: true; core: string; written: PasteUnit | null } |
  * into a different unit.  A marker on both sides, or any space variant (NBSP, narrow NBSP, full-width forms), cannot bypass this.
  */
 export function readAmountCell(raw: string): AmountCell {
+  // NFKC folds look-alike spaces, full-width forms and marker letters, but it would also turn footnote / circled digits (1500², ①) into real digits: refuse those first.
+  if (/[\p{No}\p{Nl}]/u.test(raw)) return { ok: false, message: "Not a number (footnote or special digit characters are not read). Remove them from the cell." };
   const text = raw.normalize("NFKC").trim();
   let core = text, prefix: string | null = null, suffix: string | null = null;
   const pre = MARKER_PREFIX.exec(core);
@@ -198,6 +200,13 @@ export function readAmountCell(raw: string): AmountCell {
   // Any other currency symbol or code, or a word, is refused here. Remaining stray characters are refused by the declared-format check and the number validator.
   if (/\p{Sc}|[a-z]{2,}/iu.test(core)) {
     return { ok: false, message: "Only euro amounts can be pasted (€, EUR, k€, kEUR). Other currencies and text are refused and never converted. Remove the marker or fix the cell." };
+  }
+  // Spaces may only group thousands (1 234 567,5): otherwise "1 5" or "12 3456" would be glued into a different amount.
+  const tokens = core.trim().split(/\s+/).filter((t) => t !== "");
+  if (tokens.length > 1) {
+    const last = tokens.length - 1;
+    const grouped = tokens.every((t, i) => (i === 0 ? /^[(+\-\u2212]*\d{1,3}$/ : i === last ? /^\d{3}(?:[.,]\d+)?\)?$/ : /^\d{3}$/).test(t));
+    if (!grouped) return { ok: false, message: "Spaces inside the number may only separate thousands in groups of exactly 3 digits (1 234 567)." };
   }
   const marker = prefix ?? suffix;
   return { ok: true, core: core.trim(), written: marker === null ? null : unitOf(marker) };

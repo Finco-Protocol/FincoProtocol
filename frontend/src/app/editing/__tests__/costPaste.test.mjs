@@ -324,3 +324,18 @@ test('one blocking row in a multi-row paste: nothing is stageable (all-or-nothin
   const fixed = plan('Wind Turbines\t10\nSite Civil Works\t€ 1.500\n', { unit: 'EUR', decimalMark: ',' });
   assert.equal(fixed.canStage, true); assert.deepEqual(fixed.rows.map((r) => r.newKeur), ['0.01', '1.5']);
 });
+
+test('footnote / circled / sub- and superscript digits are never folded into the amount (review finding)', () => {
+  for (const cell of ['1500²', '1500¹', '1500③', '1500①', '1500₂', '15⁰⁰', '²1500']) {
+    for (const unit of ['kEUR', 'EUR']) assert.equal(one(cell, { unit }).status, 'invalid', `${cell} ${unit}`);
+  }
+  assert.equal(one('１５００', { unit: 'kEUR' }).newKeur, '1500');          // genuine full-width digits are still read exactly
+});
+
+test('spaces inside a number may only group thousands (review finding)', () => {
+  for (const cell of ['1 5', '12 3456', '1 2.5', '1 23', '12 34 567', '1  50']) assert.equal(one(cell, { unit: 'kEUR' }).status, 'invalid', cell);
+  assert.equal(one('1 234', { unit: 'kEUR' }).newKeur, '1234');
+  assert.equal(one('1 234 567.5', { unit: 'kEUR' }).newKeur, '1234567.5');
+  assert.equal(one(`1${NNBSP}234${NBSP}567`, { unit: 'kEUR' }).newKeur, '1234567');
+  assert.equal(one('€ 1 234,5', { unit: 'EUR', decimalMark: ',' }).newKeur, '1.2345');
+});
