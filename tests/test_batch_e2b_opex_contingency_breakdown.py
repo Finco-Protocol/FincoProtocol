@@ -13,7 +13,7 @@ The oracles below are computed by hand from the saved inputs (never by the code 
 * one line of 100 kEUR at 0 % plus a saved Security base of 20 kEUR (escalated at the accepted flat 2 %): Year-1 basis 120, B.13 6, all-in 126;
 * a typed 0 % is an explicit 0; no percentage means the Run adds no B.13 and NO figure is shown (never a guessed zero);
 * a scenario percentage replaces the project percentage; a stale scenario makes the whole preview unavailable;
-* the sum over periods equals the Run's own ``total_opex_keur`` and its B.13 share is exactly p / (1 + p) of it.
+* the sum over periods equals the committed Run's ``total_opex_keur`` at 5 %, its basis equals a committed Run at 0 %, and B.13 is their difference.
 Reading never runs the model, reserves a Run, writes Run History or changes the workspace.
 """
 from __future__ import annotations
@@ -126,11 +126,10 @@ def test_hand_oracle_100_110_121_at_5_percent_and_full_year_rates(env):
     cont = op["contingency"]
     assert cont["status"] == "CALCULATED" and cont["pct"] == pytest.approx(5.0) and cont["source"] == "project"
     assert cont["basis_mode"] == "SAME_PERIOD_OTHER_OPEX"
-    hand = {1: (100.0, 5.0, 105.0), 2: (110.0, 5.5, 115.5), 3: (121.0, 6.05, 127.05)}
-    for year, (basis, b13, all_in) in hand.items():                                           # the hand full-year rates
-        assert math.isclose(_hand_full_year(100.0, 0.10, year), basis, abs_tol=TOL)
-        assert math.isclose(0.05 * basis, b13, abs_tol=TOL) and math.isclose(basis + b13, all_in, abs_tol=TOL)
-    _assert_periods_follow_hand_rates(op, lambda y: _hand_full_year(100.0, 0.10, y), 5.0, record)
+    # hand full-year rates (operating years 1-3): basis 100 / 110 / 121, B.13 5 / 5.5 / 6.05, all-in 105 / 115.5 / 127.05; every period
+    # below must equal those rates times its hand day weight
+    hand = {1: 100.0, 2: 110.0, 3: 121.0}
+    _assert_periods_follow_hand_rates(op, lambda y: hand[y] if y in hand else _hand_full_year(100.0, 0.10, y), 5.0, record)
     # calendar years are sums of periods (partial first/last years prorated by actual days), and split exactly into basis + B.13
     for c in op["calendar_years"]:
         assert math.isclose(c["contingency_b13_keur"] + c["opex_excl_contingency_keur"], c["operating_expenses_keur"], abs_tol=TOL)
@@ -183,13 +182,9 @@ def test_scenario_percentage_replaces_the_project_percentage_and_a_stale_scenari
                         base.scenario_id if base else "", dict(get_workspace_state(record.user_id, record.project_id).draft_snapshot),
                         overrides={"_contingency_pct_overrides": {"opex": 8}})
     assert scen is not None and select_scenario(record.user_id, record.project_id, scen.scenario_id)
-    is_base = False
     op = _preview(env, record)
-    if is_base:                                   # the Base case carries no overrides by contract: the project 5 % stays authoritative
-        assert op["contingency"]["pct"] == pytest.approx(5.0) and op["contingency"]["source"] == "project"
-    else:
-        assert op["contingency"]["pct"] == pytest.approx(8.0) and op["contingency"]["source"] == "scenario_override"
-        _assert_periods_follow_hand_rates(op, lambda y: 100.0, 8.0, record)
+    assert op["contingency"]["pct"] == pytest.approx(8.0) and op["contingency"]["source"] == "scenario_override"
+    _assert_periods_follow_hand_rates(op, lambda y: 100.0, 8.0, record)
     # a scenario the workspace points at that no longer exists: the preview is unavailable, never a guessed split
     with sqlite3.connect(db.DB_PATH) as conn:
         conn.execute("UPDATE workspace_states SET active_scenario_id=? WHERE project_id=?", ("missing-scenario", record.project_id))
@@ -223,21 +218,31 @@ def test_deactivated_line_leaves_the_basis_exactly(env):
 
 
 @pytest.mark.parametrize("kind", ["solar", "wind"])
-def test_breakdown_reconciles_to_the_committed_run(env, kind):
+def test_breakdown_reconciles_to_two_committed_runs(env, kind):
+    """Independent of p / (1 + p): the Run's B.13 is the difference between a committed Run at 5 % and one at 0 % of the same inputs."""
+    from app.persistence.run_history_repository import get_run_history
+
+    def committed_total():
+        assert run_json(env, record).json()["outcome"] == "COMMITTED"
+        return float(get_run_history(record.user_id, record.project_id)[0].runtime_summary["total_opex_keur"])
+
     record = env.create(kind)
-    assert _set_pct(env, record, 5, kind="opex").status_code == 200
     _set_snapshot(record, opex_security_y1_keur=12.5)
+    assert _set_pct(env, record, 0, kind="opex").status_code == 200
+    run_zero = committed_total()
+    assert _set_pct(env, record, 5, kind="opex").status_code == 200
     before = _preview(env, record)
     assert before["freshness"]["matches_last_run"] is False                                   # preview != Run
-    assert run_json(env, record).json()["outcome"] == "COMMITTED"
-    from app.persistence.run_history_repository import get_run_history
-    run_total = float(get_run_history(record.user_id, record.project_id)[0].runtime_summary["total_opex_keur"])
+    run_five = committed_total()
     op = _preview(env, record)
     assert op["freshness"]["matches_last_run"] is True
     all_in = sum(p["operating_expenses_keur"] for p in op["periods"])
     b13 = sum(p["contingency_b13_keur"] for p in op["periods"])
-    assert math.isclose(all_in, run_total, rel_tol=1e-12, abs_tol=1e-6), (all_in, run_total)
-    assert math.isclose(b13, run_total * 0.05 / 1.05, rel_tol=1e-12, abs_tol=1e-6)
+    basis = sum(p["opex_excl_contingency_keur"] for p in op["periods"])
+    assert math.isclose(all_in, run_five, rel_tol=1e-12, abs_tol=1e-6), (all_in, run_five)
+    assert math.isclose(basis, run_zero, rel_tol=1e-12, abs_tol=1e-6), (basis, run_zero)          # basis == the 0 % Run's OPEX
+    assert math.isclose(b13, run_five - run_zero, rel_tol=1e-9, abs_tol=1e-6)                       # B.13 == Run(5 %) - Run(0 %)
+    assert math.isclose(b13, 0.05 * run_zero, rel_tol=1e-9, abs_tol=1e-6)                          # == 5 % x the basis
     assert math.isclose(sum(c["contingency_b13_keur"] for c in op["calendar_years"]), b13, abs_tol=1e-6)
 
 
@@ -284,9 +289,9 @@ def test_unauthenticated_and_foreign_project_reads_are_refused(env):
 
 # ── the decomposition contract itself (pure; every refusal carries no figure) ────────────────────────────────────────────────
 
-def _item(name, y1=0.0, pct=0.0):
+def _item(name, y1=0.0, pct=0.0, steps=(), overrides=()):
     from finco_core.inputs import OpexItem
-    return OpexItem(name=name, y1_amount_keur=y1, annual_inflation=0.0, percentage_of_opex=pct)
+    return OpexItem(name=name, y1_amount_keur=y1, annual_inflation=0.0, percentage_of_opex=pct, step_changes=steps, annual_overrides=overrides)
 
 
 @pytest.mark.parametrize("items,kw,status,fragment", [
@@ -297,6 +302,10 @@ def _item(name, y1=0.0, pct=0.0):
     ([_item("A", 100), _item("Contingency", pct=0.05)], {"authority_pct": 6.0, "authority_source": "project"}, "UNSUPPORTED", "disagree"),
     ([_item("A", 100)], {"authority_pct": 5.0, "authority_source": "project"}, "UNSUPPORTED", "disagree"),
     ([_item("A", 100)], {}, "NOT_APPLIED", "No contingency percentage"),
+    ([_item("A", 100), _item("B", 20), _item("B", pct=0.05)], {}, "UNSUPPORTED", "shares its name"),
+    ([_item("A", 100), _item("Contingency", pct=0.05)], {"native_bess": True}, "UNSUPPORTED", "Storage"),
+    ([_item("A", 100), _item("Contingency", steps=((2, 10.0),))], {}, "UNSUPPORTED", "fixed contingency"),
+    ([_item("A", 100), _item("Contingency", overrides=((3, 4.0),))], {}, "UNSUPPORTED", "fixed contingency"),
 ])
 def test_refusals_and_not_applied_carry_no_factor(items, kw, status, fragment):
     from app.v2.react_opex_projection import b13_decomposition

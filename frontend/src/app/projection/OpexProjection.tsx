@@ -107,7 +107,7 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
                 {r.values.map((v, i) => <td key={i} className="fm-num" data-opex-cell={`${r.code}:${data.years[i]}`}>{cell(v)}</td>)}
               </tr>
             ))}
-            <tr data-opex-row="contingency"><th scope="row" title="On the line items of this table only. The Run applies the B.13 percentage to all OPEX of the same period, including the group base amounts: see the calculated preview below.">Contingency on these line items ({data.contingency.rate_pct.toFixed(1)}%)</th>{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
+            <tr data-opex-row="contingency"><th scope="row" title="On the line items of this table only. When a contingency percentage is set, the Run applies it to all OPEX of the same period, including the group base amounts: see the calculated preview below.">Contingency on these line items ({data.contingency.rate_pct.toFixed(1)}%)</th>{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
             <tr data-opex-row="total"><th scope="row">Total nominal annual budget</th>{data.totals.including_contingency.map((v, i) => <td key={i} className="fm-num" data-opex-total={data.years[i]}><strong>{cell(v)}</strong></td>)}</tr>
           </tbody>
         </table>

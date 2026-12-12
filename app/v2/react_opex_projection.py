@@ -206,7 +206,8 @@ B13_NOT_APPLIED = "NOT_APPLIED"
 B13_UNSUPPORTED = "UNSUPPORTED"
 
 
-def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, authority_pct, authority_source: str) -> dict[str, Any]:
+def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, authority_pct, authority_source: str,
+                      native_bess: bool = False) -> dict[str, Any]:
     """How the canonical period OPEX of THIS preview splits into the B.13 contingency and its same-period basis.
 
     No formula of its own: the engine evaluates ``opex_year(t) = S(t) + p * S(t)`` (``finco_core.opex.projections``; S = every fixed OPEX
@@ -224,15 +225,21 @@ def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, auth
     def refused(reason: str) -> dict[str, Any]:
         return {**base, "status": B13_UNSUPPORTED, "reason": reason}
 
-    if str(project_type or "").strip().lower() == "storage":
+    if str(project_type or "").strip().lower() == "storage" or native_bess:
         return refused("Storage projects: the native dispatch costs are added to period OPEX outside the B.13 basis, so no split is shown.")
     if hierarchical:
         return refused("This project uses the hierarchical OPEX model; its contingency is not a single same-period percentage.")
     pct_items = [i for i in opex_items if float(getattr(i, "percentage_of_opex", 0.0) or 0.0) > 0]
+    # a fixed (non-percentage) contingency item that can carry an amount in ANY year: Year 1, a step change or an annual override
     fixed_contingency = [i for i in opex_items if getattr(i, "name", "") == OPEX_CONTINGENCY_ITEM_NAME
-                         and float(getattr(i, "percentage_of_opex", 0.0) or 0.0) <= 0 and float(getattr(i, "y1_amount_keur", 0.0) or 0.0) != 0]
+                         and float(getattr(i, "percentage_of_opex", 0.0) or 0.0) <= 0
+                         and (float(getattr(i, "y1_amount_keur", 0.0) or 0.0) != 0 or tuple(getattr(i, "step_changes", ()) or ())
+                              or tuple(getattr(i, "annual_overrides", ()) or ()))]
     if len(pct_items) > 1:
         return refused("The model inputs carry more than one percentage contingency item.")
+    # the engine keys item amounts by name: a percentage item sharing a name with another item breaks the identity, so show nothing
+    if pct_items and sum(1 for i in opex_items if getattr(i, "name", None) == getattr(pct_items[0], "name", None)) > 1:
+        return refused("The contingency item shares its name with another OPEX item.")
     if fixed_contingency:
         return refused("The model inputs carry a fixed contingency amount, not a percentage.")
     p = float(pct_items[0].percentage_of_opex) if pct_items else 0.0
@@ -450,7 +457,8 @@ def build_operating_preview(
         b13 = b13_decomposition(
             override.opex, project_type=getattr(snap_before.record, "project_type", ""),
             hierarchical=getattr(override, "hierarchical_opex_capability", None) is not None,
-            authority_pct=b13_pct, authority_source=b13_source)
+            authority_pct=b13_pct, authority_source=b13_source,
+            native_bess=bool(getattr(getattr(override, "technical", None), "bess_native_config_json", None)))
 
         snap_mid = _capture_opex_read_snapshot(owner, snap_before.record.project_id)
         if (
