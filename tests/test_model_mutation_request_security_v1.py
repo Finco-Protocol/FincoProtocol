@@ -199,6 +199,9 @@ def request_spec(env,record,operation):
                 'atad_annual_threshold_keur': 10,
             },
         }, True
+    if operation=='standard-additions-add':
+        data.update(sheet='opex',codes=['B.03.01'],confirm=True)
+        return '/v2/model-react/costlines/standard-additions',data,True
     if operation.startswith(('capex-','opex-')):
         kind,op=operation.split('-',1)
         data.update(label='Attempt',amount_keur='1',sub_line_id='unknown-row',row_version='unknown-version',parent_category_code='C.01',parent_group_code='B.09',kind='capex',contingency_pct='5')

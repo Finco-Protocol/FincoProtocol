@@ -299,8 +299,8 @@ def create_sub_line(
     if business_code is None:
         existing = list_business_codes_for_project(cur, project_id)
         business_code = generate_next_business_code(existing, parent_group_code)
-    elif source == "reference_seed" and _REFERENCE_DETAIL_CODE_RE.match(business_code):
-        # PUBLIC_GENERIC_DETAIL_V1 rows reserve the stable B.xx.xx namespace.
+    elif source in ("reference_seed", "standard_addition") and _REFERENCE_DETAIL_CODE_RE.match(business_code) and business_code.startswith(parent_group_code + "."):
+        # PUBLIC_GENERIC_DETAIL_V1 rows reserve the stable B.xx.xx namespace (also used by the explicit WF06C standard-line addition).
         pass
     else:
         validate_business_code(business_code)
