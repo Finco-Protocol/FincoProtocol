@@ -609,7 +609,7 @@ function ShlTimingNotEffective({ authority, policyBasis }: { authority: ShlTimin
   return (
     <p className="rx-note" role="note" data-shl-timing-not-effective="true" data-shl-timing-effective={authority.effective_basis ?? ""}
        data-shl-timing-differs={differs ? "true" : undefined}>
-      Not used by the Run: the saved Equity &amp; SHL terms above set the shareholder-loan timing ({effective}).
+      This SHL timing basis is not used by the Run: the saved Equity &amp; SHL terms above set the shareholder-loan timing ({effective}).
       {differs ? " The policy's SHL timing basis differs from it and has no effect." : ""} Change SHL timing in the Equity &amp; SHL terms.
     </p>
   );

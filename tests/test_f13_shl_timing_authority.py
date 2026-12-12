@@ -82,17 +82,76 @@ def test_reading_the_authority_never_writes_or_runs(env):
     assert get_run_history(USER, record.project_id) == []
 
 
+def test_a_scenario_reports_the_terms_its_own_run_resolves(env):
+    """Inherited, overridden and re-inherited Equity & SHL terms in a non-base scenario (review Low 2)."""
+    from types import SimpleNamespace
+
+    from app.persistence.scenarios_repository import get_scenario, list_scenarios, resolve_scenario_snapshot
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.input_set import ProjectInputSet
+    from app.workbook.mutation_csrf import mutation_token
+    from tests.model_mutation_csrf import post_valid_mutation
+
+    record = _project("solar")
+    _save_valuation_policy(env, record.project_code, config_json(timing="ABSOLUTE_INDEX"))
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _eq_shl_cfg()})[0].status_code == 200
+    created = post_valid_mutation(env, "/v2/workbook/scenarios/create",
+                                  data={"project": record.project_code, "scenario_name": "Alt"})
+    assert created.status_code == 200, created.text[:300]
+    alt = next(s for s in list_scenarios(USER, record.project_id) if not s.is_base_case)
+    selected = env.post("/v2/workbook/scenarios/select", follow_redirects=False, data={
+        "project": record.project_code, "scenario_id": alt.scenario_id,
+        "csrf_token": mutation_token(SimpleNamespace(cookies=env.cookies, state=SimpleNamespace()),
+                                     record.project_code, "scenario-select")})
+    assert selected.status_code in (200, 303), selected.text[:300]
+
+    def scenario_runtime_basis() -> str:   # the snapshot a Run of this scenario resolves, through the real adapter
+        draft = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
+        snap = resolve_scenario_snapshot(draft, dict(get_scenario(alt.scenario_id, USER).overrides or {}))
+        return ProjectInputSet.from_snapshot(snap).to_projectinputs().financing.shl_timing_basis.name
+
+    inherited = _authority(env, record)
+    assert inherited["source"] == "EQUITY_SHL_TERMS" and inherited["valuation_policy_basis"] == "ABSOLUTE_INDEX"
+    assert inherited["effective_basis"] == "COD_RELATIVE" == scenario_runtime_basis()
+
+    saved, _ = _post_eq_shl(env, record.project_code, {"action": "save", "config": _eq_shl_cfg(mode="EQUITY_ONLY")})
+    assert saved.status_code == 200 and saved.json()["equity_shl"]["scope"]["overridden_in_scenario"] is True
+    overridden = _authority(env, record)
+    assert overridden["source"] == "NO_SHL" and overridden["effective_basis"] is None
+    assert overridden["valuation_policy_basis_used"] is False
+
+    inherit, _ = _post_eq_shl(env, record.project_code, {"action": "inherit"})
+    assert inherit.status_code == 200 and inherit.json()["equity_shl"]["authority_state"] == "INHERITED_FROM_BASE"
+    assert _authority(env, record) == inherited
+    assert scenario_runtime_basis() == "COD_RELATIVE"
+
+
+_UNAVAILABLE = {"source": "UNAVAILABLE", "effective_basis": None, "valuation_policy_basis": None,
+                "valuation_policy_basis_used": False}
+
+
 def test_pure_authority_rules():
     from app.workbook.equity_shl_config import shl_timing_authority
-    policy = '{"shl_timing_basis": "ABSOLUTE_INDEX"}'
+    from app.workbook.financial_core_config import SNAPSHOT_KEY
+    policy = config_json(timing="ABSOLUTE_INDEX")                   # a complete policy the Run accepts
     shl = {"shl": {"timing_basis": "COD_RELATIVE"}}
-    assert shl_timing_authority({"financial_core_config_json": policy}, '{"x":1}', "", shl)["source"] == "EQUITY_SHL_TERMS"
-    assert shl_timing_authority({}, '{"x":1}', "EQUITY_SHL_INVALID", shl) == {
-        "source": "UNAVAILABLE", "effective_basis": None, "valuation_policy_basis": None, "valuation_policy_basis_used": False}
-    # an unreadable or unknown policy value is unavailable, never guessed
-    for raw in ("not json", '{"shl_timing_basis": "SOMETHING"}', "[1]", '{"shl_timing_basis": null}'):
-        out = shl_timing_authority({"financial_core_config_json": raw}, "", "", {"shl": None})
-        assert out["valuation_policy_basis"] is None and out["source"] == "MODEL_DEFAULT" and out["effective_basis"] is None
+    terms = shl_timing_authority({SNAPSHOT_KEY: policy}, '{"x":1}', "", shl)
+    assert terms["source"] == "EQUITY_SHL_TERMS" and terms["valuation_policy_basis"] == "ABSOLUTE_INDEX"
+    assert shl_timing_authority({SNAPSHOT_KEY: policy}, "", "", {"shl": None}) == {
+        "source": "VALUATION_POLICY", "effective_basis": "ABSOLUTE_INDEX", "valuation_policy_basis": "ABSOLUTE_INDEX",
+        "valuation_policy_basis_used": True}
+    assert shl_timing_authority({}, '{"x":1}', "EQUITY_SHL_INVALID", shl) == _UNAVAILABLE
+    assert shl_timing_authority({}, "", "", {"shl": None})["source"] == "MODEL_DEFAULT"
+    # A policy the Run's strict parser rejects is unavailable, never guessed or labelled as the source, even when its
+    # shl_timing_basis value alone looks valid and even when Equity & SHL terms are saved.
+    import json
+    incomplete = json.dumps({"shl_timing_basis": "ABSOLUTE_INDEX"})
+    bad_owner = json.loads(policy)
+    bad_owner["project"]["authority_label"] = "nobody"
+    for raw in ("not json", '{"shl_timing_basis": "SOMETHING"}', "[1]", '{"shl_timing_basis": null}', incomplete,
+                json.dumps(bad_owner)):
+        assert shl_timing_authority({SNAPSHOT_KEY: raw}, "", "", {"shl": None}) == _UNAVAILABLE, raw
+        assert shl_timing_authority({SNAPSHOT_KEY: raw}, '{"x":1}', "", shl) == _UNAVAILABLE, raw
 
 
 # ── real Chromium ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -142,14 +201,14 @@ def test_policy_editor_discloses_that_equity_shl_terms_set_the_timing(live_serve
     note.wait_for(timeout=20000)
     assert note.get_attribute("data-shl-timing-effective") == "COD_RELATIVE"
     assert note.get_attribute("data-shl-timing-differs") == "true"
-    assert "Not used by the Run" in note.inner_text() and "COD-relative" in note.inner_text()
+    assert "This SHL timing basis is not used by the Run" in note.inner_text() and "COD-relative" in note.inner_text()
     configured = page.locator("[data-shl-policy-panel='configured']").inner_text()
     assert "not used: Equity & SHL terms set SHL timing" in configured
 
     # Choosing the same basis in the (still editable) policy removes the "differs" sentence; nothing is saved or run.
     page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
     page.wait_for_selector("[data-shl-timing-not-effective='true']:not([data-shl-timing-differs])", timeout=10000)
-    assert "Not used by the Run" in note.inner_text()
+    assert "This SHL timing basis is not used by the Run" in note.inner_text()
     runs_after = request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]
     assert len(runs_after) == len(runs_before) == 0
 

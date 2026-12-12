@@ -604,23 +604,24 @@ def shl_timing_authority(
 
     Mirrors ``app.input_adapter``: the valuation policy (``debt.valuation.configuration``) is applied first and a saved
     Equity & SHL document with SHL terms is applied after it, so the latter's ``timing_basis`` is the one the Run uses and
-    the policy's ``shl_timing_basis`` is then not effective. Nothing is recomputed, defaulted or written here.
+    the policy's ``shl_timing_basis`` is then not effective. A saved document the Run would reject (either one) makes the
+    source ``UNAVAILABLE``. Nothing is recomputed, defaulted or written here.
     """
-    import json
-
-    from app.workbook.financial_core_config import SNAPSHOT_KEY as FIN_KEY
+    from app.workbook.financial_core_config import SNAPSHOT_KEY as FIN_KEY, parse_config as parse_policy
 
     policy_basis: str | None = None
+    policy_invalid = False
     raw_policy = str(effective.get(FIN_KEY) or "").strip()
     if raw_policy:
+        # The same strict parser the Run applies: a policy the Run would reject sets no basis here either.
         try:
-            policy_doc = json.loads(raw_policy)
-        except ValueError:
-            policy_doc = None
-        candidate = policy_doc.get("shl_timing_basis") if isinstance(policy_doc, dict) else None
+            parsed_policy = parse_policy(raw_policy)
+        except (ValueError, TypeError, KeyError):
+            parsed_policy, policy_invalid = None, True
+        candidate = parsed_policy[0].get("shl_timing_basis") if parsed_policy else None
         policy_basis = candidate if candidate in _SHL_TIMING_BASES else None
     shl = (config_doc or {}).get("shl") if isinstance(config_doc, dict) else None
-    if raw_cfg and parse_error:
+    if policy_invalid or (raw_cfg and parse_error):
         source, effective_basis = "UNAVAILABLE", None
     elif raw_cfg and shl is not None:
         source, effective_basis = "EQUITY_SHL_TERMS", shl.get("timing_basis")
