@@ -926,6 +926,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         <div className="fm-info-note" role="status" data-opex-bases-unavailable="true">The six group base amounts could not be loaded, so they are not listed here. Reload to try again; saved base amounts are not changed.</div>)}
       {status && <div className="fm-info-note" role={status.tone === "ok" ? "status" : "alert"} data-tone={status.tone}>{status.text}</div>}
       {pasteNote && <div className="fm-info-note" role="status" data-paste-note="true">{pasteNote}</div>}
+      {(data.advisories ?? []).map((a) => <div key={a.code} className="fm-info-note" role="note" data-cost-advisory={a.code}>{a.message}</div>)}
       {denseWorkbench && !narrow && timelineOn && (() => {
         const tl = sheet === "capex" ? capexTl : opexTl;
         if (tl.project !== project || tl.kind === "idle" || tl.kind === "loading") return <div className="fm-info-note" role="status" data-timeline-note="loading">Loading the saved timeline from the server…</div>;

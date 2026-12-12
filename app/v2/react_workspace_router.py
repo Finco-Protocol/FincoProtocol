@@ -964,6 +964,17 @@ def _costlines_contingency_info(
     }
 
 
+def _costlines_advisories(sheet: str, projection: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    if sheet != "capex" or not projection:
+        return []
+    try:
+        from app.cost_line_ledger.advisories import capex_scope_advisories
+
+        return capex_scope_advisories(projection.get("groups") or [])
+    except Exception:  # noqa: BLE001 - guidance only; fail closed to "no advisory"
+        return []
+
+
 @router.get("/model-react/costlines")
 async def react_cost_lines(request: Request, sheet: str = "capex", project: str = ""):
     """CAPEX/OPEX line-item projection + the canonical batch Save contract.
@@ -1075,6 +1086,8 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
                     **({"read_only_reason": storage_refusal.message} if storage_refusal else {})},
         "lines": lines,
         "projection": projection,
+        # WF06C: read-only scope guidance over the SAVED group totals (never an amount change); empty when nothing applies.
+        "advisories": _costlines_advisories(sheet, projection),
         "contingency": contingency,
         "save": save_envelope,
         # WF-React-2: canonical line-management routes.  Only deactivation
@@ -1104,6 +1117,32 @@ def _standard_additions_context(request: Request, project: str, sheet: str):
     if failure is not None:
         return failure
     return user, record, owner
+
+
+def _standard_additions_group_bases(record, owner: str) -> list[dict[str, Any]]:
+    """Groups whose saved scalar base currently carries a non-zero amount that the Run uses (never fabricated; unreadable -> empty)."""
+    try:
+        from app.cost_line_ledger.opex_bases import opex_bases
+        from app.persistence.workspace_repository import get_workspace_state
+        from app.v2.opex_authority import opex_group_authority_notes
+        from app.workbook.service import WorkbookService
+
+        ws = get_workspace_state(owner, record.project_id)
+        pis = WorkbookService.build_draft_input_set_from_workspace(ws) if ws is not None else None
+        if pis is None:
+            return []
+        bases = opex_bases(pis.get, opex_group_authority_notes(record.project_id, getattr(record, "template_source", "") or ""), protected=False)
+    except Exception:  # noqa: BLE001 - guidance only
+        return []
+    out = []
+    for b in bases:
+        try:
+            amount = float(b["value"]) if b["value"] != "" else 0.0
+        except ValueError:
+            continue
+        if b["used_by_run"] and amount != 0.0:
+            out.append({"group": b["group"], "field_id": b["field_id"], "value": b["value"]})
+    return out
 
 
 @router.get("/model-react/costlines/standard-additions")
@@ -1139,10 +1178,14 @@ async def react_standard_additions_preview(request: Request, sheet: str = "opex"
     elif storage_refusal:
         reason = storage_refusal.message
     can_apply = reason is None and bool(plan["counts"]["ADD"])
+    group_bases = _standard_additions_group_bases(record, owner) if sheet == "opex" and technology in _CONTINGENCY_SUPPORTED_VERTICALS else []
     return _json({
         "ok": True,
         "sheet": sheet,
         "plan": plan,
+        # OPEX group base amounts the Run ADDS to the lines of the same group (read-only; absent never means 0): entering a cost in a line
+        # AND in its group base counts it twice, so the preview names every base that currently carries an amount.
+        "group_bases": group_bases,
         "can_apply": can_apply,
         "refusal": reason,
         "apply": {

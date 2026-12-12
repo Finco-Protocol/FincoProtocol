@@ -394,3 +394,52 @@ def test_real_run_before_and_after_standard_additions_is_economically_identical(
     finally:
         from app.runtime import model_execution as me
         me.reset_model_executor_for_tests(None)
+
+
+# ── C.01 / C.02 / C.05 scope advisory: guidance only, never an amount change ────────────────────────────────────────
+
+
+def test_scope_advisory_rules_are_deterministic_and_only_guidance():
+    from app.cost_line_ledger.advisories import capex_scope_advisories
+
+    def groups(c01, c02, c05):
+        return [{"code": c, "saved_total_keur": v, "counts_toward_sheet_total": True} for c, v in (("C.01", c01), ("C.02", c02), ("C.05", c05), ("C.03", 10.0))]
+
+    assert capex_scope_advisories(groups(0.0, 0.0, 0.0)) == []
+    assert capex_scope_advisories(groups(50.0, 0.0, 0.0)) == [], "equipment alone is not an overlap"
+    assert capex_scope_advisories(groups(0.0, 50.0, 0.0)) == [], "an EPC contract alone is not an overlap"
+    (adv,) = capex_scope_advisories(groups(40.0, 50.0, 0.0))
+    assert adv["code"] == "CAPEX_SCOPE_OVERLAP_POSSIBLE" and adv["groups"] == ["C.01", "C.02"] and adv["severity"] == "info"
+    assert "C.01 Production Units 40.0%" in adv["message"] and "C.02 EPC Contract 50.0%" in adv["message"]
+    assert "has not changed, merged or rescaled" in adv["message"]
+    assert capex_scope_advisories([]) == []
+
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_costlines_payload_carries_the_advisory_for_capex_only_and_amounts_are_unchanged(env, kind):
+    record = env.create(kind)
+    capex = costlines(env, record, "capex")
+    assert [a["code"] for a in capex["advisories"]] == ["CAPEX_SCOPE_OVERLAP_POSSIBLE"]
+    groups = {g["code"]: g for g in capex["projection"]["groups"]}
+    total = math.fsum(g["saved_total_keur"] for g in groups.values() if g["counts_toward_sheet_total"])
+    pct01 = f"{100.0 * groups['C.01']['saved_total_keur'] / total:.1f}%"
+    assert f"C.01 Production Units {pct01}" in capex["advisories"][0]["message"]
+    assert costlines(env, record, "opex")["advisories"] == []
+    # the advisory is read-only: the saved line amounts equal the seed's, fetched twice
+    assert [l["amount_keur"] for l in capex["lines"]] == [l["amount_keur"] for l in costlines(env, record, "capex")["lines"]]
+
+
+def test_preview_names_a_non_zero_group_base_the_run_adds_to_the_group_lines(env):
+    record = env.create("solar")
+    assert _preview(env, record).json()["group_bases"] == [], "no base carries an amount in the generic seed: nothing is claimed"
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=json_set(draft_snapshot_json, '$.opex_security_y1_keur', '12.5') WHERE project_id=?",
+                    (record.project_id,))
+    pv = _preview(env, record).json()
+    assert pv["group_bases"] == [{"group": "B.05", "field_id": "opex.lines.security", "value": "12.5"}]
+    # the new line is still added at 0 and the base is neither touched nor shadowed: the Run sums base + lines
+    before = _opex_fold_total(record)
+    assert _apply(env, record, ["B.05.01"]).status_code == 200
+    after = _opex_fold_total(record)
+    from collections import Counter
+    assert not (Counter(before) - Counter(after)) and sum(a for _, a, _ in after) == sum(a for _, a, _ in before)

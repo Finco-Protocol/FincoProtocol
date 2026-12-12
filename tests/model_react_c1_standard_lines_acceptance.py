@@ -109,6 +109,10 @@ def check_standard_lines_capex_has_nothing_to_add(browser, base, kind):
     context, page, record, errors = vertical_session(browser, base, f"c1-capex-{kind}", kind)
     try:
         grid = _open_sheet(page, base, record.project_code, "capex")
+        advisory = page.locator("[data-cost-advisory='CAPEX_SCOPE_OVERLAP_POSSIBLE']")
+        advisory.wait_for(state="visible")
+        text = advisory.inner_text()
+        assert "Scope check" in text and "C.01 Production Units" in text and "has not changed, merged or rescaled any amount" in text, text
         grid.locator("[data-cost-standard-open='capex']").click()
         panel = page.locator("[data-standard-lines='capex']")
         panel.locator("[data-standard-summary]").wait_for()

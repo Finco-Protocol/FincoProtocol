@@ -47,6 +47,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
   const groups = useMemo(() => (data ? groupAddable(data.plan.rows) : []), [data]);
   const others = useMemo(() => (data ? data.plan.rows.filter((r) => !r.addable) : []), [data]);
   const codes = data ? selectedAddable(data.plan.rows, selected) : [];
+  const baseOf = (group: string) => data?.group_bases?.find((b) => b.group === group)?.value ?? null;
   const blocked = Boolean(disabledReason) || locked || busy || !data?.can_apply;
   const canAdd = !blocked && confirmed && codes.length > 0;
 
@@ -90,7 +91,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
                     <td><input type="checkbox" checked={selected.has(r.code)} disabled={blocked} aria-label={`Add ${r.label} (${r.code})`} onChange={() => { toggle(r.code); setConfirmed(false); }} /></td>
                     <td><code>{r.code}</code></td><td>{r.label}</td><td>{groupLabel(g.group)}</td>
                     <td className="ci-num">{r.amount_keur === 0 ? "0" : r.amount_keur} k€{r.inflation_pct !== null ? `, ${r.inflation_pct}% inflation` : ""}</td>
-                    <td><small>{r.overlap_note ?? "—"}</small></td>
+                    <td><small>{[r.overlap_note, baseOf(r.parent_group) ? `The group base amount (${baseOf(r.parent_group)} k€) is added to this group's lines: do not enter the same cost in both.` : null].filter(Boolean).join(" ") || "—"}</small></td>
                   </tr>)))}
               </tbody>
             </table>
