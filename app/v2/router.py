@@ -2702,6 +2702,11 @@ _ENGINE_FAIL_CLOSED_MESSAGES = (
 # Batch A / PR A: reviewed wording for precise typed causes (``app.v2.run_failure_locator`` allow-list). Nothing is spread,
 # normalised, clamped or defaulted; the refusal itself is unchanged.
 _PRECISE_CAUSE_MESSAGES = {
+    "CAPEX_PROFILE_NOT_BINDABLE": (
+        "The saved monthly CAPEX profile cannot be applied to the saved inputs (for example after the construction duration or a "
+        "line changed), so the model was not run. Nothing was changed, re-timed or rescaled. Open CAPEX -> Monthly schedule, "
+        "correct or remove the profile, save, then run again. No Run was saved; the previous Last Run is unchanged. "
+        "(Reference: CAPEX_PROFILE_NOT_BINDABLE)"),
     "CAPEX_LINE_TIMING_REQUIRED": (
         "A CAPEX line has an amount but its construction payment timing is missing or does not add up to 100 %, so the "
         "model cannot place that cost in the construction periods. Nothing is spread or normalised automatically. Open "
@@ -3355,8 +3360,12 @@ async def v2_workbook_run(
             override = apply_profiles(override, pis_draft.snapshot_origin.get(capex_profile_key),
                                       project_id=project_record.project_id, scenario_overrides=_scenario_overrides_for_fold)
         except CapexProfileBindingError as exc:
-            msg = str(exc)
-            return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+            # Batch E (E1): same fail-closed refusal, now typed for JSON clients and worded by the reviewed table (never the raw exception).
+            from app.v2.run_failure_locator import capex_profile_refusal
+            _profile_refusal = capex_profile_refusal(exc)
+            if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+                return JSONResponse(_profile_refusal, status_code=409, headers={"Cache-Control": "no-store"})
+            return _htmx_error(_profile_refusal["message"], ws) if is_htmx else _non_htmx_error(_profile_refusal["message"])
 
     # ON-08 OD-1(A): after the LAST geometry-affecting replacement of ``override`` and BEFORE the D-029 fingerprint, re-derive only the two
     # generic-SHL period indices for a persisted, factory-generic Solar/Wind Working Copy. Not eligible = same object, byte-for-byte unchanged.

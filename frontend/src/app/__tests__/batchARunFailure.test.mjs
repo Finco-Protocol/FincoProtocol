@@ -19,7 +19,7 @@ const REAL = new Set(['#inputs', '#inputs/project', '#inputs/capex/monthly', '#i
 
 test('allow-listed reason codes classify before text matching and are never retryable', () => {
   for (const code of ['CAPEX_LINE_TIMING_REQUIRED', 'ZERO_SENIOR_GEARING_NOT_SUPPORTED', 'BESS_MINIMUM_SOH_BREACHED',
-    'BESS_USEFUL_LIFE_EXCEEDED', 'BESS_DISPATCH_SOC_INFEASIBLE', 'BESS_TERMINAL_SOC_NOT_MET']) {
+    'BESS_USEFUL_LIFE_EXCEEDED', 'BESS_DISPATCH_SOC_INFEASIBLE', 'BESS_TERMINAL_SOC_NOT_MET', 'CAPEX_PROFILE_NOT_BINDABLE']) {
     const view = M.classifyRunFailure('ENGINE_FAILED', 'any reviewed text', code);
     assert.equal(view.retryable, false, code);
     assert.notEqual(view.kind, 'EXECUTION', code);
@@ -51,4 +51,16 @@ test('the locator is accepted only in its documented shape and with a known in-a
   assert.equal(long.categories[0].category.length, 80);
   assert.ok(Number.isNaN(long.categories[0].timing_total_pct));
   assert.equal(long.categories[0].lines[0].line_id, '');
+});
+
+test('Batch E1: an unbindable saved monthly CAPEX profile points at the existing profile editor and nothing else', () => {
+  const view = M.classifyRunFailure('REFUSED', 'The saved monthly CAPEX profile cannot be applied', 'CAPEX_PROFILE_NOT_BINDABLE');
+  assert.equal(view.kind, 'INPUTS'); assert.equal(view.retryable, false);
+  assert.equal(view.links[0].href, '#inputs/capex/monthly');
+  assert.match(view.guidance, /correct or remove the profile/i); assert.match(view.guidance, /Nothing was calculated, re-timed or rescaled/);
+  const locator = M.asRunFailureLocator({ kind: 'CAPEX_PROFILE', editor: { href: '#inputs/capex/monthly', label: 'CAPEX · Monthly schedule' }, label: 'an explicit monthly percentage list no longer has one entry per construction month', detail_code: 'X' });
+  assert.equal(locator.kind, 'CAPEX_PROFILE'); assert.equal(locator.editor.href, '#inputs/capex/monthly'); assert.ok(locator.label.length > 0);
+  // an unknown destination or kind is still dropped
+  assert.equal(M.asRunFailureLocator({ kind: 'CAPEX_PROFILE', editor: { href: '#elsewhere', label: 'x' } }), undefined);
+  assert.equal(M.asRunFailureLocator({ kind: 'SOMETHING_ELSE', editor: { href: '#inputs/capex/monthly', label: 'x' } }), undefined);
 });

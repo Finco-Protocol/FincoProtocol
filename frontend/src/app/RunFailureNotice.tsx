@@ -26,6 +26,8 @@ const CAPEX_MONTHLY = { href: "#inputs/capex/monthly", label: "CAPEX · Monthly 
 const BY_REASON: Record<string, RunFailureView> = {
   CAPEX_LINE_TIMING_REQUIRED: { kind: "INPUTS", retryable: false, links: [CAPEX_MONTHLY, INPUTS],
     guidance: "Give each CAPEX line listed below an explicit construction payment profile in CAPEX · Monthly schedule (or set its amount to 0), save, then Run again. Nothing is spread or normalised automatically. The previous Last Run is preserved." },
+  CAPEX_PROFILE_NOT_BINDABLE: { kind: "INPUTS", retryable: false, links: [CAPEX_MONTHLY, PROJECT],
+    guidance: "The saved monthly CAPEX profile no longer fits the saved inputs (for example after the construction duration or a line changed). Open CAPEX · Monthly schedule, correct or remove the profile, save, then Run again. Nothing was calculated, re-timed or rescaled, and the previous Last Run is preserved." },
   ZERO_SENIOR_GEARING_NOT_SUPPORTED: { kind: "FINANCING", retryable: false, links: [FINANCING, CHECKS],
     guidance: "A Solar or Wind project without Senior debt is not a supported structure yet. Set a positive Senior gearing in Financing, save, then Run again. Nothing was calculated or saved." },
   BESS_MINIMUM_SOH_BREACHED: { kind: "INPUTS", retryable: false, links: [TECHNICAL, CHECKS],
@@ -120,6 +122,7 @@ function RunFailureLocatorView({ locator }: { locator: RunFailureLocator }) {
           ? category.lines.map((line, i) => <span key={line.line_id || i} data-run-failure-line-id={line.line_id}>{i > 0 && ", "}{line.label}</span>)
           : "the category amount itself"}
       </p>)}
+    {locator.kind === "CAPEX_PROFILE" && locator.label && <p data-run-failure-profile="true">Why: {locator.label}.</p>}
     {locator.kind === "FIELD" && locator.label && <p data-run-failure-field="true">Input: {locator.label}</p>}
     <p><a href={locator.editor.href} data-run-failure-editor="true">Open {locator.editor.label}</a></p>
   </div>;
