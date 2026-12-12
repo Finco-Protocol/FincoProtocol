@@ -977,7 +977,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
             changes.stageMany(rows.flatMap((r) => { const l = allLines.find((x) => x.sub_line_id === r.targetId); return l && r.newKeur !== undefined ? [stageInput(l, "amount", r.newKeur)] : []; }));
           }} />)}
       {stdOpen && !readOnlyProject && (
-        <StandardLinesPanel project={project} sheet={sheet} onClose={closeStd}
+        <StandardLinesPanel project={project} sheet={sheet} onClose={closeStd} refreshKey={data.save.content_hash}
           groupLabel={(code) => costGroupLabel(code, data.line_management.eligible_groups)}
           disabledReason={refreshing ? "Updating to the latest saved state… adding is available again in a moment." : cmdLocked || locked ? "A line command or save is unresolved or running. Reload or wait; nothing can be added now." : undefined}
           onUnknown={() => setCmdLocked(true)}

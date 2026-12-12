@@ -1119,8 +1119,8 @@ def _standard_additions_context(request: Request, project: str, sheet: str):
     return user, record, owner
 
 
-def _standard_additions_group_bases(record, owner: str) -> list[dict[str, Any]]:
-    """Groups whose saved scalar base currently carries a non-zero amount that the Run uses (never fabricated; unreadable -> empty)."""
+def _standard_additions_group_bases(record, owner: str) -> Optional[list[dict[str, Any]]]:
+    """Groups whose saved scalar base currently carries a non-zero amount that the Run uses; ``None`` when it cannot be read (never read as "none")."""
     try:
         from app.cost_line_ledger.opex_bases import opex_bases
         from app.persistence.workspace_repository import get_workspace_state
@@ -1130,10 +1130,10 @@ def _standard_additions_group_bases(record, owner: str) -> list[dict[str, Any]]:
         ws = get_workspace_state(owner, record.project_id)
         pis = WorkbookService.build_draft_input_set_from_workspace(ws) if ws is not None else None
         if pis is None:
-            return []
+            return None
         bases = opex_bases(pis.get, opex_group_authority_notes(record.project_id, getattr(record, "template_source", "") or ""), protected=False)
     except Exception:  # noqa: BLE001 - guidance only
-        return []
+        return None
     out = []
     for b in bases:
         try:
@@ -1179,13 +1179,15 @@ async def react_standard_additions_preview(request: Request, sheet: str = "opex"
         reason = storage_refusal.message
     can_apply = reason is None and bool(plan["counts"]["ADD"])
     group_bases = _standard_additions_group_bases(record, owner) if sheet == "opex" and technology in _CONTINGENCY_SUPPORTED_VERTICALS else []
+    group_bases_unavailable = group_bases is None
     return _json({
         "ok": True,
         "sheet": sheet,
         "plan": plan,
         # OPEX group base amounts the Run ADDS to the lines of the same group (read-only; absent never means 0): entering a cost in a line
         # AND in its group base counts it twice, so the preview names every base that currently carries an amount.
-        "group_bases": group_bases,
+        "group_bases": group_bases or [],
+        "group_bases_unavailable": group_bases_unavailable,
         "can_apply": can_apply,
         "refusal": reason,
         "apply": {
@@ -1244,14 +1246,14 @@ async def react_standard_additions_apply(request: Request):
         message = str(exc)
         return _json({"ok": False, "code": exc.code,
                       "message": message if message.endswith("Nothing was changed.") else message + " Nothing was changed."}, exc.status)
+    # The command has ALREADY committed here: a failure to assemble fresh tokens must never turn the answer into a refusal.
     tokens, failure = _identity_tokens(record, owner)
-    if failure is not None:
-        return failure
     return _json({
         "ok": True, "sheet": sheet, "changed": result["changed"], "created": result["created"],
         "already_present": result["already_present"],
-        "save": {"content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
-                 "csrf_token": mutation_token(request, project or record.project_code, "standard-additions-add")},
+        "save": None if failure is not None else {
+            "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
+            "csrf_token": mutation_token(request, project or record.project_code, "standard-additions-add")},
     })
 
 

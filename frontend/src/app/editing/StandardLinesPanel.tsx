@@ -18,11 +18,13 @@ export interface StandardLinesPanelProps {
   /** An UNKNOWN outcome: the grid must lock further line commands until the user reloads. */
   onUnknown: () => void;
   onClose: () => void;
+  /** Changes whenever the grid's saved identity changes: the plan and the CAS tokens are then re-read (never reused stale). */
+  refreshKey?: string;
 }
 
 type Tone = "ok" | "error" | "conflict";
 
-export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason, onAdded, onUnknown, onClose }: StandardLinesPanelProps) {
+export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason, onAdded, onUnknown, onClose, refreshKey }: StandardLinesPanelProps) {
   const id = useId();
   const [data, setData] = useState<StandardAdditionsPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -32,6 +34,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
   const [status, setStatus] = useState<{ tone: Tone; text: string } | null>(null);
   const [locked, setLocked] = useState(false);
   const inFlight = useRef(false);
+  const [reread, setReread] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -42,7 +45,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
       setSelected(new Set(res.plan.rows.filter((r) => r.addable).map((r) => r.code)));   // everything addable is ticked; the user confirms explicitly below
     });
     return () => { alive = false; };
-  }, [project, sheet]);
+  }, [project, sheet, refreshKey, reread]);
 
   const groups = useMemo(() => (data ? groupAddable(data.plan.rows) : []), [data]);
   const others = useMemo(() => (data ? data.plan.rows.filter((r) => !r.addable) : []), [data]);
@@ -58,8 +61,8 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
     inFlight.current = true; setBusy(true); setStatus(null);
     const result = await addStandardLines({ project, sheet, codes, apply: data.apply });
     if (result.kind === "unknown") { setLocked(true); setStatus({ tone: "conflict", text: result.message }); onUnknown(); }
-    else if (result.kind === "refused") setStatus({ tone: "error", text: result.message });
-    else if (!result.changed) setStatus({ tone: "ok", text: "Nothing to add: these lines were already in the project. Nothing was changed." });
+    else if (result.kind === "refused") { setStatus({ tone: "error", text: result.message }); setConfirmed(false); if (result.status === 409) setReread((n) => n + 1); }
+    else if (!result.changed) { setStatus({ tone: "ok", text: "Nothing to add: these lines were already in the project. Nothing was changed." }); setConfirmed(false); setReread((n) => n + 1); }
     else {
       const fresh = await fetchCostLines(project, sheet);
       if (fresh.ok === true && allCreatedPresent(result.created, fresh.lines)) { onAdded(result.created.length); }
@@ -77,6 +80,7 @@ export function StandardLinesPanel({ project, sheet, groupLabel, disabledReason,
       {data && (<>
         {data.refusal && <p className="fm-info-note" role="status" data-standard-refusal="true">{data.refusal}</p>}
         {disabledReason && <p className="fm-info-note" role="status">{disabledReason}</p>}
+        {data.group_bases_unavailable && <p className="fm-info-note" role="status" data-standard-bases-unavailable="true">The group base amounts could not be read, so the double-count check is unknown: check the OPEX group base cells before entering amounts.</p>}
         <p className="fm-info-note" role="status" data-standard-summary="true">
           {data.plan.counts.ADD} can be added · {data.plan.counts.PRESENT} already in the project · {data.plan.counts.LABEL_EXISTS_IN_GROUP} covered by a line with the same name · {data.plan.counts.BLOCKED_FIELD_BASE_RETAINED} not addable.
         </p>

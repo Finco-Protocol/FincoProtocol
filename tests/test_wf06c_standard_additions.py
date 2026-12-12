@@ -250,7 +250,14 @@ def test_refusals_change_nothing(env):
         assert resp.status_code in (409, 422) and resp.json()["ok"] is False, bad
     assert _rows("opex_sub_lines", record.project_id) == snapshot
     assert env.client.post(URL, json={**good, "sheet": "bogus"}).status_code == 404
-    assert env.client.post(URL, json={**good, "codes": [f"B.03.{i:02d}" for i in range(65)]}).status_code in (409, 422)
+    too_many = env.client.post(URL, json={**good, "codes": [f"B.03.{i:02d}" for i in range(65)]})
+    assert (too_many.status_code, too_many.json()["code"]) == (422, "TOO_MANY_LINES")
+    # a token minted for ANOTHER operation (or another project) never authorises this command
+    other_op = env.client.get("/v2/model-react/costlines", params={"sheet": "opex", "project": record.project_code}).json()["line_management"]["csrf_tokens"]["add"]
+    assert code_of(env.client.post(URL, json={**good, "csrf_token": other_op})) == (403, "CSRF_INVALID")
+    other = env.create("wind")
+    foreign = _preview(env, other).json()["apply"]["csrf_token"]
+    assert code_of(env.client.post(URL, json={**good, "csrf_token": foreign})) == (403, "CSRF_INVALID")
 
 
 def test_scenario_overrides_are_untouched_and_the_lines_are_base_project_rows(env):
@@ -323,18 +330,23 @@ def test_capex_apply_refuses_a_block_that_would_replace_a_saved_base(env):
     assert resp.status_code == 422 and resp.json()["code"] == "UNKNOWN_STANDARD_LINE"
 
 
-# Run identity/timestamps plus the INPUT-IDENTITY hashes: adding lines legitimately rotates the composite workbook hash (the saved line set
-# changed) and the digest that binds to it. Every economic number is still compared with exact equality; the measured differences are
-# exactly these three identity leaves (acquisition_source_candidate_v1.binding.composite_hash / .digest, financing_evidence.run_binding.composite_hash).
-_VOLATILE = {"snapshot_id", "run_id", "timestamp", "executed_at", "computed_at", "composite_hash", "digest"}
+# Run identity/timestamps plus EXACTLY the three INPUT-IDENTITY leaves: adding lines legitimately rotates the composite workbook hash (the saved
+# line set changed) and the digest bound to it. Every other number is compared with exact equality; any other differing leaf fails the test.
+_VOLATILE = {"snapshot_id", "run_id", "timestamp", "executed_at", "computed_at"}
+_IDENTITY_PATHS = frozenset({
+    ("acquisition_source_candidate_v1", "binding", "composite_hash"),
+    ("acquisition_source_candidate_v1", "digest"),
+    ("financing_evidence", "run_binding", "composite_hash"),
+})
 
 
-def _economic(value):
-    """Drop run identity / timestamps only; every economic number must match exactly (no tolerance)."""
+def _economic(value, path=()):
+    """Drop run identity/timestamps and the three named identity paths only."""
     if isinstance(value, dict):
-        return {k: _economic(v) for k, v in value.items() if k not in _VOLATILE and not k.endswith("_at")}
+        return {k: _economic(v, path + (k,)) for k, v in value.items()
+                if k not in _VOLATILE and not k.endswith("_at") and (path + (k,)) not in _IDENTITY_PATHS}
     if isinstance(value, list):
-        return [_economic(v) for v in value]
+        return [_economic(v, path) for v in value]
     return value
 
 
@@ -443,3 +455,50 @@ def test_preview_names_a_non_zero_group_base_the_run_adds_to_the_group_lines(env
     after = _opex_fold_total(record)
     from collections import Counter
     assert not (Counter(before) - Counter(after)) and sum(a for _, a, _ in after) == sum(a for _, a, _ in before)
+
+
+def test_archived_project_is_refused_without_a_write(env):
+    record = env.create("solar")
+    pv = _preview(env, record).json()["apply"]
+    with db.get_cursor() as cur:
+        cur.connection.create_function("wf03_lifecycle_command", 0, lambda: 1)       # the repository's own lifecycle-command hook
+        cur.execute("UPDATE projects SET archived=1, lifecycle_version=lifecycle_version+1 WHERE project_id=?", (record.project_id,))
+    before = _rows("opex_sub_lines", record.project_id)
+    r = env.client.post(URL, json={"project": record.project_code, "sheet": "opex", "codes": ["B.03.01"], "confirm": "1", **{
+        k: pv[k] for k in ("csrf_token", "content_hash", "workbook_version")}})
+    assert r.status_code == 409 and r.json()["code"] == "PROJECT_ARCHIVED"
+    assert _rows("opex_sub_lines", record.project_id) == before
+
+
+def test_capex_add_path_end_to_end_on_a_legacy_style_project_and_blocked_base_rule(env):
+    """A project that lacks a signed-off CAPEX line (e.g. created before a seed version): the line is added at 0 with no change to the CAPEX fold;
+    a field with no ACTIVE line is never offered (it would replace the saved base)."""
+    record = env.create("wind")
+    with db.get_cursor() as cur:
+        cur.execute("DELETE FROM capex_sub_lines WHERE project_id=? AND business_code='C.03.02'", (record.project_id,))
+        cur.execute("DELETE FROM capex_sub_lines WHERE project_id=? AND business_code='C.06.01'", (record.project_id,))
+        cur.execute("UPDATE capex_sub_lines SET is_active=0 WHERE project_id=? AND parent_category_code='C.06'", (record.project_id,))
+    fold_before = _capex_fold_total(record)
+    rows = {r["code"]: r for r in _preview(env, record, "capex").json()["plan"]["rows"]}
+    assert rows["C.03.02"]["status"] == ADD and rows["C.06.01"]["status"] == BLOCKED_FIELD_BASE_RETAINED
+    refused = _apply(env, record, ["C.06.01"], sheet="capex")
+    assert refused.status_code == 409 and refused.json()["code"] == "STANDARD_LINE_NOT_ADDABLE"
+    res = _apply(env, record, ["C.03.02"], sheet="capex")
+    assert res.status_code == 200 and [c["code"] for c in res.json()["created"]] == ["C.03.02"]
+    new = next(r for r in _rows("capex_sub_lines", record.project_id) if r["business_code"] == "C.03.02")
+    assert new["amount_keur"] == 0.0 and new["is_active"] == 1 and new["source"] == "standard_addition" and new["parent_category_code"] == "C.03"
+    assert _capex_fold_total(record) == fold_before, "a zero line under a field that already has active lines changes no CAPEX total"
+    again = _apply(env, record, ["C.03.02"], sheet="capex").json()
+    assert again["changed"] is False and again["created"] == []
+
+
+def test_a_standard_code_must_belong_to_its_parent_group(env):
+    from app.persistence.opex_sub_lines import create_sub_line
+
+    record = env.create("solar")
+    with db.get_connection() as conn:
+        cur = conn.cursor()
+        with pytest.raises(ValueError):
+            create_sub_line(cur, project_id=record.project_id, parent_group_code="B.03", label="x", business_code="B.04.01", source="standard_addition")
+        with pytest.raises(ValueError):
+            create_sub_line(cur, project_id=record.project_id, parent_group_code="B.03", label="x", business_code="B.03.01", source="user")

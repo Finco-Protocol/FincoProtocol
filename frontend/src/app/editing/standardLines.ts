@@ -27,6 +27,8 @@ export interface StandardAdditionsPayload {
   plan: { version: string; technology: string; sheet: "capex" | "opex"; supported: boolean; rows: StandardPlanRow[]; counts: Record<StandardRowStatus, number>; notes: string[] };
   can_apply: boolean;
   /** OPEX groups whose saved group base amount (non-zero, used by the Run) is ADDED to the group's lines: a cost entered in both counts twice. */
+  /** True when the group base amounts could not be read: the double-count check is then unknown, not "clear". */
+  group_bases_unavailable?: boolean;
   group_bases?: Array<{ group: string; field_id: string; value: string }>;
   refusal: string | null;
   apply: { url: string; method: "form"; csrf_token: string; content_hash: string; workbook_version: string };
