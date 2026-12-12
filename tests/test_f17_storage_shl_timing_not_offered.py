@@ -7,8 +7,10 @@ page still offered the policy's "SHL timing basis" selector as if it mattered an
 Saved Solar/Wind equity-only terms are the same situation (no SHL), and were shown the same way.
 
 Now the Equity & SHL projection of a project type without those terms states ``NO_SHL_FOR_PROJECT_TYPE`` (read-only, only when
-the Run's own adapter yields no SHL), and the policy editor says the basis is not used. Oracles: the real input adapter and the
-engine's SHL builder (``_build_shareholder_loan_model_input_from_project_inputs`` returns ``None``). No calculation, contract,
+the Run's own adapter yields EQUITY_ONLY funding with no SHL amount), and the policy editor says the basis is not used. Oracles:
+the real input adapter, the engine's clean SHL builder (returns ``None``) and the engine's funding stack (derived SHL = 0; under
+SHARE_CAPITAL_THEN_SHL ``reconcile_financing_stack`` derives a residual SHL even with zero amounts, which must stay
+``UNAVAILABLE``). No calculation, contract,
 Save or Run change. Synthetic projects only.
 """
 from __future__ import annotations
@@ -38,11 +40,22 @@ def _snapshot(record) -> dict:
     return dict(get_workspace_state(USER, record.project_id).draft_snapshot)
 
 
+def _derived_shl_keur(pi, residual_keur: float = 1000.0) -> float:
+    """Engine authority (G2A funding stack): the SHL the Run derives from a positive funding residual under the project's
+    sponsor funding mode, independently of the projection's predicate (EQUITY_ONLY -> 0; SHARE_CAPITAL_THEN_SHL -> residual)."""
+    from financial_engine.financing.stack import reconcile_financing_stack
+    shl, _equity = reconcile_financing_stack(
+        total_project_uses_keur=residual_keur, final_senior_commitment_keur=0.0, junior_or_other_main_project_funding_keur=0.0,
+        share_capital_keur=0.0, share_premium_keur=0.0, other_equity_funding_before_shl_keur=0.0,
+        sponsor_funding_mode=pi.financing.sponsor_funding_mode)
+    return shl
+
+
 def _engine_builds_no_shl(record) -> bool:
     from app.workbook.input_set import ProjectInputSet
     from financial_engine.adapters.project_inputs import _build_shareholder_loan_model_input_from_project_inputs
     pi = ProjectInputSet.from_snapshot(_snapshot(record)).to_projectinputs()
-    return _build_shareholder_loan_model_input_from_project_inputs(pi, ()) is None
+    return _build_shareholder_loan_model_input_from_project_inputs(pi, ()) is None and _derived_shl_keur(pi) == 0.0
 
 
 def _field_save(client, record, field_id, value, sheet="project_setup"):
@@ -118,6 +131,39 @@ def test_an_unreadable_policy_or_any_shl_amount_is_unavailable_never_no_shl(rele
     monkeypatch.setattr(ProjectInputSet, "to_projectinputs", with_legacy_shl)
     ws_clean = SimpleNamespace(draft_snapshot=_snapshot(record), active_scenario_id=None)
     assert eq.non_admitted_shl_timing_authority(ws_clean, rec, USER) == unavailable
+
+
+def test_a_funding_mode_that_derives_an_shl_is_never_reported_as_no_shl(released, monkeypatch):  # noqa: F811
+    """Review finding: SHARE_CAPITAL_THEN_SHL derives the SHL from the funding residual even with zero clean/legacy amounts."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from app.persistence.projects_repository import get_project_by_code
+    from app.workbook import equity_shl_config as eq
+    from app.workbook.input_set import ProjectInputSet
+    from finco_core.inputs._models import SponsorFundingMode
+    from app.services.reference_seed_service import create_reference_seeded_project
+
+    ev = create_reference_seeded_project(user_id=USER, template_source="generic_ev_charging_reference",
+                                         requested_name="F17 EV", capacity_mw=5.0)
+    pi = ProjectInputSet.from_snapshot(_snapshot(ev)).to_projectinputs()
+    assert pi.financing.sponsor_funding_mode is SponsorFundingMode.SHARE_CAPITAL_THEN_SHL
+    zero = replace(pi, financing=replace(pi.financing, clean_shl_principal_keur=0.0, shl_amount_keur=0.0))
+    assert _derived_shl_keur(zero) > 0.0                     # the engine still models an SHL
+    monkeypatch.setattr(ProjectInputSet, "to_projectinputs", lambda self: zero)
+    rec = get_project_by_code(USER, ev.project_code)
+    out = eq.non_admitted_shl_timing_authority(SimpleNamespace(draft_snapshot=_snapshot(ev), active_scenario_id=None), rec, USER)
+    assert out["source"] == "UNAVAILABLE" and out["valuation_policy_basis_used"] is False
+
+
+@pytest.mark.parametrize("template", ["generic_ev_charging_reference", "generic_data_center_reference"])
+def test_verticals_with_a_derived_shl_stay_unavailable(released, template):  # noqa: F811
+    from app.services.reference_seed_service import create_reference_seeded_project
+    from app.workbook.input_set import ProjectInputSet
+    record = create_reference_seeded_project(user_id=USER, template_source=template, requested_name=f"F17 {template}",
+                                             capacity_mw=5.0)
+    assert _derived_shl_keur(ProjectInputSet.from_snapshot(_snapshot(record)).to_projectinputs()) > 0.0
+    assert _authority(released.client, record)["source"] == "UNAVAILABLE"
 
 
 # ── real Chromium ──────────────────────────────────────────────────────────────────────────────────────────────────

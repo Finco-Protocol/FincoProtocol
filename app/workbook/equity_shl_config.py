@@ -644,8 +644,9 @@ def non_admitted_shl_timing_authority(ws: Any, record: Any, owner: str) -> dict[
 
     Such a project cannot save Equity & SHL terms (every writer refuses ``EQUITY_SHL_UNSUPPORTED_VERTICAL``). The source is
     ``NO_SHL_FOR_PROJECT_TYPE`` only when the Run's own adapter, on the scenario-resolved snapshot, yields no shareholder loan at
-    all (no clean SHL principal and no legacy SHL amount): the valuation policy's ``shl_timing_basis`` then has no effect. Any
-    other outcome (an SHL amount, a document the Run would reject, an adapter error) is ``UNAVAILABLE`` - never guessed.
+    all (EQUITY_ONLY sponsor funding, no clean SHL principal and no legacy SHL amount): the valuation policy's
+    ``shl_timing_basis`` then has no effect. Any other outcome (a funding mode that derives an SHL, an SHL amount, a document
+    the Run would reject, an adapter error) is ``UNAVAILABLE`` - not determined here, never guessed.
     Nothing is recomputed, defaulted or written here.
     """
     from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
@@ -666,10 +667,15 @@ def non_admitted_shl_timing_authority(ws: Any, record: Any, owner: str) -> dict[
         financing = ProjectInputSet.from_snapshot(effective).to_projectinputs().financing
     except Exception:  # noqa: BLE001 - a read never fails on an input the Run would reject; it reports UNAVAILABLE
         return unavailable
+    # The engine derives an SHL from the funding residual under SHARE_CAPITAL_THEN_SHL whatever the clean/legacy amounts say
+    # (financial_engine.financing), so "no SHL" requires the EQUITY_ONLY structure AND no clean or legacy SHL amount.
+    from finco_core.inputs._models import SponsorFundingMode
+
     clean = getattr(financing, "clean_shl_principal_keur", None)
     legacy = getattr(financing, "shl_amount_keur", None)
     try:
-        no_shl = float(clean or 0.0) == 0.0 and float(legacy or 0.0) == 0.0
+        no_shl = (getattr(financing, "sponsor_funding_mode", None) is SponsorFundingMode.EQUITY_ONLY
+                  and float(clean or 0.0) == 0.0 and float(legacy or 0.0) == 0.0)
     except (TypeError, ValueError):
         no_shl = False
     if not no_shl:
