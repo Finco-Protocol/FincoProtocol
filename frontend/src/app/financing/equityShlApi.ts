@@ -103,6 +103,18 @@ export interface EquityShlProjection {
     solar_wind_zero_senior_note: string;
   };
   base_token?: string;
+  /** F-13 (read-only): which saved document the Run's SHL timing basis comes from (server mirrors the input adapter order). */
+  shl_timing_authority?: ShlTimingAuthority;
+}
+
+/** EQUITY_SHL_TERMS: saved Equity & SHL terms with an SHL set the timing and the valuation policy's SHL timing basis is not used.
+ *  VALUATION_POLICY: the valuation policy's basis is used. NO_SHL: equity only, no SHL. MODEL_DEFAULT: neither is saved.
+ *  UNAVAILABLE: the saved Equity & SHL document cannot be read. */
+export interface ShlTimingAuthority {
+  source: "EQUITY_SHL_TERMS" | "VALUATION_POLICY" | "NO_SHL" | "MODEL_DEFAULT" | "UNAVAILABLE";
+  effective_basis: ShlTimingBasis | null;
+  valuation_policy_basis: ShlTimingBasis | null;
+  valuation_policy_basis_used: boolean;
 }
 
 export interface EquityShlSaveEnvelope {

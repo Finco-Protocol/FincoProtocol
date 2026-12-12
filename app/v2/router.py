@@ -338,6 +338,31 @@ def _lock_senior_fields_if_calibrated(debt_fields, pricing_mode, dscr_mode):
     return debt_fields
 
 
+_CAPACITY_FACTOR_FIELD_ID = "project_setup.technical.capacity_factor"
+_HOURS_PER_YEAR_CONVENTION = 8760.0
+
+
+def _derived_capacity_factor_pct(pis) -> float | None:
+    """F-19: P50 capacity factor (%) = saved P50 full-load hours / 8,760 h x 100, rounded to 2 decimals.
+
+    The same formula the legacy Inputs/Production sheets already render and the seed stores
+    (``app/persistence/projects_repository.py``). P50 hours are full-load hours per MW of ``capacity_mw``,
+    so the capacity cancels. Display only: the engine reads P50 hours directly and never this value.
+    A missing, non-numeric, non-finite or non-positive P50 gives ``None`` (unavailable), never 0.
+    """
+    import math
+    raw = pis.get("project_setup.technical.p50_hours")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        hours = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(hours) or hours <= 0:
+        return None
+    return round(hours / _HOURS_PER_YEAR_CONVENTION * 100.0, 2)
+
+
 def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
     """Build the field context list for any registry sheet.
 
@@ -395,7 +420,9 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
             if fspec.field_id == "project_setup.calendar.operating_frequency":
                 continue  # RC-7B: no generic selector; the gated calendar endpoint owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
-                "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw")):
+                "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",
+                # F-19: a P50-hours capacity factor has no meaning for Storage (no P50 hours input exists there).
+                _CAPACITY_FACTOR_FIELD_ID)):
                 continue
             if is_data_center and fspec.field_id in DC_RENEWABLE_EXCLUDED_FIELD_IDS:
                 continue
@@ -430,6 +457,10 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                 step = "any"
 
             value = pis.get(fspec.field_id)
+            if fspec.field_id == _CAPACITY_FACTOR_FIELD_ID:
+                # F-19: derived display, recomputed from the same saved P50 hours on every read (never the
+                # seed-time snapshot string, which goes stale after a P50 edit); missing P50 stays missing.
+                value = _derived_capacity_factor_pct(pis)
             # Build option_labels: maps each option value to its display label.
             # Non-empty only when the canonical options have friendly labels
             # (currently: country_market). Template uses it for <option> display.

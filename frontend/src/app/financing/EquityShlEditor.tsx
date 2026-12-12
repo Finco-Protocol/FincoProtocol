@@ -10,6 +10,7 @@ import {
   type ShlConstructionInterestMethod,
   type ShlDayCountConvention,
   type ShlRepaymentMethod,
+  type ShlTimingAuthority,
   type ShlTimingBasis,
   type SponsorFundingMode,
   type SponsorFundingTimingPolicy,
@@ -35,6 +36,7 @@ export function EquityShlEditor({
   onDirtyChange,
   discardNonce = 0,
   onApplicable,
+  onShlTimingAuthority,
 }: {
   project: string;
   reloadKey: number;
@@ -45,6 +47,8 @@ export function EquityShlEditor({
   discardNonce?: number;
   /** Whether editable Equity & SHL terms apply to this project (null while unknown). */
   onApplicable?: (applicable: boolean | null) => void;
+  /** F-13: the saved document the Run's SHL timing basis comes from (null while unknown or not applicable). */
+  onShlTimingAuthority?: (authority: ShlTimingAuthority | null) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (v: number | null | undefined) => (v == null ? "—" : reportAmount(v, precision));
@@ -75,6 +79,9 @@ export function EquityShlEditor({
 
   useReportDirty("sheet-debt-equity-shl", !historical ? mine.length : 0);
   useEffect(() => { onApplicable?.(projData ? Boolean(projData.applicable) : null); }, [projData, onApplicable]);
+  useEffect(() => {
+    onShlTimingAuthority?.(projData?.applicable ? projData.shl_timing_authority ?? null : null);
+  }, [projData, onShlTimingAuthority]);
   useEffect(() => { onDirtyChange?.(!historical && dirty); }, [dirty, historical, onDirtyChange]);
 
   const loadData = useCallback(async () => {

@@ -8,6 +8,7 @@ import { useOptionalChanges } from "../editing/ChangesProvider";
 import { editId } from "../editing/pendingEdits";
 import { StatusNote, useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock, type StatusMessage } from "../workflow/workflowShared";
 import { EquityShlEditor } from "./EquityShlEditor";
+import type { ShlTimingAuthority } from "./equityShlApi";
 import { draftFromTerms, friendlyAgreementError, identityProblems, isSame, resolveNextVersion, serializeAgreement, type AgreementDraft } from "./serializeAgreement";
 import {
   buildNextPolicyDoc,
@@ -78,6 +79,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
     setShlDirty(d);
   }, []);
   const [eqShlApplicable, setEqShlApplicable] = useState<boolean | null>(null);
+  const [shlTimingAuthority, setShlTimingAuthority] = useState<ShlTimingAuthority | null>(null);
   const [eqShlDirty, setEqShlDirty] = useState(false);
   const eqShlDirtyRef = useRef(false);
   const onEqShlDirtyChange = useCallback((d: boolean) => {
@@ -340,6 +342,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         onDirtyChange={onEqShlDirtyChange}
         discardNonce={eqShlDiscardNonce}
         onApplicable={setEqShlApplicable}
+        onShlTimingAuthority={setShlTimingAuthority}
       />
 
       {/* FINCO55: the Valuation & SHL timing policy editor stays directly visible (never collapsed); B1 stages it with the other changes. */}
@@ -348,6 +351,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         project={project}
         historical={isHistorical}
         policy={shlPolicy}
+        timingAuthority={isHistorical ? null : shlTimingAuthority}
         locked={shlLocked}
         setLocked={setShlLocked}
         saving={shlInFlight}
@@ -591,10 +595,31 @@ function draftFromStaged(value: string): ShlPolicyDraft | null {
   } catch { return null; }
 }
 
+const SHL_TIMING_PLAIN: Record<ShlTimingBasis, string> = {
+  COD_RELATIVE: "COD-relative",
+  ABSOLUTE_INDEX: "explicit period schedule",
+};
+
+/** F-13: the valuation policy's SHL timing basis is not used by the Run while saved Equity & SHL terms with an SHL set it
+ *  (the input adapter applies those terms last). Read-only disclosure from the server projection; nothing is changed or saved. */
+function ShlTimingNotEffective({ authority, policyBasis }: { authority: ShlTimingAuthority | null; policyBasis: ShlTimingBasis | null }) {
+  if (!authority || authority.source !== "EQUITY_SHL_TERMS") return null;
+  const effective = authority.effective_basis ? SHL_TIMING_PLAIN[authority.effective_basis] : "the saved terms";
+  const differs = policyBasis !== null && authority.effective_basis !== null && policyBasis !== authority.effective_basis;
+  return (
+    <p className="rx-note" role="note" data-shl-timing-not-effective="true" data-shl-timing-effective={authority.effective_basis ?? ""}
+       data-shl-timing-differs={differs ? "true" : undefined}>
+      This SHL timing basis is not used by the Run: the saved Equity &amp; SHL terms above set the shareholder-loan timing ({effective}).
+      {differs ? " The policy's SHL timing basis differs from it and has no effect." : ""} Change SHL timing in the Equity &amp; SHL terms.
+    </p>
+  );
+}
+
 function ShlPolicyReadOnly({
   project,
   historical,
   policy,
+  timingAuthority = null,
   locked,
   saving,
   onDirtyChange,
@@ -603,6 +628,8 @@ function ShlPolicyReadOnly({
   project: string;
   historical: boolean;
   policy: { state: "loading" | "ready" | "unavailable"; raw: string; stored?: string; save: SheetFieldsPayload["save"] | null; protectedRef: boolean };
+  /** F-13: where the Run's SHL timing basis comes from (null: unknown, historical or not applicable). */
+  timingAuthority?: ShlTimingAuthority | null;
   locked: boolean;
   /** Kept for callers; B1 stages instead of saving here. */
   setLocked?: (locked: boolean) => void;
@@ -766,12 +793,14 @@ function ShlPolicyReadOnly({
         </div>
       ) : !policy.raw || !parsed ? (
         <dl className="rcm-facts" data-shl-policy-panel="unconfigured">
-          <div><dt>Valuation &amp; SHL timing policy</dt><dd>Not configured — default model SHL timing applies</dd></div>
+          <div><dt>Valuation &amp; SHL timing policy</dt><dd>{timingAuthority?.source === "EQUITY_SHL_TERMS"
+            ? "Not configured — SHL timing follows the saved Equity & SHL terms"
+            : "Not configured — default model SHL timing applies"}</dd></div>
         </dl>
       ) : (
         <div data-shl-policy-panel="configured">
           <dl className="rcm-facts">
-            <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed.shl_timing_basis}</dd></div>
+            <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed.shl_timing_basis}{timingAuthority?.source === "EQUITY_SHL_TERMS" ? " (not used: Equity & SHL terms set SHL timing)" : ""}</dd></div>
             {parsed.project && (
               <div>
                 <dt>Project valuation rate</dt>
@@ -809,6 +838,7 @@ function ShlPolicyReadOnly({
                 <option value="COD_RELATIVE">COD-relative</option>
               </select>
             </label>
+            <ShlTimingNotEffective authority={timingAuthority} policyBasis={draft.basis} />
             <label className="rcm-field">Project authority label
               <input type="text" value={draft.projectAuthority} disabled={fieldsDisabled} data-shl-authority="true" data-shl-project-authority="true" placeholder="FINANCIAL_OWNER:..."
                 onChange={(e) => updateDraft({ projectAuthority: e.target.value })} />
