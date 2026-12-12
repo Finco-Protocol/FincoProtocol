@@ -112,7 +112,7 @@ def check_standard_lines_capex_has_nothing_to_add(browser, base, kind):
         advisory = page.locator("[data-cost-advisory='CAPEX_SCOPE_OVERLAP_POSSIBLE']")
         advisory.wait_for(state="visible")
         text = advisory.inner_text()
-        assert "Scope check" in text and "C.01 Production Units" in text and "has not changed, merged or rescaled any amount" in text, text
+        assert "Scope check" in text and "Production Units" in text and "has not changed, merged or rescaled any amount" in text, text
         grid.locator("[data-cost-standard-open='capex']").click()
         panel = page.locator("[data-standard-lines='capex']")
         panel.locator("[data-standard-summary]").wait_for()

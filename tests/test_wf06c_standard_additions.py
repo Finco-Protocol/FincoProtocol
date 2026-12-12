@@ -422,7 +422,7 @@ def test_scope_advisory_rules_are_deterministic_and_only_guidance():
     assert capex_scope_advisories(groups(0.0, 50.0, 0.0)) == [], "an EPC contract alone is not an overlap"
     (adv,) = capex_scope_advisories(groups(40.0, 50.0, 0.0))
     assert adv["code"] == "CAPEX_SCOPE_OVERLAP_POSSIBLE" and adv["groups"] == ["C.01", "C.02"] and adv["severity"] == "info"
-    assert "C.01 Production Units 40.0%" in adv["message"] and "C.02 EPC Contract 50.0%" in adv["message"]
+    assert "Production Units 40.0%" in adv["message"] and "EPC Contract 50.0%" in adv["message"]
     assert "has not changed, merged or rescaled" in adv["message"]
     assert capex_scope_advisories([]) == []
 
@@ -435,7 +435,7 @@ def test_costlines_payload_carries_the_advisory_for_capex_only_and_amounts_are_u
     groups = {g["code"]: g for g in capex["projection"]["groups"]}
     total = math.fsum(g["saved_total_keur"] for g in groups.values() if g["counts_toward_sheet_total"])
     pct01 = f"{100.0 * groups['C.01']['saved_total_keur'] / total:.1f}%"
-    assert f"C.01 Production Units {pct01}" in capex["advisories"][0]["message"]
+    assert f"Production Units {pct01}" in capex["advisories"][0]["message"]
     assert costlines(env, record, "opex")["advisories"] == []
     # the advisory is read-only: the saved line amounts equal the seed's, fetched twice
     assert [l["amount_keur"] for l in capex["lines"]] == [l["amount_keur"] for l in costlines(env, record, "capex")["lines"]]

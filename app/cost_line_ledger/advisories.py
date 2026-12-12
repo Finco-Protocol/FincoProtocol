@@ -21,12 +21,12 @@ def capex_scope_advisories(groups: Iterable[Mapping[str, Any]]) -> list[dict[str
     positive = [c for c in SCOPE_GROUPS if by.get(c, 0.0) > 0.0]
     if total <= 0.0 or len(positive) < 2 or not ({"C.02", "C.05"} & set(positive)):
         return []
-    parts = ", ".join(f"{c} {_NAMES[c]} {100.0 * by[c] / total:.1f}%" for c in positive)
+    parts = ", ".join(f"{_NAMES[c]} {100.0 * by[c] / total:.1f}%" for c in positive)
     return [{
         "code": "CAPEX_SCOPE_OVERLAP_POSSIBLE",
         "severity": "info",
         "groups": positive,
-        "message": (f"Scope check: {parts} of the saved CAPEX. An EPC contract (C.02) or other EPC costs (C.05) may already include equipment "
-                    "supplied under Production Units (C.01). Confirm the contract scopes so nothing is counted twice. FINCO has not changed, "
+        "message": (f"Scope check: {parts} of the saved CAPEX. An EPC contract or other EPC costs may already include equipment "
+                    "supplied under Production Units. Confirm the contract scopes so nothing is counted twice. FINCO has not changed, "
                     "merged or rescaled any amount."),
     }]
