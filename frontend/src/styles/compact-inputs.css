@@ -374,3 +374,11 @@ tr[data-base-row] td { background: var(--accent-soft, #f7fafd); }
   .wfx-row .wfx-status { grid-column: 1 / -1; }
 }
 .wfx-note { font-size: 0.8rem; color: var(--fm-muted, #5b6b7c); }
+
+/* Batch C2 — Paste rows review panel (disclosure under the cost-grid toolbar). */
+.ci-paste { margin: 4px 0 8px; padding: 8px 10px; display: grid; gap: 6px; max-width: 100%; }
+.ci-paste-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.ci-paste-text { width: 100%; max-width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: vertical; }
+.ci-paste-scroll { max-width: 100%; overflow-x: auto; max-height: 280px; overflow-y: auto; }
+.ci-paste-table { width: 100%; font-size: 12px; }
+.ci-paste-table small { display: block; opacity: .85; overflow-wrap: anywhere; }
