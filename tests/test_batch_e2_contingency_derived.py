@@ -6,7 +6,7 @@ contingency the Run adds (Run base CAPEX 8,662.5 kEUR at 5 %). Proven here, with
 * basis = sum of the saved ACTIVE totals of the eligible groups (never C.13 itself, never the derived C.17 / C.18, never an inactive line);
 * amount = pct x basis (5 % x 8,250 = 412.5); all-in = 8,662.5 and equals the Run's ``base_project_capex_keur``;
 * unset percentage (reference rule) shows no derived amount and no all-in total (never a guessed zero), a 0 % is an explicit 0;
-* the preview is read-only, follows a saved amount change, ignores a deactivated line, and a stale/forged write changes nothing.
+* the preview is read-only, follows a saved amount change, ignores a deactivated line, and a forged-CSRF write changes nothing.
 """
 from __future__ import annotations
 

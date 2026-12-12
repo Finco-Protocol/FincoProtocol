@@ -906,7 +906,6 @@ def _costlines_contingency_info(
     *,
     ws: Any = None,
     pis: Any = None,
-    projection: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Pure, provenance-free view metadata for C.13 / B.13 contingency authority."""
     from app.contingency_authority import (
@@ -962,7 +961,7 @@ def _costlines_contingency_info(
         "editable": editable,
         "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
         "scenario_id": str(scenario_id) if scenario_id else None,
-        "derived": _capex_contingency_derived(record, ws, pis, scenario_overrides, pct) if sheet == "capex" else None,
+        "derived": _capex_contingency_derived(record, ws, pis, scenario_overrides, pct) if sheet == "capex" and not scenario_blocked else None,
     }
 
 
@@ -988,11 +987,12 @@ def _capex_contingency_derived(
         folded = apply_user_sub_lines_replacing_base(capex, project_id=record.project_id, scenario_overrides=scenario_overrides)
         basis = float(capex_basis_keur(folded))
         amount = float(folded.contingencies.amount_keur)
-        if pct is None:
-            return {"mode": "reference_amount", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": None}
         if not all(math.isfinite(v) for v in (basis, amount)):
             return None
-        return {"mode": "percentage", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": float(folded.total_capex)}
+        if pct is None:
+            return {"mode": "reference_amount", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": None}
+        # all-in = the hard CAPEX the Run reports (C.01-C.16): the eligible basis plus the derived C.13 (financing/reserve groups are calculated, not lines)
+        return {"mode": "percentage", "basis_keur": basis, "amount_keur": amount, "all_in_total_keur": basis + amount}
     except Exception:  # noqa: BLE001 - guidance only; never a guessed figure
         return None
 
@@ -1092,7 +1092,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
         return _json({"ok": False, "code": "COST_LINES_UNAVAILABLE",
                       "message": "Cost lines could not be projected. Reload to refresh."}, 503)
     contingency = (
-        _costlines_contingency_info(record, owner, sheet, ws=ws_shared, pis=pis_shared, projection=projection)
+        _costlines_contingency_info(record, owner, sheet, ws=ws_shared, pis=pis_shared)
         if technology in _CONTINGENCY_SUPPORTED_VERTICALS
         else None
     )
