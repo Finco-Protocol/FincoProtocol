@@ -17,7 +17,11 @@ interface OperatingPreview {
   date_authority_version?: string;
   fingerprint?: { content_hash?: string | null; input_fingerprint?: string | null };
   freshness?: { state: string; matches_last_run: boolean; last_run_history_id?: string | null; last_run_ran_at?: string | null; is_draft_preview?: boolean };
-  calendar_years: Array<{ calendar_year: number; has_operation: boolean; operating_expenses_keur: number; revenue_keur: number; ebitda_keur: number }>;
+  calendar_years: Array<{ calendar_year: number; has_operation: boolean; operating_expenses_keur: number; revenue_keur: number; ebitda_keur: number;
+    contingency_b13_keur?: number | null; opex_excl_contingency_keur?: number | null }>;
+  /** Batch E (E2b): the B.13 split of the canonical period OPEX above (server-derived; figures only when CALCULATED, never a guessed 0). */
+  contingency?: { status: "CALCULATED" | "NOT_APPLIED" | "UNSUPPORTED"; pct: number | null; source: string; basis_mode: string; formula: string;
+    reason: string | null; period_convention: string };
   operating_years: Array<{ operating_year: number; operating_expenses_keur: number; revenue_keur: number; ebitda_keur: number }>;
   kpis: {
     first_operating_calendar_year_opex_keur: number | null;
@@ -43,6 +47,8 @@ interface Projection {
   operating_preview?: OperatingPreview;
 }
 type Failure = { code: string; message?: string };
+const SOURCE_LABEL: Record<string, string> = { project: "project percentage", scenario_override: "active scenario percentage", reference_rule: "reference rule" };
+const fmtPct = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : `${Number(v.toFixed(4))}%`);
 
 
 async function load(project: string): Promise<Projection | Failure> {
@@ -72,6 +78,7 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
   if (!data) return <p className="rx-boot-loading" role="status" data-opex-projection="loading">Loading the OPEX projection…</p>;
   const last = data.years[data.years.length - 1];
   const op = data.operating_preview;
+  const b13 = op?.available ? op.contingency : undefined;
   const freshLabel = op?.freshness
     ? (op.freshness.matches_last_run
       ? `Draft matches Last Run (${op.freshness.last_run_history_id?.slice(0, 8) ?? "CURRENT"})`
@@ -100,7 +107,7 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
                 {r.values.map((v, i) => <td key={i} className="fm-num" data-opex-cell={`${r.code}:${data.years[i]}`}>{cell(v)}</td>)}
               </tr>
             ))}
-            <tr data-opex-row="contingency"><th scope="row">Applied contingency ({data.contingency.rate_pct.toFixed(1)}%)</th>{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
+            <tr data-opex-row="contingency"><th scope="row" title="On the line items of this table only. When a contingency percentage is set, the Run applies it to all OPEX of the same period, including the group base amounts: see the calculated preview below.">Contingency on these line items ({data.contingency.rate_pct.toFixed(1)}%)</th>{data.contingency.by_year.map((v, i) => <td key={i} className="fm-num">{cell(v)}</td>)}</tr>
             <tr data-opex-row="total"><th scope="row">Total nominal annual budget</th>{data.totals.including_contingency.map((v, i) => <td key={i} className="fm-num" data-opex-total={data.years[i]}><strong>{cell(v)}</strong></td>)}</tr>
           </tbody>
         </table>
@@ -136,6 +143,13 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
                   <dd>{cell(op.kpis?.total_operating_ebitda_keur)} {unit}</dd>
                 </div>
               </dl>
+              {b13 && (
+                <p className="rx-note" data-opex-preview-b13={b13.status} role={b13.status === "CALCULATED" ? undefined : "status"}>
+                  {b13.status === "CALCULATED"
+                    ? `OPEX contingency: ${fmtPct(b13.pct)} (${SOURCE_LABEL[b13.source] ?? b13.source}) of all other OPEX of the same period, group base amounts included, exactly as the Run applies it. ${b13.period_convention} Saved inputs, not a Run result; derived by the model, not an editable line.`
+                    : `OPEX contingency split not shown: ${b13.reason ?? b13.status}`}
+                </p>
+              )}
               <div className="rcm-opex-preview-scroll" style={{ overflowX: "auto", maxWidth: "100%" }} tabIndex={0} role="region" aria-label="Canonical operating preview by calendar year">
                 <table className="fm-table rcux-opex-proj" data-opex-operating-preview-table="true">
                   <thead>
@@ -149,6 +163,16 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
                       <th scope="row">Canonical OPEX</th>
                       {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num" data-opex-preview-cal-cell={c.calendar_year}>{cell(c.operating_expenses_keur)}</td>)}
                     </tr>
+                    {b13?.status === "CALCULATED" && (<>
+                      <tr data-opex-preview-row="opex-excl-b13">
+                        <th scope="row">of which OPEX before contingency (contingency basis)</th>
+                        {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num">{cell(c.opex_excl_contingency_keur)}</td>)}
+                      </tr>
+                      <tr data-opex-preview-row="b13">
+                        <th scope="row">of which OPEX contingency ({fmtPct(b13.pct)})</th>
+                        {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num" data-opex-preview-b13-cell={c.calendar_year}>{cell(c.contingency_b13_keur)}</td>)}
+                      </tr>
+                    </>)}
                     <tr data-opex-preview-row="revenue">
                       <th scope="row">Canonical Revenue</th>
                       {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num">{cell(c.revenue_keur)}</td>)}
