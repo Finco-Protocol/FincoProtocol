@@ -24,6 +24,7 @@ import { CostLineManager, costGroupLabel } from "../workflow/CostLineManager";
 import { useDirtyTotal, useLeaveGuard, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 import { EnsureChangesProvider, useChanges } from "./ChangesProvider";
 import { CostPastePanel } from "./CostPastePanel";
+import { StandardLinesPanel } from "./StandardLinesPanel";
 import type { PasteTarget, PreviewRow } from "./costPaste";
 import { sumDecimals } from "./decimal";
 import { useDensity } from "../uiDensity";
@@ -131,6 +132,9 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   const [pasteOpen, setPasteOpen] = useState(false);
   const pasteButton = useRef<HTMLButtonElement>(null);
   const closePaste = () => { setPasteOpen(false); window.setTimeout(() => pasteButton.current?.focus(), 0); };   // the focused control unmounts: focus goes back to its opener
+  const [stdOpen, setStdOpen] = useState(false);
+  const stdButton = useRef<HTMLButtonElement>(null);
+  const closeStd = () => { setStdOpen(false); window.setTimeout(() => stdButton.current?.focus(), 0); };
   const [cmdLocked, setCmdLocked] = useState(false);       // a line command left an unresolved outcome: every add / retire control stays locked
   // An amount cell holds the exact decimal text (what is staged, saved and read back); while it is at rest and unedited a read-only overlay shows the
   // value at the chosen report precision (default 0 decimals). Display precision never touches the stored value.
@@ -953,6 +957,9 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         </button>
         <button type="button" ref={pasteButton} className="fm-btn" data-cost-paste-open={sheet} aria-expanded={pasteOpen} disabled={readOnlyProject}
                 onClick={() => setPasteOpen((v) => !v)}>Paste rows</button>
+        <button type="button" ref={stdButton} className="fm-btn" data-cost-standard-open={sheet} aria-expanded={stdOpen} disabled={readOnlyProject}
+                title="Preview the standard catalogue lines this project does not carry yet; adding is a separate, confirmed, immediately saved action"
+                onClick={() => setStdOpen((v) => !v)}>Standard lines</button>
         <button type="button" className="fm-btn" data-cost-expand="true" onClick={() => setCollapsed(collapsed.size ? new Set() : new Set(groupOrder))}>{collapsed.size ? "Expand all" : "Collapse all"}</button>
         <span className="ci-shown" data-cost-shown="true" role="status">{filtered.length} of {allLines.length} lines shown</span>
       </div>
@@ -967,6 +974,17 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
             setPasteNote(`${rows.length} pasted amount${rows.length === 1 ? "" : "s"} staged. Nothing is saved yet: review the changes, then Save changes.${needCreation ? ` ${needCreation} pasted row${needCreation === 1 ? "" : "s"} matched no saved line and still need${needCreation === 1 ? "s" : ""} an explicit Add line.` : ""}`);
             closePaste();
             changes.stageMany(rows.flatMap((r) => { const l = allLines.find((x) => x.sub_line_id === r.targetId); return l && r.newKeur !== undefined ? [stageInput(l, "amount", r.newKeur)] : []; }));
+          }} />)}
+      {stdOpen && !readOnlyProject && (
+        <StandardLinesPanel project={project} sheet={sheet} onClose={closeStd}
+          groupLabel={(code) => costGroupLabel(code, data.line_management.eligible_groups)}
+          disabledReason={refreshing ? "Updating to the latest saved state… adding is available again in a moment." : cmdLocked || locked ? "A line command or save is unresolved or running. Reload or wait; nothing can be added now." : undefined}
+          onUnknown={() => setCmdLocked(true)}
+          onAdded={(count) => {
+            setStatus(null);
+            setPasteNote(`${count} standard line${count === 1 ? "" : "s"} added at 0 and verified in the saved lines. This was saved immediately and is separate from your staged changes; the model was not run, so results are outdated until the next Run.`);
+            closeStd();
+            void load(); onMutated?.();
           }} />)}
       {denseWorkbench && <dialog ref={commentDialog} className="ux-line-inspector" aria-label="Line details and notes"
         onCancel={(event) => { event.preventDefault(); closeInspector(); }} onClose={() => { setInspector(null); setShowComments(true); }}>
