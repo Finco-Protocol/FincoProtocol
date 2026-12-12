@@ -11,7 +11,5 @@ def test_capex_contingency_derived_amount_and_layout_and_axe(live_server, browse
     from tests.model_react_e2_contingency_acceptance import check_capex_contingency_derived_amount
 
     axe = os.environ.get("FINCO_AXE_CORE_PATH")
-    import pytest
-    if not axe:
-        pytest.skip("set FINCO_AXE_CORE_PATH to a local axe-core build to run the accessibility audit")
-    check_capex_contingency_derived_amount(browser, live_server, axe)
+    # the axe step runs when a local axe-core build is configured; every other assertion (derived text, Save != Run, overflow) always runs
+    check_capex_contingency_derived_amount(browser, live_server, axe or None)

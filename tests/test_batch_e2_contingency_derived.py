@@ -98,3 +98,39 @@ def test_preview_is_read_only_and_a_forged_write_changes_nothing(env):
 def test_opex_payload_has_no_capex_derived_block(env):
     record = env.create("solar")
     assert costlines(env, record, "opex")["contingency"]["derived"] is None
+
+
+def test_a_category_with_no_active_line_keeps_its_base_exactly_as_the_run_does(env):
+    """Independent review finding: deactivating EVERY C.03 line makes the Run retain the C.03 base amount (REPLACE fold), so the derived basis
+    must keep it as well; summing saved line totals would drop it and show a figure the Run does not use."""
+    from app.persistence.capex_sub_lines import get_active_sub_lines_for_project
+    from app.persistence.projects_repository import get_project_by_id
+    from app.v2 import capex_commands as commands
+    from app.workbook.registry import WORKBOOK
+    from app.workbook.workbook_identity import assemble_consistent_for_get
+    record = env.create("solar")
+    assert _set_pct(env, record, 5).status_code == 200
+    for sub in [s for s in get_active_sub_lines_for_project(record.project_id) if s.parent_category_code == "C.03"]:
+        identity = assemble_consistent_for_get(record.user_id, record.project_id, WORKBOOK.version).composite_hash
+        commands.deactivate_capex_line(project_record=get_project_by_id(record.project_id), user_id=record.user_id, sub_line_id=sub.sub_line_id,
+                                       row_version=sub.updated_at, workbook_version=WORKBOOK.version, expected_content_hash=identity)
+    assert not [s for s in get_active_sub_lines_for_project(record.project_id) if s.parent_category_code == "C.03"]
+    derived = _derived(env, record)
+    run_base = _run_base_capex(env, record)
+    assert derived["amount_keur"] == pytest.approx(0.05 * derived["basis_keur"])
+    assert derived["all_in_total_keur"] == pytest.approx(run_base, abs=1e-9)
+    assert derived["basis_keur"] + derived["amount_keur"] == pytest.approx(run_base, abs=1e-9)
+
+
+def test_a_saved_c13_line_is_replaced_by_the_typed_percentage_and_never_double_counted(env):
+    """Independent review finding: with a typed percentage the saved C.13 line drops out of the Run; the all-in must be basis + amount."""
+    from tests.test_pr394_staging_corrections_v1 import save_batch, wire_edit
+    record = env.create("solar")
+    payload = costlines(env, record, "capex")
+    c13 = next(l for l in payload["lines"] if l["category"] == "C.13")
+    assert save_batch(env, record, payload, [wire_edit("capex", c13, "100.000")]).status_code in (200, 303)
+    assert _set_pct(env, record, 5).status_code == 200
+    derived = _derived(env, record)
+    assert derived["amount_keur"] == pytest.approx(0.05 * derived["basis_keur"])
+    assert derived["all_in_total_keur"] == pytest.approx(derived["basis_keur"] + derived["amount_keur"])
+    assert _run_base_capex(env, record) == pytest.approx(derived["all_in_total_keur"], abs=1e-9)
