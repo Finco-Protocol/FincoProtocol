@@ -121,3 +121,71 @@ def check_standard_lines_capex_has_nothing_to_add(browser, base, kind):
         assert not errors, errors
     finally:
         context.close()
+
+
+def check_c1_c2_interaction_add_zero_lines_then_paste_exact_amounts(browser, base, kind):
+    """C1 + C2 on the integrated tree: add two standard lines at 0 (separate command), paste onto them, review + ONE Save.
+
+    A staged edit made before the addition survives it; ``€ 1.500`` under a declared kEUR blocks (never 1500 kEUR) and nothing stages or POSTs;
+    the corrected paste (declared EUR) saves exactly 1.5 kEUR; no Run starts and no extra line appears.
+    """
+    context, page, record, errors = vertical_session(browser, base, f"c1c2-{kind}", kind)
+    try:
+        grid = _open_sheet(page, base, record.project_code, "opex")
+        before = _costlines(context, base, record.project_code, "opex")
+        before_ids = {l["sub_line_id"] for l in before["lines"]}
+        posts: list[str] = []
+        page.on("request", lambda r: posts.append(f"{r.method} {r.url}") if r.method != "GET" else None)
+
+        # a pending edit exists BEFORE the separate Add command and must survive it
+        row = next(l for l in before["lines"] if l["active"] and l["category"] == "B.02")
+        cell = grid.locator(f"tr[data-line='{row['sub_line_id']}'] input[data-c='1']")
+        pending = str(round(float(row["amount_keur"]) + 3.0, 3))
+        cell.fill(pending)
+        cell.blur()
+
+        grid.locator("[data-cost-standard-open='opex']").click()
+        panel = page.locator("[data-standard-lines='opex']")
+        panel.locator("[data-standard-table]").wait_for()
+        for code in [c for c in panel.locator("tr[data-standard-row]").evaluate_all("rs => rs.map(r => r.dataset.standardRow)") if c not in ("B.03.01", "B.12.01")]:
+            panel.locator(f"tr[data-standard-row='{code}'] input[type=checkbox]").uncheck()
+        panel.locator("[data-standard-confirm]").check()
+        panel.locator("[data-standard-add]").click()
+        panel.wait_for(state="detached")
+        after_add = _costlines(context, base, record.project_code, "opex")
+        created = [l for l in after_add["lines"] if l["sub_line_id"] not in before_ids]
+        assert sorted(l["label"] for l in created) == ["Environmental Monitoring", "Vegetation Management"]
+        assert all(float(l["amount_keur"]) == 0.0 for l in created)
+        assert cell.input_value().replace(",", "") == pending or float(cell.input_value().replace(",", "")) == float(pending), "the add must not discard the pending edit"
+        posts_after_add = list(posts)
+
+        # C2 on the now-existing editable lines
+        grid.locator("[data-cost-paste-open='opex']").click()
+        paste = page.locator("[data-cost-paste='opex']")
+        paste.wait_for(state="visible")
+        box, stage = paste.locator("[data-cost-paste-text]"), paste.locator("[data-cost-paste-stage]")
+        paste.locator("[data-cost-paste-unit]").select_option("kEUR")
+        paste.locator("[data-cost-paste-mark]").select_option(",")
+        text = lambda amount, vm: f"Environmental Monitoring\t{amount}\nVegetation Management\t{vm}\n"   # noqa: E731
+        box.fill(text("€ 1.500", "2,5"))
+        assert stage.is_disabled() and "declared unit" in paste.locator("tr[data-paste-status='invalid']").inner_text()
+        assert posts == posts_after_add, f"a blocked paste must send nothing: {posts[len(posts_after_add):]}"
+        paste.locator("[data-cost-paste-unit]").select_option("EUR")
+        box.fill(text("€ 1.500", "2.500"))
+        statuses = paste.locator("tr[data-paste-status]").evaluate_all("rows => rows.map(r => r.dataset.pasteStatus)")
+        assert statuses == ["ready", "ready"], (statuses, paste.locator("tr[data-paste-status]").all_inner_texts())
+        stage.click()
+        paste.wait_for(state="detached")
+        assert posts == posts_after_add, "staging a paste must not write"
+
+        save_via_review(page)
+        final = {l["sub_line_id"]: l for l in _costlines(context, base, record.project_code, "opex")["lines"]}
+        by_label = {l["label"]: l for l in final.values() if l["sub_line_id"] not in before_ids}
+        assert float(by_label["Environmental Monitoring"]["amount_keur"]) == 1.5
+        assert float(by_label["Vegetation Management"]["amount_keur"]) == 2.5
+        assert float(final[row["sub_line_id"]]["amount_keur"]) == float(pending), "the pending edit saves through the same single review"
+        assert {i for i in final} == {l["sub_line_id"] for l in after_add["lines"]}, "no extra line"
+        assert not [p for p in posts if "/run" in p.lower()], posts
+        assert not errors, errors
+    finally:
+        context.close()

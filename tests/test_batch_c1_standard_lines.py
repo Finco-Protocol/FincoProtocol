@@ -31,6 +31,12 @@ def test_standard_lines_capex_has_nothing_to_add(live_server, browser, rcm_react
     check_standard_lines_capex_has_nothing_to_add(browser, live_server, kind)
 
 
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_c1_c2_add_zero_lines_then_paste_exact_amounts(live_server, browser, rcm_react_flag, kind):
+    from tests.model_react_c1_standard_lines_acceptance import check_c1_c2_interaction_add_zero_lines_then_paste_exact_amounts
+    check_c1_c2_interaction_add_zero_lines_then_paste_exact_amounts(browser, live_server, kind)
+
+
 @pytest.mark.parametrize("sheet", ["capex", "opex"])
 def test_standard_lines_panel_axe_no_serious_or_critical(live_server, browser, rcm_react_flag, sheet):
     axe = os.environ.get("FINCO_AXE_CORE_PATH")
