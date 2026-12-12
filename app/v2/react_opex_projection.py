@@ -220,13 +220,13 @@ def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, auth
     from app.contingency_authority import OPEX_BASIS_SAME_PERIOD, OPEX_CONTINGENCY_ITEM_NAME
 
     base = {"basis_mode": OPEX_BASIS_SAME_PERIOD, "source": authority_source, "pct": None, "factor": None, "reason": None,
-            "formula": "B.13[period] = p x OPEX excluding B.13 [same period]; all-in = basis + B.13"}
+            "formula": "contingency[period] = p x OPEX excluding contingency [same period]; all-in = basis + contingency"}
 
     def refused(reason: str) -> dict[str, Any]:
         return {**base, "status": B13_UNSUPPORTED, "reason": reason}
 
     if str(project_type or "").strip().lower() == "storage" or native_bess:
-        return refused("Storage projects: the native dispatch costs are added to period OPEX outside the B.13 basis, so no split is shown.")
+        return refused("Storage projects: the native dispatch costs are added to period OPEX outside the contingency basis, so no split is shown.")
     if hierarchical:
         return refused("This project uses the hierarchical OPEX model; its contingency is not a single same-period percentage.")
     pct_items = [i for i in opex_items if float(getattr(i, "percentage_of_opex", 0.0) or 0.0) > 0]
@@ -249,7 +249,7 @@ def b13_decomposition(opex_items, *, project_type: str, hierarchical: bool, auth
         return refused("The saved contingency percentage and the model inputs disagree.")
     if not pct_items and authority_pct is None:
         return {**base, "status": B13_NOT_APPLIED,
-                "reason": "No contingency percentage is set, so the Run adds no B.13 contingency (a reference rate, if shown elsewhere, is for information only)."}
+                "reason": "No contingency percentage is set, so the Run adds no OPEX contingency (a reference rate, if shown elsewhere, is for information only)."}
     return {**base, "status": B13_CALCULATED, "pct": p * 100.0, "factor": p / (1.0 + p),
             "source": authority_source if authority_pct is not None else "reference_rule"}
 

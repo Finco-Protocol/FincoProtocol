@@ -4,12 +4,14 @@ Not collected by pytest (``tests/test_batch_e2b_e1b_browser.py`` supplies the fi
 """
 from __future__ import annotations
 
+import re
 from decimal import ROUND_HALF_UP, Decimal
 
 from tests.model_react_overnight_b_acceptance import horizontal_overflow
 from tests.model_react_wf06b_acceptance import _open_sheet, vertical_session
 
 WIDTHS = (320, 390, 768, 1024, 1440)
+CODE = re.compile(r"\b[CB]\.\d{2}(?:\.\d{2}|\.U\d{3})?\b")      # PR-U1 rule: no cost code on a cost surface
 
 
 def up(x):
@@ -63,6 +65,8 @@ def check_opex_b13_split(browser, base, kind, axe_path):
             assert abs(c["contingency_b13_keur"] - c["operating_expenses_keur"] * 0.05 / 1.05) < 1e-9          # hand: p / (1 + p)
         label = page.locator("[data-opex-row='contingency'] th").inner_text()
         assert "contingency on these line items (5.0%)" in label.lower(), label      # CSS upper-cases row headers
+        shown = page.locator("[data-cost-workbench]").inner_text()
+        assert not CODE.search(shown), CODE.search(shown)
 
         # keyboard: the canonical table region is reachable and focusable for horizontal scrolling
         region = page.locator("[aria-label='Canonical operating preview by calendar year']")

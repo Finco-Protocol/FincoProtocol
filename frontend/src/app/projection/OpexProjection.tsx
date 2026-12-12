@@ -146,8 +146,8 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
               {b13 && (
                 <p className="rx-note" data-opex-preview-b13={b13.status} role={b13.status === "CALCULATED" ? undefined : "status"}>
                   {b13.status === "CALCULATED"
-                    ? `Contingency B.13: ${fmtPct(b13.pct)} (${SOURCE_LABEL[b13.source] ?? b13.source}) of all other OPEX of the same period, group base amounts included, exactly as the Run applies it. ${b13.period_convention} Saved inputs, not a Run result; derived by the model, not an editable line.`
-                    : `Contingency B.13 split not shown: ${b13.reason ?? b13.status}`}
+                    ? `OPEX contingency: ${fmtPct(b13.pct)} (${SOURCE_LABEL[b13.source] ?? b13.source}) of all other OPEX of the same period, group base amounts included, exactly as the Run applies it. ${b13.period_convention} Saved inputs, not a Run result; derived by the model, not an editable line.`
+                    : `OPEX contingency split not shown: ${b13.reason ?? b13.status}`}
                 </p>
               )}
               <div className="rcm-opex-preview-scroll" style={{ overflowX: "auto", maxWidth: "100%" }} tabIndex={0} role="region" aria-label="Canonical operating preview by calendar year">
@@ -165,11 +165,11 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
                     </tr>
                     {b13?.status === "CALCULATED" && (<>
                       <tr data-opex-preview-row="opex-excl-b13">
-                        <th scope="row">of which OPEX before contingency (B.13 basis)</th>
+                        <th scope="row">of which OPEX before contingency (contingency basis)</th>
                         {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num">{cell(c.opex_excl_contingency_keur)}</td>)}
                       </tr>
                       <tr data-opex-preview-row="b13">
-                        <th scope="row">of which contingency B.13 ({fmtPct(b13.pct)})</th>
+                        <th scope="row">of which OPEX contingency ({fmtPct(b13.pct)})</th>
                         {op.calendar_years.map((c) => <td key={c.calendar_year} className="fm-num" data-opex-preview-b13-cell={c.calendar_year}>{cell(c.contingency_b13_keur)}</td>)}
                       </tr>
                     </>)}
