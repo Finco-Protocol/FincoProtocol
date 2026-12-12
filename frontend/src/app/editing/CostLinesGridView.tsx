@@ -23,6 +23,8 @@ import type { CostLineContingencyInfo, CostLineGroupBase, CostLinePayload, CostL
 import { CostLineManager, costGroupLabel } from "../workflow/CostLineManager";
 import { useDirtyTotal, useLeaveGuard, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 import { EnsureChangesProvider, useChanges } from "./ChangesProvider";
+import { CostPastePanel } from "./CostPastePanel";
+import type { PasteTarget, PreviewRow } from "./costPaste";
 import { sumDecimals } from "./decimal";
 import { useDensity } from "../uiDensity";
 import { numberValidator, type CellValidator, type GridModel, type PasteAssignment } from "./grid";
@@ -126,6 +128,9 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   const [rowAction, setRowAction] = useState<{ lineId: string; active: boolean; nonce: number } | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [addGroup, setAddGroup] = useState<string | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const pasteButton = useRef<HTMLButtonElement>(null);
+  const closePaste = () => { setPasteOpen(false); window.setTimeout(() => pasteButton.current?.focus(), 0); };   // the focused control unmounts: focus goes back to its opener
   const [cmdLocked, setCmdLocked] = useState(false);       // a line command left an unresolved outcome: every add / retire control stays locked
   // An amount cell holds the exact decimal text (what is staged, saved and read back); while it is at rest and unedited a read-only overlay shows the
   // value at the chosen report precision (default 0 decimals). Display precision never touches the stored value.
@@ -946,9 +951,23 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                 onClick={() => openAdd(addGroup ?? groupOrder.find((c) => eligibleCodes.has(c)))}>
           + Add line
         </button>
+        <button type="button" ref={pasteButton} className="fm-btn" data-cost-paste-open={sheet} aria-expanded={pasteOpen} disabled={readOnlyProject}
+                onClick={() => setPasteOpen((v) => !v)}>Paste rows</button>
         <button type="button" className="fm-btn" data-cost-expand="true" onClick={() => setCollapsed(collapsed.size ? new Set() : new Set(groupOrder))}>{collapsed.size ? "Expand all" : "Collapse all"}</button>
         <span className="ci-shown" data-cost-shown="true" role="status">{filtered.length} of {allLines.length} lines shown</span>
       </div>
+      {pasteOpen && !readOnlyProject && (
+        <CostPastePanel sheet={sheet} onClose={closePaste}
+          targets={allLines.map((l): PasteTarget => ({ id: l.sub_line_id, label: l.label, group: l.category, amount: baselineOf(l, "amount"), editable: editableLine(l), staged: changes.get(section, `${l.sub_line_id}#amount`)?.value }))}
+          knownGroups={Array.from(new Set([...eligibleCodes, ...allLines.map((l) => l.category)]))}
+          timingOf={sheet === "capex" ? (id) => { const l = allLines.find((x) => x.sub_line_id === id); return l && profiles ? profileText(profiles, profileKey(l)) : "—"; } : undefined}
+          disabledReason={refreshing ? "Updating to the latest saved state… paste is available again in a moment." : cmdLocked || locked ? "A line command or save is unresolved or running. Reload or wait; nothing can be staged now." : undefined}
+          onStage={(rows: PreviewRow[], needCreation: number) => {
+            setStatus(null);
+            setPasteNote(`${rows.length} pasted amount${rows.length === 1 ? "" : "s"} staged. Nothing is saved yet: review the changes, then Save changes.${needCreation ? ` ${needCreation} pasted row${needCreation === 1 ? "" : "s"} matched no saved line and still need${needCreation === 1 ? "s" : ""} an explicit Add line.` : ""}`);
+            closePaste();
+            changes.stageMany(rows.flatMap((r) => { const l = allLines.find((x) => x.sub_line_id === r.targetId); return l && r.newKeur !== undefined ? [stageInput(l, "amount", r.newKeur)] : []; }));
+          }} />)}
       {denseWorkbench && <dialog ref={commentDialog} className="ux-line-inspector" aria-label="Line details and notes"
         onCancel={(event) => { event.preventDefault(); closeInspector(); }} onClose={() => { setInspector(null); setShowComments(true); }}>
         {inspected && <>
