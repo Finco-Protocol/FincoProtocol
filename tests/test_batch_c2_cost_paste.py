@@ -36,6 +36,13 @@ def test_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(live_server
     check_paste_rows_blocks_invalid_blank_duplicate_and_unknown_group(browser, live_server, kind)
 
 
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+@pytest.mark.parametrize("sheet", ["capex", "opex"])
+def test_paste_currency_unit_guard_blocks_then_corrected_paste_saves_exact_keur(live_server, browser, rcm_react_flag, kind, sheet):
+    from tests.model_react_c2_paste_acceptance import check_paste_rows_currency_unit_guard_blocks_then_corrected_paste_saves_exact_keur
+    check_paste_rows_currency_unit_guard_blocks_then_corrected_paste_saves_exact_keur(browser, live_server, kind, sheet)
+
+
 @pytest.mark.parametrize("sheet", ["capex", "opex"])
 def test_paste_panel_axe_no_serious_or_critical(live_server, browser, rcm_react_flag, sheet):
     import os

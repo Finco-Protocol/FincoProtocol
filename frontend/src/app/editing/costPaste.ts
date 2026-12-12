@@ -81,7 +81,15 @@ export const normaliseLabel = (text: string): string => text.normalize("NFKC").t
 export const normaliseGroup = (text: string): string => text.normalize("NFKC").toUpperCase().replace(/\s+/g, "").trim();
 
 const HEADER_LABEL = new Set(["label", "description", "line", "name", "line item", "item"]);
-const HEADER_AMOUNT = new Set(["amount", "value", "cost", "keur", "eur"]);
+const HEADER_AMOUNT = new Set(["amount", "value", "cost", "keur", "eur", "k€", "€"]);
+/** A header that explicitly names the amount unit: `kEUR`, `EUR`, `k€`, `€`, or `Amount (kEUR)` / `Amount [EUR]`.  A generic `Amount` / `Cost` declares nothing (never guessed). */
+const HEADER_AMOUNT_UNIT = /^(?:(?:amount|value|cost)\s*[(\[]\s*)?(k€|keur|€|eur)(?:\s*[)\]])?$/i;
+const isAmountHeader = (cell: string): boolean => HEADER_AMOUNT.has(cell) || /^(?:amount|value|cost)\s*[(\[]\s*(?:k€|keur|€|eur)\s*[)\]]$/i.test(cell);
+export function headerUnit(cell: string): PasteUnit | null {
+  const m = HEADER_AMOUNT_UNIT.exec(cell.normalize("NFKC").trim());
+  if (!m) return null;
+  return /^k/i.test(m[1]) ? "kEUR" : "EUR";
+}
 const HEADER_GROUP = new Set(["group", "group code", "code", "category"]);
 
 /** RFC-4180-style delimited reader (quoted cells may hold the delimiter, quotes and line breaks). */
@@ -104,6 +112,24 @@ export function parseDelimited(text: string, delimiter: string): string[][] {
   if (cell !== "" || row.length > 0 || started) pushRow();
   while (rows.length > 0 && rows[rows.length - 1].every((c) => c.trim() === "")) rows.pop();
   return rows;
+}
+
+/** Like `parseDelimited`, but reports quotes that would make the cell boundaries ambiguous: an unterminated quoted cell, or text glued to a closing quote. */
+export function parseDelimitedChecked(text: string, delimiter: string): { rows: string[][]; malformedQuotes: boolean } {
+  let malformed = false, quoted = false, justClosed = false, atCellStart = true;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') { if (text[i + 1] === '"') i += 1; else { quoted = false; justClosed = true; } }
+      continue;
+    }
+    if (justClosed && ch !== delimiter && ch !== "\r" && ch !== "\n") malformed = true;
+    justClosed = false;
+    if (ch === '"' && atCellStart) { quoted = true; atCellStart = false; }
+    else atCellStart = ch === delimiter || ch === "\r" || ch === "\n";
+  }
+  if (quoted) malformed = true;
+  return { rows: parseDelimited(text, delimiter), malformedQuotes: malformed };
 }
 
 /** Deterministic delimiter choice: a tab anywhere wins (Excel clipboard), else `;` if any line has one, else `,`. */
@@ -148,12 +174,39 @@ export function matchesDeclaredMark(raw: string, mark: PasteDecimalMark): boolea
   return new RegExp(`^(\\d+|\\d{1,3}(${esc(grouping)}\\d{3})+)(${esc(mark)}\\d+)?$`).test(t);
 }
 
-/** An explicit unit written INSIDE the cell must agree with the declared unit (it is never silently overridden). */
+const MARKER = "(k€|keur|€|eur)";
+const MARKER_PREFIX = new RegExp(`^${MARKER}(?![a-z])\\s*`, "i");
+const MARKER_SUFFIX = new RegExp(`(?<![a-z])\\s*${MARKER}$`, "i");
+const unitOf = (marker: string): PasteUnit => (/^k/i.test(marker) ? "kEUR" : "EUR");
+
+export type AmountCell = { ok: true; core: string; written: PasteUnit | null } | { ok: false; message: string };
+
+/**
+ * Paste-specific amount boundary.  Splits ONE amount cell into the bare number and the unit written next to it (prefix OR suffix:
+ * `€ 1.500`, `1500 €`, `kEUR 2`, `2 k€`).  Only the euro markers `€` / `EUR` / `k€` / `kEUR` are understood; every other currency
+ * symbol or code (`$`, `£`, `USD`, `GBP`, ...) and any other text is REFUSED - never converted, never read as euro, never stripped
+ * into a different unit.  A marker on both sides, or any space variant (NBSP, narrow NBSP, full-width forms), cannot bypass this.
+ */
+export function readAmountCell(raw: string): AmountCell {
+  const text = raw.normalize("NFKC").trim();
+  let core = text, prefix: string | null = null, suffix: string | null = null;
+  const pre = MARKER_PREFIX.exec(core);
+  if (pre) { prefix = pre[1]; core = core.slice(pre[0].length); }
+  const suf = MARKER_SUFFIX.exec(core);
+  if (suf) { suffix = suf[1]; core = core.slice(0, suf.index); }
+  if (prefix !== null && suffix !== null) return { ok: false, message: "The amount has a unit marker on both sides. Write it once (for example 1500 € or € 1500)." };
+  // Any other currency symbol or code, or a word, is refused here. Remaining stray characters are refused by the declared-format check and the number validator.
+  if (/\p{Sc}|[a-z]{2,}/iu.test(core)) {
+    return { ok: false, message: "Only euro amounts can be pasted (€, EUR, k€, kEUR). Other currencies and text are refused and never converted. Remove the marker or fix the cell." };
+  }
+  const marker = prefix ?? suffix;
+  return { ok: true, core: core.trim(), written: marker === null ? null : unitOf(marker) };
+}
+
+/** An explicit unit written INSIDE the cell (prefix or suffix) must agree with the declared unit (it is never silently overridden). */
 export function cellUnit(raw: string): PasteUnit | null {
-  const t = raw.trim();
-  if (/(k€|keur)$/i.test(t)) return "kEUR";
-  if (/(€|eur)$/i.test(t)) return "EUR";
-  return null;
+  const r = readAmountCell(raw);
+  return r.ok ? r.written : null;
 }
 
 const negate = (text: string): string => (text.startsWith("-") ? text.slice(1) : `-${text}`);
@@ -170,19 +223,27 @@ export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>,
   if (text.trim() === "") return emptyPreview("Paste rows from your spreadsheet: description, amount and (optionally) a group code.", declared);
   if (text.length > PASTE_MAX_CHARS) return emptyPreview(`The pasted text is too large (limit ${PASTE_MAX_CHARS.toLocaleString("en-US")} characters). Nothing was read.`, declared);
   const delimiter = detectDelimiter(text);
-  const grid = parseDelimited(text, delimiter === "tab" ? "\t" : delimiter);
+  const parsed = parseDelimitedChecked(text, delimiter === "tab" ? "\t" : delimiter);
+  if (parsed.malformedQuotes) return emptyPreview("A quoted cell is not closed correctly, so the columns cannot be read reliably. Fix the quotes and paste again. Nothing was read.", declared, delimiter);
+  const grid = parsed.rows;
   if (grid.length === 0) return emptyPreview("Nothing to read.", declared, delimiter);
 
   // Optional header row: recognised only by explicit column names, never inferred from the data.
   let columns = { label: 0, amount: 1, group: 2 };
   let start = 0;
   const first = grid[0].map((c) => c.trim().toLowerCase());
-  const li = first.findIndex((c) => HEADER_LABEL.has(c)), ai = first.findIndex((c) => HEADER_AMOUNT.has(c));
+  const li = first.findIndex((c) => HEADER_LABEL.has(c)), ai = first.findIndex((c) => isAmountHeader(c));
   if (li >= 0 && ai >= 0 && li !== ai) {
     const gi = first.findIndex((c) => HEADER_GROUP.has(c));
     columns = { label: li, amount: ai, group: gi };
     start = 1;
+    // A header that explicitly names the unit must agree with the declared unit (a generic "Amount" / "Cost" declares nothing and is never guessed).
+    const named = headerUnit(grid[0][ai]);
+    if (named !== null && options.unit !== null && named !== options.unit) {
+      return emptyPreview(`The amount column header says ${named === "kEUR" ? "kEUR (k€)" : "EUR (€)"} but the declared unit is ${options.unit === "kEUR" ? "kEUR (k€)" : "EUR (€)"}. Fix the unit or the header. Nothing was read.`, declared, delimiter);
+    }
   }
+  const mapped = new Set([columns.label, columns.amount, ...(columns.group >= 0 ? [columns.group] : [])]);
   const data = grid.slice(start).filter((r) => r.some((c) => c.trim() !== ""));
   if (data.length === 0) return emptyPreview("Only a header row was pasted.", declared, delimiter);
   if (data.length > PASTE_MAX_ROWS) return emptyPreview(`Too many rows (${data.length}; limit ${PASTE_MAX_ROWS}). Nothing was read.`, declared, delimiter);
@@ -207,13 +268,17 @@ export function planCostPaste(text: string, targets: ReadonlyArray<PasteTarget>,
     const base: PreviewRow = { index: i + 1, label, group, amountText, status: "ready", message: "" };
     if (label === "") return { ...base, status: "invalid", message: "Description is missing." };
     if (columns.group < 0 && cells.length > 2) return { ...base, status: "invalid", message: "Extra columns without a group header. Use: description, amount, group code." };
+    // Never drop a meaningful column silently: any filled cell outside the mapped description / amount / group columns blocks the row.
+    if (cells.some((c, ci) => c.trim() !== "" && !mapped.has(ci))) return { ...base, status: "invalid", message: "This row has a filled column that is not description, amount or group. Remove it so nothing is read ambiguously." };
     if (group !== null && !known.has(group)) return { ...base, status: "unknown_group", message: `Group ${group} does not exist on this sheet.` };
     if (amountText === "") return { ...base, status: "blank", message: "Amount is missing. A blank amount is not treated as 0, so this row is skipped." };
     if (!validator || !options.unit || !options.decimalMark) return { ...base, status: "undeclared", message: "Choose the unit and number format to read this amount." };
-    const written = cellUnit(amountText);
+    const cell = readAmountCell(amountText);
+    if (!cell.ok) return { ...base, status: "invalid", message: cell.message };
+    const written = cell.written;
     if (written !== null && written !== options.unit) return { ...base, status: "invalid", message: `The cell says ${written === "kEUR" ? "k€" : "€"} but the declared unit is ${options.unit === "kEUR" ? "k€" : "€"}. Fix the cell or the unit.` };
-    if (!matchesDeclaredMark(amountText, options.decimalMark)) return { ...base, status: "invalid", message: `Does not match the declared number format (${options.decimalMark === "." ? "1,234.56" : "1.234,56"}).` };
-    const verdict = validator(amountText);
+    if (!matchesDeclaredMark(cell.core, options.decimalMark)) return { ...base, status: "invalid", message: `Does not match the declared number format (${options.decimalMark === "." ? "1,234.56" : "1.234,56"}).` };
+    const verdict = validator(cell.core);
     if (!verdict.ok) return { ...base, status: "invalid", message: verdict.message };
     const newKeur = toKeur(verdict.value, options.unit);
     if (!(Number(newKeur) <= PASTE_MAX_KEUR)) return { ...base, status: "invalid", message: "Amount is outside the plausible range for a paste. Check the unit." };

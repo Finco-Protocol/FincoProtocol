@@ -128,3 +128,58 @@ def check_paste_panel_has_no_serious_or_critical_axe_violations(browser, base, a
         assert not [v for v in out if v["impact"] in ("serious", "critical")], out
     finally:
         context.close()
+
+
+def check_paste_rows_currency_unit_guard_blocks_then_corrected_paste_saves_exact_keur(browser, base, kind, sheet="capex"):
+    """Owner-reported blocker: a euro/foreign marker must never be stripped into another unit.
+
+    A valid row plus a wrong-unit or foreign-currency row stages NOTHING and sends NO request; the corrected paste (declared EUR) stages the exact kEUR
+    figure, and one global review + Save writes it. No Run is started and no line is created.
+    """
+    context, page, record, errors = vertical_session(browser, base, f"c2-currency-{sheet}-{kind}", kind)
+    try:
+        grid = _open_sheet(page, base, record.project_code, sheet)
+        before = _by_id(context, base, record.project_code, sheet)
+        first, second = _unique_active_lines(list(before.values()), 2)
+        requests: list[str] = []
+        page.on("request", lambda r: requests.append(f"{r.method} {r.url}") if r.method != "GET" else None)
+        grid.locator(f"[data-cost-paste-open='{sheet}']").click()
+        panel = page.locator(f"[data-cost-paste='{sheet}']")
+        panel.wait_for(state="visible")
+        box, stage = panel.locator("[data-cost-paste-text]"), panel.locator("[data-cost-paste-stage]")
+        panel.locator("[data-cost-paste-unit]").select_option("kEUR")
+        panel.locator("[data-cost-paste-mark]").select_option(",")
+
+        # (1) "€ 1.500" under a declared kEUR must block (never 1500 kEUR); a valid row beside it does not rescue the paste.
+        box.fill(f"{first['label']}\t12,5\n{second['label']}\t€ 1.500\n")
+        assert stage.is_disabled()
+        assert panel.locator("tr[data-paste-status='invalid']").count() == 1
+        assert "declared unit" in panel.locator("tr[data-paste-status='invalid']").inner_text()
+        # (2) a foreign currency is refused outright (never converted, never read as euro) - also under the other unit.
+        for unit in ("kEUR", "EUR"):
+            panel.locator("[data-cost-paste-unit]").select_option(unit)
+            for cell in ("$ 1.500", "1.500 USD", "£ 1.500", "1.500 GBP"):
+                box.fill(f"{first['label']}\t12,5\n{second['label']}\t{cell}\n")
+                assert stage.is_disabled(), (unit, cell)
+                assert "Only euro amounts" in panel.locator("tr[data-paste-status='invalid']").inner_text(), (unit, cell)
+        assert requests == [], f"a blocked paste must send nothing: {requests}"
+        assert _by_id(context, base, record.project_code, sheet) == before, "a blocked paste changed saved data"
+
+        # (3) corrected paste: declared EUR, "€ 1.500" is exactly 1.5 kEUR; the other row "12.500" is 12 500 EUR = 12.5 kEUR with the comma decimal mark.
+        panel.locator("[data-cost-paste-unit]").select_option("EUR")
+        box.fill(f"{first['label']}\t12.500\n{second['label']}\t€ 1.500\n")
+        assert stage.is_enabled()
+        statuses = panel.locator("tr[data-paste-status]").evaluate_all("rows => rows.map(r => r.dataset.pasteStatus)")
+        assert statuses == ["ready", "ready"], statuses
+        stage.click()
+        panel.wait_for(state="detached")
+        assert requests == [], f"staging must not write: {requests}"
+        save_via_review(page)
+        after = _by_id(context, base, record.project_code, sheet)
+        assert set(after) == set(before), "paste must not create or remove lines"
+        assert float(after[first["sub_line_id"]]["amount_keur"]) == 12.5
+        assert float(after[second["sub_line_id"]]["amount_keur"]) == 1.5
+        assert not [r for r in requests if "/run" in r.lower()], f"no Run may start: {requests}"
+        assert not errors, errors
+    finally:
+        context.close()

@@ -220,3 +220,107 @@ test('a retired line and a re-added line with the same name: the single active o
   const twoActive = [T('a1', 'Study', 'C.01', '3'), T('a2', 'Study', 'C.01', '4')];
   assert.equal(C.planCostPaste('Study\t9\tC.01\n', twoActive, opts()).rows[0].status, 'ambiguous');
 });
+
+// ── Currency / unit safety (owner-reported blocker): a euro marker is never stripped into another unit; foreign currencies never read as euro ──
+const one = (cell, over, sep = '\t') => plan(`Wind Turbines${sep}${cell}\n`, over).rows[0];
+const NBSP = ' ', NNBSP = ' ';
+
+test('prefix euro under declared kEUR blocks (comma decimal, dot thousands); under EUR it is exactly 1.5 kEUR', () => {
+  const k = one('€ 1.500', { unit: 'kEUR', decimalMark: ',' });
+  assert.equal(k.status, 'invalid'); assert.match(k.message, /declared unit/);
+  const e = one('€ 1.500', { unit: 'EUR', decimalMark: ',' });
+  assert.equal(e.status, 'ready'); assert.equal(e.newKeur, '1.5');
+});
+
+test('prefix euro, dot decimal and comma thousands: kEUR blocks, EUR is exactly 1.5 kEUR', () => {
+  const k = one('€ 1,500.00', { unit: 'kEUR', decimalMark: '.' });
+  assert.equal(k.status, 'invalid');
+  const e = one('€ 1,500.00', { unit: 'EUR', decimalMark: '.' });
+  assert.equal(e.status, 'ready'); assert.equal(e.newKeur, '1.5');
+});
+
+test('euro marker placement and spelling: prefix/suffix agree with the declared unit, unmarked obeys it', () => {
+  for (const cell of ['€ 1500', '€1500', 'EUR 1500', 'eur1500', '1500 €', '1500€', '1500 EUR', '1500EUR']) {
+    assert.equal(one(cell, { unit: 'EUR' }).newKeur, '1.5', cell);
+    assert.equal(one(cell, { unit: 'kEUR' }).status, 'invalid', cell);
+  }
+  for (const cell of ['1500 kEUR', '1500 k€', 'k€ 1500', 'kEUR 1500', 'K€1500']) {
+    assert.equal(one(cell, { unit: 'kEUR' }).newKeur, '1500', cell);
+    assert.equal(one(cell, { unit: 'EUR' }).status, 'invalid', cell);
+  }
+  assert.equal(one('1500', { unit: 'kEUR' }).newKeur, '1500');
+  assert.equal(one('1500', { unit: 'EUR' }).newKeur, '1.5');
+});
+
+test('foreign currency markers are refused, never converted and never read as euro', () => {
+  for (const cell of ['$ 1500', '$1500', '1500 $', '£ 1500', '1500 £', '¥1500', '₹ 1500', '1500 USD', 'USD 1500', 'GBP 1500', '1500 gbp', 'CHF 1500', '1500 dollars', '＄1500']) {
+    for (const unit of ['kEUR', 'EUR']) {
+      const r = one(cell, { unit });
+      assert.equal(r.status, 'invalid', `${cell} ${unit}`);
+      assert.equal(r.newKeur, undefined, `${cell} ${unit}`);
+    }
+  }
+  assert.match(one('$ 1500', {}).message, /Only euro amounts/);
+});
+
+test('mixed or conflicting markers are refused', () => {
+  for (const cell of ['€ 1500 €', '€ 1500 EUR', 'k€ 1500 EUR', 'EUR 1500 kEUR', '€ 1500 $', '$ 1500 €', 'USD 1500 EUR', '€ 1500 USD']) {
+    assert.equal(one(cell, { unit: 'EUR' }).status, 'invalid', cell);
+    assert.equal(one(cell, { unit: 'kEUR' }).status, 'invalid', cell);
+  }
+});
+
+test('NBSP, narrow NBSP and full-width forms do not bypass the guard', () => {
+  assert.equal(one(`€${NBSP}1.500`, { unit: 'kEUR', decimalMark: ',' }).status, 'invalid');
+  assert.equal(one(`€${NNBSP}1.500`, { unit: 'kEUR', decimalMark: ',' }).status, 'invalid');
+  assert.equal(one(`1.500${NBSP}€`, { unit: 'kEUR', decimalMark: ',' }).status, 'invalid');
+  assert.equal(one(`1.500${NNBSP}EUR`, { unit: 'kEUR', decimalMark: ',' }).status, 'invalid');
+  assert.equal(one(`€${NBSP}1.500`, { unit: 'EUR', decimalMark: ',' }).newKeur, '1.5');
+  assert.equal(one(`1${NNBSP}500${NBSP}€`, { unit: 'EUR', decimalMark: ',' }).newKeur, '1.5');
+  assert.equal(one('＄ 1500', { unit: 'EUR' }).status, 'invalid');
+  assert.equal(one('€​1500', { unit: 'EUR' }).status, 'invalid');   // zero-width space is not whitespace: refused
+});
+
+test('ordinary euro-marked inputs stay usable', () => {
+  assert.equal(one('1,234.50 €', { unit: 'EUR' }).newKeur, '1.2345');
+  assert.equal(one('€ 2,000,000', { unit: 'EUR' }).newKeur, '2000');
+  assert.equal(one('1.234,50 kEUR', { unit: 'kEUR', decimalMark: ',' }).newKeur, '1234.5');
+  assert.equal(one('(1,000)', { unit: 'kEUR' }).status, 'invalid');       // negative stays refused
+  assert.equal(one('€ 0', { unit: 'EUR' }).newKeur, '0');                 // explicit zero is a value
+  assert.equal(one('', { unit: 'EUR' }).status, 'blank');                 // blank is missing
+});
+
+test('an amount-column header that names a unit must agree with the declared unit; generic headers never declare one', () => {
+  const tsv = (head) => `Description\t${head}\nWind Turbines\t1500\n`;
+  for (const [head, unit, ok] of [['kEUR', 'kEUR', true], ['kEUR', 'EUR', false], ['EUR', 'EUR', true], ['EUR', 'kEUR', false], ['k€', 'EUR', false], ['€', 'kEUR', false], ['Amount (kEUR)', 'EUR', false], ['Amount [EUR]', 'EUR', true]]) {
+    const p = plan(tsv(head), { unit });
+    if (ok) { assert.equal(p.fatal, null, `${head}/${unit}`); assert.equal(p.rows[0].status, 'ready'); }
+    else { assert.match(p.fatal ?? '', /header says/, `${head}/${unit}`); assert.equal(p.canStage, false); assert.equal(p.rows.length, 0); }
+  }
+  for (const head of ['Amount', 'Cost', 'Value']) for (const unit of ['kEUR', 'EUR']) assert.equal(plan(tsv(head), { unit }).fatal, null, head);
+  assert.equal(plan(tsv('kEUR'), { unit: null }).fatal, null);             // undeclared unit: still nothing stageable
+  assert.equal(plan(tsv('kEUR'), { unit: null }).canStage, false);
+});
+
+test('unmatched or glued quotes and extra meaningful columns are refused, never silently dropped', () => {
+  for (const text of ['"Wind Turbines\t1500\n', 'Wind Turbines\t"1500\n', '"Wind"Turbines\t1500\n', '"Wind Turbines" x\t1500\n']) {
+    const p = plan(text);
+    assert.match(p.fatal ?? '', /quoted cell/, JSON.stringify(text)); assert.equal(p.canStage, false); assert.equal(p.rows.length, 0);
+  }
+  assert.equal(plan('"Wind Turbines"\t"1,200.25"\n').rows[0].newKeur, '1200.25');   // well-formed quotes still read
+  // headerless: a fourth filled column is meaningful and blocks the row
+  assert.equal(plan('Wind Turbines\t1500\tC.01\tUSD\n').rows[0].status, 'invalid');
+  // header with an unrecognised filled column blocks; an empty trailing one does not
+  const h = plan('Description\tAmount\tCurrency\nWind Turbines\t1500\tUSD\n');
+  assert.equal(h.rows[0].status, 'invalid'); assert.equal(h.canStage, false);
+  assert.equal(plan('Description\tAmount\tGroup\tNotes\nWind Turbines\t1500\tC.01\t\n').rows[0].status, 'ready');
+});
+
+test('one blocking row in a multi-row paste: nothing is stageable (all-or-nothing)', () => {
+  for (const bad of ['$ 5', '€ 1.500', '5 USD']) {
+    const p = plan(`Wind Turbines\t10\nSite Civil Works\t${bad}\n`, { unit: 'kEUR', decimalMark: ',' });
+    assert.equal(p.blocking >= 1, true, bad); assert.equal(p.canStage, false, bad);
+  }
+  const fixed = plan('Wind Turbines\t10\nSite Civil Works\t€ 1.500\n', { unit: 'EUR', decimalMark: ',' });
+  assert.equal(fixed.canStage, true); assert.deepEqual(fixed.rows.map((r) => r.newKeur), ['0.01', '1.5']);
+});
