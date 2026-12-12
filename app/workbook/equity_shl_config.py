@@ -594,6 +594,50 @@ def _last_run_equity_shl_summary(ws: Any) -> dict[str, Any]:
     }
 
 
+_SHL_TIMING_BASES = ("COD_RELATIVE", "ABSOLUTE_INDEX")
+
+
+def shl_timing_authority(
+    effective: dict[str, Any], raw_cfg: str, parse_error: str, config_doc: dict[str, Any] | None
+) -> dict[str, Any]:
+    """F-13 (read-only): which saved document the Run's SHL timing basis comes from.
+
+    Mirrors ``app.input_adapter``: the valuation policy (``debt.valuation.configuration``) is applied first and a saved
+    Equity & SHL document with SHL terms is applied after it, so the latter's ``timing_basis`` is the one the Run uses and
+    the policy's ``shl_timing_basis`` is then not effective. Nothing is recomputed, defaulted or written here.
+    """
+    import json
+
+    from app.workbook.financial_core_config import SNAPSHOT_KEY as FIN_KEY
+
+    policy_basis: str | None = None
+    raw_policy = str(effective.get(FIN_KEY) or "").strip()
+    if raw_policy:
+        try:
+            policy_doc = json.loads(raw_policy)
+        except ValueError:
+            policy_doc = None
+        candidate = policy_doc.get("shl_timing_basis") if isinstance(policy_doc, dict) else None
+        policy_basis = candidate if candidate in _SHL_TIMING_BASES else None
+    shl = (config_doc or {}).get("shl") if isinstance(config_doc, dict) else None
+    if raw_cfg and parse_error:
+        source, effective_basis = "UNAVAILABLE", None
+    elif raw_cfg and shl is not None:
+        source, effective_basis = "EQUITY_SHL_TERMS", shl.get("timing_basis")
+    elif raw_cfg:
+        source, effective_basis = "NO_SHL", None
+    elif policy_basis is not None:
+        source, effective_basis = "VALUATION_POLICY", policy_basis
+    else:
+        source, effective_basis = "MODEL_DEFAULT", (shl or {}).get("timing_basis")
+    return {
+        "source": source,
+        "effective_basis": effective_basis if effective_basis in _SHL_TIMING_BASES else None,
+        "valuation_policy_basis": policy_basis,
+        "valuation_policy_basis_used": source == "VALUATION_POLICY",
+    }
+
+
 def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> dict[str, Any]:
     """Build complete server-authoritative GET projection for Equity & SHL terms."""
     from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
@@ -699,4 +743,5 @@ def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> d
             "solar_wind_zero_senior_note": "100% Pure Equity without SHL (zero SHL) is supported for Solar/Wind; removing Senior debt altogether remains closed to Storage candidate mode.",
         },
         "base_token": base_token,
+        "shl_timing_authority": shl_timing_authority(effective, raw_cfg, parse_error, config_doc),
     }
