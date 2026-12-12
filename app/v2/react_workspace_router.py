@@ -906,6 +906,7 @@ def _costlines_contingency_info(
     *,
     ws: Any = None,
     pis: Any = None,
+    projection: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Pure, provenance-free view metadata for C.13 / B.13 contingency authority."""
     from app.contingency_authority import (
@@ -961,7 +962,35 @@ def _costlines_contingency_info(
         "editable": editable,
         "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
         "scenario_id": str(scenario_id) if scenario_id else None,
+        "derived": _capex_contingency_derived(projection, pct, source) if sheet == "capex" else None,
     }
+
+
+def _capex_contingency_derived(projection: Optional[Mapping[str, Any]], pct: Optional[float], source: str) -> Optional[dict[str, Any]]:
+    """Batch E (E2): the derived C.13 amount the Run adds, from the canonical authority and the SAVED group totals the grid shows.
+
+    Read-only presentation of ``app.contingency_authority.capex_lineage`` (the same function the CAPEX sheet view model uses): the basis is the
+    sum of the saved ACTIVE totals of the eligible groups (C.01-C.12, C.14-C.16; never C.13 itself or the derived C.17 / C.18), the amount is
+    pct x basis. It is not a line, is never editable here and is not a Run result. ``None`` (never zero) when the saved totals are unavailable."""
+    try:
+        from app.contingency_authority import CAPEX_ELIGIBLE_CATEGORIES, capex_lineage
+
+        groups = list((projection or {}).get("groups") or [])
+        if not groups:
+            return None
+        by = {g["code"]: g for g in groups}
+        if any(by.get(code) is None or by[code].get("saved_total_keur") is None for code in CAPEX_ELIGIBLE_CATEGORIES if code in by):
+            return None
+        basis = math.fsum(float(by[code]["saved_total_keur"]) for code in CAPEX_ELIGIBLE_CATEGORIES if code in by)
+        ref = by.get("C.13", {}).get("saved_total_keur")
+        lineage = capex_lineage(basis_keur=basis, pct=pct, source=source, reference_amount_keur=float(ref) if ref is not None else None)
+        if lineage.mode != "percentage":
+            return {"mode": "reference_amount", "basis_keur": basis, "amount_keur": lineage.amount_keur, "all_in_total_keur": None}
+        sheet_total = projection.get("saved_total_keur") if projection else None
+        return {"mode": "percentage", "basis_keur": lineage.basis_amount_keur, "amount_keur": lineage.amount_keur,
+                "all_in_total_keur": (float(sheet_total) + float(lineage.amount_keur)) if sheet_total is not None and lineage.amount_keur is not None else None}
+    except Exception:  # noqa: BLE001 - guidance only; never a guessed figure
+        return None
 
 
 def _costlines_advisories(sheet: str, projection: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1059,7 +1088,7 @@ async def react_cost_lines(request: Request, sheet: str = "capex", project: str 
         return _json({"ok": False, "code": "COST_LINES_UNAVAILABLE",
                       "message": "Cost lines could not be projected. Reload to refresh."}, 503)
     contingency = (
-        _costlines_contingency_info(record, owner, sheet, ws=ws_shared, pis=pis_shared)
+        _costlines_contingency_info(record, owner, sheet, ws=ws_shared, pis=pis_shared, projection=projection)
         if technology in _CONTINGENCY_SUPPORTED_VERTICALS
         else None
     )

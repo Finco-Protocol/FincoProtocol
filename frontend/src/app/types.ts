@@ -436,6 +436,8 @@ export interface CostLineContingencyInfo {
   editable: boolean;
   scenario_error?: string | null;
   scenario_id?: string | null;
+  /** Batch E: the derived CAPEX contingency amount from the canonical authority over the SAVED group totals (read-only; null when unavailable, never a guessed 0). */
+  derived?: { mode: "percentage" | "reference_amount"; basis_keur: number; amount_keur: number | null; all_in_total_keur: number | null } | null;
 }
 
 export interface CostLinesPayload {
