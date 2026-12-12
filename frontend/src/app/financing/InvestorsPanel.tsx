@@ -600,9 +600,25 @@ const SHL_TIMING_PLAIN: Record<ShlTimingBasis, string> = {
   ABSOLUTE_INDEX: "explicit period schedule",
 };
 
+/** Run has no shareholder loan, so no SHL timing basis has any effect (F-13 equity-only terms; F-17 project type without SHL). */
+function noShl(authority: ShlTimingAuthority | null | undefined): boolean {
+  return authority?.source === "NO_SHL" || authority?.source === "NO_SHL_FOR_PROJECT_TYPE";
+}
+
 /** F-13: the valuation policy's SHL timing basis is not used by the Run while saved Equity & SHL terms with an SHL set it
- *  (the input adapter applies those terms last). Read-only disclosure from the server projection; nothing is changed or saved. */
+ *  (the input adapter applies those terms last). F-17: nor when the Run has no shareholder loan at all (equity-only terms, or a
+ *  project type such as Storage that offers none). Read-only disclosure from the server projection; nothing is changed or saved. */
 function ShlTimingNotEffective({ authority, policyBasis }: { authority: ShlTimingAuthority | null; policyBasis: ShlTimingBasis | null }) {
+  if (authority && noShl(authority)) {
+    const projectType = authority.source === "NO_SHL_FOR_PROJECT_TYPE";
+    return (
+      <p className="rx-note" role="note" data-shl-timing-not-effective="true" data-shl-timing-no-shl={authority.source}>
+        This SHL timing basis is not used by the Run: {projectType
+          ? "this project type has no shareholder loan (Equity & SHL terms apply to Solar and Wind only)."
+          : "the saved Equity & SHL terms above are equity only, with no shareholder loan."}
+      </p>
+    );
+  }
   if (!authority || authority.source !== "EQUITY_SHL_TERMS") return null;
   const effective = authority.effective_basis ? SHL_TIMING_PLAIN[authority.effective_basis] : "the saved terms";
   const differs = policyBasis !== null && authority.effective_basis !== null && policyBasis !== authority.effective_basis;
@@ -795,12 +811,15 @@ function ShlPolicyReadOnly({
         <dl className="rcm-facts" data-shl-policy-panel="unconfigured">
           <div><dt>Valuation &amp; SHL timing policy</dt><dd>{timingAuthority?.source === "EQUITY_SHL_TERMS"
             ? "Not configured — SHL timing follows the saved Equity & SHL terms"
-            : "Not configured — default model SHL timing applies"}</dd></div>
+            : noShl(timingAuthority)
+              ? "Not configured — no shareholder loan, so SHL timing has no effect"
+              : "Not configured — default model SHL timing applies"}</dd></div>
         </dl>
       ) : (
         <div data-shl-policy-panel="configured">
           <dl className="rcm-facts">
-            <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed.shl_timing_basis}{timingAuthority?.source === "EQUITY_SHL_TERMS" ? " (not used: Equity & SHL terms set SHL timing)" : ""}</dd></div>
+            <div><dt>Valuation &amp; SHL timing policy</dt><dd>{parsed.shl_timing_basis}{timingAuthority?.source === "EQUITY_SHL_TERMS" ? " (not used: Equity & SHL terms set SHL timing)"
+              : noShl(timingAuthority) ? " (not used: no shareholder loan)" : ""}</dd></div>
             {parsed.project && (
               <div>
                 <dt>Project valuation rate</dt>

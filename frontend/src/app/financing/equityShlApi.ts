@@ -109,9 +109,10 @@ export interface EquityShlProjection {
 
 /** EQUITY_SHL_TERMS: saved Equity & SHL terms with an SHL set the timing and the valuation policy's SHL timing basis is not used.
  *  VALUATION_POLICY: the valuation policy's basis is used. NO_SHL: equity only, no SHL. MODEL_DEFAULT: neither is saved.
- *  UNAVAILABLE: the saved Equity & SHL document cannot be read. */
+ *  NO_SHL_FOR_PROJECT_TYPE (F-17): a project type without Equity & SHL terms (e.g. Storage) whose Run has no shareholder loan.
+ *  UNAVAILABLE: a saved document cannot be read. */
 export interface ShlTimingAuthority {
-  source: "EQUITY_SHL_TERMS" | "VALUATION_POLICY" | "NO_SHL" | "MODEL_DEFAULT" | "UNAVAILABLE";
+  source: "EQUITY_SHL_TERMS" | "VALUATION_POLICY" | "NO_SHL" | "NO_SHL_FOR_PROJECT_TYPE" | "MODEL_DEFAULT" | "UNAVAILABLE";
   effective_basis: ShlTimingBasis | null;
   valuation_policy_basis: ShlTimingBasis | null;
   valuation_policy_basis_used: boolean;
