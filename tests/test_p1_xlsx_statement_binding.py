@@ -65,9 +65,10 @@ class TestStatementBinding:
     def test_unavailable_fields_are_none_not_zero(self, solar_bundle):
         st = solar_bundle.statements
         bs = st.balance_sheet.periods[0]
-        # Clean runtime does not publish these legacy aggregates:
-        assert bs.total_assets_keur is None
-        assert bs.total_liabilities_equity_keur is None
+        # D-6: the first (construction) column is posted, so its complete totals are real, balanced values.
+        assert bs.total_assets_keur is not None and bs.total_assets_keur > 0
+        assert abs(bs.total_assets_keur - bs.total_liabilities_equity_keur) <= 1e-6
+        # Clean runtime does not publish this legacy aggregate:
         assert bs.net_fixed_assets_keur is None
         # And the P&L legacy-only fields:
         assert st.pnl.periods[0].net_dividends_keur is None

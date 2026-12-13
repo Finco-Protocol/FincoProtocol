@@ -152,8 +152,11 @@ def test_initial_dsra_funding_has_an_explicit_source_and_equals_the_asset(runs, 
     assert audit["non_construction_fc_uses_keur"] == pytest.approx(funded, abs=TOL)
     assert audit["non_construction_fc_sources_keur"] == pytest.approx(funded, abs=TOL)
 
+    operating = {p.period_index for p in run.financial_statements_result.income_statement_periods
+                 if not p.is_construction}
     balance_sheet = [p for p in run.financial_statements_result.balance_sheet_periods
-                     if p.balance_check_keur is not None]
+                     if p.period_index in operating]
+    assert balance_sheet[0].balance_check_keur is not None
     assert balance_sheet[0].dsra_balance_keur == pytest.approx(funded, abs=TOL)
 
 
@@ -213,8 +216,9 @@ def test_financing_costs_are_capitalised_once_and_balance_sheet_balances(runs, v
     run = runs[vertical]
     statements = run.financial_statements_result
     su = build_sources_and_uses(_fin(run))
-    first_operating = [p for p in statements.balance_sheet_periods
-                       if p.balance_check_keur is not None][0]
+    operating = {p.period_index for p in statements.income_statement_periods if not p.is_construction}
+    first_operating = [p for p in statements.balance_sheet_periods if p.period_index in operating][0]
+    assert first_operating.balance_check_keur is not None
     capitalised = (su.base_project_capex_keur + su.capitalized_idc_keur
                    + su.commitment_fee_keur + su.structuring_fee_keur)
     assert first_operating.gross_fixed_assets_keur == pytest.approx(capitalised, abs=1e-4)

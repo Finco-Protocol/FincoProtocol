@@ -783,6 +783,12 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
         fp.period_index: fp
         for fp in (getattr(fs, "fixed_asset_periods", None) or ())
     }
+    # Construction flag from the income statement's own period classification (D-6: a construction column can
+    # now carry a balance check, so "no balance check" is no longer a construction proxy).
+    _is_con_by_idx = {
+        ip.period_index: bool(getattr(ip, "is_construction", False))
+        for ip in (getattr(fs, "income_statement_periods", None) or ())
+    }
     bs_periods = []
     for p in fs.balance_sheet_periods:
         fa = fa_by_idx.get(p.period_index)
@@ -792,6 +798,8 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
             net_fixed = _f(fa.net_fixed_assets_keur if fa else None)
         ta, tle = _bs_complete_totals(p)
         is_con = getattr(p, "is_construction", None)
+        if is_con is None:
+            is_con = _is_con_by_idx.get(p.period_index)
         if is_con is None:
             is_con = p.balance_check_keur is None
         bs_periods.append({
