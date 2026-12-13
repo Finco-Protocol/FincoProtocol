@@ -50,6 +50,64 @@ FIXTURE = Path(__file__).parent / "fixtures" / "runtime_v2_base_digests.json"
 # Deterministic roll matrix (§11)
 # ---------------------------------------------------------------------------
 
+_D6_BS = "root['financial_statements']['balance_sheet_periods']"
+_D6_IS = "root['financial_statements']['income_statement_periods']"
+
+
+def _pre_d6_construction_posting_digest(name: str) -> dict:
+    """Undo only the D-6 construction-column posting and re-digest the complete result tree.
+
+    For a construction column that D-6 posted (balance check published), the pre-D-6 assembly published:
+    retained earnings, legal reserve and balance check as None; SHL as None when no SHL cash was drawn;
+    gross fixed assets as None when the column carried a non-zero pre-COD CIT accrual. Every posted check
+    must balance within 1e-6 kEUR. No other line is touched.
+    """
+    import hashlib
+    from tools.model_runtime_parity import SCENARIOS, _clean_result, _walk, run_clean_production
+
+    build, mutate = SCENARIOS[name]
+    run = run_clean_production(mutate(build()), "Base", project_type=name.split("_")[0])
+    lines: list[str] = []
+    _walk(_clean_result(run), "root", lines)
+    construction = {int(line[len(_D6_IS) + 1:].split("]")[0]) for line in lines
+                    if line.startswith(_D6_IS) and line.endswith(".is_construction=True")}
+    fields: dict[tuple[int, str], str] = {}
+    for line in lines:
+        if line.startswith(_D6_BS + "["):
+            head, _, value = line.partition("=")
+            idx, _, attr = head[len(_D6_BS) + 1:].partition("].")
+            if idx.isdigit():
+                fields[(int(idx), attr)] = value
+    posted = {i for i in construction if fields.get((i, "balance_check_keur"), "None") != "None"}
+    for i in posted:
+        assert abs(float(fields[(i, "balance_check_keur")])) <= 1e-6, (name, i, "posted column out of balance")
+    reverted = 0
+
+    def revert(line: str) -> str:
+        nonlocal reverted
+        if not line.startswith(_D6_BS + "["):
+            return line
+        head, _, value = line.partition("=")
+        idx, _, attr = head[len(_D6_BS) + 1:].partition("].")
+        if not idx.isdigit() or int(idx) not in posted:
+            return line
+        i = int(idx)
+        new = value
+        if attr in ("retained_earnings_keur", "legal_reserve_keur", "balance_check_keur"):
+            new = "None"
+        elif attr == "shl_balance_keur" and value == "0.0":
+            new = "None"
+        elif attr == "gross_fixed_assets_keur" and abs(float(fields.get((i, "net_cit_payable_keur"), "0.0"))) > 1e-9:
+            new = "None"
+        reverted += new != value
+        return f"{head}={new}"
+
+    restored = [revert(line) for line in lines]
+    assert reverted, (name, "digest changed but no D-6 posted construction column explains it")
+    payload = "\n".join(restored).encode("utf-8")
+    return {"kind": "digest", "sha256": hashlib.sha256(payload).hexdigest(), "lines": len(restored)}
+
+
 class _Policy:
     repayment_start_period_index = 2
     maturity_period_index = 9
@@ -437,6 +495,11 @@ class TestCanonicalParity:
             if name == "loss_carryforward":
                 continue
             got = _run_scenario(name)
+            if got != expected.get(name) and got.get("kind") == "digest":
+                # D-6 posts construction balance-sheet columns. The frozen golden is not replaced: the
+                # current full tree is mapped back through the exact, enumerated D-6 posting transform and
+                # must then reproduce the historical digest bit for bit (every other line unchanged).
+                got = _pre_d6_construction_posting_digest(name)
             if got != expected.get(name):
                 mismatches.append((name, expected.get(name), got))
         assert not mismatches, (

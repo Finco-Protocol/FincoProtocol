@@ -191,13 +191,25 @@ def test_current_run_can_coexist_with_integrity_fail(env, monkeypatch):
     assert "<table" in page                       # evidence still shown unchanged
 
 
-def test_unavailable_values_are_not_rendered_as_zero(env):
+def test_unavailable_values_are_not_rendered_as_zero(env, monkeypatch):
+    # D-6: the plain reference run now posts every construction column, so it publishes every BS total.
+    reference = env.create("solar")
+    _, reference_rr = run(env, reference)
+    reference_totals = persisted_rows(reference_rr, "balance_sheet", "total_assets_keur")
+    assert all(v is not None and v > 0 for v in reference_totals)
+    assert tables(get_outputs(env, reference))["balance_sheet"]["Total Assets"] == reference_totals
+    # A financing-collection run still has no authority to post its construction columns (D-6 reason
+    # FINANCING_COLLECTION_CONSTRUCTION_NOT_POSTED): those totals stay unavailable and must not render as 0.
+    monkeypatch.setattr(config, "ACTIVATION_ENABLED", True)
     record = env.create("solar")
+    activate_f3(env, record)
     ws, rr = run(env, record)
     page = get_outputs(env, record)
     parsed = tables(page)
     persisted = persisted_rows(rr, "balance_sheet", "total_assets_keur")
-    assert any(v is None for v in persisted), "reference run is expected to leave some BS totals unavailable"
+    assert any(v is None for v in persisted), "a financing-collection run is expected to leave construction BS totals unavailable"
+    construction = persisted_rows(rr, "balance_sheet", "is_construction")
+    assert [v is None for v in persisted] == [bool(c) for c in construction]   # only construction columns, every one
     rendered = parsed["balance_sheet"]["Total Assets"]
     assert [v is None for v in rendered] == [v is None for v in persisted]
     assert 'class="out-num out-na"' in page and "not available</span>" in page

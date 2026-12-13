@@ -880,7 +880,7 @@ def no_shl_run():
 
 
 def complete_shl_rows(table):
-    """Synthetic completion of the one real evidence gap so the positive NOT_APPLICABLE branch can be exercised."""
+    """Fill any missing SHL row with 0.0 (a no-op on posted D-6 evidence) so the positive NOT_APPLICABLE branch is exercised."""
     for r in table:
         if r.get("shl") is None:
             r["shl"] = 0.0
@@ -906,12 +906,22 @@ class TestCorrectionB:
         assert outcome(ev).status is CheckStatus.UNAVAILABLE               # |diff| 1.5e-7 > 1e-7
 
     # B. NOT_APPLICABLE requires complete, finite corroborating balances across the persisted balance sheet
-    def test_B_real_no_shl_run_is_unavailable_because_the_committed_balance_sheet_has_a_real_gap(self, no_shl_run):
+    def test_B_real_no_shl_run_is_complete_once_construction_columns_are_posted(self, no_shl_run):
+        # D-6 posts the construction columns: the equity-only run now carries an authoritative 0.0 SHL balance
+        # in every period (no SHL was drawn), so the real evidence is complete and the check is NOT_APPLICABLE.
         pi, payload = no_shl_run
         rows = payload["integrity_evidence"]["balance_sheet"]
-        gaps = [r["period_index"] for r in rows if r.get("shl") is None]
-        assert gaps, "the real evidence carries a period with no SHL balance"
+        assert rows and all(r.get("shl") == 0.0 for r in rows)
         r = outcome(make_evidence(payload, pi))
+        assert r.status is CheckStatus.NOT_APPLICABLE and r.reason == "NO_SHL_PER_CANONICAL_TERMINAL_STATE"
+
+    def test_B_real_no_shl_run_with_unposted_construction_columns_stays_unavailable(self, no_shl_run):
+        # The pre-D-6 shape (construction SHL withheld) must still fail closed rather than read as zero.
+        pi, payload = no_shl_run
+        def unpost(table):
+            for r in table[:3]:
+                r["shl"] = None
+        r = outcome(shl_ev(payload, pi, rows=unpost))
         assert r.status is CheckStatus.UNAVAILABLE and r.reason == "SHL_BALANCE_EVIDENCE_INCOMPLETE"
 
     def test_B_complete_corroboration_retains_not_applicable(self, no_shl_run):

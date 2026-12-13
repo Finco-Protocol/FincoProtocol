@@ -68,8 +68,12 @@ def test_real_g2c_statements_debt_tax_and_returns_are_not_a_second_engine(monkey
     for row in fs.balance_sheet_periods:
         if row.period_index in operating_indices:
             assert row.balance_check_keur is not None and abs(row.balance_check_keur) <= 1e-7
+        elif row.balance_check_keur is not None:
+            # D-6 (owner-approved posting correction): a posted construction column must balance.
+            assert abs(row.balance_check_keur) <= 1e-7
         else:
-            assert row.balance_check_keur is None  # Existing statement authority is COD/operating-only.
+            # An unposted construction column is disclosed by name, never treated as balanced.
+            assert 'construction_balance_sheet' in fs.unavailable_reasons
     assert clean.g2c_result.pure_equity_xirr is not None
     assert clean.g2c_result.total_sponsor_xirr is not None
     assert clean.g2c_result.return_summary.project.project_xirr is not None

@@ -146,9 +146,15 @@ def test_balance_sheet_balances_on_every_quarter_and_statements_are_ok(sid):
                    fs.retained_earnings_status, fs.balance_sheet_status):
         assert status is StatementStatus.OK
     assert fs.unavailable_reasons == {}
-    checks = [b.balance_check_keur for b in fs.balance_sheet_periods if b.balance_check_keur is not None]
+    construction = {l.period_index for l in fs.income_statement_periods if l.is_construction}
+    checks = [b.balance_check_keur for b in fs.balance_sheet_periods if b.period_index not in construction]
+    assert None not in checks
     assert len(checks) == len(Q.operating_periods(result))                       # one balance check per operating quarter, none omitted
     assert max(abs(x) for x in checks) <= Q.IDENTITY_TOL
+    # D-6: posted construction columns balance too (unposted ones would be named in unavailable_reasons, asserted empty above)
+    posted = [b.balance_check_keur for b in fs.balance_sheet_periods
+              if b.period_index in construction and b.balance_check_keur is not None]
+    assert all(abs(x) <= Q.IDENTITY_TOL for x in posted)
     assert fs.funding_audit["total_audit_residual_keur"] == pytest.approx(0.0, abs=1e-9)
 
 
@@ -165,7 +171,9 @@ def test_year_end_financial_close_imbalance_is_fail_closed_and_not_a_frequency_e
         assert fs.status is StatementStatus.BALANCE_SHEET_DOES_NOT_BALANCE
         assert fs.balance_sheet_status is StatementStatus.BALANCE_SHEET_DOES_NOT_BALANCE
         assert "balance_sheet_identity" in fs.unavailable_reasons
-        values = [b.balance_check_keur for b in fs.balance_sheet_periods if b.balance_check_keur is not None]
+        construction = {l.period_index for l in fs.income_statement_periods if l.is_construction}
+        values = [b.balance_check_keur for b in fs.balance_sheet_periods
+                  if b.period_index not in construction and b.balance_check_keur is not None]
         assert max(values) - min(values) < 1e-6                                   # constant offset
         assert 0.1 < abs(values[0]) < 5.0                                           # < 0.015% of the project cost, never silent
         imbalance[frequency] = values[0]

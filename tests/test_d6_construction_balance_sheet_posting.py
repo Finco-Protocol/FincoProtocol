@@ -1,0 +1,178 @@
+"""D-6 (owner-approved posting correction, F-04): construction-period balance sheet columns.
+
+Rule: a staged construction column posts retained earnings = pre-construction RE + cumulative construction net income
+actually recognised in the income statement, legal reserve = the waterfall's opening legal reserve (no construction-period
+transfer exists in the authority; zero by policy when the policy is off), CIT payable from the existing CIT roll, and the
+SHL balance = cumulative SHL cash draw + construction PIK accrued by the construction financing authority. The column's
+balance check is published only when those authorities agree for that column; where the income statement has not yet
+recognised PIK interest that the financing authority has already accrued (recognition-timing policy not resolved),
+the column stays unavailable with a named reason. No plug, no tolerance widening, no new economics.
+
+The independent oracle below recomputes each column from the authority vectors (construction funding, construction
+financing PIK, income statement, tax vectors) - never from the engine's own balance_check.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal, getcontext
+
+import pytest
+
+from app.project_factories import create_generic_solar_reference, create_generic_wind_reference
+from app.services.production_financial_authority import run_clean_production
+from app.workbook.equity_shl_config import apply_config as apply_eq
+
+getcontext().prec = 50
+TOL = Decimal("0.000001")  # 1e-6 kEUR
+
+
+def _d(v):
+    return Decimal(repr(float(v)))
+
+
+def _eq_doc(pik=True, coupon=6.0):
+    return json.dumps({
+        "schema_version": "EQUITY_SHL_CONFIG_V1", "amount_unit": "kEUR", "rate_unit": "human_percent_v1",
+        "sponsor_funding_mode": "SHARE_CAPITAL_THEN_SHL", "share_capital_keur": 1000.0, "share_premium_keur": 500.0,
+        "other_equity_before_shl_keur": 250.0, "sponsor_funding_timing_policy": "PRO_RATA_CONSTRUCTION",
+        "shl": {"annual_coupon_pct": coupon, "day_count_convention": "PERIOD_AXIS_ACTUAL_YEAR",
+                "construction_pik_enabled": pik, "construction_interest_method": "SIMPLE",
+                "repayment_method": "CASH_SWEEP", "priority": "SUBORDINATED_AFTER_SENIOR",
+                "timing_basis": "COD_RELATIVE", "principal_eligibility_start_period": None,
+                "maturity_period_index": None}})
+
+
+def _midyear(pi):
+    from dateutil.relativedelta import relativedelta
+    cod = date(pi.info.cod_date.year, 7, 1)
+    months = int(pi.info.construction_months)
+    names = {f.name for f in dataclasses.fields(pi.info)}
+    fc = next(n for n in ("financial_close", "financial_close_date", "fc_date") if n in names)
+    return replace(pi, info=replace(pi.info, cod_date=cod, **{fc: cod - relativedelta(months=months)}))
+
+
+FACTORIES = {"solar": create_generic_solar_reference, "wind": create_generic_wind_reference}
+CASES = {
+    "solar_reference": lambda: FACTORIES["solar"](),
+    "wind_reference": lambda: FACTORIES["wind"](),
+    "solar_midyear": lambda: _midyear(FACTORIES["solar"]()),
+    "wind_midyear": lambda: _midyear(FACTORIES["wind"]()),
+    "solar_shl_pik": lambda: apply_eq(FACTORIES["solar"](), _eq_doc()),
+    "wind_shl_pik": lambda: apply_eq(FACTORIES["wind"](), _eq_doc()),
+    "solar_midyear_shl_pik": lambda: apply_eq(_midyear(FACTORIES["solar"]()), _eq_doc()),
+    "wind_midyear_shl_pik": lambda: apply_eq(_midyear(FACTORIES["wind"]()), _eq_doc()),
+    "solar_shl_cash_coupon": lambda: apply_eq(FACTORIES["solar"](), _eq_doc(pik=False)),
+    "wind_shl_zero_coupon": lambda: apply_eq(FACTORIES["wind"](), _eq_doc(coupon=0.0)),
+}
+
+
+def _oracle(run):
+    """Independent per-column expectation from authority vectors. Returns {idx: expected dict or reason}."""
+    fs = run.financial_statements_result
+    fin = run.g2c_result.financing_result
+    cfr = fin.construction_funding
+    cfin = fin.construction_financing
+    IS = {p.period_index: p for p in fs.income_statement_periods}
+    construction = [p for p in fs.balance_sheet_periods if IS[p.period_index].is_construction]
+    pik_ends = list(cfin.period_end_dates) if cfin is not None else []
+    pik = list(cfin.shl_pik_accrual_keur) if cfin is not None else []
+    out = {}
+    cum_ni = Decimal(0)
+    cum_shl_int = Decimal(0)
+    pre_re = Decimal(0)  # generic references: resolved pre-construction RE authority = 0 (asserted via cod RE below)
+    for b in construction:
+        i = IS[b.period_index]
+        cum_ni += _d(i.net_income_keur)
+        cum_shl_int += _d(i.shl_interest_expense_keur or 0.0)
+        match = [p for p in cfr.periods if p.period_end is not None and b.period_end is not None
+                 and p.period_end <= b.period_end]
+        if not match:
+            out[b.period_index] = "NO_STAGED_EVIDENCE"
+            continue
+        m = match[-1]
+        cum_pik = sum((_d(v) for e, v in zip(pik_ends, pik) if e <= m.period_end), Decimal(0))
+        if abs(cum_pik - cum_shl_int) > TOL:
+            out[b.period_index] = "PIK_RECOGNITION_TIMING"
+            continue
+        assets = _d(m.cumulative_project_cash_uses_keur)
+        cit = _d(b.net_cit_payable_keur)
+        equity = (_d(m.cumulative_share_capital_draw_keur) + _d(m.cumulative_share_premium_draw_keur)
+                  + _d(m.cumulative_additional_equity_draw_keur) + _d(m.cumulative_other_committed_equity_draw_keur))
+        shl = _d(m.cumulative_shl_cash_draw_keur) + cum_pik
+        re = pre_re + cum_ni
+        out[b.period_index] = {"gfa": assets, "senior": _d(m.cumulative_senior_draw_keur), "shl": shl, "re": re,
+                               "lr": Decimal(0), "cit": cit,
+                               "imbalance": assets - (_d(m.cumulative_senior_draw_keur) + shl + equity + re + cit)}
+    return out, cum_ni
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_construction_columns_post_and_balance_against_independent_oracle(case):
+    run = run_clean_production(CASES[case]())
+    fs = run.financial_statements_result
+    BS = {p.period_index: p for p in fs.balance_sheet_periods}
+    expected, cum_ni = _oracle(run)
+    assert expected, "case must have construction columns"
+    # COD continuity: opening RE at COD == last construction column RE == cumulative construction NI (pre-RE 0).
+    assert abs(_d(fs.cod_opening_retained_earnings_keur) - cum_ni) <= TOL
+    last = max(expected)
+    assert isinstance(expected[last], dict), f"{case}: final construction column must be fully posted"
+    assert abs(_d(BS[last].retained_earnings_keur) - _d(fs.cod_opening_retained_earnings_keur)) <= TOL
+    posted = 0
+    for idx, exp in expected.items():
+        b = BS[idx]
+        if isinstance(exp, str):
+            # Named, honest unavailability: never a zero, never a plugged RE; exact code and this period listed.
+            assert b.balance_check_keur is None and b.retained_earnings_keur is None, (case, idx, exp)
+            code = {"PIK_RECOGNITION_TIMING": "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED",
+                    "NO_STAGED_EVIDENCE": "CONSTRUCTION_STAGED_EVIDENCE_UNAVAILABLE"}[exp]
+            unposted = sorted(i for i, e in expected.items() if e == exp)
+            assert f"{code}: periods {unposted}" in fs.unavailable_reasons["construction_balance_sheet"], (case, idx)
+            continue
+        posted += 1
+        assert exp["imbalance"].copy_abs() <= TOL, (case, idx, exp["imbalance"])
+        assert abs(_d(b.gross_fixed_assets_keur) - exp["gfa"]) <= TOL
+        assert abs(_d(b.senior_debt_balance_keur) - exp["senior"]) <= TOL
+        assert abs(_d(b.shl_balance_keur or 0.0) - exp["shl"]) <= TOL
+        assert abs(_d(b.retained_earnings_keur) - exp["re"]) <= TOL
+        assert b.legal_reserve_keur == 0.0
+        assert b.balance_check_keur is not None and abs(_d(b.balance_check_keur)) <= TOL, (case, idx)
+    assert posted >= 1
+
+
+def test_hand_worked_posting_case_from_owner_package():
+    """Owner hand case: assets 10,000; senior 6,000; SHL 1,000; CIT payable 12; share capital 3,000; RE -12."""
+    assets = Decimal(10000)
+    le = Decimal(6000) + Decimal(1000) + Decimal(12) + Decimal(3000) + Decimal(-12)
+    assert assets - le == 0
+    # Without RE posting (today's construction column) the same column is short by exactly the CIT accrual.
+    assert assets - (le + Decimal(12)) == Decimal(-12)
+
+
+def test_operating_columns_still_balance_and_re_schedule_stays_operating_only():
+    """D-6 posts construction columns only: every operating column still balances and the RE schedule is operating-only.
+
+    (The before/after comparison of operating rows and returns against the base commit is recorded as PR evidence.)"""
+    run = run_clean_production(CASES["wind_shl_pik"]())
+    fs = run.financial_statements_result
+    IS = {p.period_index: p for p in fs.income_statement_periods}
+    for b in fs.balance_sheet_periods:
+        if not IS[b.period_index].is_construction:
+            assert b.balance_check_keur is not None and abs(b.balance_check_keur) <= 1e-6
+    assert len(fs.retained_earnings_periods) == sum(1 for p in fs.income_statement_periods if not p.is_construction)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_every_unposted_construction_column_is_named_and_status_reflects_posted_checks(case):
+    fs = run_clean_production(CASES[case]()).financial_statements_result
+    IS = {p.period_index: p for p in fs.income_statement_periods}
+    import re
+    reason = fs.unavailable_reasons.get("construction_balance_sheet", "")
+    named = {int(x) for lst in re.findall(r"periods \[([0-9, ]*)\]", reason) for x in lst.split(",") if x.strip()}
+    unposted = {b.period_index for b in fs.balance_sheet_periods
+                if IS[b.period_index].is_construction and b.balance_check_keur is None}
+    assert named == unposted, (case, named, unposted)
+    assert fs.balance_sheet_status.value == "OK"

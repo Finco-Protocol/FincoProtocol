@@ -245,6 +245,37 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     # empty position map so per-period lookups resolve to zero, not a crash.
     op_pos = {i: pos for pos, i in enumerate(op.period_indices)}
     tax_pos = {i: pos for pos, i in enumerate(tax.period_indices)}
+    # TAX-LEDGER-STRADDLE: the loss ledger is annual (tax year). Each tax year's opening / used / closing is
+    # shown once, on the first period of that tax year that does not already open an earlier tax year. The
+    # schedule vectors place a year only when that period's primary tax year is the same year, so a tax year
+    # whose first period straddles into the previous year was never shown (its loss closing read as 0).
+    # Values are the engine's own annual ledger entries; nothing is recomputed.
+    _ledger_by_idx: dict[int, tuple[float, float, float]] | None = None
+    _annual_tax = tuple(getattr(tax, "annual_results", ()) or ())
+    if _annual_tax:
+        _ledger_by_idx = {}
+        _unplaced_years: list[int] = []
+        for _ar in sorted(_annual_tax, key=lambda a: a.tax_year):
+            _slot = next((int(i) for i in (_ar.period_indices or ()) if int(i) not in _ledger_by_idx
+                          and int(i) in tax_pos), None)
+            if _slot is None:
+                _unplaced_years.append(int(_ar.tax_year))
+                continue
+            _ledger_by_idx[_slot] = (float(_ar.loss_opening_keur), float(_ar.loss_used_keur),
+                                     float(_ar.loss_closing_keur))
+        if _unplaced_years:
+            unavailable["tax_loss_ledger"] = (
+                "TAX_LOSS_LEDGER_YEAR_NOT_PLACEABLE: no period left to show tax year(s) "
+                + ", ".join(str(y) for y in _unplaced_years))
+            _ledger_by_idx = None
+
+    def _ledger(idx, pos, k, vector):
+        if _ledger_by_idx is None:
+            return _at(vector, pos)
+        if pos is None:
+            return None
+        row = _ledger_by_idx.get(int(idx))
+        return row[k] if row is not None else 0.0
     shl_pos = (
         {i: pos for pos, i in enumerate(shl.period_indices)}
         if shl is not None
@@ -393,6 +424,12 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     re_periods: list[RetainedEarningsPeriod] = []
     bs_periods: list[BalanceSheetPeriod] = []
     _staged_construction_bs_indices: set[int] = set()
+    # D-6 (F-04 posting correction): per staged construction column, the authority values needed to post
+    # retained earnings / SHL PIK and publish a balance check. Keyed by model period index.
+    _constr_post: dict[int, dict] = {}
+    _constr_cum_ni = 0.0
+    _constr_cum_shl_int = 0.0
+    _cfin_post = getattr(getattr(g2c_result, "financing_result", None), "construction_financing", None)
     _cf_periods_all = tuple(
         getattr(getattr(g2c_result.financing_result, "construction_funding", None), "periods", ()) or ()
     )
@@ -733,9 +770,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             taxable_income_before_losses_keur=_at(tax.taxable_income_before_losses_audit_keur, ti),
             taxable_profit_after_losses_keur=_at(tax.taxable_profit_after_losses_audit_keur, ti),
             fiscal_reintegration_keur=_at(tax.fiscal_reintegration_audit_keur, ti),
-            tax_loss_opening_keur=_at(tax.tax_loss_opening_audit_keur, ti),
-            tax_loss_used_keur=_at(tax.tax_loss_used_audit_keur, ti),
-            tax_loss_closing_keur=_at(tax.tax_loss_closing_audit_keur, ti),
+            tax_loss_opening_keur=_ledger(idx, ti, 0, tax.tax_loss_opening_audit_keur),
+            tax_loss_used_keur=_ledger(idx, ti, 1, tax.tax_loss_used_audit_keur),
+            tax_loss_closing_keur=_ledger(idx, ti, 2, tax.tax_loss_closing_audit_keur),
             tax_depreciation_keur=_at(tax.tax_depreciation_audit_keur, ti),
             cit_accrual_keur=_at(tax.cit_accrual_audit_keur, ti),
             cash_tax_current_period_keur=_at(tax.cash_tax_current_period_audit_keur, ti),
@@ -819,6 +856,8 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         if is_construction_period:
             if opening_re_authority:
                 construction_ni_sum += net_income
+            _constr_cum_ni += net_income
+            _constr_cum_shl_int += shl_gross
         else:
             # Store: period_index, net_income, gross_div, period_end, wp_lr_open, wp_lr_transfer, wp_lr_close
             _op_re_inputs.append(
@@ -874,6 +913,22 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                     + float(getattr(_cf_match, "cumulative_other_committed_equity_draw_keur", 0.0) or 0.0)
                 )
                 _c_jun = float(getattr(_cf_match, "cumulative_junior_or_other_main_funding_draw_keur", 0.0) or 0.0)
+                # D-6: construction PIK accrued by the construction financing authority up to this column.
+                _c_pik: float | None
+                if _cfin_post is not None:
+                    _c_pik = sum(
+                        float(_v) for _e, _v in zip(_cfin_post.period_end_dates, _cfin_post.shl_pik_accrual_keur)
+                        if _e <= _cf_match.period_end
+                    )
+                else:
+                    _c_pik = 0.0 if abs(_constr_cum_shl_int) <= 1e-9 else None
+                _constr_post[int(idx)] = {
+                    "cum_ni": _constr_cum_ni,
+                    "cum_shl_interest": _constr_cum_shl_int,
+                    "cum_pik": _c_pik,
+                    "shl_cash": _c_shl_val,
+                    "unutilised_shl_cash": float(getattr(_cf_match, "closing_unutilised_shl_cash_keur", 0.0) or 0.0),
+                }
                 _c_uc = 0.0
                 _c_dsra = 0.0
                 _c_da = 0.0
@@ -1018,6 +1073,59 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         elif _lr_policy_enabled and _lrt_alloc is None:
             _re_open = None  # propagate unavailability
 
+    # D-6 (owner decision, F-04): post staged construction columns from existing authority only.
+    #   RE  = pre-construction RE + cumulative construction NI recognised in the income statement
+    #   LR  = waterfall opening legal reserve of the first operating period (no construction-period transfer
+    #         exists in the authority); zero by policy when the legal-reserve policy is off
+    #   SHL = cumulative SHL cash draw + construction PIK accrued by the construction financing authority
+    # A column is posted only when the income statement has recognised exactly the PIK that the financing
+    # authority accrued (otherwise the recognition-timing policy is unresolved) and no unutilised SHL cash
+    # is held (no posting authority for that asset). Nothing is plugged; unposted columns stay unavailable.
+    if _lr_policy_enabled:
+        _first_op_lr_open = (
+            float(_op_re_inputs[0][4]) if (_op_re_inputs and _lr_computed and _op_re_inputs[0][4] is not None)
+            else None
+        )
+    else:
+        _first_op_lr_open = 0.0
+    _constr_unposted: dict[str, list[int]] = {}
+    _constr_resolved: dict[int, dict] = {}
+    _fc_collection_path = getattr(project_inputs, "financing_collection", None) is not None
+    for _mp_c in model_periods:
+        if not bool(getattr(_mp_c, "is_construction", False)):
+            continue
+        _cidx = int(_mp_c.period_index)
+        if _cidx not in _staged_construction_bs_indices:
+            # No dated, reconciled staged funding evidence for this column (or the facility-collection path, which
+            # has no staged construction authority): never posted, named.
+            _constr_unposted.setdefault(
+                "FINANCING_COLLECTION_CONSTRUCTION_NOT_POSTED" if _fc_collection_path
+                else "CONSTRUCTION_STAGED_EVIDENCE_UNAVAILABLE", []).append(_cidx)
+            continue
+        _ev = _constr_post[_cidx]
+        _reason = None
+        if not (opening_re_authority and _pre_re_keur is not None):
+            _reason = "OPENING_RETAINED_EARNINGS_AUTHORITY_UNAVAILABLE"
+        elif _first_op_lr_open is None:
+            _reason = "LEGAL_RESERVE_AUTHORITY_UNAVAILABLE"
+        elif _ev["cum_pik"] is None or abs(_ev["cum_pik"] - _ev["cum_shl_interest"]) > 1e-6:
+            _reason = "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED"
+        elif abs(_ev["unutilised_shl_cash"]) > 1e-9:
+            _reason = "CONSTRUCTION_UNUTILISED_SHL_CASH_NOT_POSTED"
+        if _reason is not None:
+            _constr_unposted.setdefault(_reason, []).append(_cidx)
+            continue
+        _constr_resolved[_cidx] = {
+            "re": float(_pre_re_keur) + _ev["cum_ni"],
+            "lr": _first_op_lr_open,
+            "shl": _ev["shl_cash"] + _ev["cum_pik"],
+        }
+    if _constr_unposted:
+        unavailable["construction_balance_sheet"] = (
+            "Construction columns without a posted equity roll-forward (no balance check published): "
+            + "; ".join(f"{_r}: periods {sorted(_ix)}" for _r, _ix in sorted(_constr_unposted.items()))
+        )
+
     # H.10/I.5: rebuild BS periods with equity and CIT timing balance populated.
     _bs_by_idx = {bsp.period_index: bsp for bsp in bs_periods}
     bs_periods = []
@@ -1027,10 +1135,18 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         _re_info = re_periods_by_idx.get(_bidx)
         _re_close_val = _re_info[1] if _re_info is not None else None
         _lr_close_bsp = float(_lr_closing_by_idx[_bidx]) if _bidx in _lr_closing_by_idx else None
+        _shl_out = _bsp_orig.shl_balance_keur
+        _constr_ok = _constr_resolved.get(_bidx)
+        if _constr_ok is not None:
+            _re_close_val = _constr_ok["re"]
+            _lr_close_bsp = _constr_ok["lr"]
+            # Posted column: the authority's cumulative SHL (cash draws + accrued PIK); 0.0 means no SHL drawn.
+            _shl_out = _constr_ok["shl"]
         # I.2/I.5: CIT timing balance for this period.
         _net_cit = _cit_close_by_idx.get(_bidx)
         _bsp_gfa_out = _bsp_orig.gross_fixed_assets_keur
-        if _bidx in _staged_construction_bs_indices and _net_cit is not None and abs(_net_cit) > 1e-9:
+        if (_bidx in _staged_construction_bs_indices and _constr_ok is None
+                and _net_cit is not None and abs(_net_cit) > 1e-9):
             # Construction column carries non-zero pre-COD CIT accrual without
             # a complete pre-COD equity/cash roll-forward: mark unavailable
             # rather than publishing an unbalanced construction column.
@@ -1046,14 +1162,14 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         )
         _balance_check: float | None = None
         if (
-            _bidx not in _staged_construction_bs_indices
+            (_bidx not in _staged_construction_bs_indices or _constr_ok is not None)
             and _nfa_v is not None
             and _bsp_orig.unrestricted_cash_keur is not None
             and _bsp_orig.dsra_balance_keur is not None
             and _bsp_orig.distribution_account_balance_keur is not None
             and _re_close_val is not None
             and _lr_close_bsp is not None
-            and _bsp_orig.shl_balance_keur is not None
+            and (_shl_out is not None or _constr_ok is not None)
             and _bsp_orig.share_capital_keur is not None
             and _bsp_orig.share_premium_keur is not None
             and _bsp_orig.additional_equity_keur is not None
@@ -1067,7 +1183,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             )
             _total_le_excl_cit = (
                 (_bsp_orig.senior_debt_balance_keur or 0.0)
-                + (_bsp_orig.shl_balance_keur or 0.0)
+                + (_shl_out or 0.0)
                 + (_bsp_orig.share_capital_keur or 0.0)
                 + (_bsp_orig.share_premium_keur or 0.0)
                 + (_bsp_orig.additional_equity_keur or 0.0)
@@ -1083,7 +1199,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             period_index=_bidx,
             period_end=_bsp_orig.period_end,
             senior_debt_balance_keur=_bsp_orig.senior_debt_balance_keur,
-            shl_balance_keur=_bsp_orig.shl_balance_keur,
+            shl_balance_keur=_shl_out,
             shl_unpaid_principal_keur=_bsp_orig.shl_unpaid_principal_keur,
             distribution_account_balance_keur=_bsp_orig.distribution_account_balance_keur,
             dsra_balance_keur=_bsp_orig.dsra_balance_keur,
@@ -1122,7 +1238,13 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     _op_bs_periods_list = [bsp for bsp in bs_periods if bsp.period_index in _op_period_indices]
     _op_bs_checks = [bsp.balance_check_keur for bsp in _op_bs_periods_list]
     _bs_coverage_complete = bool(_op_bs_checks) and all(v is not None for v in _op_bs_checks)
-    _bs_identity_ok = _bs_coverage_complete and all(abs(v) <= _tolerance for v in _op_bs_checks if v is not None)
+    # D-6: a posted construction column's check is part of the identity gate (a construction-only imbalance must
+    # change the statement status, never be published under OK).
+    _constr_bs_checks = [bsp.balance_check_keur for bsp in bs_periods
+                         if bsp.period_index in _constr_resolved and bsp.balance_check_keur is not None]
+    _bs_identity_ok = (_bs_coverage_complete
+                       and all(abs(v) <= _tolerance for v in _op_bs_checks if v is not None)
+                       and all(abs(v) <= _tolerance for v in _constr_bs_checks))
     _bs_complete = (
         _uc_resolved and _lr_computed and opening_re_authority
         and _cit_payable_computed and _bs_identity_ok
@@ -1220,7 +1342,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         **({} if _bs_identity_ok else (
             {
                 "balance_sheet_identity": (
-                    "BALANCE_SHEET_DOES_NOT_BALANCE: one or more operating periods have "
+                    "BALANCE_SHEET_DOES_NOT_BALANCE: one or more operating or posted construction periods have "
                     f"abs(balance_check) > tolerance={_tolerance}"
                 )
             } if _op_bs_checks else {}

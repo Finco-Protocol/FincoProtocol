@@ -89,7 +89,7 @@ def committed_mid_year_solar(tmp_path, monkeypatch):
     return get_workspace_state(uid, pr.project_id)
 
 
-def test_mid_year_solar_run_balances_and_discloses_construction_columns(committed_mid_year_solar):
+def test_mid_year_solar_run_balances_including_posted_construction_columns(committed_mid_year_solar):
     from app.run_integrity import run_integrity_checks
     from app.v2.output_workspace_projection import _balance_check
     from app.v2.statement_presentation import statements_from_run
@@ -104,11 +104,16 @@ def test_mid_year_solar_run_balances_and_discloses_construction_columns(committe
     bs = ws.last_financial_statements["balance_sheet"]["periods"]
     head = [(p["period_index"], p["date"], p["is_construction"]) for p in bs[:3]]
     assert head == [(0, "2030-01-01", True), (1, "2030-07-01", True), (2, "2030-12-31", False)]
-    for p in bs[:2]:   # staged construction columns: equity roll-forward not posted -> totals stay missing
-        assert p["retained_earnings_keur"] is None and p["balance_check_keur"] is None
-        assert p["total_assets_keur"] is None and p["total_liabilities_equity_keur"] is None
+    for p in bs[:2]:   # D-6: staged construction columns post RE from recognised construction P&L and balance
+        assert p["retained_earnings_keur"] is not None and p["balance_check_keur"] is not None
+        assert abs(p["balance_check_keur"]) <= 1e-6
+        assert p["total_assets_keur"] is not None and p["total_liabilities_equity_keur"] is not None
+        assert abs(p["total_assets_keur"] - p["total_liabilities_equity_keur"]) <= 1e-6
         assert p["senior_balance_keur"] is not None and p["shl_balance_keur"] is not None
     assert all(p["balance_check_keur"] is not None for p in bs[2:])
+    # COD continuity: the first operating column opens from the last construction column's retained earnings.
+    pnl = {p["period"]: p for p in ws.last_financial_statements["pnl"]["periods"]}
+    assert abs(sum(pnl[i]["net_income_keur"] for i in (0, 1)) - bs[1]["retained_earnings_keur"]) <= 0.02
 
     rr = WorkbookService.get_runtime_result(ws)
     fs = build_runtime_projection_bundle(rr, False).fs
@@ -120,5 +125,5 @@ def test_mid_year_solar_run_balances_and_discloses_construction_columns(committe
 
     check = _balance_check(statements_from_run(rr, False)[1])
     assert check["state"] == "OK"
-    assert check["unavailable_periods"] == ["P0 · 2030-01-01", "P1 · 2030-07-01"]
-    assert check["total_periods"] == len(bs) and check["periods"] == len(bs) - 2
+    assert check["unavailable_periods"] == []
+    assert check["total_periods"] == len(bs) and check["periods"] == len(bs)
