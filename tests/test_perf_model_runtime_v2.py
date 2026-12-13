@@ -133,6 +133,9 @@ def _pre_d6_construction_posting_digest(name: str) -> dict:
                     None)
         assert slot is not None, (name, ar.tax_year, "#529 placement would have fallen back; outside this inverse")
         old_slot[slot] = (float(ar.loss_opening_keur), float(ar.loss_used_keur), float(ar.loss_closing_keur))
+    from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+    placed = place_annual_loss_ledger(annual, run.g2c_result.financing_result.project_model_result.periods)
+    assert not annual or placed.available, (name, placed.reason)
     _tb = "root['financial_statements']['tax_bridge_periods']"
     bridge_idx = {}
     for line in restored:
@@ -148,6 +151,9 @@ def _pre_d6_construction_posting_digest(name: str) -> dict:
         pos, _, attr = head[len(_tb) + 1:].partition("].")
         if attr not in _k or pos not in bridge_idx or bridge_idx[pos] not in tax_indices:
             return line
+        # Guard: the current line must be exactly the shared placement's value before it is reverted.
+        cur = placed.per_period.get(bridge_idx[pos])
+        assert cur is not None and value == repr(float(cur[_k[attr]])), (name, line, "not the shared placement")
         row = old_slot.get(bridge_idx[pos])
         new = repr(row[_k[attr]] if row is not None else 0.0)
         reverted += new != value

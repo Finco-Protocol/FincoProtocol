@@ -182,7 +182,14 @@ def _resolve_bs_period_totals(period: Mapping[str, Any]) -> tuple[Optional[float
     net_cit = vals["net_cit_payable_keur"]
     cit_asset = -net_cit if net_cit < 0.0 else 0.0
     cit_liab = net_cit if net_cit > 0.0 else 0.0
-    total_assets = vals["net_fixed_assets_keur"] + vals["cash_keur"] + vals["dsra_balance_keur"] + vals["distribution_account_keur"] + cit_asset
+    prefunding = 0.0
+    if period.get("construction_prefunding_cash_keur") is not None:
+        pv = _finite_num(period.get("construction_prefunding_cash_keur"))
+        if pv is None:
+            return None, None
+        prefunding = pv
+    total_assets = (vals["net_fixed_assets_keur"] + vals["cash_keur"] + vals["dsra_balance_keur"]
+                    + vals["distribution_account_keur"] + cit_asset + prefunding)
     total_le = (
         vals["senior_balance_keur"]
         + vals["shl_balance_keur"]

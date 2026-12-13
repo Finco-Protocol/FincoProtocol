@@ -3,8 +3,8 @@
 A financial close on 31 December with a 12-month construction puts COD on 31 December: the COD tax year has one operating day. Its
 corporate income tax liability is paid, under the tax engine's payment-period rule, in the LAST CONSTRUCTION period. Nothing funds it:
 construction funding sources equal construction uses exactly, there is no sponsor contribution, no draw and no unrestricted cash.
-So the cash leaving the SPV in that period has no balance-sheet counterpart and the balance sheet carries that amount as a constant
-imbalance from the first operating column onward.
+So the payment settles the CIT liability without any asset being reduced: from the first operating column onward assets exceed
+liabilities + equity by exactly that amount (balance_check = assets - (liabilities + equity) = +liability, constant).
 
 This module proves the identity  imbalance == unfunded pre-COD cash tax == COD-tax-year CIT liability  under both 6/6 and 3/3,
 dated to the construction column in which the payment falls. It does NOT remove or relax the strict xfail in
@@ -64,8 +64,10 @@ def test_year_end_close_imbalance_is_the_unfunded_pre_cod_cash_tax_of_the_cod_ta
     wp = {w.period_index: w for w in result.g2c_result.waterfall_periods}
     assert _d(wp[paid_idx[0]].unrestricted_cash_closing_keur or 0) == 0
 
-    # 4. The balance sheet imbalance is that amount, constant over every operating column (assets short by the cash paid).
+    # 4. The balance sheet imbalance is +that amount, constant over every operating column.
     checks = [_d(b.balance_check_keur) for b in fs.balance_sheet_periods
               if b.period_index in {p.period_index for p in operating} and b.balance_check_keur is not None]
     assert checks and max(checks) - min(checks) <= TOL
-    assert abs(abs(checks[0]) - liability) <= TOL, (checks[0], liability)
+    # balance_check = assets - (liabilities + equity): the payment settles the CIT payable (liability down) while no
+    # asset is reduced (no cash held, none funded), so assets exceed liabilities + equity by exactly the unfunded tax.
+    assert abs(checks[0] - liability) <= TOL, (checks[0], liability)

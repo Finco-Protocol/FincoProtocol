@@ -87,6 +87,10 @@ CASES = {
 }
 
 
+DIVERGENT_CASES = {"solar_pro_rata_pik_g30"}
+PREFUNDED_CASES = {"solar_all_at_fc_pik_g30", "solar_all_at_fc_cash_g30", "solar_midyear_all_at_fc_pik_g30"}
+
+
 def _oracle(run):
     """Independent per-column expectation from authority vectors. Returns ({idx: expected dict or reason}, cum NI)."""
     fs = run.financial_statements_result
@@ -100,10 +104,20 @@ def _oracle(run):
     # Dated recognition: each financing accrual belongs to the first construction column ending on/after it.
     bucket = {b.period_index: Decimal(0) for b in construction}
     for e, v in zip(pik_ends, pik):
-        tgt = next(b for b in construction if e <= b.period_end)
+        tgt = next((b for b in construction if e <= b.period_end), None)
+        assert tgt is not None, ("financing PIK accrual after the last construction column", e)
         bucket[tgt.period_index] += v
-    model_total = sum((_d(IS[b.period_index].shl_interest_expense_keur or 0.0) for b in construction), Decimal(0))
+    # Model total from the model's own SHL schedule (an input to, not an output of, the statements assembly).
+    shl = fin.project_model_result.shareholder_loan
+    gross_by_idx = ({int(i): _d(v) for i, v in zip(shl.period_indices, shl.shl_gross_interest_keur)}
+                    if shl is not None else {})
+    model_total = sum((gross_by_idx.get(b.period_index, Decimal(0)) for b in construction), Decimal(0))
     divergence = abs(model_total - sum(pik, Decimal(0))) > TOL
+    if divergence:
+        # Divergent: the income statement keeps the model's own per-period values (no substitution).
+        for b in construction:
+            assert abs(_d(IS[b.period_index].shl_interest_expense_keur or 0.0)
+                       - gross_by_idx.get(b.period_index, Decimal(0))) <= TOL, (b.period_index,)
     out = {}
     cum_ni = Decimal(0)
     pre_re = Decimal(0)  # generic references: resolved pre-construction RE authority = 0 (asserted via cod RE below)
@@ -173,7 +187,20 @@ def test_construction_columns_post_and_balance_against_independent_oracle(case):
         assert b.unrestricted_cash_keur == 0.0          # prefunding is never labelled as free cash
         assert b.legal_reserve_keur == 0.0
         assert b.balance_check_keur is not None and abs(_d(b.balance_check_keur)) <= TOL, (case, idx)
-    assert posted >= 1 or all(e == "PIK_DIVERGENCE" for e in expected.values())
+    # Pinned outcomes per case: a case may not silently flip between posted, diverged and prefunded.
+    if case in DIVERGENT_CASES:
+        assert posted == 0 and all(e == "PIK_DIVERGENCE" for e in expected.values()), case
+        msg = fs.unavailable_reasons["construction_shl_pik"]
+        assert msg.startswith("CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises ")
+        assert "kEUR construction PIK, construction financing authority accrues " in msg and "(difference " in msg
+    else:
+        assert posted >= 1 and "PIK_DIVERGENCE" not in expected.values(), case
+        assert "construction_shl_pik" not in fs.unavailable_reasons, case
+    held = [exp["prefunding"] for exp in expected.values() if isinstance(exp, dict)]
+    if case in PREFUNDED_CASES:
+        assert held[0] > 1000 and held[-1] == 0, (case, held)    # held at FC, consumed by COD
+    else:
+        assert all(h == 0 for h in held), (case, held)
 
 
 def test_hand_worked_posting_case_from_owner_package():
@@ -209,3 +236,51 @@ def test_every_unposted_construction_column_is_named_and_status_reflects_posted_
                 if IS[b.period_index].is_construction and b.balance_check_keur is None}
     assert named == unposted, (case, named, unposted)
     assert fs.balance_sheet_status.value == "OK"
+
+
+class _Proxy:
+    """Read-only view of a result object with selected attributes replaced (test-only evidence mutation)."""
+
+    def __init__(self, base, **override):
+        self._base, self._override = base, override
+
+    def __getattr__(self, name):
+        return self._override[name] if name in self._override else getattr(self._base, name)
+
+
+def test_pik_accrual_dated_after_construction_is_named_not_silently_kept(monkeypatch):
+    """Malformed evidence: a financing PIK accrual dated after the last construction column cannot be placed.
+
+    Totals still agree, so this is not a divergence; every construction column must name
+    CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION and none may be posted (fail closed, no lump kept silently).
+    """
+    import financial_engine.financial_statements as fs_pkg
+    import app.services.production_financial_authority as authority
+    from datetime import timedelta
+
+    captured = {}
+    real = fs_pkg.assemble_decision_complete_financial_statements
+
+    def capture(g2c, inputs=None):
+        captured["args"] = (g2c, inputs)
+        return real(g2c, inputs)
+
+    monkeypatch.setattr(fs_pkg, "assemble_decision_complete_financial_statements", capture)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        run_clean_production(CASES["solar_shl_pik"]())
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
+    g2c, inputs = captured["args"]
+    cfin = g2c.financing_result.construction_financing
+    ends = list(cfin.period_end_dates)
+    ends[-1] = ends[-1] + timedelta(days=400)
+    bad = _Proxy(g2c, financing_result=_Proxy(g2c.financing_result,
+                                              construction_financing=_rep(cfin, period_end_dates=tuple(ends))))
+    fs = real(bad, inputs)
+    construction = sorted(p.period_index for p in fs.income_statement_periods if p.is_construction)
+    BS = {p.period_index: p for p in fs.balance_sheet_periods}
+    assert all(BS[i].balance_check_keur is None and BS[i].retained_earnings_keur is None for i in construction)
+    assert (f"CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION: periods {construction}"
+            in fs.unavailable_reasons["construction_balance_sheet"])
+    assert "construction_shl_pik" not in fs.unavailable_reasons          # not a divergence: totals agree

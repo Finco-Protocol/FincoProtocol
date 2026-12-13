@@ -688,6 +688,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     _constr_mps = [m for m in model_periods if bool(getattr(m, "is_construction", False))]
     _pik_recognised: dict[int, float] | None = None
     _pik_divergence: tuple[float, float] | None = None
+    _pik_outside_construction = False
     if _cfin_post is not None and _constr_mps and tuple(getattr(_cfin_post, "shl_pik_accrual_keur", ()) or ()):
         _bucket: dict[int, float] = {int(m.period_index): 0.0 for m in _constr_mps}
         _bucketed = True
@@ -704,6 +705,10 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             _pik_recognised = _bucket
         elif abs(_model_total - _dated_total) > 1e-6:
             _pik_divergence = (_model_total, _dated_total)
+        else:
+            # A dated accrual ends after the last construction period: it cannot be placed on a construction
+            # column. Named explicitly (fail closed), never silently left on the model's lump.
+            _pik_outside_construction = True
 
     for mp in model_periods:
         idx = mp.period_index
@@ -1146,6 +1151,8 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             # The model's single-draw SHL schedule and the dated construction financing authority accrue a
             # different construction PIK total: no column can be posted without choosing one (owner decision).
             _reason = "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE"
+        elif _pik_outside_construction:
+            _reason = "CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION"
         elif _ev["cum_pik"] is None or abs(_ev["cum_pik"] - _ev["cum_shl_interest"]) > 1e-6:
             _reason = "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED"
         elif (_ev["unutilised_shl_cash"] < -1e-9
