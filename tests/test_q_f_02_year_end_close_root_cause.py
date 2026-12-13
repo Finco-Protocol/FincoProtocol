@@ -71,3 +71,51 @@ def test_year_end_close_imbalance_is_the_unfunded_pre_cod_cash_tax_of_the_cod_ta
     # balance_check = assets - (liabilities + equity): the payment settles the CIT payable (liability down) while no
     # asset is reduced (no cash held, none funded), so assets exceed liabilities + equity by exactly the unfunded tax.
     assert abs(checks[0] - liability) <= TOL, (checks[0], liability)
+
+
+# ── Boundary matrix (evidence; holds before and after any upstream fix) ─────────────────────────────────────────
+import dataclasses  # noqa: E402
+from datetime import date  # noqa: E402
+
+import rc7c_frequency_reconciliation as recon  # noqa: E402
+from test_rc7b_quarterly_funding_statements import canonical_run  # noqa: E402
+
+
+def _boundary(kind, cod, frequency, cit_zero=False):
+    pi = recon.project(recon.Case(kind, cod, ppa=0.0), frequency, Q.V2 if frequency == "Q" else None)
+    if cit_zero:
+        pi = dataclasses.replace(pi, tax=dataclasses.replace(pi.tax, corporate_rate=0.0, corporate_rate_override=None))
+    result = canonical_run(pi, source_id="q_f_02_boundary")
+    model = result.g2c_result.financing_result.project_model_result
+    periods = list(model.periods)
+    construction = [p for p in periods if p.is_construction]
+    operating = [p for p in periods if not p.is_construction]
+    pos = {p.period_index: k for k, p in enumerate(periods)}
+    pre_cod_tax = sum(_d(model.tax_and_cfads.corporate_tax_cash_keur[pos[p.period_index]]) for p in construction)
+    checks = [_d(b.balance_check_keur) for b in result.financial_statements_result.balance_sheet_periods
+              if b.balance_check_keur is not None and b.period_index in {p.period_index for p in operating}]
+    return operating[0].period_start, pre_cod_tax, checks
+
+
+@pytest.mark.parametrize("frequency", ["S", "Q"])
+def test_cod_on_1_january_has_no_pre_cod_cash_tax_and_balances(frequency):
+    """One day later the COD tax year is a full operating year: its CIT is paid in an operating period."""
+    cod, pre_cod_tax, checks = _boundary("solar", date(2032, 1, 1), frequency)
+    assert cod == date(2032, 1, 1)
+    assert pre_cod_tax == 0
+    assert checks and max(abs(c) for c in checks) <= TOL
+
+
+def test_cod_rolled_to_31_december_under_six_month_reproduces_the_imbalance():
+    """S rolls a 30 Dec COD to 31 Dec (released six-month roll window): same one-day COD tax year, same identity.
+    Q refuses that COD (QUARTERLY_COD_ROLL_WINDOW_PENDING_D01), so there is no Q counterpart."""
+    cod, pre_cod_tax, checks = _boundary("solar", date(2031, 12, 30), "S")
+    assert (cod.month, cod.day) == (12, 31)
+    assert pre_cod_tax > 0 and abs(checks[0] - pre_cod_tax) <= TOL
+
+
+def test_year_end_close_with_zero_cit_rate_has_no_imbalance():
+    """The imbalance is exactly the unfunded pre-COD cash tax: with a 0 % CIT rate it is zero."""
+    _, pre_cod_tax, checks = _boundary("solar", date(2031, 12, 31), "S", cit_zero=True)
+    assert pre_cod_tax == 0
+    assert checks and max(abs(c) for c in checks) <= TOL

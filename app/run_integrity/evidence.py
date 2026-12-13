@@ -178,6 +178,9 @@ def _balance_sheet(clean_run) -> list[dict[str, Any]]:
             "retained_earnings": _num(p.retained_earnings_keur),
             "net_cit_payable": _num(p.net_cit_payable_keur),
             "reported_balance_check": _num(p.balance_check_keur),
+            # The balance sheet publishes additional equity (e.g. other committed equity before SHL) on every
+            # financing path; evidence carries it so the identity is not falsely broken.
+            "additional_equity": _num(getattr(p, "additional_equity_keur", None)),
         })
         from financial_engine.financing.multisenior import MultiSeniorFinancingResult
         if isinstance(clean_run.g2c_result.financing_result, MultiSeniorFinancingResult):

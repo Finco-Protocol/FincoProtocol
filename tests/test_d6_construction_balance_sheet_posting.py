@@ -337,3 +337,41 @@ def test_pik_accrual_dated_after_construction_is_named_not_silently_kept(monkeyp
     assert (f"CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION: periods {construction}"
             in fs.unavailable_reasons["construction_balance_sheet"])
     assert "construction_shl_pik" not in fs.unavailable_reasons          # not a divergence: totals agree
+
+
+@pytest.mark.parametrize("fault", ["short_vector", "non_finite", "unordered_dates"])
+def test_malformed_dated_pik_evidence_is_named_before_any_bucketing(monkeypatch, fault):
+    """Lengths, finiteness and date order of the dated PIK evidence are checked before bucketing (fail closed)."""
+    import financial_engine.financial_statements as fs_pkg
+    import app.services.production_financial_authority as authority
+
+    captured = {}
+    real = fs_pkg.assemble_decision_complete_financial_statements
+
+    def capture(g2c, inputs=None):
+        captured["args"] = (g2c, inputs)
+        return real(g2c, inputs)
+
+    monkeypatch.setattr(fs_pkg, "assemble_decision_complete_financial_statements", capture)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        run_clean_production(CASES["solar_one_tax_year_shl_pik"]())
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
+    g2c, inputs = captured["args"]
+    cfin = g2c.financing_result.construction_financing
+    if fault == "short_vector":
+        bad_cfin = _rep(cfin, shl_pik_accrual_keur=tuple(cfin.shl_pik_accrual_keur)[:-1])
+    elif fault == "non_finite":
+        bad_cfin = _rep(cfin, shl_pik_accrual_keur=(float("nan"),) + tuple(cfin.shl_pik_accrual_keur)[1:])
+    else:
+        bad_cfin = _rep(cfin, period_start_dates=tuple(reversed(cfin.period_start_dates)),
+                        period_end_dates=tuple(reversed(cfin.period_end_dates)))
+    bad = _Proxy(g2c, financing_result=_Proxy(g2c.financing_result, construction_financing=bad_cfin))
+    fs = real(bad, inputs)
+    construction = sorted(p.period_index for p in fs.income_statement_periods if p.is_construction)
+    BS = {p.period_index: p for p in fs.balance_sheet_periods}
+    assert all(BS[i].balance_check_keur is None for i in construction)
+    assert (f"CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: periods {construction}"
+            in fs.unavailable_reasons["construction_balance_sheet"])
+    assert fs.unavailable_reasons["construction_shl_pik"].startswith("CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: ")

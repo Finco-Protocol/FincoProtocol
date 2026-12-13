@@ -28,6 +28,10 @@ def _unavailable(check_id: str, title: str, reason: str, detail: str = "") -> In
 
 def _verdict(check_id, title, deviations, tolerance, fail_reason, *, evaluated, detail="") -> IntegrityCheck:
     worst = max(deviations, default=0.0)
+    if any(not math.isfinite(d) for d in deviations):
+        # A non-finite deviation can never pass (NaN compares False against any tolerance).
+        return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated,
+                              float("nan"), tolerance, detail)
     if worst > tolerance:
         return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated,
                               worst, tolerance, detail)
@@ -44,7 +48,8 @@ def _section(evidence: Mapping[str, Any], *path: str) -> Any:
 
 
 def _complete(row: Mapping[str, Any], *keys: str) -> bool:
-    return all(isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool) for k in keys)
+    return all(isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)
+               and math.isfinite(row.get(k)) for k in keys)
 
 
 # ── EVIDENCE: digest of what was recorded at commit ─────────────────────────
@@ -122,6 +127,12 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
     if not isinstance(rows, list) or not rows:
         return _unavailable(cid, title, "BALANCE_SHEET_EVIDENCE_MISSING")
     deviations, evaluated, evaluated_indices = [], 0, set()
+    # D-6 schema: evidence written before the prefunding line has the key on no row (historical, valid);
+    # evidence written since has it on EVERY row (None where not applicable). A mix is an incomplete
+    # new-style record and is never read as the historical schema.
+    _with_prefunding_key = sum(1 for row in rows if isinstance(row, Mapping) and "construction_prefunding_cash" in row)
+    if 0 < _with_prefunding_key < len(rows):
+        return _unavailable(cid, title, "BALANCE_SHEET_PREFUNDING_SCHEMA_INCOMPLETE")
     f3 = evidence.get("financing_authority") in ("F3_TWO_SENIOR_EXPLICIT_COMMITMENTS_V1", "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1")
     junior = evidence.get("financing_authority") == "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1"
     native_equity = evidence.get("accounting_equity_authority") == "BESS_NATIVE_ADDITIONAL_EQUITY_V1"
@@ -130,8 +141,8 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
             continue  # construction / incomplete columns carry no balance identity
         assets = (row["gross_fixed_assets"] - row["accumulated_depreciation"]
                   + row["unrestricted_cash"] + row["dsra_balance"] + row["distribution_account"])
-        # D-6 SHL prefunding cash: an asset only where the Run persisted it (posted construction columns);
-        # evidence written before this field existed never posted such a column.
+        # D-6 SHL prefunding cash: an asset only where the Run persisted a value (posted construction columns;
+        # None on operating rows). A posted row that lost a non-zero value fails the identity below.
         prefunding = row.get("construction_prefunding_cash")
         if prefunding is not None:
             if not _complete(row, "construction_prefunding_cash"):
@@ -144,6 +155,12 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
             if not _complete(row, "additional_equity"):
                 return _unavailable(cid, title, "BESS_EQUITY_COMPONENTS_MISSING" if native_equity else "F3_EQUITY_COMPONENTS_MISSING")
             liabilities_equity += row["additional_equity"]
+        elif "additional_equity" in row:
+            # Evidence written since additional equity is recorded on every path (older evidence: key absent).
+            if row["additional_equity"] is not None:
+                if not _complete(row, "additional_equity"):
+                    return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
+                liabilities_equity += row["additional_equity"]
         if junior:
             if not _complete(row, "junior_debt"):
                 return _unavailable(cid, title, "F35_JUNIOR_LIABILITY_MISSING")
