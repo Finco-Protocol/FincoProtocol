@@ -689,26 +689,55 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     _pik_recognised: dict[int, float] | None = None
     _pik_divergence: tuple[float, float] | None = None
     _pik_outside_construction = False
-    if _cfin_post is not None and _constr_mps and tuple(getattr(_cfin_post, "shl_pik_accrual_keur", ()) or ()):
-        _bucket: dict[int, float] = {int(m.period_index): 0.0 for m in _constr_mps}
-        _bucketed = True
-        for _e, _v in zip(_cfin_post.period_end_dates, _cfin_post.shl_pik_accrual_keur):
-            _tgt = next((m for m in _constr_mps if getattr(m, "period_end", None) is not None
-                         and _e <= m.period_end), None)
-            if _tgt is None:
-                _bucketed = False
-                break
-            _bucket[int(_tgt.period_index)] += float(_v)
-        _model_total = sum(_model_shl_gross(m) for m in _constr_mps)
-        _dated_total = float(sum(float(v) for v in _cfin_post.shl_pik_accrual_keur))
-        if _bucketed and abs(_model_total - _dated_total) <= 1e-6:
-            _pik_recognised = _bucket
-        elif abs(_model_total - _dated_total) > 1e-6:
-            _pik_divergence = (_model_total, _dated_total)
-        else:
-            # A dated accrual ends after the last construction period: it cannot be placed on a construction
-            # column. Named explicitly (fail closed), never silently left on the model's lump.
-            _pik_outside_construction = True
+    _pik_malformed: str | None = None
+    _pik_tax_year_shift: dict[int, float] | None = None
+    _pik_vec = tuple(getattr(_cfin_post, "shl_pik_accrual_keur", ()) or ()) if _cfin_post is not None else ()
+    if _cfin_post is not None and _constr_mps and _pik_vec:
+        _ends = tuple(getattr(_cfin_post, "period_end_dates", ()) or ())
+        _starts = tuple(getattr(_cfin_post, "period_start_dates", ()) or ())
+        # Evidence checks before any bucketing: equal lengths, finite values, ordered contiguous dates.
+        if len(_ends) != len(_pik_vec) or len(_starts) != len(_pik_vec):
+            _pik_malformed = (f"lengths: accrual {len(_pik_vec)}, start dates {len(_starts)}, "
+                              f"end dates {len(_ends)}")
+        elif not all(_is_finite(v) for v in _pik_vec):
+            _pik_malformed = "non-finite accrual"
+        elif any(_starts[i] > _ends[i] for i in range(len(_ends))) or any(
+                _ends[i] >= _starts[i + 1] for i in range(len(_ends) - 1)):
+            _pik_malformed = "dates not ordered"
+        if _pik_malformed is None:
+            _bucket: dict[int, float] = {int(m.period_index): 0.0 for m in _constr_mps}
+            _bucketed = True
+            for _e, _v in zip(_ends, _pik_vec):
+                _tgt = next((m for m in _constr_mps if getattr(m, "period_end", None) is not None
+                             and _e <= m.period_end), None)
+                if _tgt is None:
+                    _bucketed = False
+                    break
+                _bucket[int(_tgt.period_index)] += float(_v)
+            _model_total = sum(_model_shl_gross(m) for m in _constr_mps)
+            _dated_total = float(sum(float(v) for v in _pik_vec))
+            if _bucketed and abs(_model_total - _dated_total) <= 1e-6:
+                # Book/tax consistency: the tax engine deducts construction SHL interest where the model
+                # recognises it. Re-timing book recognition is applied only when it moves nothing across a
+                # tax year (same tax-year allocation as the tax engine); otherwise it would create an
+                # unreconciled book/tax timing difference: named, quantified, owner decision.
+                from financial_engine.tax.tax_year import _split_period
+                _shift: dict[int, float] = {}
+                for _m in _constr_mps:
+                    _delta = _bucket[int(_m.period_index)] - _model_shl_gross(_m)
+                    for _fr in _split_period(int(_m.period_index), _m.period_start, _m.period_end):
+                        _shift[_fr.tax_year] = _shift.get(_fr.tax_year, 0.0) + _delta * _fr.allocation_fraction
+                _shift = {y: v for y, v in sorted(_shift.items()) if abs(v) > 1e-6}
+                if _shift:
+                    _pik_tax_year_shift = _shift
+                else:
+                    _pik_recognised = _bucket
+            elif abs(_model_total - _dated_total) > 1e-6:
+                _pik_divergence = (_model_total, _dated_total)
+            else:
+                # A dated accrual ends after the last construction period: it cannot be placed on a
+                # construction column. Named explicitly (fail closed), never silently left on the lump.
+                _pik_outside_construction = True
 
     for mp in model_periods:
         idx = mp.period_index
@@ -1151,10 +1180,15 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             # The model's single-draw SHL schedule and the dated construction financing authority accrue a
             # different construction PIK total: no column can be posted without choosing one (owner decision).
             _reason = "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE"
+        elif _pik_malformed is not None:
+            _reason = "CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED"
         elif _pik_outside_construction:
             _reason = "CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION"
         elif _ev["cum_pik"] is None or abs(_ev["cum_pik"] - _ev["cum_shl_interest"]) > 1e-6:
-            _reason = "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED"
+            # Dated PIK not recognised in this column: either the re-timing would cross a tax year (named,
+            # owner decision) or no dated authority exists.
+            _reason = ("CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED" if _pik_tax_year_shift
+                       else "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED")
         elif (_ev["unutilised_shl_cash"] < -1e-9
               or abs(_ev["shl_contributed"] - _ev["shl_cash"] - _ev["unutilised_shl_cash"]) > 1e-6):
             # The prefunding bridge must equal SHL contributed minus SHL allocated to uses, from the same rows.
@@ -1175,6 +1209,14 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             "Construction columns without a posted equity roll-forward (no balance check published): "
             + "; ".join(f"{_r}: periods {sorted(_ix)}" for _r, _ix in sorted(_constr_unposted.items()))
         )
+    if _pik_malformed is not None:
+        unavailable["construction_shl_pik"] = f"CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: {_pik_malformed}"
+    if _pik_tax_year_shift:
+        unavailable["construction_shl_pik"] = (
+            "CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: dated construction PIK recognition would move "
+            "book SHL interest across tax years while the tax engine deducts it where the model recognises it "
+            "(book minus model, kEUR, by tax year: "
+            + ", ".join(f"{y}: {v:+.6f}" for y, v in _pik_tax_year_shift.items()) + ")")
     if _pik_divergence is not None:
         unavailable["construction_shl_pik"] = (
             "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises "

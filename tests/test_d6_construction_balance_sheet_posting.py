@@ -88,7 +88,45 @@ CASES = {
 
 
 DIVERGENT_CASES = {"solar_pro_rata_pik_g30"}
-PREFUNDED_CASES = {"solar_all_at_fc_pik_g30", "solar_all_at_fc_cash_g30", "solar_midyear_all_at_fc_pik_g30"}
+# Construction spans two tax years: dated re-timing would move book SHL interest across a tax year.
+TAX_YEAR_SHIFT_CASES = {"solar_shl_pik", "wind_shl_pik", "solar_midyear_shl_pik", "wind_midyear_shl_pik",
+                        "solar_compound_pik", "solar_all_at_fc_pik_g30", "wind_all_at_fc_pik_g30",
+                        "solar_midyear_all_at_fc_pik_g30"}
+# Prefunding cash held in a POSTED column (held at FC, consumed by COD).
+PREFUNDED_CASES = {"solar_all_at_fc_cash_g30", "solar_one_tax_year_all_at_fc_pik_g30"}
+
+
+def _one_tax_year(pi):
+    """Financial close 1 January Y, COD 1 January Y+1 (12 months, half-open): construction inside tax year Y."""
+    names = {f.name for f in dataclasses.fields(pi.info)}
+    fc = next(n for n in ("financial_close", "financial_close_date", "fc_date") if n in names)
+    year = pi.info.cod_date.year
+    return replace(pi, info=replace(pi.info, construction_months=12, cod_date=date(year + 1, 1, 1),
+                                    **{fc: date(year, 1, 1)}))
+
+
+CASES.update({
+    "solar_one_tax_year_shl_pik": lambda: apply_eq(_one_tax_year(FACTORIES["solar"]()), _eq_doc()),
+    "solar_one_tax_year_compound_pik": lambda: apply_eq(_one_tax_year(FACTORIES["solar"]()), _eq_doc(method="COMPOUND_PERIODIC")),
+    "solar_one_tax_year_all_at_fc_pik_g30": lambda: _gearing(apply_eq(_one_tax_year(FACTORIES["solar"]()),
+                                                                 _eq_doc(timing="ALL_AT_FC")), 0.30),
+})
+
+
+def _tax_year_shift(construction, IS, bucket, gross_by_idx):
+    """Book minus model construction SHL interest per calendar tax year, by half-open day share (independent)."""
+    from datetime import date as _date
+    shift: dict[int, Decimal] = {}
+    for b in construction:
+        i = IS[b.period_index]
+        start, end = i.period_start, i.period_end
+        total = Decimal((end - start).days)
+        delta = bucket[b.period_index] - gross_by_idx.get(b.period_index, Decimal(0))
+        for y in range(start.year, end.year + 1):
+            days = (min(end, _date(y + 1, 1, 1)) - max(start, _date(y, 1, 1))).days
+            if days > 0:
+                shift[y] = shift.get(y, Decimal(0)) + delta * Decimal(days) / total
+    return {y: v for y, v in shift.items() if v.copy_abs() > TOL}
 
 
 def _oracle(run):
@@ -113,8 +151,9 @@ def _oracle(run):
                     if shl is not None else {})
     model_total = sum((gross_by_idx.get(b.period_index, Decimal(0)) for b in construction), Decimal(0))
     divergence = abs(model_total - sum(pik, Decimal(0))) > TOL
-    if divergence:
-        # Divergent: the income statement keeps the model's own per-period values (no substitution).
+    shift = {} if divergence else _tax_year_shift(construction, IS, bucket, gross_by_idx)
+    if divergence or shift:
+        # Not re-timed: the income statement keeps the model's own per-period values (no substitution).
         for b in construction:
             assert abs(_d(IS[b.period_index].shl_interest_expense_keur or 0.0)
                        - gross_by_idx.get(b.period_index, Decimal(0))) <= TOL, (b.period_index,)
@@ -124,7 +163,7 @@ def _oracle(run):
     for b in construction:
         i = IS[b.period_index]
         cum_ni += _d(i.net_income_keur)
-        if not divergence:
+        if not divergence and not shift:
             # Construction SHL interest in the income statement is exactly the dated accrual of that column.
             assert abs(_d(i.shl_interest_expense_keur or 0.0) - bucket[b.period_index]) <= TOL, (b.period_index,)
         match = [p for p in cfr.periods if p.period_end is not None and b.period_end is not None
@@ -137,6 +176,12 @@ def _oracle(run):
             continue
         m = match[-1]
         cum_pik = sum((v for e, v in zip(pik_ends, pik) if e <= m.period_end), Decimal(0))
+        if shift:
+            cum_model = sum((gross_by_idx.get(c.period_index, Decimal(0)) for c in construction
+                             if c.period_end <= b.period_end), Decimal(0))
+            if (cum_pik - cum_model).copy_abs() > TOL:
+                out[b.period_index] = "PIK_TAX_YEAR_SHIFT"
+                continue
         contributed = sum((_d(p.sponsor_shl_cash_contribution_keur) for p in match), Decimal(0))
         prefunding = contributed - _d(m.cumulative_shl_cash_draw_keur)
         assert abs(prefunding - _d(m.closing_unutilised_shl_cash_keur)) <= TOL and prefunding >= -TOL
@@ -173,6 +218,7 @@ def test_construction_columns_post_and_balance_against_independent_oracle(case):
             # Named, honest unavailability: never a zero, never a plugged RE; exact code and this period listed.
             assert b.balance_check_keur is None and b.retained_earnings_keur is None, (case, idx, exp)
             code = {"PIK_DIVERGENCE": "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE",
+                    "PIK_TAX_YEAR_SHIFT": "CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED",
                     "NO_STAGED_EVIDENCE": "CONSTRUCTION_STAGED_EVIDENCE_UNAVAILABLE"}[exp]
             unposted = sorted(i for i, e in expected.items() if e == exp)
             assert f"{code}: periods {unposted}" in fs.unavailable_reasons["construction_balance_sheet"], (case, idx)
@@ -193,8 +239,15 @@ def test_construction_columns_post_and_balance_against_independent_oracle(case):
         msg = fs.unavailable_reasons["construction_shl_pik"]
         assert msg.startswith("CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises ")
         assert "kEUR construction PIK, construction financing authority accrues " in msg and "(difference " in msg
+    elif case in TAX_YEAR_SHIFT_CASES:
+        # Re-timing would cross a tax year: the final column posts (cumulative PIK agrees), earlier PIK columns
+        # are named, and the per-tax-year book/tax shift is quantified for the owner.
+        assert posted >= 1 and "PIK_TAX_YEAR_SHIFT" in expected.values(), case
+        assert isinstance(expected[max(expected)], dict), case
+        msg = fs.unavailable_reasons["construction_shl_pik"]
+        assert msg.startswith("CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: "), msg
     else:
-        assert posted >= 1 and "PIK_DIVERGENCE" not in expected.values(), case
+        assert posted >= 1 and not any(e in ("PIK_DIVERGENCE", "PIK_TAX_YEAR_SHIFT") for e in expected.values() if isinstance(e, str)), case
         assert "construction_shl_pik" not in fs.unavailable_reasons, case
     held = [exp["prefunding"] for exp in expected.values() if isinstance(exp, dict)]
     if case in PREFUNDED_CASES:
