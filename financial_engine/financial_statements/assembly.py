@@ -245,6 +245,37 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     # empty position map so per-period lookups resolve to zero, not a crash.
     op_pos = {i: pos for pos, i in enumerate(op.period_indices)}
     tax_pos = {i: pos for pos, i in enumerate(tax.period_indices)}
+    # TAX-LEDGER-STRADDLE: the loss ledger is annual (tax year). Each tax year's opening / used / closing is
+    # shown once, on the first period of that tax year that does not already open an earlier tax year. The
+    # schedule vectors place a year only when that period's primary tax year is the same year, so a tax year
+    # whose first period straddles into the previous year was never shown (its loss closing read as 0).
+    # Values are the engine's own annual ledger entries; nothing is recomputed.
+    _ledger_by_idx: dict[int, tuple[float, float, float]] | None = None
+    _annual_tax = tuple(getattr(tax, "annual_results", ()) or ())
+    if _annual_tax:
+        _ledger_by_idx = {}
+        _unplaced_years: list[int] = []
+        for _ar in sorted(_annual_tax, key=lambda a: a.tax_year):
+            _slot = next((int(i) for i in (_ar.period_indices or ()) if int(i) not in _ledger_by_idx
+                          and int(i) in tax_pos), None)
+            if _slot is None:
+                _unplaced_years.append(int(_ar.tax_year))
+                continue
+            _ledger_by_idx[_slot] = (float(_ar.loss_opening_keur), float(_ar.loss_used_keur),
+                                     float(_ar.loss_closing_keur))
+        if _unplaced_years:
+            unavailable["tax_loss_ledger"] = (
+                "TAX_LOSS_LEDGER_YEAR_NOT_PLACEABLE: no period left to show tax year(s) "
+                + ", ".join(str(y) for y in _unplaced_years))
+            _ledger_by_idx = None
+
+    def _ledger(idx, pos, k, vector):
+        if _ledger_by_idx is None:
+            return _at(vector, pos)
+        if pos is None:
+            return None
+        row = _ledger_by_idx.get(int(idx))
+        return row[k] if row is not None else 0.0
     shl_pos = (
         {i: pos for pos, i in enumerate(shl.period_indices)}
         if shl is not None
@@ -739,9 +770,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             taxable_income_before_losses_keur=_at(tax.taxable_income_before_losses_audit_keur, ti),
             taxable_profit_after_losses_keur=_at(tax.taxable_profit_after_losses_audit_keur, ti),
             fiscal_reintegration_keur=_at(tax.fiscal_reintegration_audit_keur, ti),
-            tax_loss_opening_keur=_at(tax.tax_loss_opening_audit_keur, ti),
-            tax_loss_used_keur=_at(tax.tax_loss_used_audit_keur, ti),
-            tax_loss_closing_keur=_at(tax.tax_loss_closing_audit_keur, ti),
+            tax_loss_opening_keur=_ledger(idx, ti, 0, tax.tax_loss_opening_audit_keur),
+            tax_loss_used_keur=_ledger(idx, ti, 1, tax.tax_loss_used_audit_keur),
+            tax_loss_closing_keur=_ledger(idx, ti, 2, tax.tax_loss_closing_audit_keur),
             tax_depreciation_keur=_at(tax.tax_depreciation_audit_keur, ti),
             cit_accrual_keur=_at(tax.cit_accrual_audit_keur, ti),
             cash_tax_current_period_keur=_at(tax.cash_tax_current_period_audit_keur, ti),
