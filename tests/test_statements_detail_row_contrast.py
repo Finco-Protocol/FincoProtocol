@@ -3,7 +3,8 @@
 Found by the post-Run three-vertical browser sweep: on the default Statements page every detail-row label (Revenues,
 Operating Expenses, ...) was drawn in #697b8b on the #fbfcfc label cell at 10 px, a 4.25:1 contrast ratio, below the 4.5:1
 WCAG 2 AA minimum, so axe-core reported a serious ``color-contrast`` violation for every vertical. The label colour is now
-#5a6b7b (>= 4.8:1 on the row, the selected-row and the hover backgrounds). Presentation only: no value, Save or Run change.
+#5a6b7b (>= 4.8:1 on the row, the selected-row and the hover backgrounds), and the expand chevron #718293 keeps the
+WCAG 1.4.11 3:1 non-text minimum on the row and selected backgrounds (was #8594a1, 2.73:1 when selected). Presentation only: no value, Save or Run change.
 Synthetic reference project only.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ def test_statement_detail_row_labels_meet_wcag_aa_contrast(live, browser, width)
         page.goto(f"{live}/v2/model-react/{record.project_code}#overview")
         page.wait_for_selector("[data-wf-run='true']", timeout=30000)
         page.locator("[data-wf-run='true']").click()
-        wait_fresh(page, "CURRENT", timeout=300000)
+        wait_fresh(page, "CURRENT")
         page.goto("about:blank")
         page.goto(f"{live}/v2/model-react/{record.project_code}#statements")
         page.wait_for_selector("tr.fm-sw-detail button.fm-sw-row-select", timeout=30000)
@@ -57,6 +58,19 @@ def test_statement_detail_row_labels_meet_wcag_aa_contrast(live, browser, width)
         low = [(p["label"], round(_contrast_ratio(p["fg"], p["bg"]), 2)) for p in pairs
                if _contrast_ratio(p["fg"], p["bg"]) < 4.5]
         assert not low, low
+        # The expand chevron (non-text, WCAG 1.4.11) keeps >= 3:1 on the row background.
+        chevrons = page.evaluate("""() => [...document.querySelectorAll('tr.fm-sw-detail .fm-sw-chevron, tr .fm-sw-chevron')].slice(0, 5)
+            .map(c => ({fg: getComputedStyle(c).color, bg: getComputedStyle(c.closest('th')).backgroundColor}))""")
+        assert all(_contrast_ratio(c["fg"], c["bg"]) >= 3.0 for c in chevrons), chevrons
+        # Selected (trace-open) row: the label keeps >= 4.5:1 on the selected background.
+        first = page.locator("tr.fm-sw-detail button.fm-sw-row-select:not([aria-label])").first
+        first.click()
+        page.wait_for_selector("tr.fm-sw-row-selected", timeout=10000)
+        sel = page.evaluate("""() => { const th = document.querySelector('tr.fm-sw-row-selected th.fm-sw-label');
+            const b = th.querySelector('button.fm-sw-row-select:not([aria-label])');
+            return {fg: getComputedStyle(b).color, bg: getComputedStyle(th).backgroundColor}; }""")
+        assert _contrast_ratio(sel["fg"], sel["bg"]) >= 4.5, sel
+        page.mouse.move(0, 0)
         page.add_script_tag(path=_axe_path())
         out = page.evaluate("async () => (await axe.run(document.body, {runOnly: ['color-contrast']}))"
                             ".violations.map(v => ({id: v.id, impact: v.impact, n: v.nodes.length}))")
