@@ -966,7 +966,7 @@ def validate_proposed_p90_p50_snapshot(proposed_snapshot: Mapping[str, Any]) -> 
     if not _math.isfinite(p90_f) or p90_f <= 0:
         raise FieldValidationError(
             f"P90-10y operating hours must be positive and finite (got {raw_p90!r}).",
-            FieldErrorClass.OUT_OF_RANGE if _math.isfinite(p90_f) else FieldErrorClass.NON_FINITE,
+            FieldErrorClass.OUT_OF_BOUNDS if _math.isfinite(p90_f) else FieldErrorClass.INVALID,
         )
 
     raw_p50 = proposed_snapshot.get("p50_hours")
@@ -987,7 +987,7 @@ def validate_proposed_p90_p50_snapshot(proposed_snapshot: Mapping[str, Any]) -> 
     if not _math.isfinite(p50_f) or p50_f <= 0:
         raise FieldValidationError(
             f"P50 operating hours must be positive and finite (got {raw_p50!r}).",
-            FieldErrorClass.OUT_OF_RANGE if _math.isfinite(p50_f) else FieldErrorClass.NON_FINITE,
+            FieldErrorClass.OUT_OF_BOUNDS if _math.isfinite(p50_f) else FieldErrorClass.INVALID,
         )
 
     if p90_f > p50_f:
