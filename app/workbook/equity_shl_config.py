@@ -639,6 +639,51 @@ def shl_timing_authority(
     }
 
 
+def non_admitted_shl_timing_authority(ws: Any, record: Any, owner: str) -> dict[str, Any]:
+    """F-17 (read-only): SHL timing authority for a project type without editable Equity & SHL terms (e.g. Storage).
+
+    Such a project cannot save Equity & SHL terms (every writer refuses ``EQUITY_SHL_UNSUPPORTED_VERTICAL``). The source is
+    ``NO_SHL_FOR_PROJECT_TYPE`` only when the Run's own adapter, on the scenario-resolved snapshot, yields no shareholder loan at
+    all (EQUITY_ONLY sponsor funding, no clean SHL principal and no legacy SHL amount): the valuation policy's
+    ``shl_timing_basis`` then has no effect. Any other outcome (a funding mode that derives an SHL, an SHL amount, a document
+    the Run would reject, an adapter error) is ``UNAVAILABLE`` - not determined here, never guessed.
+    Nothing is recomputed, defaulted or written here.
+    """
+    from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    effective = dict(getattr(ws, "draft_snapshot", None) or {})
+    active_scenario_id = getattr(ws, "active_scenario_id", None)
+    scenario = get_scenario(active_scenario_id, owner) if active_scenario_id else None
+    if (scenario is not None and scenario.project_id == record.project_id and not scenario.archived
+            and not scenario.is_base_case and scenario.overrides):
+        effective = resolve_scenario_snapshot(effective, dict(scenario.overrides))
+    authority = shl_timing_authority(effective, "", "", {"shl": None})
+    unavailable = {"source": "UNAVAILABLE", "effective_basis": None, "valuation_policy_basis": None,
+                   "valuation_policy_basis_used": False}
+    if authority["source"] == "UNAVAILABLE":
+        return unavailable
+    try:
+        financing = ProjectInputSet.from_snapshot(effective).to_projectinputs().financing
+    except Exception:  # noqa: BLE001 - a read never fails on an input the Run would reject; it reports UNAVAILABLE
+        return unavailable
+    # The engine derives an SHL from the funding residual under SHARE_CAPITAL_THEN_SHL whatever the clean/legacy amounts say
+    # (financial_engine.financing), so "no SHL" requires the EQUITY_ONLY structure AND no clean or legacy SHL amount.
+    from finco_core.inputs._models import SponsorFundingMode
+
+    clean = getattr(financing, "clean_shl_principal_keur", None)
+    legacy = getattr(financing, "shl_amount_keur", None)
+    try:
+        no_shl = (getattr(financing, "sponsor_funding_mode", None) is SponsorFundingMode.EQUITY_ONLY
+                  and float(clean or 0.0) == 0.0 and float(legacy or 0.0) == 0.0)
+    except (TypeError, ValueError):
+        no_shl = False
+    if not no_shl:
+        return unavailable
+    return {"source": "NO_SHL_FOR_PROJECT_TYPE", "effective_basis": None,
+            "valuation_policy_basis": authority["valuation_policy_basis"], "valuation_policy_basis_used": False}
+
+
 def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> dict[str, Any]:
     """Build complete server-authoritative GET projection for Equity & SHL terms."""
     from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
@@ -654,6 +699,7 @@ def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> d
             "applicable": False,
             "reason": "Editable Equity & SHL terms apply to Solar and Wind projects only.",
             "project_type": project_type,
+            "shl_timing_authority": non_admitted_shl_timing_authority(ws, record, owner),
         }
 
     draft = dict(getattr(ws, "draft_snapshot", None) or {})
