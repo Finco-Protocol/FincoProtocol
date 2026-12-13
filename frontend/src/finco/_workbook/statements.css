@@ -246,7 +246,7 @@
   padding: 5px 10px;
 }
 .fm-sw-table .fm-sw-detail th {
-  color: #697b8b;
+  color: #5a6b7b; /* WCAG 2 AA: >= 4.5:1 on the row, selected (#eaf1f7) and hover backgrounds (was #697b8b, 4.25:1) */
   font-weight: 400;
 }
 .fm-sw-table .fm-sw-detail .fm-sw-label { padding-left: 27px; }
