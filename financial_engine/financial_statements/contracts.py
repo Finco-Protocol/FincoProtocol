@@ -247,6 +247,10 @@ class BalanceSheetPeriod:
     legal_reserve_keur: float | None = None       # None = LR not computed
     retained_earnings_keur: float | None = None
     balance_check_keur: float | None = None       # None = not claimed / incomplete
+    # D-6: SHL cash the sponsor has contributed ahead of construction uses (ALL_AT_FC prefunding bridge,
+    # ConstructionFundingPeriod.closing_unutilised_shl_cash_keur): cash held by the SPV for construction uses,
+    # not unrestricted / distributable cash. Set (0.0 = known none) only on posted construction columns.
+    construction_prefunding_cash_keur: float | None = None
 
 
 @dataclass(frozen=True)

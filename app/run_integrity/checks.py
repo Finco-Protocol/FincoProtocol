@@ -130,6 +130,13 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
             continue  # construction / incomplete columns carry no balance identity
         assets = (row["gross_fixed_assets"] - row["accumulated_depreciation"]
                   + row["unrestricted_cash"] + row["dsra_balance"] + row["distribution_account"])
+        # D-6 SHL prefunding cash: an asset only where the Run persisted it (posted construction columns);
+        # evidence written before this field existed never posted such a column.
+        prefunding = row.get("construction_prefunding_cash")
+        if prefunding is not None:
+            if not _complete(row, "construction_prefunding_cash"):
+                return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
+            assets += row["construction_prefunding_cash"]
         liabilities_equity = (row["senior_debt"] + row["shl"] + row["share_capital"]
                               + row["share_premium"] + row["legal_reserve"]
                               + row["retained_earnings"] + row["net_cit_payable"])

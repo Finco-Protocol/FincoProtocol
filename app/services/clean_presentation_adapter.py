@@ -97,6 +97,10 @@ class CleanPeriodView:
     distributions_keur: float | None = None
     mra_balance_keur: float | None = None
     mra_contribution_keur: float | None = None
+    # Annual tax-loss ledger on its tax-year-end period (shared placement; None = unavailable).
+    tax_loss_opening_audit_keur: float | None = None
+    tax_loss_used_audit_keur: float | None = None
+    tax_loss_closing_audit_keur: float | None = None
 
 
 @dataclass
@@ -130,6 +134,7 @@ class CleanWaterfallView:
     project_npv: float | None = None
     equity_npv: float | None = None
     financial_statements_result: object | None = None  # Phase C3 clean statement authority
+    tax_loss_ledger: dict | None = None  # shared annual loss-ledger placement payload
     _authority_metadata: dict = field(default_factory=dict)
 
 
@@ -383,6 +388,20 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
         label="clean_presentation.tax",
         expected_indices=_full_axis,
     )
+    # Shared annual tax-loss ledger placement (no recomputation; unavailable stays None).
+    _loss_placement = None
+    if getattr(tax, "annual_results", None):
+        from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+        _loss_placement = place_annual_loss_ledger(tax.annual_results, model.periods)
+
+    def _ledger_fields(idx):
+        row = (_loss_placement.per_period.get(idx)
+               if _loss_placement is not None and _loss_placement.available else None)
+        return {
+            "tax_loss_opening_audit_keur": None if row is None else row[0],
+            "tax_loss_used_audit_keur": None if row is None else row[1],
+            "tax_loss_closing_audit_keur": None if row is None else row[2],
+        }
     senior_by_idx = map_period_vector(
         senior.period_indices,
         tuple(range(len(senior.period_indices))),
@@ -517,6 +536,7 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
                 ),
                 senior_debt_balance_keur=senior_close,
                 distributions_keur=distribution,
+                **_ledger_fields(idx),
             )
         )
 
@@ -555,6 +575,7 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
         )
 
     return CleanWaterfallView(
+        tax_loss_ledger=_loss_placement.as_payload() if _loss_placement is not None else None,
         periods=period_views,
         total_revenue_keur=_sum_or_none(op.revenue_keur),
         total_opex_keur=_sum_or_none(op.opex_keur),

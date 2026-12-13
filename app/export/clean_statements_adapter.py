@@ -77,11 +77,15 @@ def _bs_complete_totals(period: Any) -> tuple[float | None, float | None]:
     net_cit = vals["net_cit_payable_keur"]
     cit_asset = -net_cit if net_cit < 0.0 else 0.0
     cit_liab = net_cit if net_cit > 0.0 else 0.0
+    prefunding = getattr(period, "construction_prefunding_cash_keur", None)
+    if prefunding is not None and _finite(prefunding) is None:
+        return None, None
     total_assets = (
         nfa
         + vals["unrestricted_cash_keur"]
         + vals["dsra_balance_keur"]
         + vals["distribution_account_balance_keur"]
+        + (_finite(prefunding) or 0.0)   # D-6 SHL prefunding cash (construction columns only)
         + cit_asset
     )
     total_le = (
@@ -220,6 +224,7 @@ def serialize_clean_statements(
         "balance_check_keur": "balance_check_keur",
         "dsra_balance_keur": "dsra_balance_keur",
         "distribution_account_keur": "distribution_account_balance_keur",
+        "construction_prefunding_cash_keur": "construction_prefunding_cash_keur",
         "share_capital_keur": "share_capital_keur",
         "net_cit_payable_keur": "net_cit_payable_keur",
         "legal_reserve_keur": "legal_reserve_keur",

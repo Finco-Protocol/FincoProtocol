@@ -304,6 +304,7 @@ FS_BS_ROW_DEFS: List[tuple] = [
     ("dsra_balance_keur",              "DSRA Balance",               False, True),
     ("distribution_account_keur",      "Distribution Account",       False, True),
     ("cash_keur",                      "Cash",                       False, True),
+    ("construction_prefunding_cash_keur", "SHL Prefunding Cash (construction uses)", False, True),
     ("total_assets_keur",              "Total Assets",               True,  True),
     ("share_capital_keur",             "Share Capital ★",            False, True),
     ("share_premium_keur",             "Share Premium",              False, True),

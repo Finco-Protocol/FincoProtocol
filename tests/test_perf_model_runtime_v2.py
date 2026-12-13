@@ -60,7 +60,17 @@ def _pre_d6_construction_posting_digest(name: str) -> dict:
     For a construction column that D-6 posted (balance check published), the pre-D-6 assembly published:
     retained earnings, legal reserve and balance check as None; SHL as None when no SHL cash was drawn;
     gross fixed assets as None when the column carried a non-zero pre-COD CIT accrual. Every posted check
-    must balance within 1e-6 kEUR. No other line is touched.
+    must balance within 1e-6 kEUR.
+
+    D-6 final closure adds two enumerated deltas, both reverted here exactly and nothing else:
+    (a) the typed balance-sheet line ``construction_prefunding_cash_keur`` did not exist; it may only be
+        None (operating / unposted) or 0.0 (posted construction column without prefunding) in these scenarios;
+    (b) the annual tax-loss ledger in ``tax_bridge_periods`` moved from the #529 placement (first unclaimed
+        period of each tax year, every other period 0.0) to the shared tax-year-end placement with the stock
+        carried. The #529 placement is rebuilt from the engine's own annual ledger entries and must reproduce
+        the historical lines bit for bit.
+    The construction SHL PIK recognition change does not reach these scenarios (no multi-period PIK accrual);
+    any income-statement line change therefore still breaks parity.
     """
     import hashlib
     from tools.model_runtime_parity import SCENARIOS, _clean_result, _walk, run_clean_production
@@ -103,6 +113,47 @@ def _pre_d6_construction_posting_digest(name: str) -> dict:
         return f"{head}={new}"
 
     restored = [revert(line) for line in lines]
+
+    # (a) D-6 final closure: the prefunding line did not exist.
+    _pref = ".construction_prefunding_cash_keur="
+    for line in restored:
+        if line.startswith(_D6_BS + "[") and _pref in line:
+            assert line.split(_pref, 1)[1] in ("None", "0.0"), (name, line, "prefunding cash outside this inverse")
+    without_pref = [line for line in restored if not (line.startswith(_D6_BS + "[") and _pref in line)]
+    reverted += len(restored) - len(without_pref)
+    restored = without_pref
+
+    # (b) D-6 final closure: rebuild the #529 loss-ledger placement from the engine's annual entries.
+    tax = run.g2c_result.financing_result.project_model_result.tax_and_cfads
+    annual = sorted(getattr(tax, "annual_results", ()) or (), key=lambda a: a.tax_year)
+    tax_indices = {int(i) for i in tax.period_indices}
+    old_slot: dict[int, tuple[float, float, float]] = {}
+    for ar in annual:
+        slot = next((int(i) for i in (ar.period_indices or ()) if int(i) not in old_slot and int(i) in tax_indices),
+                    None)
+        assert slot is not None, (name, ar.tax_year, "#529 placement would have fallen back; outside this inverse")
+        old_slot[slot] = (float(ar.loss_opening_keur), float(ar.loss_used_keur), float(ar.loss_closing_keur))
+    _tb = "root['financial_statements']['tax_bridge_periods']"
+    bridge_idx = {}
+    for line in restored:
+        if line.startswith(_tb + "[") and "].period_index=" in line:
+            bridge_idx[line[len(_tb) + 1:].split("]")[0]] = int(line.rsplit("=", 1)[1])
+    _k = {"tax_loss_opening_keur": 0, "tax_loss_used_keur": 1, "tax_loss_closing_keur": 2}
+
+    def revert_ledger(line: str) -> str:
+        nonlocal reverted
+        if not annual or not line.startswith(_tb + "["):
+            return line
+        head, _, value = line.partition("=")
+        pos, _, attr = head[len(_tb) + 1:].partition("].")
+        if attr not in _k or pos not in bridge_idx or bridge_idx[pos] not in tax_indices:
+            return line
+        row = old_slot.get(bridge_idx[pos])
+        new = repr(row[_k[attr]] if row is not None else 0.0)
+        reverted += new != value
+        return f"{head}={new}"
+
+    restored = [revert_ledger(line) for line in restored]
     assert reverted, (name, "digest changed but no D-6 posted construction column explains it")
     payload = "\n".join(restored).encode("utf-8")
     return {"kind": "digest", "sha256": hashlib.sha256(payload).hexdigest(), "lines": len(restored)}

@@ -812,6 +812,8 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
             "dsra_balance_keur": _f(p.dsra_balance_keur),
             "distribution_account_keur": _f(getattr(p, "distribution_account_balance_keur", None)),
             "cash_keur": _f(p.unrestricted_cash_keur),
+            # D-6: SHL prefunding cash held for construction uses (posted construction columns; else None).
+            "construction_prefunding_cash_keur": _f(getattr(p, "construction_prefunding_cash_keur", None)),
             "total_assets_keur": _f(ta),
             "share_capital_keur": _f(p.share_capital_keur),
             "share_premium_keur": _f(getattr(p, "share_premium_keur", None)),
@@ -1137,6 +1139,9 @@ def _serialize_tax_schedule(result) -> dict:
         "summary": {
             "total_tax_keur": _f(getattr(result, "total_tax_keur", None)),
         },
+        # Annual FIFO tax-loss ledger with its tax-year-end period assignment (shared placement);
+        # the per-period loss rows above come from the same placement. None = not available.
+        "annual_loss_ledger": getattr(result, "tax_loss_ledger", None),
         "source": "WaterfallResult.periods (per-period engine output)",
     }
 
