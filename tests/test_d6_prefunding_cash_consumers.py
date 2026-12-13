@@ -135,3 +135,19 @@ def test_integrity_check_passes_and_schema_is_not_mistaken_for_historical(run):
     next(r for r in nonfinite["balance_sheet"] if (r["construction_prefunding_cash"] or 0.0) > 1000)[
         "construction_prefunding_cash"] = float("nan")
     assert check_balance_sheet(nonfinite).status.value in ("UNAVAILABLE", "FAIL")
+
+    # A NaN on an otherwise complete operating row is never skipped as a construction column.
+    nan_op = copy.deepcopy(evidence)
+    op = [r for r in nan_op["balance_sheet"] if r["construction_prefunding_cash"] is None
+          and isinstance(r.get("senior_debt"), float)][-1]
+    op["retained_earnings"] = float("nan")
+    res = check_balance_sheet(nan_op)
+    assert res.status.value == "UNAVAILABLE" and "BALANCE_SHEET_NON_FINITE_COMPONENT" in str(res.to_dict())
+
+    # additional_equity present but None on an evaluated row is missing, not zero.
+    ae_none = copy.deepcopy(evidence)
+    op = [r for r in ae_none["balance_sheet"] if r["construction_prefunding_cash"] is None
+          and isinstance(r.get("senior_debt"), float)][-1]
+    assert "additional_equity" in op
+    op["additional_equity"] = None
+    assert check_balance_sheet(ae_none).status.value == "UNAVAILABLE"

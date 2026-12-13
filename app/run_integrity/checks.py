@@ -137,6 +137,8 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
     junior = evidence.get("financing_authority") == "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1"
     native_equity = evidence.get("accounting_equity_authority") == "BESS_NATIVE_ADDITIONAL_EQUITY_V1"
     for row in rows:
+        if any(isinstance(row.get(k), float) and not math.isfinite(row.get(k)) for k in _BS_KEYS):
+            return _unavailable(cid, title, "BALANCE_SHEET_NON_FINITE_COMPONENT")  # never skipped as construction
         if not _complete(row, *_BS_KEYS):
             continue  # construction / incomplete columns carry no balance identity
         assets = (row["gross_fixed_assets"] - row["accumulated_depreciation"]
@@ -157,10 +159,10 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
             liabilities_equity += row["additional_equity"]
         elif "additional_equity" in row:
             # Evidence written since additional equity is recorded on every path (older evidence: key absent).
-            if row["additional_equity"] is not None:
-                if not _complete(row, "additional_equity"):
-                    return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
-                liabilities_equity += row["additional_equity"]
+            # Present but missing on an evaluated row is not zero (missing != zero).
+            if not _complete(row, "additional_equity"):
+                return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
+            liabilities_equity += row["additional_equity"]
         if junior:
             if not _complete(row, "junior_debt"):
                 return _unavailable(cid, title, "F35_JUNIOR_LIABILITY_MISSING")
