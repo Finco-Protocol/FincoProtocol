@@ -422,8 +422,8 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",
                 # Storage has no P50 production hours, so the P90-10y production hours derived from them have no meaning
-                # either; Save refuses a P90 without a positive P50 and the Storage Run refuses any non-zero P90
-                # (bess_config.apply_config: BESS_STANDALONE_SCOPE_REQUIRED).
+                # either: the input adapter ignores a saved P90 for native Storage, Save refuses a P90 without a positive
+                # P50, and bess_config.apply_config refuses any non-zero P90 (BESS_STANDALONE_SCOPE_REQUIRED) as a backstop.
                 "project_setup.technical.p90_10y_hours",
                 # F-19: a P50-hours capacity factor has no meaning for Storage (no P50 hours input exists there).
                 _CAPACITY_FACTOR_FIELD_ID)):

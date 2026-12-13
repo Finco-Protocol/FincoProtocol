@@ -1,8 +1,8 @@
 """Storage P90-10y production hours: an irrelevant input that crashed Save.
 
 Storage has no P50 production hours (the P50 field is hidden and stored as 0), so the "P90-10y Operating Hours" input
-(P90 <= P50, 0.9 x P50 fallback) has no meaning for it, and the Storage Run refuses any non-zero P90
-(``bess_config.apply_config``: ``BESS_STANDALONE_SCOPE_REQUIRED``). Before this change the Storage Inputs page and its
+(P90 <= P50, 0.9 x P50 fallback) has no meaning for it: the input adapter ignores a saved P90 for native Storage, and
+``bess_config.apply_config`` refuses any non-zero P90 (``BESS_STANDALONE_SCOPE_REQUIRED``) as a backstop. Before this change the Storage Inputs page and its
 Assumptions grid still offered the field as editable. Entering a value failed with an HTTP 500, because the OD-P90-01 Save
 validator classified a non-positive P50 / P90 with ``FieldErrorClass`` members that do not exist (``OUT_OF_RANGE``,
 ``NON_FINITE``) and raised ``AttributeError`` instead of a typed field error.
@@ -114,15 +114,20 @@ def test_storage_p90_batch_save_is_refused_with_a_field_error_and_writes_nothing
     assert _snapshot(storage) == before
 
 
-def test_storage_run_refuses_any_non_zero_p90(released):  # noqa: F811
-    """Engine-side authority for hiding the field: the Storage Run's own config gate refuses a non-zero P90."""
+def test_storage_run_ignores_a_saved_p90_and_its_config_gate_refuses_one(released):  # noqa: F811
+    """Run-side authority for hiding the field: the input adapter drops a saved P90 for native Storage, and the Storage config
+    gate refuses a non-zero P90 as a backstop."""
     import json
     from dataclasses import replace
 
     from app.workbook import bess_config
     from tests.test_finco53_bess_creator_lifecycle import _projection
 
+    from app.input_adapter import build_projectinputs_from_snapshot
+
     storage = _storage_project(released)
+    stale = {**_snapshot(storage), "operating_hours_p90_10y": "900"}
+    assert not build_projectinputs_from_snapshot(stale).technical.operating_hours_p90_10y
     contract = json.dumps(_projection(released, storage)["contract"])
     pi = bess_config.native_base_inputs()
     assert pi.technical.operating_hours_p50 == 0 and pi.technical.operating_hours_p90_10y == 0
