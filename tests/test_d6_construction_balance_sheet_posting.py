@@ -125,9 +125,12 @@ def test_construction_columns_post_and_balance_against_independent_oracle(case):
     for idx, exp in expected.items():
         b = BS[idx]
         if isinstance(exp, str):
-            # Named, honest unavailability: never a zero, never a plugged RE.
+            # Named, honest unavailability: never a zero, never a plugged RE; exact code and this period listed.
             assert b.balance_check_keur is None and b.retained_earnings_keur is None, (case, idx, exp)
-            assert "construction_balance_sheet" in fs.unavailable_reasons, (case, idx)
+            code = {"PIK_RECOGNITION_TIMING": "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED",
+                    "NO_STAGED_EVIDENCE": "CONSTRUCTION_STAGED_EVIDENCE_UNAVAILABLE"}[exp]
+            unposted = sorted(i for i, e in expected.items() if e == exp)
+            assert f"{code}: periods {unposted}" in fs.unavailable_reasons["construction_balance_sheet"], (case, idx)
             continue
         posted += 1
         assert exp["imbalance"].copy_abs() <= TOL, (case, idx, exp["imbalance"])
@@ -149,8 +152,10 @@ def test_hand_worked_posting_case_from_owner_package():
     assert assets - (le + Decimal(12)) == Decimal(-12)
 
 
-def test_operating_columns_and_results_unchanged_by_posting():
-    """D-6 touches construction columns only: operating BS rows, RE schedule and returns are byte-identical."""
+def test_operating_columns_still_balance_and_re_schedule_stays_operating_only():
+    """D-6 posts construction columns only: every operating column still balances and the RE schedule is operating-only.
+
+    (The before/after comparison of operating rows and returns against the base commit is recorded as PR evidence.)"""
     run = run_clean_production(CASES["wind_shl_pik"]())
     fs = run.financial_statements_result
     IS = {p.period_index: p for p in fs.income_statement_periods}
@@ -158,3 +163,16 @@ def test_operating_columns_and_results_unchanged_by_posting():
         if not IS[b.period_index].is_construction:
             assert b.balance_check_keur is not None and abs(b.balance_check_keur) <= 1e-6
     assert len(fs.retained_earnings_periods) == sum(1 for p in fs.income_statement_periods if not p.is_construction)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_every_unposted_construction_column_is_named_and_status_reflects_posted_checks(case):
+    fs = run_clean_production(CASES[case]()).financial_statements_result
+    IS = {p.period_index: p for p in fs.income_statement_periods}
+    import re
+    reason = fs.unavailable_reasons.get("construction_balance_sheet", "")
+    named = {int(x) for lst in re.findall(r"periods \[([0-9, ]*)\]", reason) for x in lst.split(",") if x.strip()}
+    unposted = {b.period_index for b in fs.balance_sheet_periods
+                if IS[b.period_index].is_construction and b.balance_check_keur is None}
+    assert named == unposted, (case, named, unposted)
+    assert fs.balance_sheet_status.value == "OK"

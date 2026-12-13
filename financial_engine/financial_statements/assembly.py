@@ -1090,12 +1090,21 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         _first_op_lr_open = 0.0
     _constr_unposted: dict[str, list[int]] = {}
     _constr_resolved: dict[int, dict] = {}
-    for _cidx in sorted(_staged_construction_bs_indices):
-        _ev = _constr_post.get(_cidx)
+    _fc_collection_path = getattr(project_inputs, "financing_collection", None) is not None
+    for _mp_c in model_periods:
+        if not bool(getattr(_mp_c, "is_construction", False)):
+            continue
+        _cidx = int(_mp_c.period_index)
+        if _cidx not in _staged_construction_bs_indices:
+            # No dated, reconciled staged funding evidence for this column (or the facility-collection path, which
+            # has no staged construction authority): never posted, named.
+            _constr_unposted.setdefault(
+                "FINANCING_COLLECTION_CONSTRUCTION_NOT_POSTED" if _fc_collection_path
+                else "CONSTRUCTION_STAGED_EVIDENCE_UNAVAILABLE", []).append(_cidx)
+            continue
+        _ev = _constr_post[_cidx]
         _reason = None
-        if _ev is None:
-            _reason = "CONSTRUCTION_POSTING_EVIDENCE_UNAVAILABLE"
-        elif not (opening_re_authority and _pre_re_keur is not None):
+        if not (opening_re_authority and _pre_re_keur is not None):
             _reason = "OPENING_RETAINED_EARNINGS_AUTHORITY_UNAVAILABLE"
         elif _first_op_lr_open is None:
             _reason = "LEGAL_RESERVE_AUTHORITY_UNAVAILABLE"
@@ -1229,7 +1238,13 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     _op_bs_periods_list = [bsp for bsp in bs_periods if bsp.period_index in _op_period_indices]
     _op_bs_checks = [bsp.balance_check_keur for bsp in _op_bs_periods_list]
     _bs_coverage_complete = bool(_op_bs_checks) and all(v is not None for v in _op_bs_checks)
-    _bs_identity_ok = _bs_coverage_complete and all(abs(v) <= _tolerance for v in _op_bs_checks if v is not None)
+    # D-6: a posted construction column's check is part of the identity gate (a construction-only imbalance must
+    # change the statement status, never be published under OK).
+    _constr_bs_checks = [bsp.balance_check_keur for bsp in bs_periods
+                         if bsp.period_index in _constr_resolved and bsp.balance_check_keur is not None]
+    _bs_identity_ok = (_bs_coverage_complete
+                       and all(abs(v) <= _tolerance for v in _op_bs_checks if v is not None)
+                       and all(abs(v) <= _tolerance for v in _constr_bs_checks))
     _bs_complete = (
         _uc_resolved and _lr_computed and opening_re_authority
         and _cit_payable_computed and _bs_identity_ok
@@ -1327,7 +1342,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         **({} if _bs_identity_ok else (
             {
                 "balance_sheet_identity": (
-                    "BALANCE_SHEET_DOES_NOT_BALANCE: one or more operating periods have "
+                    "BALANCE_SHEET_DOES_NOT_BALANCE: one or more operating or posted construction periods have "
                     f"abs(balance_check) > tolerance={_tolerance}"
                 )
             } if _op_bs_checks else {}
