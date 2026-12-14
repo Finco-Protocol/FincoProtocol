@@ -964,12 +964,29 @@ def run_project_shareholder_waterfall_model(
                 _fin_shl_in = getattr(financing, "shareholder_loan_model_input", None)
                 if (shl_model_input is not None and _fin_shl_in is not None
                         and getattr(_fin_shl_in, "construction_periods_override", None) is not None):
+                    # D-6 OD-1 B: one dated SHL construction contract. The financing authority's model input carries
+                    # the draw schedule of its LAST SOLVER ITERATE; after convergence the authority rebuilds the
+                    # final dated draws from the converged SHL principal and books them as the per-period sponsor
+                    # SHL cash contributions of its construction funding (verbatim pass-through), from which it
+                    # also accrues its construction PIK. Bind the waterfall to those FINAL draws (same periods,
+                    # day-count fractions and end dates), so the SHL schedule, the construction funding / balance
+                    # sheet and the dated PIK share one principal - no solver residual, no rescaling, no plug.
+                    _override = tuple(_fin_shl_in.construction_periods_override)
+                    _post = _fin_shl_in.post_construction_principal_contribution_keur
+                    _funding_rows = tuple(getattr(getattr(financing, "construction_funding", None), "periods", ()) or ())
+                    if len(_funding_rows) == len(_override):
+                        _final_draws = tuple(float(r.sponsor_shl_cash_contribution_keur) for r in _funding_rows)
+                        _override = tuple(dataclasses.replace(row, draw_keur=draw)
+                                          for row, draw in zip(_override, _final_draws))
+                        if _post:
+                            # Same expression the authority uses for its final post-construction principal
+                            # (typed PRO_RATA path), over the same final draws.
+                            _post = max(0.0, financing.derived_shl_cash_principal_keur - sum(_final_draws))
                     shl_model_input = dataclasses.replace(
                         shl_model_input,
-                        construction_periods_override=_fin_shl_in.construction_periods_override,
+                        construction_periods_override=_override,
                         construction_period_end_dates_override=_fin_shl_in.construction_period_end_dates_override,
-                        post_construction_principal_contribution_keur=(
-                            _fin_shl_in.post_construction_principal_contribution_keur),
+                        post_construction_principal_contribution_keur=_post,
                     )
             if shl_model_input is not None:
                 if abs(shl_model_input.initial_principal_keur - financing.derived_shl_cash_principal_keur) > 1e-4:
