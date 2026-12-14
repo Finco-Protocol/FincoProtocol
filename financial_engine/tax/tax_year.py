@@ -212,8 +212,11 @@ def _payment_period_for_year(
     """Return the period_index that receives TAX_YEAR_LAST_PERIOD cash tax.
 
     Selects the period whose ``period_end`` falls within ``tax_year`` and has
-    the latest period_index.  If no period ends within the tax year (edge case),
-    falls back to the period with the maximum allocation fraction.
+    the latest period_index.  If that period is a construction period while
+    operating periods contribute to the year (Q-F-02), the latest operating
+    period of the year is selected instead.  If no period ends within the tax
+    year (edge case), falls back to the period with the maximum allocation
+    fraction.
     """
     candidates: list[int] = []
     for frag in frags_for_year:
@@ -231,7 +234,22 @@ def _payment_period_for_year(
             candidates.append(frag.source_period_index)
     if candidates:
         # latest by period_index (chronological order)
-        return max(set(candidates))
+        selected = max(set(candidates))
+        if getattr(periods_by_index.get(selected), "is_construction", None) is True:
+            # Q-F-02 (owner decision OD-2 (a)): the latest period whose last day falls in the tax year is a
+            # CONSTRUCTION period, yet operating periods contribute to this tax year (COD late in the year, e.g. a
+            # one-day COD year on 31 December). The year ends inside an operating period whose last day falls in the
+            # next calendar year, so it is not a candidate above; paying there would settle operating-year CIT in a
+            # construction period before the operating earnings (and cash) exist. The year-end event belongs to the
+            # latest operating period with a fragment in this year (the one containing 31 December). A tax year with
+            # no operating fragment keeps its construction payment period (genuine construction-period tax).
+            # The lag of TAX_YEAR_LAST_PERIOD (clean adapter: 0) still applies on top of this base period, as for
+            # every other year. Only a LATER operating period may be selected: a payment is never moved earlier.
+            operating = [f.source_period_index for f in frags_for_year
+                         if getattr(periods_by_index.get(f.source_period_index), "is_construction", None) is False]
+            if operating and max(operating) > selected:
+                return max(operating)
+        return selected
     # Fallback: period with maximum total allocation fraction to this year
     period_fracs: dict[int, float] = {}
     for frag in frags_for_year:

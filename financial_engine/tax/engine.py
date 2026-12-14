@@ -466,6 +466,7 @@ def _payment_period_for_year_lean(
     tax_year: int,
     idx_fracs: list[tuple[int, float]],
     period_end_by_index: dict[int, object],
+    construction_by_index: dict[int, bool | None] | None = None,
 ) -> int:
     """Numeric twin of ``tax_year._payment_period_for_year`` (same rule, same order)."""
     candidates: list[int] = []
@@ -477,7 +478,13 @@ def _payment_period_for_year_lean(
         if last_day.year == tax_year:
             candidates.append(idx)
     if candidates:
-        return max(set(candidates))
+        selected = max(set(candidates))
+        if construction_by_index is not None and construction_by_index.get(selected) is True:
+            # Q-F-02 (OD-2 (a)): see ``tax_year._payment_period_for_year``.
+            operating = [idx for idx, _frac in idx_fracs if construction_by_index.get(idx) is False]
+            if operating and max(operating) > selected:
+                return max(operating)
+        return selected
     period_fracs: dict[int, float] = {}
     for idx, frac in idx_fracs:
         period_fracs[idx] = period_fracs.get(idx, 0.0) + frac
@@ -559,6 +566,7 @@ def _build_tax_plan(periods: tuple) -> _TaxPlan:
         year_keys = sorted(years)
         pos_of_year = {yr: k for k, yr in enumerate(year_keys)}
         period_end_by_index = {p.period_index: p.period_end for p in periods}  # type: ignore[attr-defined]
+        construction_by_index = {p.period_index: getattr(p, "is_construction", None) for p in periods}  # type: ignore[attr-defined]
         plan.year_keys = tuple(year_keys)
         plan.rows = tuple(
             (idx, kind, tuple((pos_of_year[yr], frac) for yr, frac in slots))
@@ -567,7 +575,7 @@ def _build_tax_plan(periods: tuple) -> _TaxPlan:
         plan.y_ebitda = tuple(sum(years[yr][0]) for yr in year_keys)
         plan.y_dep = tuple(sum(years[yr][1]) for yr in year_keys)
         plan.payment_idx = tuple(
-            _payment_period_for_year_lean(yr, years[yr][2], period_end_by_index)
+            _payment_period_for_year_lean(yr, years[yr][2], period_end_by_index, construction_by_index)
             for yr in year_keys
         )
         plan.sorted_idx = tuple(sorted(all_idx))

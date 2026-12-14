@@ -183,6 +183,7 @@ def tax(rows, ebitda, tax_dep, interest, *, rate, lcf_years):
     """Return (cash tax per row, accrual per calendar year) under TAX_YEAR_LAST_PERIOD, lag 0."""
     by_year: dict[int, Decimal] = {}
     payment_row: dict[int, int] = {}
+    last_fragment_row: dict[int, int] = {}
     for k, r in enumerate(rows):
         amount = ebitda[k] - tax_dep[k] - interest[k]
         total = (r.end - r.start).days
@@ -191,8 +192,14 @@ def tax(rows, ebitda, tax_dep, interest, *, rate, lcf_years):
             year_end = date(cursor.year + 1, 1, 1)
             frag_end = min(r.end, year_end)
             by_year[cursor.year] = by_year.get(cursor.year, ZERO) + amount * D((frag_end - cursor).days) / D(total)
+            last_fragment_row[cursor.year] = k
             cursor = frag_end
         payment_row[(r.end - timedelta(days=1)).year] = k
+    # Q-F-02 / OD-2 (a): a tax year in which no OPERATING row ends (the one-day COD year of a 31 December COD) is paid in
+    # the latest operating row holding a fragment of it - the row containing 31 December - never dropped (before this
+    # rule the oracle silently dropped it, mirroring the engine paying it in a construction period outside these rows).
+    for year, k in last_fragment_row.items():
+        payment_row.setdefault(year, k)
     cash = [ZERO] * len(rows)
     pool: list[list] = []  # [origin, last_usable, amount]
     accrual = {}

@@ -16,10 +16,10 @@
   "financial_engine/shl/production.py": "fb563770bc87a0a8403e21e5f571ebec39840f18",
   "financial_engine/shl/waterfall.py": "11595ce0ce2795738b27a565fc15243e5f1c051c",
   "financial_engine/tax/atad.py": "3e1d1c166a03527d4d86214e33a6b0b0b94e4da9",
-  "financial_engine/tax/engine.py": "1f764661d501c757a6e25cc3e62a599c30930f5e",
+  "financial_engine/tax/engine.py": "12483dd2c87bba0a48bf09f72e2f29bbb8643135",
   "financial_engine/tax/loss_ledger.py": "8985b61cfeee9ba4647440ee55b521467c2d8e64",
   "financial_engine/tax/models.py": "340bcbe98ad1f517a1682edc27a2d50d10825a41",
-  "financial_engine/tax/tax_year.py": "9605e39e00b6e4a48f38738f997576e5f56fc236",
+  "financial_engine/tax/tax_year.py": "d1004468f6707d95fe872e9f3d83b9420d79faa4",
   "finco_core/engine/period_engine.py": "729642c3666709753929ef199b22ce3c4fc636f1"
  },
  "python_optimize": 0,
