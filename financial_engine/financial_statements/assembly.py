@@ -672,7 +672,10 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     def _model_shl_gross(_mp) -> float:
         # P&L SHL interest = G2C canonical gross (cash + PIK) when a waterfall period is present, else the
         # SHL schedule axis (see the loop below, which uses this same function).
-        _wp = wp_by_date.get(getattr(_mp, "period_end", None))
+        # Construction waterfall rows are dated at their period START and carry no SHL interest; joining a
+        # construction model period by its END reads the NEXT row. Construction SHL interest therefore comes from
+        # the SHL schedule axis (the same schedule whose closing balance the BS carries).
+        _wp = None if bool(getattr(_mp, "is_construction", False)) else wp_by_date.get(getattr(_mp, "period_end", None))
         if _wp is not None and hasattr(_wp, "shl_gross_interest_keur"):
             return float(getattr(_wp, "shl_gross_interest_keur", 0.0) or 0.0)
         _shi = shl_pos.get(_mp.period_index)

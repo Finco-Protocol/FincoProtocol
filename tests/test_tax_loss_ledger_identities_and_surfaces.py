@@ -150,7 +150,7 @@ def test_raw_pinned_vectors_are_distinct_and_not_presented():
     UNRECONCILED and must not be what the statements show. This pins that the presentation does not silently fall
     back to them (and that nothing was re-pinned to make them agree).
     """
-    run = run_clean_production(CASES["solar_midyear_shl_pik"]())
+    run = run_clean_production(CASES["wind_midyear_shl_pik"]())   # straddling loss year under OD-1 B (2030 <- 2029 start)
     model = run.g2c_result.financing_result.project_model_result
     tc = model.tax_and_cfads
     raw = {i: (o, u, c) for i, o, u, c in zip(

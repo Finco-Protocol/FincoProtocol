@@ -7,9 +7,11 @@ balance = SHL cash contributed (allocated to uses + held as prefunding) + constr
 financing authority, and the SHL prefunding cash held by the SPV for construction uses as its own asset line.
 
 Construction SHL PIK is recognised in the income statement in the construction period in which the construction
-financing authority accrues it (its dated vector bucketed onto the model periods), provided the dated total equals the
-total the model recognises over construction; otherwise every construction column is named unavailable with the
-divergence quantified (owner decision). No plug, no tolerance widening, no new economics.
+financing authority accrues it (its dated vector bucketed onto the model periods). Since owner decisions OD-1 B / OD-1b A
+the shareholder waterfall consumes the same dated construction overrides as the funded model, so the model SHL schedule
+(and the tax deduction the existing tax engine derives from it) equals the dated authority period by period. If the
+dated total or its tax-year split ever disagrees with the model schedule, every construction column is named
+unavailable with the difference quantified (negative controls below). No plug, no tolerance widening.
 
 The independent oracle below recomputes each column from the authority vectors (construction funding, construction
 financing PIK and dates, income statement, tax vectors) - never from the engine's own balance_check.
@@ -87,13 +89,18 @@ CASES = {
 }
 
 
-DIVERGENT_CASES = {"solar_pro_rata_pik_g30"}
-# Construction spans two tax years: dated re-timing would move book SHL interest across a tax year.
-TAX_YEAR_SHIFT_CASES = {"solar_shl_pik", "wind_shl_pik", "solar_midyear_shl_pik", "wind_midyear_shl_pik",
-                        "solar_compound_pik", "solar_all_at_fc_pik_g30", "wind_all_at_fc_pik_g30",
-                        "solar_midyear_all_at_fc_pik_g30"}
+# OD-1 B / OD-1b A (owner decision, D-6): the shareholder waterfall consumes the funded model's dated construction
+# overrides, so the model SHL schedule IS the dated construction financing authority (book and tax, through the
+# existing tax engine). Before that decision these cases were refused: the PRO_RATA case diverged (model 1587.408 vs
+# authority 1457.543) and the rest would have moved book SHL interest across a tax year. They must now post fully.
+FORMERLY_DIVERGENT_CASES = {"solar_pro_rata_pik_g30"}
+FORMERLY_TAX_YEAR_SHIFT_CASES = {"solar_shl_pik", "wind_shl_pik", "solar_midyear_shl_pik", "wind_midyear_shl_pik",
+                                 "solar_compound_pik", "solar_all_at_fc_pik_g30", "wind_all_at_fc_pik_g30",
+                                 "solar_midyear_all_at_fc_pik_g30"}
 # Prefunding cash held in a POSTED column (held at FC, consumed by COD).
-PREFUNDED_CASES = {"solar_all_at_fc_cash_g30", "solar_one_tax_year_all_at_fc_pik_g30"}
+PREFUNDED_CASES = {"solar_all_at_fc_cash_g30", "solar_one_tax_year_all_at_fc_pik_g30",
+                   # posted since OD-1 B (formerly refused): ALL_AT_FC SHL cash held for later construction uses
+                   "solar_all_at_fc_pik_g30", "solar_midyear_all_at_fc_pik_g30"}
 
 
 def _one_tax_year(pi):
@@ -233,27 +240,16 @@ def test_construction_columns_post_and_balance_against_independent_oracle(case):
         assert b.unrestricted_cash_keur == 0.0          # prefunding is never labelled as free cash
         assert b.legal_reserve_keur == 0.0
         assert b.balance_check_keur is not None and abs(_d(b.balance_check_keur)) <= TOL, (case, idx)
-    # Pinned outcomes per case: a case may not silently flip between posted, diverged and prefunded.
-    if case in DIVERGENT_CASES:
-        assert posted == 0 and all(e == "PIK_DIVERGENCE" for e in expected.values()), case
-        msg = fs.unavailable_reasons["construction_shl_pik"]
-        assert msg.startswith("CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises ")
-        assert "kEUR construction PIK, construction financing authority accrues " in msg and "(difference " in msg
-    elif case in TAX_YEAR_SHIFT_CASES:
-        # Re-timing would cross a tax year: the final column posts (cumulative PIK agrees), earlier PIK columns
-        # are named, and the per-tax-year book/tax shift is quantified for the owner.
-        assert posted >= 1 and "PIK_TAX_YEAR_SHIFT" in expected.values(), case
-        assert isinstance(expected[max(expected)], dict), case
-        msg = fs.unavailable_reasons["construction_shl_pik"]
-        assert msg.startswith("CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: "), msg
-    else:
-        assert posted >= 1 and not any(e in ("PIK_DIVERGENCE", "PIK_TAX_YEAR_SHIFT") for e in expected.values() if isinstance(e, str)), case
-        assert "construction_shl_pik" not in fs.unavailable_reasons, case
+    # Pinned outcomes per case: every construction column posts against the dated authority; no PIK refusal remains
+    # (the refusal paths stay as fail-closed guards, exercised by the negative controls below).
+    assert posted == len(expected) and all(isinstance(e, dict) for e in expected.values()), (case, expected)
+    assert "construction_shl_pik" not in fs.unavailable_reasons, (case, fs.unavailable_reasons.get("construction_shl_pik"))
+    assert "construction_balance_sheet" not in fs.unavailable_reasons, case
     held = [exp["prefunding"] for exp in expected.values() if isinstance(exp, dict)]
     if case in PREFUNDED_CASES:
         assert held[0] > 1000 and held[-1] == 0, (case, held)    # held at FC, consumed by COD
     else:
-        assert all(h == 0 for h in held), (case, held)
+        assert all(h.copy_abs() <= TOL for h in held), (case, held)   # float residue of contributed - allocated
 
 
 def test_hand_worked_posting_case_from_owner_package():
@@ -375,3 +371,84 @@ def test_malformed_dated_pik_evidence_is_named_before_any_bucketing(monkeypatch,
     assert (f"CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: periods {construction}"
             in fs.unavailable_reasons["construction_balance_sheet"])
     assert fs.unavailable_reasons["construction_shl_pik"].startswith("CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: ")
+
+
+def _captured_g2c(monkeypatch, case):
+    import financial_engine.financial_statements as fs_pkg
+    import app.services.production_financial_authority as authority
+
+    captured = {}
+    real = fs_pkg.assemble_decision_complete_financial_statements
+
+    def capture(g2c, inputs=None):
+        captured["args"] = (g2c, inputs)
+        return real(g2c, inputs)
+
+    monkeypatch.setattr(fs_pkg, "assemble_decision_complete_financial_statements", capture)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        run_clean_production(CASES[case]())
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
+    return real, captured["args"]
+
+
+def test_dated_authority_divergence_still_fails_closed(monkeypatch):
+    """Negative control: if the dated financing PIK ever disagrees in TOTAL with the model SHL schedule, nothing is
+    posted and the divergence is named with both totals (never a copied scalar, never a plug)."""
+    real, (g2c, inputs) = _captured_g2c(monkeypatch, "solar_pro_rata_pik_g30")
+    cfin = g2c.financing_result.construction_financing
+    pik = list(cfin.shl_pik_accrual_keur)
+    pik[0] = pik[0] + 1.0                                          # totals no longer agree
+    bad = _Proxy(g2c, financing_result=_Proxy(g2c.financing_result,
+                                              construction_financing=_rep(cfin, shl_pik_accrual_keur=tuple(pik))))
+    fs = real(bad, inputs)
+    construction = sorted(p.period_index for p in fs.income_statement_periods if p.is_construction)
+    BS = {p.period_index: p for p in fs.balance_sheet_periods}
+    assert all(BS[i].balance_check_keur is None and BS[i].retained_earnings_keur is None for i in construction)
+    msg = fs.unavailable_reasons["construction_shl_pik"]
+    assert msg.startswith("CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises ")
+
+
+def test_dated_authority_tax_year_shift_still_fails_closed(monkeypatch):
+    """Negative control: equal totals but a different dated split across tax years than the model schedule (the
+    schedule the tax engine deducts) is refused and quantified, never re-timed in the books only."""
+    real, (g2c, inputs) = _captured_g2c(monkeypatch, "solar_shl_pik")
+    cfin = g2c.financing_result.construction_financing
+    pik = list(cfin.shl_pik_accrual_keur)
+    assert len(pik) >= 2 and pik[0] > 1.0
+    pik[-1], pik[0] = pik[-1] + pik[0], 0.0                       # same total, all recognised in the last period
+    bad = _Proxy(g2c, financing_result=_Proxy(g2c.financing_result,
+                                              construction_financing=_rep(cfin, shl_pik_accrual_keur=tuple(pik))))
+    fs = real(bad, inputs)
+    assert fs.unavailable_reasons["construction_shl_pik"].startswith(
+        "CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: ")
+    assert "CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: periods" in fs.unavailable_reasons[
+        "construction_balance_sheet"]
+
+
+def test_pro_rata_model_schedule_equals_independent_dated_decimal_oracle():
+    """OD-1 B: SIMPLE PIK accrues on the cash principal actually contributed, from its contribution date (period
+    start), ACT/365 per inclusive period; the model SHL schedule reproduces it period by period. The pre-decision path
+    accrued the whole principal from FC (1587.407707 total); the dated total is 1457.542632 and the difference is
+    exactly the second draw x rate x 181/365."""
+    run = run_clean_production(CASES["solar_pro_rata_pik_g30"]())
+    fin = run.g2c_result.financing_result
+    rate = _d(run.project_inputs.financing.shl_rate)
+    funding = sorted(fin.construction_funding.periods, key=lambda p: p.period_end)
+    principal, oracle = Decimal(0), []
+    for p in funding:
+        principal += _d(p.sponsor_shl_cash_contribution_keur)
+        days = Decimal((p.period_end - p.period_start).days + 1)          # inclusive construction period ends
+        oracle.append(principal * rate * days / Decimal(365))
+    shl = fin.project_model_result.shareholder_loan
+    model = dict(zip(shl.period_indices, shl.shl_gross_interest_keur))
+    construction = [p.period_index for p in fin.project_model_result.periods if p.is_construction]
+    assert len(construction) == len(oracle) == 3
+    for idx, exp in zip(construction, oracle):
+        assert abs(_d(model[idx]) - exp) <= TOL, (idx, model[idx], exp)
+    total = sum(oracle, Decimal(0))
+    assert abs(total - Decimal("1457.542632410223")) <= TOL
+    second = _d(funding[1].sponsor_shl_cash_contribution_keur)
+    assert abs(Decimal("1587.407707044468") - total - second * rate * Decimal(181) / Decimal(365)) <= TOL
+    assert abs(_d(fin.shl_construction_pik_keur) - total) <= TOL

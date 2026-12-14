@@ -961,6 +961,16 @@ def run_project_shareholder_waterfall_model(
                     model_result.periods,
                     senior_debt_maturity_period_index=senior_last_period_index,
                 )
+                _fin_shl_in = getattr(financing, "shareholder_loan_model_input", None)
+                if (shl_model_input is not None and _fin_shl_in is not None
+                        and getattr(_fin_shl_in, "construction_periods_override", None) is not None):
+                    shl_model_input = dataclasses.replace(
+                        shl_model_input,
+                        construction_periods_override=_fin_shl_in.construction_periods_override,
+                        construction_period_end_dates_override=_fin_shl_in.construction_period_end_dates_override,
+                        post_construction_principal_contribution_keur=(
+                            _fin_shl_in.post_construction_principal_contribution_keur),
+                    )
             if shl_model_input is not None:
                 if abs(shl_model_input.initial_principal_keur - financing.derived_shl_cash_principal_keur) > 1e-4:
                     shl_model_input = dataclasses.replace(

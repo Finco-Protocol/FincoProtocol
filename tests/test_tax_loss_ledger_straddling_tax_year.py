@@ -104,7 +104,9 @@ def test_financial_core_provenance_and_clean_tax_view_use_the_same_placement(cas
 
 
 def test_straddling_tax_year_loss_is_shown_on_its_year_end_period():
-    run = run_clean_production(CASES["solar_midyear_shl_pik"]())
+    # Under the dated SHL construction authority (OD-1 B) the mid-year Wind PIK run generates its 2030 loss from a
+    # construction period that starts in 2029: the straddle shape (the Solar mid-year loss now falls in 2030 alone).
+    run = run_clean_production(CASES["wind_midyear_shl_pik"]())
     annual, event, _ = _oracle(run)
     model = run.g2c_result.financing_result.project_model_result
     starts = {p.period_index: p.period_start for p in model.periods}
@@ -113,10 +115,13 @@ def test_straddling_tax_year_loss_is_shown_on_its_year_end_period():
     # The loss year draws from a period that starts in the previous year: the straddle the old vectors missed.
     assert any(starts[i].year < a.tax_year for a in generated for i in a.period_indices)
     txb = {p.period_index: p for p in run.financial_statements_result.tax_bridge_periods}
+    ends = {p.period_index: p.period_end for p in model.periods}
     for a in generated:
         i = next(k for k, v in event.items() if v is a)
-        end = next(p.period_end for p in model.periods if p.period_index == i)
-        assert (end - timedelta(days=1)).year == a.tax_year
+        assert i in a.period_indices
+        if any((ends[k] - timedelta(days=1)).year == a.tax_year for k in a.period_indices):
+            assert (ends[i] - timedelta(days=1)).year == a.tax_year       # the period in which the tax year ends
+        # else: a partial first tax year with no period ending inside it (FC mid-year) - the oracle's largest-share rule
         assert abs(txb[i].tax_loss_closing_keur - a.loss_closing_keur) <= TOL
 
 
