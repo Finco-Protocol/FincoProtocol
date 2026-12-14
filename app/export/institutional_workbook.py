@@ -1126,9 +1126,9 @@ def _write_tax_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             ("Tax depreciation", [period.tax_depreciation_keur for period in periods], "runtime", "Existing assembled tax bridge."),
             ("Fiscal reintegration", [period.fiscal_reintegration_keur for period in periods], "runtime", "Existing assembled tax bridge."),
             ("Taxable income before losses", [period.taxable_income_before_losses_keur for period in periods], "runtime", "Existing assembled tax bridge."),
-            ("Opening tax losses", [period.tax_loss_opening_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger: shown once, on the first period of the tax year not already used by an earlier year; other periods 0."),
-            ("Losses used", [period.tax_loss_used_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger: shown once, on the first period of the tax year not already used by an earlier year; other periods 0."),
-            ("Closing tax losses", [period.tax_loss_closing_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger: shown once, on the first period of the tax year not already used by an earlier year; other periods 0."),
+            ("Opening tax losses", [period.tax_loss_opening_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger on the period in which the tax year ends; other periods carry the stock (opening = closing) with 0 used; blank = not available."),
+            ("Losses used", [period.tax_loss_used_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger on the period in which the tax year ends; other periods carry the stock (opening = closing) with 0 used; blank = not available."),
+            ("Closing tax losses", [period.tax_loss_closing_keur for period in periods], "runtime", "Annual tax-year FIFO loss ledger on the period in which the tax year ends; other periods carry the stock (opening = closing) with 0 used; blank = not available."),
             ("Taxable profit after losses", [period.taxable_profit_after_losses_keur for period in periods], "runtime", "Existing assembled tax bridge."),
             ("CIT accrual", [period.cit_accrual_keur for period in periods], "runtime", "Existing assembled tax bridge."),
             ("Cash tax current period", [period.cash_tax_current_period_keur for period in periods], "runtime", "Existing assembled tax bridge."),
@@ -1227,6 +1227,9 @@ def _write_balance_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             ("Accumulated Depreciation", [period.accumulated_depreciation_keur for period in periods], "runtime", "Offline assembled balance sheet."),
             ("Net Fixed Assets", [period.net_fixed_assets_keur for period in periods], "runtime", "Offline assembled balance sheet."),
             ("Cash", [period.cash_keur for period in periods], "runtime", "Offline assembled balance sheet."),
+            *([("SHL Prefunding Cash", [getattr(p, "construction_prefunding_cash_keur", None) for p in periods], "runtime",
+                "SHL contributed ahead of construction uses, held by the SPV for construction uses (not distributable).")]
+              if any(getattr(p, "construction_prefunding_cash_keur", None) for p in periods) else []),
             ("Senior Debt Balance", [period.senior_balance_keur for period in periods], "runtime", "Offline assembled balance sheet."),
             *([("Junior Debt Balance", [p.junior_balance_keur for p in periods], "runtime", "Actual Junior closing liability.")]
               if any(getattr(p, "junior_balance_keur", None) is not None for p in periods) else []),

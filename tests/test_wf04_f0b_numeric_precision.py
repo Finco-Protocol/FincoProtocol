@@ -239,7 +239,12 @@ def test_loss_carryforward_old_golden_proves_budget_defect_not_a_valid_output(mo
         digest, lines = _fingerprint(legacy)
         # Batch 2 E2E-05 staged construction BS updates period 0 BS fields without changing
         # operating debt/budget math; line count and all counterfactual budget checks remain exact.
-        assert lines == old["lines"] and len(digest) == 64
+        # D-6 final closure adds one enumerated line per balance-sheet period (construction_prefunding_cash_keur,
+        # None or 0.0 in this scenario: no SHL prefunding); every other line count is unchanged.
+        prefunding = [b.construction_prefunding_cash_keur
+                      for b in legacy.financial_statements_result.balance_sheet_periods]
+        assert all(v is None or v == 0.0 for v in prefunding)
+        assert lines == old["lines"] + len(prefunding) and len(digest) == 64
         assert excess(legacy) > Decimal("1e-6")
         failed = run_integrity_checks(build_run_integrity_evidence(legacy)).to_dict()
         assert failed["overall"] == "FAIL"

@@ -245,37 +245,39 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     # empty position map so per-period lookups resolve to zero, not a crash.
     op_pos = {i: pos for pos, i in enumerate(op.period_indices)}
     tax_pos = {i: pos for pos, i in enumerate(tax.period_indices)}
-    # TAX-LEDGER-STRADDLE: the loss ledger is annual (tax year). Each tax year's opening / used / closing is
-    # shown once, on the first period of that tax year that does not already open an earlier tax year. The
-    # schedule vectors place a year only when that period's primary tax year is the same year, so a tax year
-    # whose first period straddles into the previous year was never shown (its loss closing read as 0).
-    # Values are the engine's own annual ledger entries; nothing is recomputed.
+    # TAX-LEDGER-STRADDLE: the loss ledger is annual (tax year). One shared presentation mapping
+    # (financial_engine.tax.loss_ledger_placement, also used by the persisted tax schedule and the
+    # financial-core tax provenance) places each tax year on its tax-year-end period and carries the stock
+    # through the other periods. Values are the engine's own annual ledger entries; nothing is recomputed.
+    # A tax year that cannot be placed makes the per-period ledger unavailable (None, named reason): the
+    # primary-tax-year audit vectors, which omit straddling years, are never substituted.
     _ledger_by_idx: dict[int, tuple[float, float, float]] | None = None
+    _ledger_unavailable = False
     _annual_tax = tuple(getattr(tax, "annual_results", ()) or ())
     if _annual_tax:
-        _ledger_by_idx = {}
-        _unplaced_years: list[int] = []
-        for _ar in sorted(_annual_tax, key=lambda a: a.tax_year):
-            _slot = next((int(i) for i in (_ar.period_indices or ()) if int(i) not in _ledger_by_idx
-                          and int(i) in tax_pos), None)
-            if _slot is None:
-                _unplaced_years.append(int(_ar.tax_year))
-                continue
-            _ledger_by_idx[_slot] = (float(_ar.loss_opening_keur), float(_ar.loss_used_keur),
-                                     float(_ar.loss_closing_keur))
-        if _unplaced_years:
-            unavailable["tax_loss_ledger"] = (
-                "TAX_LOSS_LEDGER_YEAR_NOT_PLACEABLE: no period left to show tax year(s) "
-                + ", ".join(str(y) for y in _unplaced_years))
-            _ledger_by_idx = None
+        from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+        _placement = place_annual_loss_ledger(_annual_tax, model_periods)
+        if _placement.available:
+            _ledger_by_idx = dict(_placement.per_period)
+        else:
+            unavailable["tax_loss_ledger"] = _placement.reason
+            _ledger_unavailable = True
+
+    if not _annual_tax:
+        # OD-4 A: no annual (FIFO) ledger authority on this result. The raw primary-tax-year audit vectors use a
+        # different placement (they can omit a straddling tax year), so they are never shown as the canonical
+        # per-period ledger: the rows are unavailable with a named reason instead of a silent substitution.
+        unavailable["tax_loss_ledger"] = ("TAX_LOSS_ANNUAL_LEDGER_UNAVAILABLE: no annual tax-loss ledger on this "
+                                          "result; raw primary-tax-year audit vectors are not the canonical ledger")
+        _ledger_unavailable = True
 
     def _ledger(idx, pos, k, vector):
+        if _ledger_unavailable or pos is None:
+            return None
         if _ledger_by_idx is None:
             return _at(vector, pos)
-        if pos is None:
-            return None
         row = _ledger_by_idx.get(int(idx))
-        return row[k] if row is not None else 0.0
+        return row[k] if row is not None else None
     shl_pos = (
         {i: pos for pos, i in enumerate(shl.period_indices)}
         if shl is not None
@@ -675,6 +677,79 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         {pr.period_index: pr for pr in dsra.period_results} if dsra is not None else {}
     )
 
+    def _model_shl_gross(_mp) -> float:
+        # P&L SHL interest = G2C canonical gross (cash + PIK) when a waterfall period is present, else the
+        # SHL schedule axis (see the loop below, which uses this same function).
+        # Construction waterfall rows are dated at their period START and carry no SHL interest; joining a
+        # construction model period by its END reads the NEXT row. Construction SHL interest therefore comes from
+        # the SHL schedule axis (the same schedule whose closing balance the BS carries).
+        _wp = None if bool(getattr(_mp, "is_construction", False)) else wp_by_date.get(getattr(_mp, "period_end", None))
+        if _wp is not None and hasattr(_wp, "shl_gross_interest_keur"):
+            return float(getattr(_wp, "shl_gross_interest_keur", 0.0) or 0.0)
+        _shi = shl_pos.get(_mp.period_index)
+        return float((_at(shl.shl_gross_interest_keur, _shi) if _shi is not None else 0.0) or 0.0)
+
+    # D-6 PIK recognition timing: construction SHL PIK is recognised in the period in which the construction
+    # financing authority accrues it (its dated per-period vector, bucketed onto the model construction periods
+    # by date: a financing period belongs to the first model construction period whose end is on/after it).
+    # The amounts are the authority's own; the only change is WHEN the construction income statement shows
+    # them. Applied only when the dated total equals the total the model recognises over construction (so
+    # COD opening retained earnings, SHL, tax, CFADS and returns are unchanged); otherwise the model values
+    # stay and the construction columns are named unavailable (model / financing divergence).
+    _constr_mps = [m for m in model_periods if bool(getattr(m, "is_construction", False))]
+    _pik_recognised: dict[int, float] | None = None
+    _pik_divergence: tuple[float, float] | None = None
+    _pik_outside_construction = False
+    _pik_malformed: str | None = None
+    _pik_tax_year_shift: dict[int, float] | None = None
+    _pik_vec = tuple(getattr(_cfin_post, "shl_pik_accrual_keur", ()) or ()) if _cfin_post is not None else ()
+    if _cfin_post is not None and _constr_mps and _pik_vec:
+        _ends = tuple(getattr(_cfin_post, "period_end_dates", ()) or ())
+        _starts = tuple(getattr(_cfin_post, "period_start_dates", ()) or ())
+        # Evidence checks before any bucketing: equal lengths, finite values, ordered contiguous dates.
+        if len(_ends) != len(_pik_vec) or len(_starts) != len(_pik_vec):
+            _pik_malformed = (f"lengths: accrual {len(_pik_vec)}, start dates {len(_starts)}, "
+                              f"end dates {len(_ends)}")
+        elif not all(_is_finite(v) for v in _pik_vec):
+            _pik_malformed = "non-finite accrual"
+        elif any(_starts[i] > _ends[i] for i in range(len(_ends))) or any(
+                _ends[i] >= _starts[i + 1] for i in range(len(_ends) - 1)):
+            _pik_malformed = "dates not ordered"
+        if _pik_malformed is None:
+            _bucket: dict[int, float] = {int(m.period_index): 0.0 for m in _constr_mps}
+            _bucketed = True
+            for _e, _v in zip(_ends, _pik_vec):
+                _tgt = next((m for m in _constr_mps if getattr(m, "period_end", None) is not None
+                             and _e <= m.period_end), None)
+                if _tgt is None:
+                    _bucketed = False
+                    break
+                _bucket[int(_tgt.period_index)] += float(_v)
+            _model_total = sum(_model_shl_gross(m) for m in _constr_mps)
+            _dated_total = float(sum(float(v) for v in _pik_vec))
+            if _bucketed and abs(_model_total - _dated_total) <= 1e-6:
+                # Book/tax consistency: the tax engine deducts construction SHL interest where the model
+                # recognises it. Re-timing book recognition is applied only when it moves nothing across a
+                # tax year (same tax-year allocation as the tax engine); otherwise it would create an
+                # unreconciled book/tax timing difference: named, quantified, owner decision.
+                from financial_engine.tax.tax_year import _split_period
+                _shift: dict[int, float] = {}
+                for _m in _constr_mps:
+                    _delta = _bucket[int(_m.period_index)] - _model_shl_gross(_m)
+                    for _fr in _split_period(int(_m.period_index), _m.period_start, _m.period_end):
+                        _shift[_fr.tax_year] = _shift.get(_fr.tax_year, 0.0) + _delta * _fr.allocation_fraction
+                _shift = {y: v for y, v in sorted(_shift.items()) if abs(v) > 1e-6}
+                if _shift:
+                    _pik_tax_year_shift = _shift
+                else:
+                    _pik_recognised = _bucket
+            elif abs(_model_total - _dated_total) > 1e-6:
+                _pik_divergence = (_model_total, _dated_total)
+            else:
+                # A dated accrual ends after the last construction period: it cannot be placed on a
+                # construction column. Named explicitly (fail closed), never silently left on the lump.
+                _pik_outside_construction = True
+
     for mp in model_periods:
         idx = mp.period_index
         from financial_engine.financing.junior_debt import JuniorFinancingResult
@@ -709,11 +784,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         # P&L SHL interest = G2C canonical gross (cash + PIK) when waterfall period present;
         # G2C is authoritative because BS uses actual_shl_closing_balance_keur from the same
         # G2C output — using the SHL schedule axis instead would break the BS identity.
-        if wp is not None and hasattr(wp, "shl_gross_interest_keur"):
-            shl_gross = float(getattr(wp, "shl_gross_interest_keur", 0.0) or 0.0)
-        else:
-            shl_gross = _at(shl.shl_gross_interest_keur, shi) if shi is not None else 0.0
-        shl_gross = shl_gross or 0.0
+        shl_gross = _model_shl_gross(mp)
+        if _pik_recognised is not None and int(idx) in _pik_recognised:
+            shl_gross = _pik_recognised[int(idx)]
         # H.2: NetFinancial = FI - SeniorInterest - SHLGrossInterest; EBT = EBIT + NetFinancial.
         net_financial = fi - senior_int - shl_gross
         if junior_active:
@@ -928,6 +1001,11 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                     "cum_pik": _c_pik,
                     "shl_cash": _c_shl_val,
                     "unutilised_shl_cash": float(getattr(_cf_match, "closing_unutilised_shl_cash_keur", 0.0) or 0.0),
+                    # Prefunding bridge cross-check from the same dated funding rows: contributed - allocated.
+                    "shl_contributed": sum(
+                        float(getattr(_r, "sponsor_shl_cash_contribution_keur", 0.0) or 0.0)
+                        for _r in _cf_periods_all
+                        if getattr(_r, "period_end", None) is not None and _r.period_end <= _cf_match.period_end),
                 }
                 _c_uc = 0.0
                 _c_dsra = 0.0
@@ -1079,8 +1157,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     #         exists in the authority); zero by policy when the legal-reserve policy is off
     #   SHL = cumulative SHL cash draw + construction PIK accrued by the construction financing authority
     # A column is posted only when the income statement has recognised exactly the PIK that the financing
-    # authority accrued (otherwise the recognition-timing policy is unresolved) and no unutilised SHL cash
-    # is held (no posting authority for that asset). Nothing is plugged; unposted columns stay unavailable.
+    # authority accrued, and the SHL prefunding bridge (cash contributed ahead of uses, held by the SPV for
+    # construction uses) reconciles to contributions minus allocations. Nothing is plugged; unposted columns
+    # stay unavailable with a named reason.
     if _lr_policy_enabled:
         _first_op_lr_open = (
             float(_op_re_inputs[0][4]) if (_op_re_inputs and _lr_computed and _op_re_inputs[0][4] is not None)
@@ -1108,23 +1187,52 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             _reason = "OPENING_RETAINED_EARNINGS_AUTHORITY_UNAVAILABLE"
         elif _first_op_lr_open is None:
             _reason = "LEGAL_RESERVE_AUTHORITY_UNAVAILABLE"
+        elif _pik_divergence is not None:
+            # The model's single-draw SHL schedule and the dated construction financing authority accrue a
+            # different construction PIK total: no column can be posted without choosing one (owner decision).
+            _reason = "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE"
+        elif _pik_malformed is not None:
+            _reason = "CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED"
+        elif _pik_outside_construction:
+            _reason = "CONSTRUCTION_SHL_PIK_ACCRUAL_OUTSIDE_CONSTRUCTION"
         elif _ev["cum_pik"] is None or abs(_ev["cum_pik"] - _ev["cum_shl_interest"]) > 1e-6:
-            _reason = "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED"
-        elif abs(_ev["unutilised_shl_cash"]) > 1e-9:
-            _reason = "CONSTRUCTION_UNUTILISED_SHL_CASH_NOT_POSTED"
+            # Dated PIK not recognised in this column: either the re-timing would cross a tax year (named,
+            # owner decision) or no dated authority exists.
+            _reason = ("CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED" if _pik_tax_year_shift
+                       else "CONSTRUCTION_SHL_PIK_RECOGNITION_TIMING_UNRESOLVED")
+        elif (_ev["unutilised_shl_cash"] < -1e-9
+              or abs(_ev["shl_contributed"] - _ev["shl_cash"] - _ev["unutilised_shl_cash"]) > 1e-6):
+            # The prefunding bridge must equal SHL contributed minus SHL allocated to uses, from the same rows.
+            _reason = "CONSTRUCTION_PREFUNDING_EVIDENCE_INCONSISTENT"
         if _reason is not None:
             _constr_unposted.setdefault(_reason, []).append(_cidx)
             continue
         _constr_resolved[_cidx] = {
             "re": float(_pre_re_keur) + _ev["cum_ni"],
             "lr": _first_op_lr_open,
-            "shl": _ev["shl_cash"] + _ev["cum_pik"],
+            # SHL liability = SHL cash contributed (allocated to uses + held as prefunding) + accrued PIK.
+            "shl": _ev["shl_cash"] + _ev["unutilised_shl_cash"] + _ev["cum_pik"],
+            # Asset: prefunding cash held by the SPV for construction uses (0.0 = none held).
+            "prefunding": _ev["unutilised_shl_cash"],
         }
     if _constr_unposted:
         unavailable["construction_balance_sheet"] = (
             "Construction columns without a posted equity roll-forward (no balance check published): "
             + "; ".join(f"{_r}: periods {sorted(_ix)}" for _r, _ix in sorted(_constr_unposted.items()))
         )
+    if _pik_malformed is not None:
+        unavailable["construction_shl_pik"] = f"CONSTRUCTION_SHL_PIK_EVIDENCE_MALFORMED: {_pik_malformed}"
+    if _pik_tax_year_shift:
+        unavailable["construction_shl_pik"] = (
+            "CONSTRUCTION_SHL_PIK_BOOK_TAX_YEAR_SHIFT_UNAPPROVED: dated construction PIK recognition would move "
+            "book SHL interest across tax years while the tax engine deducts it where the model recognises it "
+            "(book minus model, kEUR, by tax year: "
+            + ", ".join(f"{y}: {v:+.6f}" for y, v in _pik_tax_year_shift.items()) + ")")
+    if _pik_divergence is not None:
+        unavailable["construction_shl_pik"] = (
+            "CONSTRUCTION_SHL_PIK_MODEL_FINANCING_DIVERGENCE: model SHL schedule recognises "
+            f"{_pik_divergence[0]:.6f} kEUR construction PIK, construction financing authority accrues "
+            f"{_pik_divergence[1]:.6f} kEUR (difference {_pik_divergence[0] - _pik_divergence[1]:.6f} kEUR)")
 
     # H.10/I.5: rebuild BS periods with equity and CIT timing balance populated.
     _bs_by_idx = {bsp.period_index: bsp for bsp in bs_periods}
@@ -1180,6 +1288,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                 + _bsp_orig.unrestricted_cash_keur
                 + _bsp_orig.dsra_balance_keur
                 + _bsp_orig.distribution_account_balance_keur
+                + (_constr_ok["prefunding"] if _constr_ok is not None else 0.0)
             )
             _total_le_excl_cit = (
                 (_bsp_orig.senior_debt_balance_keur or 0.0)
@@ -1213,6 +1322,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             legal_reserve_keur=_lr_close_bsp,
             retained_earnings_keur=_re_close_val,
             balance_check_keur=_balance_check,
+            construction_prefunding_cash_keur=(_constr_ok["prefunding"] if _constr_ok is not None else None),
         ))
 
     # I.13: status logic — only OK after each component is behaviorally complete.

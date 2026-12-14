@@ -832,7 +832,9 @@ _CASH_SPECS = (
 )
 _BS_SPECS = (
     ("Net fixed assets", "kEUR", "net_fixed_assets_keur"), ("DSRA balance", "kEUR", "dsra_balance_keur"),
-    ("Cash", "kEUR", "cash_keur"), ("Total assets", "kEUR", "total_assets_keur"),
+    ("Cash", "kEUR", "cash_keur"),
+    ("SHL prefunding cash (construction uses)", "kEUR", "construction_prefunding_cash_keur"),
+    ("Total assets", "kEUR", "total_assets_keur"),
     ("Share capital", "kEUR", "share_capital_keur"), ("Retained earnings", "kEUR", "retained_earnings_keur"),
     ("SHL balance", "kEUR", "shl_balance_keur"), ("Senior debt balance", "kEUR", "senior_balance_keur"),
     ("Junior debt balance", "kEUR", "junior_balance_keur"), ("Total liabilities + equity", "kEUR", "total_liabilities_equity_keur"),

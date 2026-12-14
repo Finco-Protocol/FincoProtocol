@@ -64,64 +64,26 @@ def _tax_provenance_evidence(clean_run):
     if period_count == 0:
         return {"status": "NOT_AVAILABLE",
                 "reason": "TAX_AND_CFADS_PERIOD_AXIS_EMPTY"}
-    # Project continuous intra-year loss-carryforward audit balances from
-    # tax.annual_results when available (without modifying native_v10-pinned
-    # orchestrator.py or any tax computation). Synthetic unit tests without
-    # annual_results pass raw schedule vectors through unchanged.
+    # Loss-carryforward rows come from the ONE shared annual-ledger placement
+    # (financial_engine.tax.loss_ledger_placement): each tax year on its tax-year-end period, stock carried
+    # through the other periods, no recomputation. An unplaceable tax year makes the three rows explicitly
+    # unavailable (None) with a named reason instead of the primary-tax-year audit vectors, which omit a
+    # tax year that starts inside a period. Synthetic unit tests without annual_results pass the raw
+    # schedule vectors through unchanged.
     model_ref = getattr(getattr(clean_run.g2c_result, "financing_result", None),
                         "project_model_result", None)
     annual_results = getattr(tax, "annual_results", ()) or ()
-    projected_loss: dict[str, tuple[float, ...]] = {}
-    if (
-        annual_results
-        and len(getattr(tax, "tax_loss_opening_audit_keur", ())) == period_count
-        and len(getattr(tax, "tax_loss_closing_audit_keur", ())) == period_count
-        and len(getattr(tax, "tax_loss_used_audit_keur", ())) == period_count
-    ):
-        annual_by_year = {getattr(ar, "tax_year", None): ar for ar in annual_results if getattr(ar, "tax_year", None) is not None}
-        period_end_year = {
-            p.period_index: p.period_end.year
-            for p in (getattr(model_ref, "periods", ()) or ())
-            if getattr(p, "period_end", None) is not None
-        }
-        idx_to_ar = {}
-        last_idx_by_year = {}
-        # Prefer primary tax year (period_end.year) when available; fall back to first annual_result membership.
-        fallback_idx_to_ar = {}
-        for ar in annual_results:
-            for p_idx in (getattr(ar, "period_indices", ()) or ()):
-                fallback_idx_to_ar.setdefault(p_idx, ar)
-        for idx in tax.period_indices:
-            ty = period_end_year.get(idx)
-            ar = annual_by_year.get(ty) if ty is not None else None
-            if ar is None:
-                ar = fallback_idx_to_ar.get(idx)
-            if ar is not None:
-                idx_to_ar[idx] = ar
-                ar_ty = getattr(ar, "tax_year", None)
-                if ar_ty is not None:
-                    last_idx_by_year[ar_ty] = idx
-        p_open, p_used, p_close = [], [], []
-        for idx in tax.period_indices:
-            ar = idx_to_ar.get(idx)
-            if ar is None:
-                p_open.append(0.0)
-                p_used.append(0.0)
-                p_close.append(0.0)
-            else:
-                ar_ty = getattr(ar, "tax_year", None)
-                if idx == last_idx_by_year.get(ar_ty):
-                    p_open.append(float(ar.loss_opening_keur))
-                    p_used.append(float(ar.loss_used_keur))
-                    p_close.append(float(ar.loss_closing_keur))
-                else:
-                    p_open.append(float(ar.loss_opening_keur))
-                    p_used.append(0.0)
-                    p_close.append(float(ar.loss_opening_keur))
+    projected_loss: dict[str, tuple] = {}
+    loss_ledger = None
+    if annual_results and getattr(model_ref, "periods", None):
+        from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+        placement = place_annual_loss_ledger(annual_results, model_ref.periods)
+        loss_ledger = placement.as_payload()
+        rows = [placement.per_period.get(idx) if placement.available else None for idx in tax.period_indices]
         projected_loss = {
-            "tax_loss_opening_audit_keur": tuple(p_open),
-            "tax_loss_used_audit_keur": tuple(p_used),
-            "tax_loss_closing_audit_keur": tuple(p_close),
+            name: tuple(None if r is None else r[k] for r in rows)
+            for k, name in enumerate(("tax_loss_opening_audit_keur", "tax_loss_used_audit_keur",
+                                      "tax_loss_closing_audit_keur"))
         }
 
     periods = []
@@ -138,7 +100,8 @@ def _tax_provenance_evidence(clean_run):
             entry[name] = vector[row] if row < len(vector) else None
         periods.append(entry)
     computed = {name for name in vectors
-                if len(getattr(tax, name, ())) == period_count}
+                if len(getattr(tax, name, ())) == period_count
+                and (name not in projected_loss or None not in projected_loss[name])}
     missing = sorted(set(vectors) - computed)
     # Reconciliation over the SAME schedule values (no recomputation of tax):
     # a continuous loss schedule carries closing -> next opening unchanged.
@@ -148,6 +111,9 @@ def _tax_provenance_evidence(clean_run):
     if len(opening) == len(closing):
         continuous = True
         for i in range(1, len(opening)):
+            if opening[i] is None or closing[i - 1] is None:
+                continuous = None
+                break
             if opening[i] != closing[i - 1]:
                 continuous = False
                 if first_disc_period is None and i < len(tax.period_indices):
@@ -172,6 +138,12 @@ def _tax_provenance_evidence(clean_run):
             "loss_schedule_closing_equals_next_opening": continuous,
             "first_discontinuity_period_index": first_disc_period,
         },
+        # OD-4 A: name the semantics of the three tax-loss rows explicitly. Only the annual-ledger projection is the
+        # canonical presentation; the raw primary-tax-year audit vectors (no annual ledger on the result) are a
+        # distinct, unreconciled legacy placement and are labelled as such, never as the canonical ledger.
+        "tax_loss_rows_semantics": ("TAX_YEAR_END_PERIOD_V1" if projected_loss
+                                    else "RAW_PRIMARY_TAX_YEAR_AUDIT_VECTORS_UNRECONCILED"),
+        **({"loss_ledger": loss_ledger} if loss_ledger is not None else {}),
     }
 
 

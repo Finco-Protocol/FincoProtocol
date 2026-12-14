@@ -7,6 +7,8 @@ are realistic. They never re-run the model and read no market data.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -37,6 +39,10 @@ class OverallStatus(str, Enum):
     INCOMPLETE = "INCOMPLETE"  # no failure, but at least one check could not be evaluated
 
 
+def _finite_or_none(value: float | None) -> float | None:
+    return value if value is None or math.isfinite(value) else None
+
+
 @dataclass(frozen=True)
 class IntegrityCheck:
     check_id: str
@@ -55,8 +61,9 @@ class IntegrityCheck:
             "status": self.status.value,
             "reason_code": self.reason_code,
             "evaluated": self.evaluated,
-            "max_abs_deviation": self.max_abs_deviation,
-            "tolerance": self.tolerance,
+            # Strict JSON: a non-finite number is never emitted (checks report None plus a named reason).
+            "max_abs_deviation": _finite_or_none(self.max_abs_deviation),
+            "tolerance": _finite_or_none(self.tolerance),
             "detail": self.detail,
         }
 

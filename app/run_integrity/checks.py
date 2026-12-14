@@ -28,6 +28,11 @@ def _unavailable(check_id: str, title: str, reason: str, detail: str = "") -> In
 
 def _verdict(check_id, title, deviations, tolerance, fail_reason, *, evaluated, detail="") -> IntegrityCheck:
     worst = max(deviations, default=0.0)
+    if any(not math.isfinite(d) for d in deviations):
+        # A non-finite deviation can never pass (NaN compares False against any tolerance). It has no magnitude to
+        # report: the payload carries None plus a named reason, never a NaN/Infinity token (invalid JSON).
+        return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated, None, tolerance,
+                              (detail + "; " if detail else "") + "NON_FINITE_DEVIATION")
     if worst > tolerance:
         return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated,
                               worst, tolerance, detail)
@@ -44,7 +49,8 @@ def _section(evidence: Mapping[str, Any], *path: str) -> Any:
 
 
 def _complete(row: Mapping[str, Any], *keys: str) -> bool:
-    return all(isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool) for k in keys)
+    return all(isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)
+               and math.isfinite(row.get(k)) for k in keys)
 
 
 # ── EVIDENCE: digest of what was recorded at commit ─────────────────────────
@@ -122,20 +128,41 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
     if not isinstance(rows, list) or not rows:
         return _unavailable(cid, title, "BALANCE_SHEET_EVIDENCE_MISSING")
     deviations, evaluated, evaluated_indices = [], 0, set()
+    # D-6 schema: evidence written before the prefunding line has the key on no row (historical, valid);
+    # evidence written since has it on EVERY row (None where not applicable). A mix is an incomplete
+    # new-style record and is never read as the historical schema.
+    _with_prefunding_key = sum(1 for row in rows if isinstance(row, Mapping) and "construction_prefunding_cash" in row)
+    if 0 < _with_prefunding_key < len(rows):
+        return _unavailable(cid, title, "BALANCE_SHEET_PREFUNDING_SCHEMA_INCOMPLETE")
     f3 = evidence.get("financing_authority") in ("F3_TWO_SENIOR_EXPLICIT_COMMITMENTS_V1", "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1")
     junior = evidence.get("financing_authority") == "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1"
     native_equity = evidence.get("accounting_equity_authority") == "BESS_NATIVE_ADDITIONAL_EQUITY_V1"
     for row in rows:
+        if any(isinstance(row.get(k), float) and not math.isfinite(row.get(k)) for k in _BS_KEYS):
+            return _unavailable(cid, title, "BALANCE_SHEET_NON_FINITE_COMPONENT")  # never skipped as construction
         if not _complete(row, *_BS_KEYS):
             continue  # construction / incomplete columns carry no balance identity
         assets = (row["gross_fixed_assets"] - row["accumulated_depreciation"]
                   + row["unrestricted_cash"] + row["dsra_balance"] + row["distribution_account"])
+        # D-6 SHL prefunding cash: an asset only where the Run persisted a value (posted construction columns;
+        # None on operating rows). A posted row that lost a non-zero value fails the identity below.
+        prefunding = row.get("construction_prefunding_cash")
+        if prefunding is not None:
+            if not _complete(row, "construction_prefunding_cash"):
+                return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
+            assets += row["construction_prefunding_cash"]
         liabilities_equity = (row["senior_debt"] + row["shl"] + row["share_capital"]
                               + row["share_premium"] + row["legal_reserve"]
                               + row["retained_earnings"] + row["net_cit_payable"])
         if f3 or native_equity:
             if not _complete(row, "additional_equity"):
                 return _unavailable(cid, title, "BESS_EQUITY_COMPONENTS_MISSING" if native_equity else "F3_EQUITY_COMPONENTS_MISSING")
+            liabilities_equity += row["additional_equity"]
+        elif "additional_equity" in row:
+            # Evidence written since additional equity is recorded on every path (older evidence: key absent).
+            # Present but missing on an evaluated row is not zero (missing != zero).
+            if not _complete(row, "additional_equity"):
+                return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
             liabilities_equity += row["additional_equity"]
         if junior:
             if not _complete(row, "junior_debt"):
@@ -224,6 +251,9 @@ def check_dscr_identity(evidence: Mapping[str, Any]) -> IntegrityCheck:
     rows = _debt_rows(evidence)
     if rows is None:
         return _unavailable(cid, title, "SENIOR_DEBT_EVIDENCE_MISSING")
+    if any(isinstance(r.get("debt_service"), float) and not math.isfinite(r["debt_service"]) for r in rows):
+        # A non-finite debt service would otherwise compare False against "> TOL" and drop out as "not due".
+        return _unavailable(cid, title, "DEBT_SERVICE_NON_FINITE")
     due = [r for r in rows if isinstance(r.get("debt_service"), (int, float)) and r["debt_service"] > TOL_KEUR]
     if not due:
         return IntegrityCheck(cid, title, CheckStatus.NOT_APPLICABLE, "NO_DEBT_SERVICE_DUE")
@@ -254,6 +284,9 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
             bs_by_period[pidx] = row
         for key in ("unrestricted_cash", "dsra_balance", "distribution_account"):
             value = row.get(key)
+            if isinstance(value, float) and not math.isfinite(value):
+                # max(0.0, nan) stays 0.0: a non-finite balance would silently read as funded.
+                return _unavailable(cid, title, "CASH_BALANCE_NON_FINITE")
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 worst_post = max(worst_post, -value)
                 evaluated += 1
@@ -399,9 +432,17 @@ def check_sponsor_return_inputs(evidence: Mapping[str, Any]) -> IntegrityCheck:
                 recomputed = None
         else:
             recomputed = _xirr([r[series] for r in rows], dates)
-        if recomputed is None or abs(recomputed - published) > TOL_XIRR:
+        if (isinstance(published, bool) or not isinstance(published, (int, float))
+                or not math.isfinite(published)):
+            # Published with status OK but not a finite number: it cannot reproduce from any flows (NaN would
+            # otherwise compare False against the tolerance and read as a PASS).
+            return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows), None,
+                                  TOL_XIRR, f"{key} is published as a non-finite or non-numeric value "
+                                  "(NON_FINITE_PUBLISHED_VALUE)")
+        if recomputed is None or not math.isfinite(recomputed) or abs(recomputed - published) > TOL_XIRR:
             return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows),
-                                  None if recomputed is None else abs(recomputed - published), TOL_XIRR,
+                                  None if recomputed is None or not math.isfinite(recomputed)
+                                  else abs(recomputed - published), TOL_XIRR,
                                   f"{key} does not reproduce from the committed flows")
         worst = max(worst, abs(recomputed - published))
     if reasons and len(reasons) == 2:

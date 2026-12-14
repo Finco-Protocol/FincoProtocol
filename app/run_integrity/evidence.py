@@ -169,6 +169,7 @@ def _balance_sheet(clean_run) -> list[dict[str, Any]]:
             "unrestricted_cash": _num(p.unrestricted_cash_keur),
             "dsra_balance": _num(p.dsra_balance_keur),
             "distribution_account": _num(p.distribution_account_balance_keur),
+            "construction_prefunding_cash": _num(getattr(p, "construction_prefunding_cash_keur", None)),
             "senior_debt": _num(p.senior_debt_balance_keur),
             "shl": _num(p.shl_balance_keur),
             "share_capital": _num(p.share_capital_keur),
@@ -177,6 +178,9 @@ def _balance_sheet(clean_run) -> list[dict[str, Any]]:
             "retained_earnings": _num(p.retained_earnings_keur),
             "net_cit_payable": _num(p.net_cit_payable_keur),
             "reported_balance_check": _num(p.balance_check_keur),
+            # The balance sheet publishes additional equity (e.g. other committed equity before SHL) on every
+            # financing path; evidence carries it so the identity is not falsely broken.
+            "additional_equity": _num(getattr(p, "additional_equity_keur", None)),
         })
         from financial_engine.financing.multisenior import MultiSeniorFinancingResult
         if isinstance(clean_run.g2c_result.financing_result, MultiSeniorFinancingResult):
