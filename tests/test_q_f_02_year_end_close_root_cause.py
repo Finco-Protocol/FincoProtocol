@@ -286,5 +286,20 @@ def test_nonzero_lag_applies_on_top_of_the_corrected_base_and_leaves_the_liabili
     assert cod0 == cod1 and abs(liab0 - liab1) <= TOL and liab0 > 0
     assert all(cash0[i] == 0 and cash1[i] == 0 for i in cons)                  # never paid in construction
     assert abs(cash0[cod0] - liab0) <= TOL                                      # lag 0: the corrected base
-    assert cash1[cod0] == 0 and abs(cash1[cod0 + 1] - liab1) <= Decimal("0.01")  # lag 1: base + 1 (+ next year's
-    # share of that period is 0 here: the next year's base is cod0 + 1 under S, so lag 1 moves it to cod0 + 2)
+    # Lag 1: the COD-year CIT is paid at corrected base + 1 (under S the next tax year's own base is cod0 + 1, so
+    # lag 1 moves that one to cod0 + 2 and period cod0 + 1 carries the COD-year CIT alone).
+    assert cash1[cod0] == 0 and abs(cash1[cod0 + 1] - liab1) <= TOL
+    # Per tax year (lag changes cash timing, so later liabilities move slightly through the existing tax / interest /
+    # CFADS fixed point): each year's OWN lag-1 liability is paid exactly at its independently dated base + 1, once.
+    model = lagged.g2c_result.financing_result.project_model_result
+    periods = list(model.periods)
+    ops = [p for p in periods if not p.is_construction]
+    expected = {p.period_index: Decimal(0) for p in periods}
+    for a in model.tax_and_cfads.annual_results:
+        ending = [p for p in ops if (p.period_end - timedelta(days=1)).year == a.tax_year]
+        holder = ending[-1] if ending else next(
+            (p for p in ops if p.period_start <= date(a.tax_year, 12, 31) < p.period_end), None)
+        if holder is not None and holder.period_index + 1 in expected:
+            expected[holder.period_index + 1] += _d(a.current_tax_liability_keur)
+    assert all(abs(cash1[i] - expected[i]) <= TOL for i in expected), [
+        (i, cash1[i], expected[i]) for i in expected if abs(cash1[i] - expected[i]) > TOL]
