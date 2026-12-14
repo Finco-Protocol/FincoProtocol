@@ -1,8 +1,8 @@
 """Quarterly institutional acceptance — Scenario D: depreciation-to-balance-sheet chain, calendar-year tax, cash-flow reconciliation, equity returns.
 
 Independent expectations: the Decimal oracle (tax ledger, Senior, XIRR) and double-entry identities between the statements. A statement
-imbalance is never tolerated away: the one family that exhibits it (financial close on 30/31 December) is declared, asserted identical under 6/6
-(so it is not a quarterly defect) and carried as a strict-xfail reproduction for the owner of the shared statements code (finding Q-F-02).
+imbalance is never tolerated away. The family that used to exhibit one (financial close on 30/31 December, finding Q-F-02) now balances under
+6/6 and 3/3 alike: the COD-year CIT is paid in the operating period containing the tax year end (owner decision OD-2 (a)).
 """
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ def year_end_close(sid) -> bool:
 
 
 YEAR_END_FC_IDS = [i for i in Q.IDS if year_end_close(i)]
-BALANCED_IDS = [i for i in Q.IDS if i not in YEAR_END_FC_IDS]
+# Q-F-02 fixed (owner decision OD-2 (a)): a 30/31 December financial close balances like every other scenario.
+BALANCED_IDS = list(Q.IDS)
 
 
 def _statements(sid, frequency="Q"):
@@ -79,6 +80,10 @@ def test_calendar_year_tax_is_paid_once_in_the_last_row_of_the_year_never_split_
     by_year: dict = {}
     for p in ops:
         by_year[(p.period_end - timedelta(days=1)).year] = p.period_index        # the row containing the last day of the tax year pays it
+    for p in ops:
+        # Q-F-02 / OD-2 (a): a tax year in which no operating row ends (one-day COD year of a 31 December COD) is paid by the
+        # operating row holding its last fragment (the one containing 31 December), never in a construction row.
+        by_year.setdefault(p.period_start.year, p.period_index)
     payers = set(by_year.values())
     for p in ops:
         if p.period_index not in payers:
@@ -159,32 +164,20 @@ def test_balance_sheet_balances_on_every_quarter_and_statements_are_ok(sid):
 
 
 @pytest.mark.parametrize("sid", YEAR_END_FC_IDS)
-def test_year_end_financial_close_imbalance_is_fail_closed_and_not_a_frequency_effect(sid):
-    """Q-F-02: a financial close on 30/31 December leaves a constant opening imbalance in the SHARED statements code under 6/6 as well.
-
-    Asserted: the engine reports it (never fail-open), the size is identical under both frequencies, and it is constant (an opening-balance
-    carry, not an accumulating quarterly error). Fixed upstream -> this test fails and must be retired together with the xfail below.
-    """
-    imbalance = {}
+def test_year_end_financial_close_balances_identically_under_both_frequencies(sid):
+    """Q-F-02 (fixed, OD-2 (a)): the COD-year CIT of a 30/31 December financial close is paid in the operating period
+    that contains the tax year end, never in a construction period; statements are OK under 6/6 and 3/3 alike."""
     for frequency in "SQ":
-        _, fs = _statements(sid, frequency)
-        assert fs.status is StatementStatus.BALANCE_SHEET_DOES_NOT_BALANCE
-        assert fs.balance_sheet_status is StatementStatus.BALANCE_SHEET_DOES_NOT_BALANCE
-        assert "balance_sheet_identity" in fs.unavailable_reasons
-        construction = {l.period_index for l in fs.income_statement_periods if l.is_construction}
-        values = [b.balance_check_keur for b in fs.balance_sheet_periods
-                  if b.period_index not in construction and b.balance_check_keur is not None]
-        assert max(values) - min(values) < 1e-6                                   # constant offset
-        assert 0.1 < abs(values[0]) < 5.0                                           # < 0.015% of the project cost, never silent
-        imbalance[frequency] = values[0]
-    same_loan = (Q.run(Q.scenario(sid), "S")[1].g2c_result.financing_result.final_senior_commitment_keur
-                 == Q.run(Q.scenario(sid), "Q")[1].g2c_result.financing_result.final_senior_commitment_keur)
-    # equal loans -> equal imbalance; a DSCR-bound loan differs in size under 3/3 and so does the capitalised IDC the imbalance scales with (< 1%)
-    assert abs(imbalance["S"] - imbalance["Q"]) < (1e-6 if same_loan else 0.01 * abs(imbalance["S"]))
+        result, fs = _statements(sid, frequency)
+        assert fs.status is StatementStatus.OK and fs.balance_sheet_status is StatementStatus.OK
+        assert "balance_sheet_identity" not in fs.unavailable_reasons
+        assert max(abs(b.balance_check_keur) for b in fs.balance_sheet_periods) <= Q.IDENTITY_TOL
+        model = result.g2c_result.financing_result.project_model_result
+        pos = {p.period_index: k for k, p in enumerate(model.periods)}
+        assert all(model.tax_and_cfads.corporate_tax_cash_keur[pos[p.period_index]] == 0
+                   for p in model.periods if p.is_construction)
 
 
-@pytest.mark.xfail(strict=True, reason="Q-F-02: shared statements code leaves a constant opening imbalance for a 30/31 December financial close (identical under 6/6); "
-                                       "reproduction for the shared-engine owner, outside this workstream")
 @pytest.mark.parametrize("sid", YEAR_END_FC_IDS[:1])
 def test_year_end_financial_close_should_balance(sid):
     _, fs = _statements(sid)

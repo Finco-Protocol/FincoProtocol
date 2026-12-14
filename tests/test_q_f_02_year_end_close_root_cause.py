@@ -1,26 +1,35 @@
-"""Q-F-02 dated root-cause reconciliation (D-6 final closure, evidence only - no economics change, no tolerance change).
+"""Q-F-02 year-end close: the COD-year CIT is paid in the operating period that contains the tax year end (OD-2 (a)).
 
-A financial close on 31 December with a 12-month construction puts COD on 31 December: the COD tax year has one operating day. Its
-corporate income tax liability is paid, under the tax engine's payment-period rule, in the LAST CONSTRUCTION period. Nothing funds it:
-construction funding sources equal construction uses exactly, there is no sponsor contribution, no draw and no unrestricted cash.
-So the payment settles the CIT liability without any asset being reduced: from the first operating column onward assets exceed
-liabilities + equity by exactly that amount (balance_check = assets - (liabilities + equity) = +liability, constant).
+A financial close on 31 December with a 12-month construction puts COD on 31 December: the COD tax year has one
+operating day. Under the TAX_YEAR_LAST_PERIOD convention the payment period is the latest period whose last day falls
+in the tax year; for that tax year this is the LAST CONSTRUCTION period (its last day is 30 December), while the year
+itself ends inside the first operating period (31 December, whose last day is in the next year). Paying there settled
+operating-year CIT before the operating earnings or any cash existed, and nothing funds it (construction sources ==
+uses), so every later balance sheet column was off by exactly that liability (former strict xfail Q-F-02).
 
-This module proves the identity  imbalance == unfunded pre-COD cash tax == COD-tax-year CIT liability  under both 6/6 and 3/3,
-dated to the construction column in which the payment falls. It does NOT remove or relax the strict xfail in
-test_quarterly_acceptance_statements.py, which is the ONLY exception record for Q-F-02 (tests/known_defects.txt has no Q-F-02 line
-and currently no active entries at all): a fix changes tax payment timing (pinned tax engine),
-construction funding (pinned financing authority) or sponsor funding of negative construction CFADS - owner decision. When the defect
-is fixed upstream this module fails and must be retired together with that xfail, through the owner-approved retirement process.
+Owner decision OD-2 (a), narrowly approved: when the selected period is a construction period while operating periods
+contribute to the same tax year, the payment belongs to the latest operating period of the year (the one containing
+31 December). A tax year with no operating fragment keeps its construction payment period (genuine construction-period
+tax is never postponed). No statutory due-date change, no extra funding, no plug, no tolerance change.
+
+Dates are half-open [start, end); a period's last day is end - 1 day.
 """
 from __future__ import annotations
 
+import dataclasses
+from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 import quarterly_acceptance_support as Q
+import rc7c_frequency_reconciliation as recon
+from finco_core.inputs._models import OpeningTaxLossVintageParams
+from financial_engine.tax.engine import _payment_period_for_year_lean
+from financial_engine.tax.tax_year import _payment_period_for_year, _split_period
 from test_quarterly_acceptance_statements import YEAR_END_FC_IDS
+from test_rc7b_quarterly_funding_statements import canonical_run
 
 TOL = Decimal("0.000001")
 
@@ -29,94 +38,168 @@ def _d(v):
     return Decimal(str(v))
 
 
-@pytest.mark.parametrize("frequency", ["S", "Q"])
-@pytest.mark.parametrize("sid", YEAR_END_FC_IDS[:1])
-def test_year_end_close_imbalance_is_the_unfunded_pre_cod_cash_tax_of_the_cod_tax_year(sid, frequency):
-    pi, result = Q.run(Q.scenario(sid), frequency)
+def _assert_dated_payment_and_balance(result, expect_payment: bool):
+    """Independent dated checks on a run: where the COD-year CIT is paid, payable roll, cash, every balance check."""
     fs = result.financial_statements_result
     fin = result.g2c_result.financing_result
     model = fin.project_model_result
     tax = model.tax_and_cfads
     periods = list(model.periods)
+    pos = {p.period_index: k for k, p in enumerate(periods)}
     construction = [p for p in periods if p.is_construction]
     operating = [p for p in periods if not p.is_construction]
     cod = operating[0].period_start
-    assert (cod.month, cod.day) == (12, 31) and construction[-1].period_end == cod
-
-    # 1. The COD tax year holds exactly one operating day and produces a positive CIT liability.
     annual = {a.tax_year: a for a in tax.annual_results}
-    liability = _d(annual[cod.year].current_tax_liability_keur)
-    assert liability > 0 and _d(annual[cod.year].ebitda_keur) > 0
-    assert all(_d(annual[y].current_tax_liability_keur) == 0 for y in annual if y < cod.year)
-
-    # 2. That liability is paid in the last construction column (dated), and nowhere else before COD.
-    pos = {p.period_index: k for k, p in enumerate(periods)}
-    cash_tax = [_d(v) for v in tax.corporate_tax_cash_keur]
-    pre_cod = {p.period_index: cash_tax[pos[p.period_index]] for p in construction}
-    paid_idx = [i for i, v in pre_cod.items() if v != 0]
-    assert paid_idx == [construction[-1].period_index]
-    assert abs(pre_cod[paid_idx[0]] - liability) <= TOL
-    assert abs(_d(tax.cfads_keur[pos[paid_idx[0]]]) + liability) <= TOL          # negative construction CFADS
-
-    # 3. Nothing funds it: construction sources == uses, no unrestricted cash at COD.
-    cfr = fin.construction_funding
-    assert abs(_d(cfr.total_audit_residual_keur)) <= TOL
-    assert abs(_d(cfr.total_audit_sources_keur) - _d(cfr.total_audit_uses_keur)) <= TOL
-    wp = {w.period_index: w for w in result.g2c_result.waterfall_periods}
-    assert _d(wp[paid_idx[0]].unrestricted_cash_closing_keur or 0) == 0
-
-    # 4. The balance sheet imbalance is +that amount, constant over every operating column.
-    checks = [_d(b.balance_check_keur) for b in fs.balance_sheet_periods
-              if b.period_index in {p.period_index for p in operating} and b.balance_check_keur is not None]
-    assert checks and max(checks) - min(checks) <= TOL
-    # balance_check = assets - (liabilities + equity): the payment settles the CIT payable (liability down) while no
-    # asset is reduced (no cash held, none funded), so assets exceed liabilities + equity by exactly the unfunded tax.
-    assert abs(checks[0] - liability) <= TOL, (checks[0], liability)
-
-
-# ── Boundary matrix (evidence; holds before and after any upstream fix) ─────────────────────────────────────────
-import dataclasses  # noqa: E402
-from datetime import date  # noqa: E402
-
-import rc7c_frequency_reconciliation as recon  # noqa: E402
-from test_rc7b_quarterly_funding_statements import canonical_run  # noqa: E402
-
-
-def _boundary(kind, cod, frequency, cit_zero=False):
-    pi = recon.project(recon.Case(kind, cod, ppa=0.0), frequency, Q.V2 if frequency == "Q" else None)
-    if cit_zero:
-        pi = dataclasses.replace(pi, tax=dataclasses.replace(pi.tax, corporate_rate=0.0, corporate_rate_override=None))
-    result = canonical_run(pi, source_id="q_f_02_boundary")
-    model = result.g2c_result.financing_result.project_model_result
-    periods = list(model.periods)
-    construction = [p for p in periods if p.is_construction]
-    operating = [p for p in periods if not p.is_construction]
-    pos = {p.period_index: k for k, p in enumerate(periods)}
-    pre_cod_tax = sum(_d(model.tax_and_cfads.corporate_tax_cash_keur[pos[p.period_index]]) for p in construction)
-    checks = [_d(b.balance_check_keur) for b in result.financial_statements_result.balance_sheet_periods
-              if b.balance_check_keur is not None and b.period_index in {p.period_index for p in operating}]
-    return operating[0].period_start, pre_cod_tax, checks
+    cash_tax = {p.period_index: _d(tax.corporate_tax_cash_keur[pos[p.period_index]]) for p in periods}
+    # No cash tax at all before COD in these fixtures (no construction-period taxable income exists).
+    assert all(cash_tax[p.period_index] == 0 for p in construction), [cash_tax[p.period_index] for p in construction]
+    liability = _d(annual[cod.year].current_tax_liability_keur) if cod.year in annual else Decimal(0)
+    # Independent date rule (TAX_YEAR_LAST_PERIOD, OD-2 (a)): the latest OPERATING period whose last day falls in the COD
+    # tax year; if none ends in it (one-day COD year), the operating period containing 31 December of that year.
+    ending = [p for p in operating if (p.period_end - timedelta(days=1)).year == cod.year]
+    year_end = date(cod.year, 12, 31)
+    holder = ending[-1] if ending else next(p for p in operating if p.period_start <= year_end < p.period_end)
+    if expect_payment:
+        assert liability > 0
+        # Paid exactly once, in the operating period containing the tax year end (TAX_YEAR_LAST_PERIOD, no lag here);
+        # no other tax year ends inside that period in these fixtures. Independent of the selector: dates only.
+        assert abs(cash_tax[holder.period_index] - liability) <= TOL, (cash_tax[holder.period_index], liability)
+        assert sum(cash_tax.values()) - sum(_d(a.current_tax_liability_keur) for a in annual.values()) <= TOL
+    # Payable roll: change in net CIT payable == accrual - cash tax, on every column (settles once, never twice).
+    bs = sorted(fs.balance_sheet_periods, key=lambda b: b.period_index)
+    IS = {p.period_index: p for p in fs.income_statement_periods}
+    for earlier, later in zip(bs, bs[1:]):
+        if earlier.net_cit_payable_keur is None or later.net_cit_payable_keur is None:
+            continue
+        change = _d(later.net_cit_payable_keur) - _d(earlier.net_cit_payable_keur)
+        assert abs(change - (_d(IS[later.period_index].cit_accrual_keur or 0.0) - cash_tax[later.period_index])) <= TOL
+    # Every balance check that exists balances; nothing unposted is silently dropped.
+    checks = [b.balance_check_keur for b in fs.balance_sheet_periods]
+    assert all(c is not None for c in checks), "every column must be evaluated"
+    assert max(abs(_d(c)) for c in checks) <= TOL, max(abs(_d(c)) for c in checks)
+    # Construction is still funded exactly by its sources (no extra funding introduced).
+    assert abs(_d(fin.construction_funding.total_audit_residual_keur)) <= TOL
+    return cod, liability, holder
 
 
 @pytest.mark.parametrize("frequency", ["S", "Q"])
-def test_cod_on_1_january_has_no_pre_cod_cash_tax_and_balances(frequency):
-    """One day later the COD tax year is a full operating year: its CIT is paid in an operating period."""
-    cod, pre_cod_tax, checks = _boundary("solar", date(2032, 1, 1), frequency)
-    assert cod == date(2032, 1, 1)
-    assert pre_cod_tax == 0
-    assert checks and max(abs(c) for c in checks) <= TOL
+@pytest.mark.parametrize("sid", YEAR_END_FC_IDS[:1])
+def test_year_end_close_pays_cod_year_cit_in_the_operating_period_containing_31_december(sid, frequency):
+    pi, result = Q.run(Q.scenario(sid), frequency)
+    cod, liability, holder = _assert_dated_payment_and_balance(result, expect_payment=True)
+    assert (cod.month, cod.day) == (12, 31) and holder.period_start == cod            # the first operating period
+    assert abs(liability - Decimal("0.788166720868")) <= Decimal("0.000001")        # the former Q-F-02 amount
 
 
-def test_cod_rolled_to_31_december_under_six_month_reproduces_the_imbalance():
-    """S rolls a 30 Dec COD to 31 Dec (released six-month roll window): same one-day COD tax year, same identity.
-    Q refuses that COD (QUARTERLY_COD_ROLL_WINDOW_PENDING_D01), so there is no Q counterpart."""
-    cod, pre_cod_tax, checks = _boundary("solar", date(2031, 12, 30), "S")
-    assert (cod.month, cod.day) == (12, 31)
-    assert pre_cod_tax > 0 and abs(checks[0] - pre_cod_tax) <= TOL
+def _boundary(kind, cod, frequency, cit_zero=False, opening_loss=None):
+    pi = recon.project(recon.Case(kind, cod, ppa=0.0), frequency, Q.V2 if frequency == "Q" else None)
+    if cit_zero:
+        pi = dataclasses.replace(pi, tax=dataclasses.replace(pi.tax, corporate_rate=0.0, corporate_rate_override=None))
+    if opening_loss is not None:
+        vintage = OpeningTaxLossVintageParams(origin_tax_year=pi.info.financial_close.year - 1,
+                                              opening_amount_keur=opening_loss, source_label="synthetic")
+        pi = dataclasses.replace(pi, tax=dataclasses.replace(pi.tax, opening_tax_loss_vintages=(vintage,)))
+    return canonical_run(pi, source_id="q_f_02_boundary")
 
 
-def test_year_end_close_with_zero_cit_rate_has_no_imbalance():
-    """The imbalance is exactly the unfunded pre-COD cash tax: with a 0 % CIT rate it is zero."""
-    _, pre_cod_tax, checks = _boundary("solar", date(2031, 12, 31), "S", cit_zero=True)
-    assert pre_cod_tax == 0
-    assert checks and max(abs(c) for c in checks) <= TOL
+@pytest.mark.parametrize("kind,cod,frequency,expect", [
+    ("solar", date(2031, 12, 31), "S", True), ("solar", date(2031, 12, 31), "Q", True),
+    ("wind", date(2031, 12, 31), "S", True),
+    ("solar", date(2031, 12, 30), "S", True),             # S rolls a 30 Dec COD to 31 Dec (released roll window)
+    ("solar", date(2032, 12, 31), "Q", True),             # leap year
+    ("solar", date(2032, 1, 1), "S", True), ("solar", date(2032, 1, 2), "Q", True),
+    ("solar", date(2031, 7, 1), "S", True),               # mid-year COD
+])
+def test_boundary_matrix_balances_and_pays_in_the_year_end_operating_period(kind, cod, frequency, expect):
+    _assert_dated_payment_and_balance(_boundary(kind, cod, frequency), expect_payment=expect)
+
+
+def test_zero_cit_and_absorbing_opening_loss_have_nothing_to_pay():
+    for result in (_boundary("solar", date(2031, 12, 31), "S", cit_zero=True),
+                   _boundary("solar", date(2031, 12, 31), "Q", opening_loss=1000.0)):
+        cod, liability, _ = _assert_dated_payment_and_balance(result, expect_payment=False)
+        assert liability == 0
+
+
+def test_partial_opening_loss_pays_the_reduced_liability_in_the_year_end_operating_period():
+    cod, liability, holder = _assert_dated_payment_and_balance(
+        _boundary("solar", date(2031, 12, 31), "S", opening_loss=2.0), expect_payment=True)
+    full = _assert_dated_payment_and_balance(_boundary("solar", date(2031, 12, 31), "S"), expect_payment=True)[1]
+    assert Decimal("0.5") < liability < full                                       # 25 % x (taxable - 2.0) < unrelieved
+
+
+def test_quarterly_still_refuses_a_cod_inside_the_released_roll_window():
+    with pytest.raises(ValueError, match="QUARTERLY_COD_ROLL_WINDOW_PENDING_D01"):
+        _boundary("solar", date(2031, 12, 30), "Q")
+
+
+# ── Selector unit controls (synthetic period axes; both twins) ─────────────────────────────────────────────────
+def _axis(spec):
+    """spec: [(start, end_exclusive, is_construction)] -> period objects keyed by index."""
+    return {i: SimpleNamespace(period_index=i, period_start=s, period_end=e, is_construction=c)
+            for i, (s, e, c) in enumerate(spec)}
+
+
+def _both(year, by):
+    frags = tuple(f for i, p in by.items() for f in _split_period(i, p.period_start, p.period_end) if f.tax_year == year)
+    full = _payment_period_for_year(year, frags, by)
+    lean = _payment_period_for_year_lean(year, [(f.source_period_index, f.allocation_fraction) for f in frags],
+                                         {i: p.period_end for i, p in by.items()},
+                                         {i: p.is_construction for i, p in by.items()})
+    assert full == lean, (year, full, lean)
+    return full
+
+
+def test_one_day_cod_year_moves_payment_to_the_operating_period_containing_31_december():
+    by = _axis([(date(2030, 12, 31), date(2031, 6, 30), True), (date(2031, 6, 30), date(2031, 12, 31), True),
+                (date(2031, 12, 31), date(2032, 6, 30), False), (date(2032, 6, 30), date(2032, 12, 31), False)])
+    assert _both(2031, by) == 2
+    assert _both(2032, by) == 3                                   # an ordinary year is unchanged
+
+
+def test_genuine_construction_tax_year_is_never_postponed():
+    """A tax year made only of construction periods (e.g. taxable construction-period financing income) keeps its
+    construction payment period: the correction only applies when operating periods contribute to the year."""
+    by = _axis([(date(2029, 1, 1), date(2029, 7, 1), True), (date(2029, 7, 1), date(2030, 1, 1), True),
+                (date(2030, 1, 1), date(2030, 7, 1), True), (date(2030, 7, 1), date(2031, 1, 1), False)])
+    assert _both(2029, by) == 1
+    assert by[_both(2029, by)].is_construction
+
+
+def test_year_whose_last_candidate_is_operating_is_unchanged():
+    """Mid-year COD: an operating period ends inside the year, so the existing rule already selects it."""
+    by = _axis([(date(2030, 7, 1), date(2031, 1, 1), True), (date(2031, 1, 1), date(2031, 7, 1), True),
+                (date(2031, 7, 1), date(2032, 1, 1), False), (date(2032, 1, 1), date(2032, 7, 1), False)])
+    assert _both(2031, by) == 2
+
+
+def test_periods_without_a_construction_flag_keep_the_existing_rule():
+    by = {i: SimpleNamespace(period_index=i, period_start=s, period_end=e) for i, (s, e) in
+          enumerate([(date(2030, 12, 31), date(2031, 12, 31)), (date(2031, 12, 31), date(2032, 6, 30))])}
+    frags = tuple(f for i, p in by.items() for f in _split_period(i, p.period_start, p.period_end) if f.tax_year == 2031)
+    assert _payment_period_for_year(2031, frags, by) == 0
+    assert _payment_period_for_year_lean(2031, [(f.source_period_index, f.allocation_fraction) for f in frags],
+                                         {i: p.period_end for i, p in by.items()}) == 0
+
+
+def test_twins_agree_on_every_generated_axis():
+    """Both twins (full tax path and the numeric solver plan) select the same period on many axes."""
+    import itertools
+    n = 0
+    for fc_month, fc_day, months, step, cons_n in itertools.product((1, 6, 7, 12), (1, 30, 31), (6, 12), (3, 6), (1, 2, 3, 4)):
+        try:
+            start = date(2030, fc_month, fc_day)
+        except ValueError:
+            continue
+        spec, cur = [], start
+        for k in range(cons_n + 6):
+            m = cur.month - 1 + step
+            nxt = date(cur.year + m // 12, m % 12 + 1, 1) if cur.day == 1 else cur + timedelta(days=30 * step + (1 if step == 6 else 0))
+            spec.append((cur, nxt, k < cons_n))
+            cur = nxt
+        by = _axis(spec)
+        for year in range(spec[0][0].year, spec[-1][1].year + 1):
+            if any(f.tax_year == year for i, p in by.items() for f in _split_period(i, p.period_start, p.period_end)):
+                _both(year, by)
+                n += 1
+    assert n > 100
