@@ -263,6 +263,14 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             unavailable["tax_loss_ledger"] = _placement.reason
             _ledger_unavailable = True
 
+    if not _annual_tax:
+        # OD-4 A: no annual (FIFO) ledger authority on this result. The raw primary-tax-year audit vectors use a
+        # different placement (they can omit a straddling tax year), so they are never shown as the canonical
+        # per-period ledger: the rows are unavailable with a named reason instead of a silent substitution.
+        unavailable["tax_loss_ledger"] = ("TAX_LOSS_ANNUAL_LEDGER_UNAVAILABLE: no annual tax-loss ledger on this "
+                                          "result; raw primary-tax-year audit vectors are not the canonical ledger")
+        _ledger_unavailable = True
+
     def _ledger(idx, pos, k, vector):
         if _ledger_unavailable or pos is None:
             return None

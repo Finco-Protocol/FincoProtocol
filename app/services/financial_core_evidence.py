@@ -138,6 +138,11 @@ def _tax_provenance_evidence(clean_run):
             "loss_schedule_closing_equals_next_opening": continuous,
             "first_discontinuity_period_index": first_disc_period,
         },
+        # OD-4 A: name the semantics of the three tax-loss rows explicitly. Only the annual-ledger projection is the
+        # canonical presentation; the raw primary-tax-year audit vectors (no annual ledger on the result) are a
+        # distinct, unreconciled legacy placement and are labelled as such, never as the canonical ledger.
+        "tax_loss_rows_semantics": ("TAX_YEAR_END_PERIOD_V1" if projected_loss
+                                    else "RAW_PRIMARY_TAX_YEAR_AUDIT_VECTORS_UNRECONCILED"),
         **({"loss_ledger": loss_ledger} if loss_ledger is not None else {}),
     }
 

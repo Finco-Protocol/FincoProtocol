@@ -165,3 +165,60 @@ def test_raw_pinned_vectors_are_distinct_and_not_presented():
     gen = max(a.loss_generated_keur for a in annual)
     assert gen > 1.0
     assert max(c for _, _, c in raw.values()) < gen - TOL
+
+
+def test_statements_never_substitute_raw_vectors_when_no_annual_ledger(monkeypatch):
+    """OD-4 A: without an annual ledger authority the canonical per-period loss rows are unavailable (named reason),
+    never the raw primary-tax-year audit vectors."""
+    import financial_engine.financial_statements as fs_pkg
+    import app.services.production_financial_authority as authority
+    from dataclasses import replace
+
+    captured = {}
+    real = fs_pkg.assemble_decision_complete_financial_statements
+
+    def capture(g2c, inputs=None):
+        captured["args"] = (g2c, inputs)
+        return real(g2c, inputs)
+
+    monkeypatch.setattr(fs_pkg, "assemble_decision_complete_financial_statements", capture)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        run_clean_production(CASES["wind_midyear_shl_pik"]())
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
+    g2c, inputs = captured["args"]
+    fin = g2c.financing_result
+    model = fin.project_model_result
+    no_annual = replace(model, tax_and_cfads=replace(model.tax_and_cfads, annual_results=()))
+
+    class _P:
+        def __init__(self, base, **o):
+            self._b, self._o = base, o
+
+        def __getattr__(self, n):
+            return self._o[n] if n in self._o else getattr(self._b, n)
+
+    bad = _P(g2c, financing_result=_P(fin, project_model_result=no_annual))
+    fs = real(bad, inputs)
+    assert fs.unavailable_reasons["tax_loss_ledger"].startswith("TAX_LOSS_ANNUAL_LEDGER_UNAVAILABLE: ")
+    assert all(p.tax_loss_closing_keur is None and p.tax_loss_opening_keur is None and p.tax_loss_used_keur is None
+               for p in fs.tax_bridge_periods)
+
+
+def test_financial_core_evidence_labels_the_loss_row_semantics():
+    """OD-4 A: the persisted tax provenance names which placement its loss rows carry; the raw primary-tax-year
+    vectors (no annual ledger on the result) are labelled unreconciled, never as the canonical projection."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app.services.financial_core_evidence import _tax_provenance_evidence
+
+    run = run_clean_production(CASES["wind_midyear_shl_pik"]())
+    real = _tax_provenance_evidence(run)
+    assert real["tax_loss_rows_semantics"] == "TAX_YEAR_END_PERIOD_V1" and "loss_ledger" in real
+    model = run.g2c_result.financing_result.project_model_result
+    stub_model = replace(model, tax_and_cfads=replace(model.tax_and_cfads, annual_results=()))
+    stub = SimpleNamespace(g2c_result=SimpleNamespace(financing_result=SimpleNamespace(project_model_result=stub_model)))
+    raw = _tax_provenance_evidence(stub)
+    assert raw["tax_loss_rows_semantics"] == "RAW_PRIMARY_TAX_YEAR_AUDIT_VECTORS_UNRECONCILED"
+    assert "loss_ledger" not in raw
