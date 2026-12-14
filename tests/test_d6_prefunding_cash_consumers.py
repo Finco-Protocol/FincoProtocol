@@ -171,6 +171,7 @@ def test_integrity_payloads_are_strict_json_for_every_non_finite_evidence_value(
 
     from app.run_integrity import build_run_integrity_evidence, run_integrity_checks
     from app.run_integrity.checks import _verdict
+    from app.run_integrity.evidence import evidence_digest
 
     direct = _verdict("X", "x", [0.0, float("nan")], 1e-6, "X_FAIL", evaluated=2)
     assert direct.status.value == "FAIL" and direct.max_abs_deviation is None
@@ -178,7 +179,9 @@ def test_integrity_payloads_are_strict_json_for_every_non_finite_evidence_value(
     json.dumps(direct.to_dict(), allow_nan=False)
 
     evidence = build_run_integrity_evidence(run)
-    json.dumps(run_integrity_checks(evidence).to_dict(), allow_nan=False)
+    baseline = run_integrity_checks(evidence).to_dict()
+    json.dumps(baseline, allow_nan=False)
+    assert baseline["overall"] == "PASS"
     leaves = list(_numeric_leaves(evidence))
     assert len(leaves) > 50
     for bad in (float("nan"), float("inf"), float("-inf")):
@@ -190,6 +193,34 @@ def test_integrity_payloads_are_strict_json_for_every_non_finite_evidence_value(
             node[path[-1]] = bad
             report = run_integrity_checks(mutated).to_dict()
             json.dumps(report, allow_nan=False)                     # raises ValueError on NaN/Infinity
+            # Re-seal the digest so the digest check cannot mask the others: whenever a non-finite value changes
+            # any check's result, the run as a whole is never PASS (an unread field leaves every check unchanged).
+            mutated["digest"] = evidence_digest(dict(mutated))
+            resealed = run_integrity_checks(mutated).to_dict()
+            json.dumps(resealed, allow_nan=False)
+            if resealed["checks"] != baseline["checks"]:
+                assert resealed["overall"] != "PASS", (path, bad)
+                changed = [c for c, b in zip(resealed["checks"], baseline["checks"]) if c != b]
+                assert all(c["status"] != "PASS" for c in changed), (path, bad, changed)
+
+
+def test_non_finite_debt_service_and_cash_balance_are_never_skipped(run):
+    """Non-finite values never drop out of a check as 'not due' / 'funded' (they used to compare False and vanish)."""
+    from app.run_integrity import build_run_integrity_evidence
+    from app.run_integrity.checks import check_dscr_identity as check_dscr, check_no_unfunded_deficit
+
+    evidence = build_run_integrity_evidence(run)
+    assert check_dscr(evidence).status.value == "PASS"
+    assert check_no_unfunded_deficit(evidence).status.value == "PASS"
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        m = copy.deepcopy(evidence)
+        m["senior_debt"]["periods"][0]["debt_service"] = bad
+        r = check_dscr(m)
+        assert r.status.value == "UNAVAILABLE" and r.reason_code == "DEBT_SERVICE_NON_FINITE", (bad, r)
+        m = copy.deepcopy(evidence)
+        m["balance_sheet"][-1]["unrestricted_cash"] = bad
+        r = check_no_unfunded_deficit(m)
+        assert r.status.value == "UNAVAILABLE" and r.reason_code == "CASH_BALANCE_NON_FINITE", (bad, r)
 
 
 def test_non_finite_published_xirr_is_never_a_pass(run):

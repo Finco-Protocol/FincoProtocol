@@ -251,6 +251,9 @@ def check_dscr_identity(evidence: Mapping[str, Any]) -> IntegrityCheck:
     rows = _debt_rows(evidence)
     if rows is None:
         return _unavailable(cid, title, "SENIOR_DEBT_EVIDENCE_MISSING")
+    if any(isinstance(r.get("debt_service"), float) and not math.isfinite(r["debt_service"]) for r in rows):
+        # A non-finite debt service would otherwise compare False against "> TOL" and drop out as "not due".
+        return _unavailable(cid, title, "DEBT_SERVICE_NON_FINITE")
     due = [r for r in rows if isinstance(r.get("debt_service"), (int, float)) and r["debt_service"] > TOL_KEUR]
     if not due:
         return IntegrityCheck(cid, title, CheckStatus.NOT_APPLICABLE, "NO_DEBT_SERVICE_DUE")
@@ -281,6 +284,9 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
             bs_by_period[pidx] = row
         for key in ("unrestricted_cash", "dsra_balance", "distribution_account"):
             value = row.get(key)
+            if isinstance(value, float) and not math.isfinite(value):
+                # max(0.0, nan) stays 0.0: a non-finite balance would silently read as funded.
+                return _unavailable(cid, title, "CASH_BALANCE_NON_FINITE")
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 worst_post = max(worst_post, -value)
                 evaluated += 1
@@ -431,7 +437,8 @@ def check_sponsor_return_inputs(evidence: Mapping[str, Any]) -> IntegrityCheck:
             # Published with status OK but not a finite number: it cannot reproduce from any flows (NaN would
             # otherwise compare False against the tolerance and read as a PASS).
             return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows), None,
-                                  TOL_XIRR, f"{key} is published as non-finite (NON_FINITE_PUBLISHED_VALUE)")
+                                  TOL_XIRR, f"{key} is published as a non-finite or non-numeric value "
+                                  "(NON_FINITE_PUBLISHED_VALUE)")
         if recomputed is None or not math.isfinite(recomputed) or abs(recomputed - published) > TOL_XIRR:
             return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows),
                                   None if recomputed is None or not math.isfinite(recomputed)
