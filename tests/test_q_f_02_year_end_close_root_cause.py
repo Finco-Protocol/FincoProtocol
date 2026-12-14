@@ -8,7 +8,8 @@ liabilities + equity by exactly that amount (balance_check = assets - (liabiliti
 
 This module proves the identity  imbalance == unfunded pre-COD cash tax == COD-tax-year CIT liability  under both 6/6 and 3/3,
 dated to the construction column in which the payment falls. It does NOT remove or relax the strict xfail in
-test_quarterly_acceptance_statements.py nor the tests/known_defects.txt record: a fix changes tax payment timing (pinned tax engine),
+test_quarterly_acceptance_statements.py, which is the ONLY exception record for Q-F-02 (tests/known_defects.txt has no Q-F-02 line
+and currently no active entries at all): a fix changes tax payment timing (pinned tax engine),
 construction funding (pinned financing authority) or sponsor funding of negative construction CFADS - owner decision. When the defect
 is fixed upstream this module fails and must be retired together with that xfail, through the owner-approved retirement process.
 """

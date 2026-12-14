@@ -151,3 +151,61 @@ def test_integrity_check_passes_and_schema_is_not_mistaken_for_historical(run):
     assert "additional_equity" in op
     op["additional_equity"] = None
     assert check_balance_sheet(ae_none).status.value == "UNAVAILABLE"
+
+
+def _numeric_leaves(node, path=()):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _numeric_leaves(v, path + (k,))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _numeric_leaves(v, path + (i,))
+    elif isinstance(node, float):
+        yield path
+
+
+def test_integrity_payloads_are_strict_json_for_every_non_finite_evidence_value(run):
+    """A FAIL/UNAVAILABLE payload must stay valid JSON (no NaN/Infinity tokens) whatever value is non-finite; a
+    non-finite deviation is reported as None with a named reason, never as a number and never as PASS."""
+    import json
+
+    from app.run_integrity import build_run_integrity_evidence, run_integrity_checks
+    from app.run_integrity.checks import _verdict
+
+    direct = _verdict("X", "x", [0.0, float("nan")], 1e-6, "X_FAIL", evaluated=2)
+    assert direct.status.value == "FAIL" and direct.max_abs_deviation is None
+    assert "NON_FINITE" in direct.detail
+    json.dumps(direct.to_dict(), allow_nan=False)
+
+    evidence = build_run_integrity_evidence(run)
+    json.dumps(run_integrity_checks(evidence).to_dict(), allow_nan=False)
+    leaves = list(_numeric_leaves(evidence))
+    assert len(leaves) > 50
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for path in leaves:
+            mutated = copy.deepcopy(evidence)
+            node = mutated
+            for key in path[:-1]:
+                node = node[key]
+            node[path[-1]] = bad
+            report = run_integrity_checks(mutated).to_dict()
+            json.dumps(report, allow_nan=False)                     # raises ValueError on NaN/Infinity
+
+
+def test_non_finite_published_xirr_is_never_a_pass(run):
+    """A return published with status OK but a non-finite value cannot reproduce from the flows: FAIL, JSON-safe."""
+    import json
+
+    from app.run_integrity import build_run_integrity_evidence
+    from app.run_integrity.checks import check_sponsor_return_inputs
+
+    evidence = build_run_integrity_evidence(run)
+    assert check_sponsor_return_inputs(evidence).status.value == "PASS"
+    for key in ("pure_equity_xirr", "total_sponsor_xirr"):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            mutated = copy.deepcopy(evidence)
+            mutated["sponsor"]["reported"][key] = bad
+            result = check_sponsor_return_inputs(mutated)
+            assert result.status.value == "FAIL", (key, bad, result)
+            assert result.reason_code == "XIRR_RECOMPUTATION_MISMATCH" and result.max_abs_deviation is None
+            json.dumps(result.to_dict(), allow_nan=False)

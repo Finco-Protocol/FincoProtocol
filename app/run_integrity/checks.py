@@ -29,9 +29,10 @@ def _unavailable(check_id: str, title: str, reason: str, detail: str = "") -> In
 def _verdict(check_id, title, deviations, tolerance, fail_reason, *, evaluated, detail="") -> IntegrityCheck:
     worst = max(deviations, default=0.0)
     if any(not math.isfinite(d) for d in deviations):
-        # A non-finite deviation can never pass (NaN compares False against any tolerance).
-        return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated,
-                              float("nan"), tolerance, detail)
+        # A non-finite deviation can never pass (NaN compares False against any tolerance). It has no magnitude to
+        # report: the payload carries None plus a named reason, never a NaN/Infinity token (invalid JSON).
+        return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated, None, tolerance,
+                              (detail + "; " if detail else "") + "NON_FINITE_DEVIATION")
     if worst > tolerance:
         return IntegrityCheck(check_id, title, CheckStatus.FAIL, fail_reason, evaluated,
                               worst, tolerance, detail)
@@ -425,9 +426,16 @@ def check_sponsor_return_inputs(evidence: Mapping[str, Any]) -> IntegrityCheck:
                 recomputed = None
         else:
             recomputed = _xirr([r[series] for r in rows], dates)
-        if recomputed is None or abs(recomputed - published) > TOL_XIRR:
+        if (isinstance(published, bool) or not isinstance(published, (int, float))
+                or not math.isfinite(published)):
+            # Published with status OK but not a finite number: it cannot reproduce from any flows (NaN would
+            # otherwise compare False against the tolerance and read as a PASS).
+            return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows), None,
+                                  TOL_XIRR, f"{key} is published as non-finite (NON_FINITE_PUBLISHED_VALUE)")
+        if recomputed is None or not math.isfinite(recomputed) or abs(recomputed - published) > TOL_XIRR:
             return IntegrityCheck(cid, title, CheckStatus.FAIL, "XIRR_RECOMPUTATION_MISMATCH", len(rows),
-                                  None if recomputed is None else abs(recomputed - published), TOL_XIRR,
+                                  None if recomputed is None or not math.isfinite(recomputed)
+                                  else abs(recomputed - published), TOL_XIRR,
                                   f"{key} does not reproduce from the committed flows")
         worst = max(worst, abs(recomputed - published))
     if reasons and len(reasons) == 2:
