@@ -243,9 +243,11 @@ def _payment_period_for_year(
             # construction period before the operating earnings (and cash) exist. The year-end event belongs to the
             # latest operating period with a fragment in this year (the one containing 31 December). A tax year with
             # no operating fragment keeps its construction payment period (genuine construction-period tax).
+            # The lag of TAX_YEAR_LAST_PERIOD (clean adapter: 0) still applies on top of this base period, as for
+            # every other year. Only a LATER operating period may be selected: a payment is never moved earlier.
             operating = [f.source_period_index for f in frags_for_year
                          if getattr(periods_by_index.get(f.source_period_index), "is_construction", None) is False]
-            if operating:
+            if operating and max(operating) > selected:
                 return max(operating)
         return selected
     # Fallback: period with maximum total allocation fraction to this year

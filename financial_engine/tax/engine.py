@@ -482,7 +482,7 @@ def _payment_period_for_year_lean(
         if construction_by_index is not None and construction_by_index.get(selected) is True:
             # Q-F-02 (OD-2 (a)): see ``tax_year._payment_period_for_year``.
             operating = [idx for idx, _frac in idx_fracs if construction_by_index.get(idx) is False]
-            if operating:
+            if operating and max(operating) > selected:
                 return max(operating)
         return selected
     period_fracs: dict[int, float] = {}

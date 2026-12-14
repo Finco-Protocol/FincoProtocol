@@ -180,6 +180,24 @@ def test_periods_without_a_construction_flag_keep_the_existing_rule():
     assert _payment_period_for_year(2031, frags, by) == 0
     assert _payment_period_for_year_lean(2031, [(f.source_period_index, f.allocation_fraction) for f in frags],
                                          {i: p.period_end for i, p in by.items()}) == 0
+    # The shape _build_tax_plan produces for unflagged periods: a map of None values.
+    assert _payment_period_for_year_lean(2031, [(f.source_period_index, f.allocation_fraction) for f in frags],
+                                         {i: p.period_end for i, p in by.items()}, {i: None for i in by}) == 0
+
+
+def test_operating_period_before_the_selected_construction_period_never_pulls_payment_earlier():
+    """Defensive: on a (non-real) axis where an operating period precedes the construction candidate, the payment
+    is never moved earlier than the existing rule's choice."""
+    by = _axis([(date(2031, 1, 1), date(2031, 7, 1), False), (date(2031, 7, 1), date(2032, 1, 1), True)])
+    assert _both(2031, by) == 1
+
+
+def test_clean_adapter_fixes_the_cash_tax_lag_at_zero():
+    """The released clean cash-tax convention is TAX_YEAR_LAST_PERIOD with lag 0, so the corrected base period is the
+    payment period; a lag would apply on top of it exactly as for every other year."""
+    import inspect
+    import financial_engine.adapters.tax_inputs as adapter
+    assert "cash_tax_payment_lag_periods=0," in inspect.getsource(adapter)
 
 
 def test_twins_agree_on_every_generated_axis():
