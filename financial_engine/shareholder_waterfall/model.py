@@ -974,14 +974,27 @@ def run_project_shareholder_waterfall_model(
                     _override = tuple(_fin_shl_in.construction_periods_override)
                     _post = _fin_shl_in.post_construction_principal_contribution_keur
                     _funding_rows = tuple(getattr(getattr(financing, "construction_funding", None), "periods", ()) or ())
-                    if len(_funding_rows) == len(_override):
-                        _final_draws = tuple(float(r.sponsor_shl_cash_contribution_keur) for r in _funding_rows)
-                        _override = tuple(dataclasses.replace(row, draw_keur=draw)
-                                          for row, draw in zip(_override, _final_draws))
-                        if _post:
-                            # Same expression the authority uses for its final post-construction principal
-                            # (typed PRO_RATA path), over the same final draws.
-                            _post = max(0.0, financing.derived_shl_cash_principal_keur - sum(_final_draws))
+                    _tail = _override[len(_funding_rows):]
+                    if len(_funding_rows) > len(_override) or any(row.draw_keur != 0.0 for row in _tail):
+                        # Never fall back silently to the solver-iterate draws.
+                        raise ValueError(
+                            "WATERFALL_SHL_FINAL_DRAWS_UNBINDABLE: construction funding has "
+                            f"{len(_funding_rows)} period(s) for {len(_override)} SHL construction period(s)")
+                    # Final draws: the funding contributions, then the authority's explicit zero tail (PR9 typed
+                    # periods beyond the funded construction rows carry 0.0 draws).
+                    _final_draws = tuple(float(r.sponsor_shl_cash_contribution_keur) for r in _funding_rows) + tuple(
+                        0.0 for _ in _tail)
+                    _override = tuple(dataclasses.replace(row, draw_keur=draw)
+                                      for row, draw in zip(_override, _final_draws))
+                    from finco_core.inputs._models import SponsorFundingTimingPolicy as _TimingPolicy
+                    if (_fin_shl_in.construction_period_end_dates_override is not None
+                            and getattr(project_inputs.financing, "sponsor_funding_timing_policy", None)
+                            == _TimingPolicy.PRO_RATA_CONSTRUCTION):
+                        # Typed PRO_RATA: the authority's final post-construction principal, same expression over
+                        # the same final draws (whatever its last iterate held).
+                        _post = max(0.0, financing.derived_shl_cash_principal_keur - sum(_final_draws))
+                    else:
+                        _post = 0.0          # every other path: the authority's final post-construction principal
                     shl_model_input = dataclasses.replace(
                         shl_model_input,
                         construction_periods_override=_override,
