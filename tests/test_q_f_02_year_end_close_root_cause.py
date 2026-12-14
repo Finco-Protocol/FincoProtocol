@@ -221,3 +221,70 @@ def test_twins_agree_on_every_generated_axis():
                 _both(year, by)
                 n += 1
     assert n > 100
+
+
+# ── Shared tax-loss ledger placement (reuses the payment-period rule; presentation only) ─────────────────────
+def _annual(year, idx, opening, generated, used, closing):
+    return SimpleNamespace(tax_year=year, period_indices=tuple(idx), loss_opening_keur=opening, loss_expired_keur=0.0,
+                           loss_used_keur=used, loss_generated_keur=generated, loss_closing_keur=closing)
+
+
+def test_one_day_cod_year_ledger_row_sits_on_the_operating_period_with_its_payment():
+    from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+    by = _axis([(date(2030, 12, 31), date(2031, 6, 30), True), (date(2031, 6, 30), date(2031, 12, 31), True),
+                (date(2031, 12, 31), date(2032, 6, 30), False), (date(2032, 6, 30), date(2032, 12, 31), False)])
+    pl = place_annual_loss_ledger([_annual(2030, (0,), 0, 5, 0, 5), _annual(2031, (0, 1, 2), 5, 7, 0, 12),
+                                   _annual(2032, (2, 3), 12, 0, 12, 0)], list(by.values()))
+    assert pl.available and {y.tax_year: y.period_index for y in pl.years} == {2030: 0, 2031: 2, 2032: 3}
+    assert pl.per_period[1] == (5, 0.0, 5) and pl.per_period[2] == (5, 0, 12) and pl.per_period[3] == (12, 12, 0)
+
+
+def test_two_tax_years_on_one_period_are_explicitly_unplaceable_never_merged():
+    """Annual axis [31 Dec, 31 Dec): the period holding the one-day COD year also ends the next tax year. Both annual
+    records stay visible with their stocks; the per-period ledger is unavailable with a named reason (no zeroing)."""
+    from financial_engine.tax.loss_ledger_placement import place_annual_loss_ledger
+    by = _axis([(date(2030, 12, 31), date(2031, 12, 31), True), (date(2031, 12, 31), date(2032, 12, 31), False),
+                (date(2032, 12, 31), date(2033, 12, 31), False)])
+    pl = place_annual_loss_ledger([_annual(2031, (0, 1), 0, 4, 0, 4), _annual(2032, (1, 2), 4, 0, 3, 1)],
+                                  list(by.values()))
+    assert not pl.available and pl.per_period == {} and pl.reason and "2032" in pl.reason
+    assert [(y.tax_year, y.opening_keur, y.closing_keur) for y in pl.years] == [(2031, 0, 4), (2032, 4, 1)]
+
+
+def test_nonzero_lag_applies_on_top_of_the_corrected_base_and_leaves_the_liability_unchanged(monkeypatch):
+    """The released clean adapter fixes the lag at 0; with a (test-forced) lag of 1 the COD-year CIT moves to the
+    period after the corrected base, exactly as every other year's payment does. Accrual and liability unchanged."""
+    import financial_engine.adapters.tax_inputs as tax_inputs
+    import app.services.production_financial_authority as authority
+
+    pi = Q.project(Q.scenario(YEAR_END_FC_IDS[0]), "S")
+    base = canonical_run(pi, source_id="q_f_02_lag0")
+    real = tax_inputs.build_tax_contract_from_project_inputs
+
+    def lag_one(*a, **kw):
+        contract = real(*a, **kw)
+        return dataclasses.replace(contract, policy=dataclasses.replace(contract.policy, cash_tax_payment_lag_periods=1))
+
+    monkeypatch.setattr(tax_inputs, "build_tax_contract_from_project_inputs", lag_one)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        lagged = canonical_run(pi, source_id="q_f_02_lag1")
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
+    out = []
+    for result in (base, lagged):
+        model = result.g2c_result.financing_result.project_model_result
+        tax = model.tax_and_cfads
+        periods = list(model.periods)
+        cash = dict(zip(tax.period_indices, tax.corporate_tax_cash_keur))
+        cod = next(p for p in periods if not p.is_construction)
+        annual = {a.tax_year: a for a in tax.annual_results}
+        out.append((cod.period_index, _d(annual[cod.period_start.year].current_tax_liability_keur),
+                    {p.period_index: _d(cash[p.period_index]) for p in periods},
+                    [p.period_index for p in periods if p.is_construction]))
+    (cod0, liab0, cash0, cons), (cod1, liab1, cash1, _) = out
+    assert cod0 == cod1 and abs(liab0 - liab1) <= TOL and liab0 > 0
+    assert all(cash0[i] == 0 and cash1[i] == 0 for i in cons)                  # never paid in construction
+    assert abs(cash0[cod0] - liab0) <= TOL                                      # lag 0: the corrected base
+    assert cash1[cod0] == 0 and abs(cash1[cod0 + 1] - liab1) <= Decimal("0.01")  # lag 1: base + 1 (+ next year's
+    # share of that period is 0 here: the next year's base is cod0 + 1 under S, so lag 1 moves it to cod0 + 2)
