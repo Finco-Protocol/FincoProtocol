@@ -452,3 +452,47 @@ def test_pro_rata_model_schedule_equals_independent_dated_decimal_oracle():
     second = _d(funding[1].sponsor_shl_cash_contribution_keur)
     assert abs(Decimal("1587.407707044468") - total - second * rate * Decimal(181) / Decimal(365)) <= TOL
     assert abs(_d(fin.shl_construction_pik_keur) - total) <= TOL
+
+
+def test_waterfall_shl_schedule_uses_the_authority_final_draws_not_the_solver_iterate():
+    """OD-1 B single contract: the waterfall SHL schedule's construction draws are the financing authority's FINAL
+    per-period SHL cash contributions (its construction funding), not the draws of its last solver iterate, so the SHL
+    balance meets the construction columns, S&U and COD retained earnings with no residual at COD."""
+    import json
+    from app.workbook.equity_shl_config import apply_config as _apply
+    from test_finco58_equity_shl_engine_oracles import _eq_shl_doc
+    doc = _eq_shl_doc(mode="SHARE_CAPITAL_THEN_SHL", share_capital=1000.0, share_premium=0.0, other_equity=0.0,
+                      coupon_pct=8.0, pik_enabled=True, pik_method="COMPOUND_PERIODIC", repay="CASH_SWEEP",
+                      timing_basis="COD_RELATIVE", timing_policy="ALL_AT_FC")
+    run = run_clean_production(_apply(create_generic_solar_reference(), json.dumps(doc)))
+    fin = run.g2c_result.financing_result
+    shl = fin.project_model_result.shareholder_loan
+    pos = {int(i): k for k, i in enumerate(shl.period_indices)}
+    cons = [p.period_index for p in fin.project_model_result.periods if p.is_construction]
+    draws = [shl.shl_drawdown_keur[pos[i]] for i in cons]
+    assert draws == [r.sponsor_shl_cash_contribution_keur for r in fin.construction_funding.periods]   # bit-exact
+    assert sum(draws) == fin.derived_shl_cash_principal_keur
+    bs = {b.period_index: b for b in run.financial_statements_result.balance_sheet_periods}
+    first_op = next(p.period_index for p in fin.project_model_result.periods if not p.is_construction)
+    assert bs[cons[-1]].shl_balance_keur == bs[first_op].shl_balance_keur                              # no jump at COD
+
+
+def test_unbindable_final_draws_fail_closed(monkeypatch):
+    """A construction funding that cannot carry the authority's final draws (non-zero iterate draw beyond the funded
+    rows) is refused with a named reason instead of silently keeping the solver-iterate draws."""
+    import financial_engine.shareholder_waterfall.model as wf
+    import app.services.production_financial_authority as authority
+    real = wf.run_project_financing_model
+
+    def shorter(*a, **kw):
+        fin = real(*a, **kw)
+        rows = fin.construction_funding.periods
+        return _rep(fin, construction_funding=_rep(fin.construction_funding, periods=tuple(rows[:0])))   # nonzero draw unfunded
+
+    monkeypatch.setattr(wf, "run_project_financing_model", shorter)
+    authority._POLICY_RUN_CACHE.clear()
+    try:
+        with pytest.raises(Exception, match="WATERFALL_SHL_FINAL_DRAWS_UNBINDABLE"):
+            run_clean_production(CASES["solar_all_at_fc_pik_g30"]())
+    finally:
+        authority._POLICY_RUN_CACHE.clear()
