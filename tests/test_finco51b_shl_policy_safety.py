@@ -12,6 +12,7 @@ import json
 import sqlite3
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from playwright.sync_api import expect
 
@@ -89,7 +90,15 @@ def _api_write_policy(context, base: str, project_code: str, raw_value: str) -> 
 
 
 def _api_read_policy(context, base: str, project_code: str) -> str:
-    sf = context.request.get(f"{base}/v2/model-react/fields/project_setup", params={"project": project_code}).json()
+    # Observe the actual saved policy using this fixture's signed-in session. A one-shot
+    # read avoids the Playwright API sidecar's idle pooled loopback sockets across long
+    # browser interactions. HTTP or transport failure still fails the test (no retries).
+    url = f"{base}/v2/model-react/fields/project_setup"
+    cookies = {cookie["name"]: cookie["value"] for cookie in context.cookies(url)}
+    response = httpx.get(url, params={"project": project_code}, cookies=cookies,
+                         timeout=30.0, trust_env=False)
+    response.raise_for_status()
+    sf = response.json()
     field = next(f for f in sf["fields"] if f["field_id"] == "debt.valuation.configuration")
     return str(field.get("value") or "")
 

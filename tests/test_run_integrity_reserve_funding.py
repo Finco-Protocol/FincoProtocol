@@ -98,3 +98,18 @@ def test_model_reserve_draw_is_carried_into_new_committed_evidence():
     assert ev["cash"][0]["reserve_funding"]["draw"] == 30.0
     check = check_no_unfunded_deficit(ev)
     assert check.status is CheckStatus.PASS and check.reason_code == "RESERVE_FUNDED_PRE_RESERVE_DEFICIT"
+
+
+@pytest.mark.parametrize("balance_rows", [
+    [],
+    [{"period_index": 2, "unrestricted_cash": 0.0, "dsra_balance": 15.0, "distribution_account": 0.0}],
+    [{"period_index": 3, "unrestricted_cash": None, "dsra_balance": 15.0, "distribution_account": 0.0}],
+])
+def test_known_deficit_without_complete_same_period_post_reserve_balance_is_fail(balance_rows):
+    ev = _evidence()
+    del ev["cash"][0]["reserve_funding"]
+    ev["balance_sheet"] = balance_rows
+    check = check_no_unfunded_deficit(ev)
+    assert check.status is CheckStatus.FAIL
+    assert check.reason_code == "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE"
+    assert check.max_abs_deviation == 30.0

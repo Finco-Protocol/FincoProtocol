@@ -305,9 +305,13 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
             continue
         pidx = c.get("period_index")
         bs_row = bs_by_period.get(pidx) if type(pidx) is int else None
+        if bs_row is None or not _complete(bs_row, "unrestricted_cash", "dsra_balance", "distribution_account"):
+            # A known deficit with no usable same-period post-reserve Balance Sheet has
+            # always been a hard failure. Do not downgrade it to missing historic trace.
+            worst_unfunded = max(worst_unfunded, -pre_val)
+            continue
         movement = c.get("reserve_funding")
-        if (bs_row is None or not _complete(bs_row, "unrestricted_cash", "dsra_balance", "distribution_account")
-                or not isinstance(movement, Mapping)
+        if (not isinstance(movement, Mapping)
                 or not _complete(movement, "opening", "cash_before", "draw", "release", "top_up", "closing", "cash_after")
                 or movement.get("mode") not in ("none", "cash_dsra", "dsrf")):
             missing_funding = True
