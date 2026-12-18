@@ -97,6 +97,16 @@ def test_one_review_balancing_conflict_is_pointed_at_and_resolved_then_one_save_
         expect(bar).to_have_attribute("data-unsaved", "0")
         assert _runs(context, live_server, code) == []                                                   # Save never ran the model
         expect(page.locator("[data-wf-run='true']")).to_be_enabled(timeout=30000)                        # Run is ready after the confirmed Save
+        # A fresh page must hydrate the one saved basis, with no draft or automatic Run.
+        before_reload = len(sent)
+        page.reload()
+        page.wait_for_selector("[data-input-grid='canonical']", timeout=30000)
+        expect(_cell(page, PCT)).to_have_value(re.compile(r"^1(?:[.,]0+)?$"))
+        expect(_cell(page, MWH)).to_have_value(re.compile(r"^0(?:[.,]0+)?$"))
+        expect(bar).to_have_attribute("data-unsaved", "0")
+        expect(page.locator("[data-wf-run='true']")).to_be_enabled()
+        assert _runs(context, live_server, code) == []
+        assert not [r for r in sent[before_reload:] if "/workbook/save" in r[1] or "/workbook/run" in r[1]]
         n_posts = len(sent)
         explicit_run(page)                                                                               # the separate deliberate Run, through the UI
         assert len(_runs(context, live_server, code)) == 1
