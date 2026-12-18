@@ -76,10 +76,14 @@ def validate_project_inputs(inputs) -> tuple[ValidationIssue, ...]:
         issues.append(ValidationIssue("error", "target_dscr", "Target DSCR must exceed 1.0"))
     if fin.lockup_dscr <= 1.0:
         issues.append(ValidationIssue("error", "lockup_dscr", "Lockup DSCR must exceed 1.0"))
-    if fin.senior_tenor_years <= 0:
-        issues.append(ValidationIssue("error", "senior_tenor_years", "Senior tenor must be positive"))
-    if fin.senior_tenor_years > info.horizon_years:
-        issues.append(ValidationIssue("error", "senior_tenor_years", "Senior tenor cannot exceed horizon"))
+    # The explicitly typed zero-facility path has no Senior tenor to validate.
+    # This never infers all-equity from zero gearing or from an unsuccessful debt solve.
+    from finco_core.inputs._models import DebtSizingMode
+    if getattr(fin, "debt_sizing_mode", None) is not DebtSizingMode.NO_SENIOR_FACILITY:
+        if fin.senior_tenor_years <= 0:
+            issues.append(ValidationIssue("error", "senior_tenor_years", "Senior tenor must be positive"))
+        if fin.senior_tenor_years > info.horizon_years:
+            issues.append(ValidationIssue("error", "senior_tenor_years", "Senior tenor cannot exceed horizon"))
     if capex.total_capex < 0:
         issues.append(ValidationIssue("error", "capex.total_capex", "CapEx cannot be negative"))
     if capex.total_capex == 0:

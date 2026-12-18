@@ -13,7 +13,7 @@ import json
 import math
 from typing import Any
 
-from app.run_integrity.contracts import EVIDENCE_SCHEMA
+from app.run_integrity.contracts import EVIDENCE_SCHEMA, TOL_KEUR
 
 
 def _num(value: Any) -> float | None:
@@ -152,10 +152,27 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
 
 def _cash(model) -> list[dict[str, Any]]:
     post = model.post_senior_cash
-    return [
-        {"period_index": int(i), "cash_after_senior_before_reserves": _num(v)}
-        for i, v in zip(post.period_indices, post.cash_after_senior_before_reserves_keur)
-    ]
+    reserve = getattr(model, "cash_dsra", None)
+    reserve_by_period = {row.period_index: row for row in getattr(reserve, "period_results", ())}
+    rows = []
+    for i, v in zip(post.period_indices, post.cash_after_senior_before_reserves_keur):
+        row = {"period_index": int(i), "cash_after_senior_before_reserves": _num(v)}
+        movement = reserve_by_period.get(i)
+        if movement is not None and not movement.is_construction and v < -TOL_KEUR:
+            # Additive evidence only for a material shortfall. No requirement or closing balance
+            # alone proves that previously funded reserve cash actually came back as cash.
+            row["reserve_funding"] = {
+                "mode": reserve.mode,
+                "opening": _num(movement.opening_balance_keur),
+                "cash_before": _num(movement.cash_before_dsra_keur),
+                "draw": _num(movement.draw_to_cover_shortfall_keur),
+                "release": _num(movement.release_keur),
+                "top_up": _num(movement.top_up_keur),
+                "closing": _num(movement.closing_balance_keur),
+                "cash_after": _num(movement.cash_after_dsra_keur),
+            }
+        rows.append(row)
+    return rows
 
 
 def _balance_sheet(clean_run) -> list[dict[str, Any]]:

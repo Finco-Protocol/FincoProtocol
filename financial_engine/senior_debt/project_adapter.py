@@ -186,6 +186,36 @@ def build_senior_debt_contract_from_project_inputs(
             f"by the clean senior-debt source contract. ANNUAL and QUARTERLY require "
             f"end-to-end operating-period proof before enablement."
         )
+    if sizing_mode == SeniorDebtSizingMode.EXPLICIT_SCHEDULE:
+        # The existing forward roll and maturity integrity fence need a non-empty
+        # canonical axis even with no facility. Use the first operating row as a
+        # zero-only technical anchor, not a contractual tenor or maturity date.
+        # The published terminal status remains NOT_APPLICABLE; no raw input is edited.
+        if not op_only:
+            raise ValueError("NO_SENIOR_FACILITY_REQUIRES_OPERATING_PERIOD")
+        anchor = op_only[0].period_index
+        return SeniorDebtPolicy(
+            policy_id="clean-project-senior-debt-v1",
+            policy_version="1.0.0",
+            sizing_mode=sizing_mode,
+            target_dscr=fin.target_dscr,
+            maximum_gearing=None,
+            annual_fixed_rate=0.0,
+            periods_per_year=periods_per_year,
+            day_count_convention=day_count,
+            repayment_start_period_index=anchor,
+            maturity_period_index=anchor,
+            convergence_tolerance_keur=1e-4,
+            convergence_relative_tolerance=1e-9,
+            maximum_iterations=200,
+            permit_terminal_balloon=False,
+        ), SeniorDebtInputs(
+            eligible_project_cost_keur=0.0,
+            initial_debt_guess_keur=0.0,
+            period_rates=(),
+            explicit_principal_schedule=(),
+            opening_debt_balance_keur=0.0,
+        )
     tenor_periods = fin.senior_tenor_years * periods_per_year
     if quarterly_policy is not None and quarterly_policy.date_authoritative:
         from finco_core.engine.period_engine import semiannual_row_ends
@@ -311,18 +341,6 @@ def build_senior_debt_contract_from_project_inputs(
     # eligible_project_cost_keur, so the two formulations are equivalent.
     # For projects with financing costs the seed underestimates eligible_cost but
     # convergence to the correct COMBINED_MINIMUM result is unaffected.
-    if sizing_mode == SeniorDebtSizingMode.EXPLICIT_SCHEDULE:
-        # NO_SENIOR_FACILITY: exact zero balance and an empty principal schedule (no epsilon debt, no sizing).
-        return policy, SeniorDebtInputs(
-            eligible_project_cost_keur=0.0,
-            initial_debt_guess_keur=0.0,
-            period_rates=period_rates,
-            explicit_principal_schedule=(),
-            opening_debt_balance_keur=0.0,
-            period_dscr_targets=dscr_targets,
-            period_debt_service_availability=avail,
-        )
-
     inputs = SeniorDebtInputs(
         eligible_project_cost_keur=eligible_cost,
         initial_debt_guess_keur=(

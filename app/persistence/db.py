@@ -17,8 +17,6 @@ _LIFECYCLE_TRANSACTION = ContextVar("wf03_transaction", default=None)
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 DB_PATH = os.getenv("FINCO_DB_PATH", os.path.join(DATA_DIR, "finco_runs.db"))
 
-os.makedirs(DATA_DIR, exist_ok=True)
-
 
 def get_connection():
     """Return a fresh SQLite connection with schema ensured (full idempotent routine once per file and schema
@@ -28,6 +26,17 @@ def get_connection():
     # WAL transitions and check/initialise/record form one process-local critical
     # section. Returned connections are used outside this lock as before.
     with _SCHEMA_INIT_LOCK:
+        # Importing compute services must not initialize a database directory. At the first
+        # storage operation, prepare only the actual configured path, never package DATA_DIR
+        # when FINCO_DB_PATH points elsewhere. Keep SQLite special addresses untouched.
+        db_path = os.fsdecode(DB_PATH)
+        if db_path and db_path != ":memory:" and not db_path.startswith("file:"):
+            parent = os.path.dirname(os.path.abspath(db_path))
+            if not os.path.isdir(parent):
+                try:
+                    os.makedirs(parent, exist_ok=True)
+                except OSError as exc:
+                    raise sqlite3.OperationalError("unable to prepare configured database directory") from exc
         conn = sqlite3.connect(DB_PATH, timeout=30.0, isolation_level=None)
         try:
             conn.row_factory = sqlite3.Row

@@ -38,6 +38,17 @@ def _d(v):
     return Decimal(str(v))
 
 
+def _assert_cash_cit_total(paid, liability):
+    assert abs(paid - liability) <= TOL, (paid, liability)
+
+
+def test_cash_cit_total_reconciliation_rejects_both_directions():
+    _assert_cash_cit_total(Decimal("100.0000005"), Decimal("100"))
+    for paid in (Decimal("99"), Decimal("101")):
+        with pytest.raises(AssertionError):
+            _assert_cash_cit_total(paid, Decimal("100"))
+
+
 def _assert_dated_payment_and_balance(result, expect_payment: bool):
     """Independent dated checks on a run: where the COD-year CIT is paid, payable roll, cash, every balance check."""
     fs = result.financial_statements_result
@@ -64,7 +75,7 @@ def _assert_dated_payment_and_balance(result, expect_payment: bool):
         # Paid exactly once, in the operating period containing the tax year end (TAX_YEAR_LAST_PERIOD, no lag here);
         # no other tax year ends inside that period in these fixtures. Independent of the selector: dates only.
         assert abs(cash_tax[holder.period_index] - liability) <= TOL, (cash_tax[holder.period_index], liability)
-        assert sum(cash_tax.values()) - sum(_d(a.current_tax_liability_keur) for a in annual.values()) <= TOL
+        _assert_cash_cit_total(sum(cash_tax.values()), sum(_d(a.current_tax_liability_keur) for a in annual.values()))
     # Payable roll: change in net CIT payable == accrual - cash tax, on every column (settles once, never twice).
     bs = sorted(fs.balance_sheet_periods, key=lambda b: b.period_index)
     IS = {p.period_index: p for p in fs.income_statement_periods}
