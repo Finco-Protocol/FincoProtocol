@@ -17,7 +17,9 @@ import { ppaBaselines, ppaStageInputs } from "../editing/ppaStaging";
 import { plain } from "../productLanguage";
 import { calendarFrom, dateGuidance, type DateGuidance } from "./contractDates";
 import { RevenueCoveragePanel } from "./RevenueCoveragePanel";
-import { R04CapReview } from "./R04CapReview";
+import { CommissioningPreview } from "./CommissioningPreview";
+import { operatingContractWindow, type coverageProjectBasis } from "./contractCoverage";
+import { R04CapReview, useRevenuePhysicalReview } from "./R04CapReview";
 import {
   applyPpaType, buildContractPayload, contractClass, countContractEdits, duplicatePpa, newRevenueStream, parseContractModel,
   ppaTypeState, PPA_TYPE_UNAVAILABLE, streamSummary, validateContractModel, type ContractModel, type PpaTypeValue, type StreamDraft,
@@ -34,6 +36,7 @@ interface Props {
   protectedReference: boolean;
   contracts: Record<string, unknown>;
   save: RevenueSave;
+  coverageBasis?: ReturnType<typeof coverageProjectBasis>;
   /** True while the project changed after this projection was read: its CAS identity is older than the project, so Save waits for the refresh. */
   refreshing?: boolean;
   onSaved?: () => void;
@@ -90,14 +93,18 @@ function cloneModel(model: ContractModel): ContractModel {
   return JSON.parse(JSON.stringify(model)) as ContractModel;
 }
 
-export function PpaContractsEditor({ project, protectedReference, contracts, save, refreshing = false, onSaved }: Props) {
+export function PpaContractsEditor({ project, protectedReference, contracts, save, coverageBasis = null, refreshing = false, onSaved }: Props) {
   const raw = typeof contracts.raw === "string" ? (contracts.raw as string) : "";
   const hasContract = contracts.active === true && raw.trim() !== "";
   const technology = String(contracts.technology ?? "");
+  const projectCod = String(contracts.project_cod ?? "");
+  const canPreviewCommissioning = (technology === "solar" || technology === "wind") && !protectedReference;
+  const commissioning = canPreviewCommissioning ? <CommissioningPreview project={project} cod={projectCod}
+    months={coverageBasis?.cod === projectCod ? coverageBasis.constructionMonths : null} savedHash={refreshing ? "" : save.content_hash} /> : null;
   const scope = plain(String(contracts.scope ?? "Project / Base case"));
-  const operatingWindow = (contracts.operating_window ?? null) as { start: string; end: string } | null;
   // Exact-date contracts on OD-TIME-01 may switch inside a reporting period. Only legacy mode requires row boundaries.
-  const datedCalendar = String(contracts.date_authority_version ?? "").startsWith("OD-TIME-01/");
+  const datedCalendar = String(contracts.date_authority_version ?? "") === "OD-TIME-01/v1";
+  const operatingWindow = operatingContractWindow(contracts.operating_window, datedCalendar);
   const calendar = useMemo(() => datedCalendar ? null : calendarFrom(contracts), [contracts, datedCalendar]);
   // FINCO46: per-row price curves are a legacy-calendar feature; the server says so (with its typed reason) before Save.
   const curveUnsupported = contracts.price_curve_supported === false
@@ -236,6 +243,16 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
   useReportPending("revenue-ppa", inFlight || lockedByUnknown);
   const singleFlight = useSingleFlight();
   const readOnly = protectedReference || inFlight || lockedByUnknown || staleDraft || waitingForReadback;
+  const physicalReviewJson = useMemo(() => {
+    if (protectedReference || refreshing || staleDraft || lockedByUnknown || waitingForReadback || !draft?.streams.some(isAnnual) ||
+        Object.keys(pctErrors).length || Object.keys(validateContractModel(withSourceDefaults(draft))).length ||
+        draft.streams.some((s,i)=>indexedIntent[i] && !(Number(s.indexation_rate)>0))) return null;
+    const source=creating ? JSON.stringify({version:2,technology,indexation_basis:"OPERATING_YEAR",streams:[]}) : raw;
+    return buildContractPayload(source,withSourceDefaults(draft));
+  },[draft,raw,creating,technology,protectedReference,refreshing,staleDraft,lockedByUnknown,waitingForReadback,pctErrors,indexedIntent]);
+  const physicalReview=useRevenuePhysicalReview({project,csrfToken:save.csrf_token,contentHash:save.content_hash,contractsJson:physicalReviewJson});
+  const proof=physicalReview.result?.kind==="ok" && physicalReview.result.applicable && !physicalReview.result.stale
+    ? physicalReview.result.review : null;
 
   /** "Indexed PPA" chosen but no rate above 0 yet: a presentation-level refusal (the canonical parser still validates every saved value). */
   const intentErrors = (model: ContractModel): Record<string, string> => Object.fromEntries(
@@ -327,6 +344,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
           ? "Templates are read-only. Start a project from this template to define contracts."
           : "Guided contract creation is available for Solar and Wind projects."}</p>}
         {creating && draft && renderEditor(draft, true)}
+        {commissioning}
         <p className="fm-info-note" data-ppa-release-limits="true">
           Solar and Wind support physical PPAs, explicit Merchant sales and two-way CfDs backed by a Merchant reference. Period revenue appears in Statements after a Run; this editor does not price the draft.
         </p>
@@ -384,7 +402,8 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
           <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24 || model.streams.some(isAnnual) || !model.streams.some(s=>s.type==="merchant")} data-add-cfd="true" onClick={()=>add("cfd")}>+ Add two-way CfD</button>
           {model.streams.some(isAnnual) ? <small>Fixed annual quantities do not support CfD overlays.</small> : !model.streams.some(s=>s.type==="merchant") && <small>Add a physical Merchant sale before a CfD.</small>}
         </div>
-        <RevenueCoveragePanel streams={model.streams} horizon={operatingWindow} />
+        <RevenueCoveragePanel streams={model.streams} horizon={operatingWindow} projectCod={projectCod}
+          grossAnnualBasis={refreshing || staleDraft ? null : coverageBasis?.grossAnnualMWh ?? null} physicalReview={proof} />
         {order.map((i) => {
           const s = model.streams[i];
           const preserved = model.preservedKeys[i] ?? [];
@@ -531,8 +550,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
           );
         })}
         {model.streams.some(isAnnual) && !protectedReference && (
-          <R04CapReview project={project} csrfToken={save.csrf_token} contentHash={save.content_hash}
-                        contractsJson={Object.keys(validateContractModel(withSourceDefaults(model))).length === 0 ? buildContractPayload(baseRaw, withSourceDefaults(model)) : null} />
+          <R04CapReview contractsJson={physicalReviewJson} result={physicalReview.result} pending={physicalReview.pending} />
         )}
         <div className="fm-toolbar wf-toolbar" style={{ flexWrap: "wrap" }}>
           <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || refreshing || (!isCreate && editCount === 0)}
@@ -631,6 +649,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
         </div>
       )}
       {draft && renderEditor(draft, false)}
+      {commissioning}
     </section>
   );
 }

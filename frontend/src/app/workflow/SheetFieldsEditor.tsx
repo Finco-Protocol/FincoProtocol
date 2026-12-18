@@ -74,9 +74,11 @@ interface Props {
   reloadKey?: number;
   /** Canonical assumption grid rows on the same page (field id -> grid row editable). A field the grid already shows is not rendered a second time here, unless only this editor can edit it (typed dates/selects, identity, capacity). */
   coveredByGrid?: ReadonlyMap<string, boolean>;
+  /** Optional read-only consumer of the same settled canonical projection. */
+  onProjection?: (data: SheetFieldsPayload | null) => void;
 }
 
-export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0, coveredByGrid }: Props) {
+export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0, coveredByGrid, onProjection }: Props) {
   const fetcher = useCallback(() => fetchSheetFields(project, sheet), [project, sheet]);
   const read = useCanonicalRead<SheetFieldsPayload>(fetcher, [project, sheet], [reloadKey]);
   const store = useOptionalChanges();
@@ -103,6 +105,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const singleFlight = useSingleFlight();
 
   const data = read.state === "ready" ? read.data : null;
+  useEffect(() => { onProjection?.(read.refreshing ? null : data); }, [onProjection, read.refreshing, data]);
   useEffect(() => {
     if (!data) return;
     if (staged && section) {
