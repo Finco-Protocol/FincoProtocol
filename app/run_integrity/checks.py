@@ -291,35 +291,67 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
                 worst_post = max(worst_post, -value)
                 evaluated += 1
 
-    funded_shortfalls: list[tuple[int | None, float]] = []
-    unverified_pre_deficit = 0.0
+    debt_rows = _debt_rows(evidence) or []
+    service_by_period = {row["period_index"]: row["debt_service"] for row in debt_rows
+                         if _complete(row, "period_index", "debt_service")}
+    funded_shortfalls: list[tuple[int, float]] = []
+    missing_funding = False
+    contradictory_funding = False
+    worst_unfunded = worst_post
     for c in cash:
         evaluated += 1
         pre_val = c["cash_after_senior_before_reserves"]
-        if pre_val < -TOL_KEUR:
-            pidx = c.get("period_index")
-            bs_row = bs_by_period.get(pidx) if isinstance(pidx, int) and not isinstance(pidx, bool) else None
-            # Only treat as reserve-funded when the period's post-reserve BS balances are
-            # actually present and verified non-negative; otherwise fail closed.
-            if (
-                bs_row is not None
-                and _complete(bs_row, "unrestricted_cash", "dsra_balance", "distribution_account")
-                and bs_row["unrestricted_cash"] >= -TOL_KEUR
-                and bs_row["dsra_balance"] >= -TOL_KEUR
-                and bs_row["distribution_account"] >= -TOL_KEUR
-            ):
-                funded_shortfalls.append((pidx, -pre_val))
-            else:
-                unverified_pre_deficit = max(unverified_pre_deficit, -pre_val)
+        if pre_val >= -TOL_KEUR:
+            continue
+        pidx = c.get("period_index")
+        bs_row = bs_by_period.get(pidx) if type(pidx) is int else None
+        movement = c.get("reserve_funding")
+        if (bs_row is None or not _complete(bs_row, "unrestricted_cash", "dsra_balance", "distribution_account")
+                or not isinstance(movement, Mapping)
+                or not _complete(movement, "opening", "cash_before", "draw", "release", "top_up", "closing", "cash_after")
+                or movement.get("mode") not in ("none", "cash_dsra", "dsrf")):
+            missing_funding = True
+            continue
 
-    worst_unfunded = max(worst_post, unverified_pre_deficit)
+        opening, draw, release, top_up, closing = (movement[k] for k in ("opening", "draw", "release", "top_up", "closing"))
+        if (
+            min(opening, draw, release, top_up, closing) < -TOL_KEUR
+            or top_up > TOL_KEUR  # already a deficit; no operating cash to replenish the reserve
+            or draw + release > opening + TOL_KEUR
+            or abs(movement["cash_before"] - pre_val) > TOL_KEUR
+            or abs(opening + top_up - draw - release - closing) > TOL_KEUR
+            or abs(movement["cash_after"] - (pre_val - top_up + draw + release)) > TOL_KEUR
+            or abs(bs_row["dsra_balance"] - closing) > TOL_KEUR
+            or (draw + release > TOL_KEUR and movement["mode"] != "cash_dsra")
+        ):
+            contradictory_funding = True
+            continue
+
+        # Known remaining debt-service or operating shortfall is never erased by a floored BS cash balance.
+        if movement["cash_after"] < -TOL_KEUR:
+            worst_unfunded = max(worst_unfunded, -movement["cash_after"])
+            continue
+        # A deficit funded by a draw/release only earns the *debt service* label with
+        # actual same-period Senior debt service. Older evidence can't infer it from a balance.
+        if service_by_period.get(pidx, 0.0) <= TOL_KEUR:
+            missing_funding = True
+            continue
+        funded_shortfalls.append((pidx, -pre_val))
+
     if worst_unfunded > TOL_KEUR:
         return IntegrityCheck(cid, title, CheckStatus.FAIL, "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE",
                               evaluated, worst_unfunded, TOL_KEUR,
-                              "a negative post-reserve balance (or unverified deficit) implies an unmodelled source of funds")
+                              "negative post-reserve cash or balance without an evidenced funding source")
+    if contradictory_funding:
+        return IntegrityCheck(cid, title, CheckStatus.FAIL, "RESERVE_FUNDING_MOVEMENTS_INCONSISTENT",
+                              evaluated, None, TOL_KEUR,
+                              "recorded reserve opening, movement, closing, and cash do not reconcile")
+    if missing_funding:
+        return _unavailable(cid, title, "CASH_DEFICIT_FUNDING_EVIDENCE_MISSING",
+                            "a nonnegative closing balance alone does not establish how the deficit was funded")
     if funded_shortfalls:
         summary = ", ".join(
-            f"P{p}:{amt:.2f} kEUR" if p is not None else f"{amt:.2f} kEUR"
+            f"P{p}:{amt:.2f} kEUR"
             for p, amt in funded_shortfalls[:5]
         )
         if len(funded_shortfalls) > 5:
@@ -332,7 +364,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
             evaluated,
             max(worst_post, 0.0),
             TOL_KEUR,
-            f"debt service shortfall covered by reserve in {len(funded_shortfalls)} period(s): {summary}; all post-reserve balances >= 0",
+            f"pre-reserve shortfall covered by cash reserve in {len(funded_shortfalls)} period(s): {summary} with Senior debt service; all post-reserve balances >= 0",
         )
     return IntegrityCheck(cid, title, CheckStatus.PASS, None, evaluated, max(worst_post, 0.0), TOL_KEUR)
 

@@ -17,12 +17,14 @@ FOCUSED_START = "() => document.activeElement?.matches('[data-timing-start]') ==
 def _slow_timing(page, delay_ms: int) -> None:
     """Answer every construction-timing read ``delay_ms`` late (in the page; nothing else about the read changes)."""
     page.evaluate("""(ms) => {
-        window.__timingReads = 0;
+        window.__timingReads = { saved: 0, preview: 0 };
         const original = window.fetch.bind(window);
         window.fetch = async (input, init) => {
-            const url = typeof input === 'string' ? input : input.url;
-            if (url.includes('/v2/model-react/construction-timing')) {
-                window.__timingReads += 1;
+            const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+            if (url.pathname === '/v2/model-react/construction-timing') {
+                // Both read the same route. A parameterized plan is not a second saved-value read.
+                const planner = ['start', 'months', 'end'].some((key) => url.searchParams.has(key));
+                window.__timingReads[planner ? 'preview' : 'saved'] += 1;
                 const response = await original(input, init);
                 await new Promise(r => setTimeout(r, ms));
                 return response;
@@ -49,6 +51,8 @@ def test_grid_and_setup_jumps_focus_the_start_after_a_slow_timing_read_every_tim
     context, page, record, errors = session(browser, live_server, "finco53e-timing-focus", "wind")
     try:
         _open_inputs(page, live_server, record.project_code)
+        # Exclude the initial mount and its legitimate, debounced plan from the measured remounts.
+        page.wait_for_selector("[data-timing-plan='valid']", timeout=30000)
         _slow_timing(page, 1200)                                                  # far beyond the old 15-frame budget
         for round_ in range(3):                                                  # repeated open/close through the one link
             # FINCO61: ONE link to the one construction-timing group (the grid no longer repeats the timing scalar).
@@ -60,7 +64,9 @@ def test_grid_and_setup_jumps_focus_the_start_after_a_slow_timing_read_every_tim
                 assert page.locator("[data-timing-section]").get_attribute("open") is not None
                 assert page.locator("[data-timing-start]").count() == 1          # one timing editor, never a duplicate
                 assert page.locator("[data-timing='ready']").count() == 1
-        assert page.evaluate("window.__timingReads") == 3
+                # Wait for the ordinary preview instead of racing its debounce against the next close.
+                page.wait_for_selector("[data-timing-plan='valid']", timeout=15000)
+                assert page.evaluate("window.__timingReads") == {"saved": round_ + 1, "preview": round_ + 1}
         # Keyboard: the focused start input is a real, editable control and Tab continues inside the same editor.
         page.keyboard.press("Tab")
         assert page.evaluate("document.activeElement?.closest('[data-timing=\"ready\"]') !== null")

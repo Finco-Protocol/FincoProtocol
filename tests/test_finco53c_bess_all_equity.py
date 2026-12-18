@@ -23,13 +23,13 @@ GEARING = "debt.senior.gearing_pct"
 NA = "NOT_APPLICABLE_NO_SENIOR_DEBT"
 
 
-def _prepare(env, name, *, price_multiplier=3.0, gearing="60"):
+def _prepare(env, name, *, price_multiplier=3.0, gearing="60", horizon="6", tenor="5"):
     record = _project(env, name)
     from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
     ws = get_workspace_state(USER, record.project_id)
     snap = dict(ws.draft_snapshot)
-    snap.update(cod_date="2028-01-01", construction_months="12", horizon_years="6", tariff_eur_mwh="0", ppa_term_years="0",
-                p50_hours="0", opex_y1_keur="20", gearing_pct=gearing, interest_rate_pct="5.5", tenor_years="5",
+    snap.update(cod_date="2028-01-01", construction_months="12", horizon_years=horizon, tariff_eur_mwh="0", ppa_term_years="0",
+                p50_hours="0", opex_y1_keur="20", gearing_pct=gearing, interest_rate_pct="5.5", tenor_years=tenor,
                 target_dscr="1.3", tax_corporate_rate_pct="25")     # D2-M: explicit CIT (template default is refused)
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=snap,
                          saved_snapshot=snap, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
@@ -66,6 +66,26 @@ def _all_equity(env, record):
     assert draft["bess_financing_mode"] == "ALL_EQUITY" and float(draft["gearing_pct"]) == 0.0
 
 
+def _assert_applicable_balance_checks(periods):
+    assert any(not row["is_construction"] for row in periods), "no operating balance-sheet periods"
+    for row in periods:
+        residual = row["balance_check_keur"]
+        if row["is_construction"] and residual is None:
+            continue  # legitimately unposted construction period
+        assert isinstance(residual, (int, float)) and not isinstance(residual, bool), row["period_index"]
+        assert abs(residual) <= 0.006, (row["period_index"], residual)
+
+
+def test_all_equity_balance_check_requires_present_operating_residual():
+    rows = [{"period_index": 1, "is_construction": True, "balance_check_keur": None},
+            {"period_index": 2, "is_construction": False, "balance_check_keur": 0.0}]
+    _assert_applicable_balance_checks(rows)
+    for bad in (None, float("nan"), 0.02, -0.02):
+        rows[-1]["balance_check_keur"] = bad
+        with pytest.raises(AssertionError):
+            _assert_applicable_balance_checks(rows)
+
+
 def _assert_all_equity_run(ws):
     rs = ws.last_runtime_summary
     structure = rs["bess_financing_structure"]
@@ -86,8 +106,8 @@ def _assert_all_equity_run(ws):
             for key in ("senior_balance_keur", "senior_ds_keur", "senior_interest_keur", "senior_principal_keur", "dsra_balance_keur"):
                 assert row[key] in (0.0, None), (row["period"], key, row[key])
             assert row["dscr"] is None
+    _assert_applicable_balance_checks(ws.last_financial_statements["balance_sheet"]["periods"])
     for row in ws.last_financial_statements["balance_sheet"]["periods"]:
-        assert abs(float(row["balance_check_keur"] or 0)) <= 0.006
         assert float(row.get("senior_balance_keur") or 0) == 0.0
     for row in ws.last_financial_statements["pnl"]["periods"]:
         assert float(row.get("senior_interest_expense_keur") or 0) == 0.0
@@ -117,6 +137,36 @@ def test_all_equity_profitable_run_and_same_project_leveraged(released):
     assert rs["total_capex_keur"] == lev["total_capex_keur"]
     assert lev["total_project_uses_keur"] > rs["total_project_uses_keur"] == pytest.approx(rs["total_capex_keur"], abs=1e-6)
     assert rs["total_ebitda_keur"] == pytest.approx(lev["total_ebitda_keur"], abs=1e-6)
+
+
+def test_no_facility_storage_run_does_not_depend_on_unused_tenor(released):
+    """FIN-001: the official Save/confirm/Run path must not size a nonexistent loan."""
+    env = released
+    observed = []
+    for tenor in ("2", "15"):
+        record = _prepare(env, f"Three-year all-equity {tenor}", horizon="3", tenor=tenor)
+        _all_equity(env, record)  # real typed Save admits both, without altering the unused field
+        assert float(_draft(record)["tenor_years"]) == float(tenor)
+        assert _history(record) == 0
+        ws, _ = run(env, record)  # confirmation and explicit Run must preserve the same raw input
+        assert _history(record) == 1
+        assert float(_draft(record)["tenor_years"]) == float(tenor)
+        _assert_all_equity_run(ws)
+        assert ws.last_sponsor_schedule["summary"]["terminal_financial_state"]["senior"]["contractual_maturity_date"] is None
+        observed.append((
+            ws.last_financial_statements["pnl"]["periods"],
+            ws.last_financial_statements["pf_cash_waterfall"]["periods"],
+            [(p["date"], p["total_sponsor_net_cashflow_keur"]) for p in ws.last_sponsor_schedule["periods"]],
+            ws.last_runtime_summary["project_irr"],
+            ws.last_runtime_summary["equity_irr"],
+        ))
+    assert observed[0] == observed[1]
+    # The same 15-year input becomes relevant on an explicit switch back to real debt.
+    from app.workbook.update_service import FieldValidationError
+    with pytest.raises(FieldValidationError, match="DEBT_TENOR_EXCEEDS_HORIZON"):
+        _batch(env, record, [(MODE, "SENIOR_DEBT"), (GEARING, "60")])
+    assert _draft(record)["bess_financing_mode"] == "ALL_EQUITY"
+    assert _history(record) == 1
 
 
 def test_loss_making_all_equity_run_is_not_a_debt_sizing_refusal(released):
