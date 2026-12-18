@@ -66,6 +66,26 @@ def _all_equity(env, record):
     assert draft["bess_financing_mode"] == "ALL_EQUITY" and float(draft["gearing_pct"]) == 0.0
 
 
+def _assert_applicable_balance_checks(periods):
+    assert any(not row["is_construction"] for row in periods), "no operating balance-sheet periods"
+    for row in periods:
+        residual = row["balance_check_keur"]
+        if row["is_construction"] and residual is None:
+            continue  # legitimately unposted construction period
+        assert isinstance(residual, (int, float)) and not isinstance(residual, bool), row["period_index"]
+        assert abs(residual) <= 0.006, (row["period_index"], residual)
+
+
+def test_all_equity_balance_check_requires_present_operating_residual():
+    rows = [{"period_index": 1, "is_construction": True, "balance_check_keur": None},
+            {"period_index": 2, "is_construction": False, "balance_check_keur": 0.0}]
+    _assert_applicable_balance_checks(rows)
+    for bad in (None, float("nan"), 0.02, -0.02):
+        rows[-1]["balance_check_keur"] = bad
+        with pytest.raises(AssertionError):
+            _assert_applicable_balance_checks(rows)
+
+
 def _assert_all_equity_run(ws):
     rs = ws.last_runtime_summary
     structure = rs["bess_financing_structure"]
@@ -86,8 +106,8 @@ def _assert_all_equity_run(ws):
             for key in ("senior_balance_keur", "senior_ds_keur", "senior_interest_keur", "senior_principal_keur", "dsra_balance_keur"):
                 assert row[key] in (0.0, None), (row["period"], key, row[key])
             assert row["dscr"] is None
+    _assert_applicable_balance_checks(ws.last_financial_statements["balance_sheet"]["periods"])
     for row in ws.last_financial_statements["balance_sheet"]["periods"]:
-        assert abs(float(row["balance_check_keur"] or 0)) <= 0.006
         assert float(row.get("senior_balance_keur") or 0) == 0.0
     for row in ws.last_financial_statements["pnl"]["periods"]:
         assert float(row.get("senior_interest_expense_keur") or 0) == 0.0
