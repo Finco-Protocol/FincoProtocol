@@ -31,6 +31,7 @@ Canonical routing index for humans and coding agents. Historical and archival do
 - `tests/test_financial_activation_flags_closed.py` — AST-enforced registry of `RELEASED` vs `KNOWN_CLOSED` financial activation switches
 - `app/auth.py` — Signed cookie session (`itsdangerous`), CSRF, and fail-closed `FINCO_APP_MODE`
 - `app/mcp/v1/server.py` — Read-only MCP V1 interface over institutional API v1.1
+- [Storage rollout gate: source envelope, measured capacity and rollback](operations/STORAGE_D7_ROLLOUT_GATE.md)
 - `docs/FINANCE_INTEGRITY_REBASELINE.md` — Financial integrity domain reference
 - `docs/review/PRODUCT_TRUTH_RELEASE_MATRIX.md` — Product truth and release matrix reference
 - `docs/readiness/08_release_readiness_checklist.md` — Release readiness checklist

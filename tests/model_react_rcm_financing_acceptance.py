@@ -146,6 +146,11 @@ def test_financing_workspace_has_the_six_sections_with_authority_and_closed_stru
         assert needle in closed
     terms = page.locator("[data-senior-terms='true']").inner_text()
     api = studio(context, live_server, record.project_code)
+    # This is the Working Inputs policy beside DSRA coverage, not a reconstruction of past cash funding.
+    assert api["reserve_view"]["activation"] == "ACTIVE_VIA_GENERIC_POLICY_H1"
+    working_reserve = page.locator("[data-reserve-policy='true']").inner_text()
+    assert "next semiannual senior debt service × coverage months ÷ 6" in working_reserve
+    assert "not a sum of payments on contractual due dates" in working_reserve
     for label, value in api["senior_detail_rows"]:
         assert label.lower() in terms.lower() and (value is None or value in terms)       # labels are upper-cased by CSS
     shot(page, "overview-1440")

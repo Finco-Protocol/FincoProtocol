@@ -102,6 +102,9 @@
       <label>DSRF commitment (kEUR)<input data-f2="commitment_keur" type="number" min="0" max="1000000" step="0.01" value="{{ r.get('commitment_keur', 0) }}"></label>
       <label>DSRF commitment fee (% p.a.)<input data-f2="fee_pct" type="number" min="0" max="10" step="0.01" value="{{ r.get('fee_pct', 0) }}"></label>
     </div>
+    {% if reserve_view is defined and reserve_view.activation == 'ACTIVE_VIA_GENERIC_POLICY_H1' %}
+    <p data-auto-dsra-convention="true"><strong>Saved working policy.</strong> {{ reserve_view.target }}</p>
+    {% endif %}
     <p>CASH_DSRA funds a cash reserve in Uses. DSRF supplies standby support, not cash funding; its fee is post-Senior cash and expires at Senior maturity. No DSRF draw/replenishment engine is provided.</p>
     {% else %}<p>Legacy CAPEX reserve authority remains locked; no duplicate reserve funding input is permitted.</p>{% endif %}
   </details>

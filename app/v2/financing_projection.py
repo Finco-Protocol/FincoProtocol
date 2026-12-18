@@ -321,7 +321,12 @@ def build_reserve_view(
     coverage_months = selection.get("coverage_months")
     if activation == "ACTIVE_VIA_GENERIC_POLICY_H1":
         support_text = "Cash-funded debt service reserve (automatic H-1 policy)"
-        target_text = "Peak forward debt service coverage (H-1 automatic)"
+        # Working policy disclosure only. Do not recalculate a reserve or read working inputs into a historical run.
+        target_text = (
+            "Automatic cash DSRA estimate: next semiannual senior debt service × coverage months ÷ 6. "
+            "The peak eligible target sets initial funding. This is not a sum of payments on contractual "
+            "due dates; stub periods and uneven instalments can produce a different reserve."
+        )
         months = coverage_months
         req_metric = FinanceMetric(
             "Configured reserve requirement",
