@@ -1,5 +1,7 @@
 # FINCO53B — BESS V1 owner decision packet (standalone merchant Storage)
 
+> Historical decision record. For current source limits, measured staging capacity and rollback criteria, use the [Storage rollout runbook](../operations/STORAGE_D7_ROLLOUT_GATE.md).
+
 Status (current): **SUPERSEDED BY §11 — FINCO53G owner decision of 2026-12-05.** D1–D6 and D8 are approved as recorded in §11; the D7
 decision rule is approved and its measured-envelope status is recorded separately there (`D7_HOST_EVIDENCE_MISSING`). Sections 0–10 are
 kept unchanged as the historical record; their "PENDING / nothing approved" wording describes the state at the time they were written.

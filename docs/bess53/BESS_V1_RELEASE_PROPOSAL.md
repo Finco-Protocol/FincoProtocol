@@ -1,5 +1,7 @@
 # FINCO53 / FINCO53A — Standalone merchant BESS: release candidate and owner decisions
 
+> Historical decision record. For current source limits, measured staging capacity and rollback criteria, use the [Storage rollout runbook](../operations/STORAGE_D7_ROLLOUT_GATE.md).
+
 Status: **PROPOSAL / RELEASE CANDIDATE FOR OWNER REVIEW.** Per-decision status: `BESS_V1_OWNER_DECISION_PACKET.md` (FINCO53B). **`app/workbook/bess_config.py::ACTIVATION_ENABLED` stays the literal `False`;
 no `RELEASED` inventory entry, capability row or tier was changed in this PR.** Nothing here is financial-owner approval (the repository
 policy documents — `docs/model_v2/M7_BESS_SUCCESSOR_PROPOSAL.md`, `WF09B_FINANCIAL_OWNER_DECISIONS.md` — still read "financial release not
