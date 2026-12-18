@@ -69,6 +69,9 @@ async def react_financing_studio(request: Request, project: str, run: str | None
         identity = {"content_hash": context.identity.composite_hash, "workbook_version": context.identity.workbook_version,
                     "scenario_id": context.workspace.active_scenario_id, "scenario_name": context.workspace.active_scenario_name}
         freshness = context.freshness.state.value
+        from app.v2.solar_stack_review import available, review_token
+        if available(user, owner, context):
+            studio["solar_review"] = {"csrf_token": review_token(request, record.project_code)}
         context.validate_current()
     except _InvalidSelectedRun:
         return _json({"ok": False, "code": "INVALID_RUN_ID"}, 400)
@@ -89,6 +92,55 @@ async def react_financing_studio(request: Request, project: str, run: str | None
         "save": {"field_id": "debt.bankability.configuration", "tokens_from": "/v2/model-react/fields/debt"},
         **_jsonable(studio),
     })
+
+
+@router.post("/model-react/financing/solar-stack-review")
+async def react_solar_stack_review(request: Request):
+    """Explicit, bounded read-only candidate review; never Save, Run or export."""
+    from starlette.concurrency import run_in_threadpool
+    from app.auth import resolve_admin_session
+    from app.persistence.projects_repository import resolve_accessible_project
+    from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
+    from app.v2.solar_stack_review import available, evaluate, request_json, valid_token
+    from app.workbook.workbook_identity import WorkbookIdentityError
+    from finco_core.inputs.financing_instruments import FinancingError
+
+    user = resolve_admin_session(request)
+    if user is None:
+        return _json({"ok": False, "code": "AUTH_REQUIRED"}, 401)
+    try:
+        payload = await request_json(request)
+    except (ValueError, UnicodeError):
+        return _json({"ok": False, "code": "SOLAR_REVIEW_INVALID_REQUEST", "message": "Enter valid review terms."}, 422)
+    record, owner = resolve_accessible_project(user.user_id, payload["project"])
+    if record is None or owner != user.user_id:
+        return _json({"ok": False, "code": "PROJECT_NOT_FOUND"}, 404)
+    if not valid_token(request, record.project_code, payload["csrf_token"]):
+        return _json({"ok": False, "code": "SOLAR_REVIEW_CSRF_INVALID"}, 403)
+    try:
+        context = PostRunRequestContext.capture(owner_id=owner, project_id=record.project_id)
+        context.require_scope(owner, record.project_id)
+        if not available(user, owner, context):
+            return _json({"ok": False, "code": "SOLAR_REVIEW_SCOPE_CLOSED",
+                          "message": "Use your unarchived Solar Base working copy."}, 422)
+        if (context.identity.composite_hash != payload["content_hash"]
+                or context.identity.workbook_version != payload["workbook_version"]):
+            raise PostRunContextChanged()
+        evidence = await run_in_threadpool(evaluate, context, payload["terms"])
+        context.validate_current()
+        return _json(evidence)
+    except (PostRunContextChanged, WorkbookIdentityError, PermissionError):
+        return _json({"ok": False, "code": "SOLAR_REVIEW_STALE",
+                      "message": "Saved inputs changed. Reload Financing before reviewing again."}, 409)
+    except FinancingError as exc:
+        code = exc.code
+        return _json({"ok": False, "code": code, "message":
+            "A review is already running. Try again shortly." if code == "SOLAR_REVIEW_BUSY" else
+            "Saved inputs or entered terms are outside this review. No figures were committed."},
+            429 if code == "SOLAR_REVIEW_BUSY" else 422)
+    except ValueError:
+        return _json({"ok": False, "code": "SOLAR_REVIEW_UNAVAILABLE",
+                      "message": "Inputs could not be bound to the review."}, 422)
 
 
 def _sources_uses(context, owner: str, record) -> dict[str, Any]:

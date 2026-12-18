@@ -150,6 +150,13 @@ def classify_production_authority(project_inputs) -> AuthorityDecision:
       2. explicit G2A financing contract fields (typed-input gap);
       3. unsupported compatibility-only financing flags.
     """
+    from finco_core.inputs.solar_layered_preview import SolarLayeredPreviewInputs
+    if isinstance(project_inputs, SolarLayeredPreviewInputs):
+        return AuthorityDecision(
+            ProductionAuthorityClassification.BLOCKED_BY_TYPED_INPUT_GAP,
+            "SOLAR_LAYERED_PREVIEW_IS_NOT_RUN_AUTHORITY",
+            "The Solar Senior/Mezzanine/SHL review cannot be committed as a model Run.",
+        )
     tax = project_inputs.tax
     if not bool(getattr(tax, "clean_cash_tax_timing_enabled", False)):
         return AuthorityDecision(
