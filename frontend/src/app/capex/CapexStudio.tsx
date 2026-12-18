@@ -79,6 +79,7 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
         {binding.saved && !binding.bound && `A saved profile exists but cannot be applied (${binding.code}). The Run will refuse to execute until it is corrected or removed.`}
         {" "}Construction: {data.months} months ({data.timeline.available ? data.timeline.source : data.timeline.reason}). Save writes only this profile and never runs the model. {data.semantics.idc_and_sources_uses}
       </p>
+      <p className="rx-note">A spending profile sets when costs are incurred, not a contractual lender draw schedule. Do not enter model-calculated interest during construction again as a hard cost.</p>
       <DurationDisclosure months={data.months} saved={saved} draft={draft} />
       {orphans.length > 0 && (
         <div className="rx-banner rx-banner-stale" role="status" data-capex-orphans={orphans.length}>

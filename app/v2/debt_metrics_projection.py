@@ -305,7 +305,7 @@ def _series(entry: Any, rows: Sequence[Mapping[str, Any]], terms: T.RunTerms) ->
             "period_index": i, "date": d.get("date") or s.get("date") or r.get("date"), "year": d.get("year_index"),
             "period_in_year": d.get("period_in_year"), "label": _label(d.get("date"), d.get("year_index"), d.get("period_in_year"), ppy),
             "has_debt_service": bool(r.get("applicable")),
-            "dscr": dscr, "bank_dscr": r.get("bank_dscr"), "sizing_target_dscr": r.get("sizing_target_dscr"),
+            "dscr": dscr, "raw_recorded_dscr": _num(e.get("reported_dscr")), "bank_dscr": r.get("bank_dscr"), "sizing_target_dscr": r.get("sizing_target_dscr"),
             "llcr": llcr_map.get(i, _num(d.get("llcr"))),
             "plcr": plcr_map.get(i, _num(d.get("plcr"))),
             "base_cfads_keur": r.get("base_cfads_keur"), "bank_cfads_keur": r.get("bank_cfads_keur"),
@@ -578,6 +578,15 @@ def build_debt_metrics(entry: Any, *, integrity: Optional[Mapping[str, Any]] = N
         if not llc or llc.get("status") == "NOT_CONFIGURED" or not raw_llc_reason
         else f"This Run has no per-period PLCR series: {raw_llc_reason}"
     )
+    from app.v2.coverage_drilldown import raw_tail_evidence, weakest_period
+    weakest = weakest_period(entry, series, evaluation["achieved_min_dscr"], state, CASH_TOL_KEUR)
+    kpis = _kpis(evaluation, rows, summary, entry)
+    tail = raw_tail_evidence(series, CASH_TOL_KEUR, kpis["average_dscr"]["value"])
+    if tail and tail["average_includes_tail"] and not kpis["average_dscr"]["reproduced_from_periods"]:
+        kpis["average_dscr"]["display"] = "N/M"
+        kpis["average_dscr"]["basis"] = (
+            "The recorded average includes service below cash resolution. Raw average is retained; "
+            "no covenant threshold or raw payment changed.")
     return {
         "schema": SCHEMA, "available": available,
         "reason": "" if available else (problem or "No committed Senior-debt period evidence for this Run."),
@@ -591,7 +600,7 @@ def build_debt_metrics(entry: Any, *, integrity: Optional[Mapping[str, Any]] = N
         },
         "evaluation": evaluation,
         "covenant_table": _covenant_table(evaluation, rows, summary, lockup) if available else [],
-        "kpis": _kpis(evaluation, rows, summary, entry),
+        "kpis": kpis, "weakest_period_evidence": weakest, "raw_tail_evidence": tail,
         "axis": {"frequency": frequency, "periods_per_year": ppy, "period_count": len(series),
                  "note": "Periods are shown on the Run's own committed calendar; no aggregation or averaging across periods is applied."},
         "periods": series,

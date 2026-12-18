@@ -1,3 +1,4 @@
+import { WeakestPeriodEvidence } from "./WeakestPeriodEvidence";
 import type { DebtMetricsView, DmKpi } from "./types";
 
 const ORDER: Array<keyof DebtMetricsView["kpis"]> = ["achieved_min_dscr", "average_dscr", "llcr", "plcr", "gearing", "debt_maturity"];
@@ -35,6 +36,8 @@ export function KpiRow({ view }: { view: DebtMetricsView }) {
           );
         })}
       </dl>
+      {view.raw_tail_evidence && <WeakestPeriodEvidence point={view.raw_tail_evidence} tail rawAverage={view.kpis.average_dscr.display==="N/M" ? view.kpis.average_dscr.value : null} />}
+      {view.weakest_period_evidence && <WeakestPeriodEvidence point={view.weakest_period_evidence} />}
     </section>
   );
 }

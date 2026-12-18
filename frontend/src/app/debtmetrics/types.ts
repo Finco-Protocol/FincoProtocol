@@ -45,7 +45,15 @@ export interface DmPeriodMatrix {
   summary: Array<{ id: string; label: string; alerts: number | null; evaluated: number; applicable: number }>;
   gaps: Array<{ id: string; label: string; status: string; reason: string }>; legend?: Record<string, string>;
 }
+export interface WeakestPeriod {
+  period_index:number; date:string|null; dscr:number; base_cfads_keur:number|null; debt_service_keur:number|null;
+  principal_keur:number|null; interest_keur:number|null; senior_opening_keur:number|null; senior_closing_keur:number|null;
+  shortfall_keur:number|null; cash_after_senior_keur:number|null; display_basis:"RAW"|"ZERO_SERVICE"|"BELOW_CASH_RESOLUTION"; facility_reason:string;
+  facilities:Array<{instrument_id:string;drawn_keur:number;maturity_date:string;opening_keur:number;principal_keur:number;interest_keur:number;debt_service_keur:number;closing_keur:number}>;
+}
 export interface DebtMetricsView {
+  weakest_period_evidence?: WeakestPeriod|null;
+  raw_tail_evidence?: (WeakestPeriod & {observation_count:number; average_includes_tail:boolean})|null;
   schema: string; available: boolean; reason: string; run_state: string; basis_note: string;
   contract_terms: {
     recorded: boolean; reason: string; note: string; test_basis: Record<string, string>;
