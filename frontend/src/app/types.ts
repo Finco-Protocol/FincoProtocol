@@ -26,6 +26,24 @@ export interface IntegritySummary {
   label: string;
   counts: Record<string, unknown>;
   failures: Array<{ id: string | null; title: string | null; reason: string | null }>;
+  storage_statement_use?: StorageStatementUse;
+}
+
+export interface StorageStatementUse {
+  status: "DIAGNOSTIC_ONLY" | "EVIDENCE_UNAVAILABLE";
+  reason_codes: string[];
+  message: string;
+}
+
+export interface StorageCashDiagnosticPeriod {
+  period_index: number;
+  period_end: string | null;
+  cash_before_reserves_keur: number | null;
+  deficit_after_reserves_keur: number | null;
+  signed_distribution_release_keur: number | null;
+  cash_entering_shareholder_waterfall_keur: number | null;
+  closing_unrestricted_cash_keur: number | null;
+  reported_balance_residual_keur: number | null;
 }
 
 export interface StatusDimensions {
@@ -544,6 +562,7 @@ export interface PersistedIntegrity {
   checks?: Array<Record<string, unknown>>;
   run_identity?: Record<string, unknown>;
   scope?: string;
+  storage_statement_use?: StorageStatementUse & { periods: StorageCashDiagnosticPeriod[]; tolerance_keur: number };
 }
 
 export interface DiagnosticsPayload {

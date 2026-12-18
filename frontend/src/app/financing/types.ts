@@ -80,9 +80,26 @@ export interface FinancingStudioPayload {
   senior_detail_rows: Array<[string, string | null]>;
   senior_lock_reason: string | null;
   capital_stack: CapitalStack;
-  solar_review?: { csrf_token: string };
+  solar_review?: { csrf_token: string; saved_draft?: SolarFinancingDraftView };
   multisenior: { available?: boolean; active?: boolean; scope?: string };
   sources_uses: { available: boolean; reason?: string; code?: string; view?: SourcesUsesView };
+}
+
+export interface SolarFinancingDrawTerms {
+  commitment_keur: number; rate_pct: number; draw_date: string; maturity_date: string;
+}
+export interface SolarFinancingLenderTerms extends SolarFinancingDrawTerms {
+  repayment: "LEVEL_PRINCIPAL" | "BULLET";
+}
+export interface SolarFinancingDraftTerms {
+  senior: SolarFinancingLenderTerms; mezzanine: SolarFinancingLenderTerms; shl: SolarFinancingDrawTerms;
+  day_count: "act_360" | "act_365"; junior_idc_book_life_years: number; max_lender_gearing_pct: number;
+  committed_additional_equity_keur: number; ppa_haircut_pct: number | null;
+}
+export interface SolarFinancingDraftView {
+  stored: string | null;
+  terms: SolarFinancingDraftTerms | null;
+  status: "NOT_SET" | "SAVED_DRAFT" | "INVALID_DRAFT";
 }
 
 // ── Investor & Sponsor agreement (app/v2/react_investors.py) ────────────────────────────────────────────────

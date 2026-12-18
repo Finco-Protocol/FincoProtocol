@@ -14,6 +14,7 @@ import math
 from typing import Any
 
 from app.run_integrity.contracts import EVIDENCE_SCHEMA, TOL_KEUR
+from app.run_integrity.storage_statement_use import STORAGE_EQUITY_AUTHORITY
 
 
 def _num(value: Any) -> float | None:
@@ -150,10 +151,11 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
     }
 
 
-def _cash(model) -> list[dict[str, Any]]:
+def _cash(model, *, storage_waterfall=()) -> list[dict[str, Any]]:
     post = model.post_senior_cash
     reserve = getattr(model, "cash_dsra", None)
     reserve_by_period = {row.period_index: row for row in getattr(reserve, "period_results", ())}
+    storage_by_period = {row.period_index: row for row in storage_waterfall if not row.is_construction}
     rows = []
     for i, v in zip(post.period_indices, post.cash_after_senior_before_reserves_keur):
         row = {"period_index": int(i), "cash_after_senior_before_reserves": _num(v)}
@@ -170,6 +172,15 @@ def _cash(model) -> list[dict[str, Any]]:
                 "top_up": _num(movement.top_up_keur),
                 "closing": _num(movement.closing_balance_keur),
                 "cash_after": _num(movement.cash_after_dsra_keur),
+            }
+        waterfall = storage_by_period.get(i)
+        if waterfall is not None:
+            # Signed ledger handoff, before and after the availability floor.
+            # These are observed values, not a modeled contribution or an overdraft.
+            row["storage_cash_handoff"] = {
+                "signed_distribution_release_keur": _num(waterfall.distribution_account_release_keur),
+                "cash_entering_shareholder_waterfall_keur": _num(waterfall.shl_cash_input_keur),
+                "opening_unrestricted_cash_keur": _num(waterfall.unrestricted_cash_opening_keur),
             }
         rows.append(row)
     return rows
@@ -249,16 +260,17 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
     g2c = clean_run.g2c_result
     financing = g2c.financing_result
     model = financing.project_model_result
+    native_storage = bool(getattr(getattr(clean_run.project_inputs, "technical", None), "bess_native_config_json", ""))
     evidence = {
         "schema": EVIDENCE_SCHEMA,
         "sources_uses": _sources_uses(financing),
         "senior_debt": _senior_debt(clean_run, model),
-        "cash": _cash(model),
+        "cash": _cash(model, storage_waterfall=g2c.waterfall_periods if native_storage else ()),
         "balance_sheet": _balance_sheet(clean_run),
         "sponsor": _sponsor(g2c),
     }
-    if getattr(getattr(getattr(clean_run, "project_inputs", None), "technical", None), "bess_native_config_json", ""):
-        evidence["accounting_equity_authority"] = "BESS_NATIVE_ADDITIONAL_EQUITY_V1"
+    if native_storage:
+        evidence["accounting_equity_authority"] = STORAGE_EQUITY_AUTHORITY
         evidence["return_calculation_authority"] = "CANONICAL_G2B_ROBUST_XIRR_V1"
     from financial_engine.financing.multisenior import MultiSeniorFinancingResult
     if isinstance(financing, MultiSeniorFinancingResult):

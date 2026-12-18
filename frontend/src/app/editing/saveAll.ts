@@ -9,8 +9,11 @@ import { F3_LIMIT_MESSAGE, orderedEdits, sameSource, submitValue, unsupported, t
 import { buildEquityShlSection, type EquitySection } from "../financing/equityShlDoc";
 
 /** B1: whole-document Financing cells.  They join the same atomic cell batch, through the typed `document_cells` list (a document is
- *  longer than a scalar cell may be).  The server accepts exactly these two field ids there. */
-export const DOCUMENT_CELL_KEYS: readonly string[] = ["debt.bankability.configuration", "debt.valuation.configuration"];
+ *  longer than a scalar cell may be).  The server accepts only explicitly owned Financing documents there. */
+export const SOLAR_FINANCING_DRAFT_KEY = "debt.financing.solar_layered_draft";
+export const DOCUMENT_CELL_KEYS: readonly string[] = [
+  "debt.bankability.configuration", "debt.valuation.configuration", SOLAR_FINANCING_DRAFT_KEY,
+];
 
 /** Server capability descriptor.  Absent or `available: false` means Save All is gated. */
 export interface SaveAllCapability {

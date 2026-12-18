@@ -20,6 +20,9 @@ from app.run_integrity.contracts import (
     RunIntegrityReport,
 )
 from app.run_integrity.evidence import evidence_digest
+from app.run_integrity.storage_statement_use import (
+    STORAGE_EQUITY_AUTHORITY, STORAGE_STATEMENT_USE, storage_operating_periods, storage_statement_use,
+)
 
 
 def _unavailable(check_id: str, title: str, reason: str, detail: str = "") -> IntegrityCheck:
@@ -121,7 +124,7 @@ _BS_KEYS = ("gross_fixed_assets", "accumulated_depreciation", "unrestricted_cash
             "legal_reserve", "retained_earnings", "net_cit_payable")
 
 
-def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
+def check_balance_sheet(evidence: Mapping[str, Any], *, require_storage_operating_coverage: bool = True) -> IntegrityCheck:
     cid, title = "BALANCE_SHEET_BALANCES", "Assets = Liabilities + Equity"
     rows = _section(evidence, "balance_sheet")
     debt_periods = _section(evidence, "senior_debt", "periods")
@@ -136,7 +139,7 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
         return _unavailable(cid, title, "BALANCE_SHEET_PREFUNDING_SCHEMA_INCOMPLETE")
     f3 = evidence.get("financing_authority") in ("F3_TWO_SENIOR_EXPLICIT_COMMITMENTS_V1", "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1")
     junior = evidence.get("financing_authority") == "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1"
-    native_equity = evidence.get("accounting_equity_authority") == "BESS_NATIVE_ADDITIONAL_EQUITY_V1"
+    native_equity = evidence.get("accounting_equity_authority") == STORAGE_EQUITY_AUTHORITY
     for row in rows:
         if any(isinstance(row.get(k), float) and not math.isfinite(row.get(k)) for k in _BS_KEYS):
             return _unavailable(cid, title, "BALANCE_SHEET_NON_FINITE_COMPONENT")  # never skipped as construction
@@ -173,13 +176,23 @@ def check_balance_sheet(evidence: Mapping[str, Any]) -> IntegrityCheck:
         evaluated_indices.add(row["period_index"])
     if not evaluated:
         return _unavailable(cid, title, "BALANCE_SHEET_COMPONENTS_MISSING")
+    verdict = _verdict(cid, title, deviations, TOL_KEUR, "BALANCE_SHEET_IMBALANCE", evaluated=evaluated,
+                       detail="assets recomputed from components; net CIT payable on the liabilities side")
+    if native_equity and verdict.status is CheckStatus.FAIL:
+        return verdict  # incomplete Storage coverage must not hide a measured imbalance
     if isinstance(debt_periods, list):
         missing = [p["period_index"] for p in debt_periods if p.get("period_index") not in evaluated_indices]
         if missing:
             return _unavailable(cid, title, "BALANCE_SHEET_COVERAGE_INCOMPLETE",
                                 f"{len(missing)} debt period(s) have no complete balance sheet column")
-    return _verdict(cid, title, deviations, TOL_KEUR, "BALANCE_SHEET_IMBALANCE", evaluated=evaluated,
-                    detail="assets recomputed from components; net CIT payable on the liabilities side")
+    if native_equity and require_storage_operating_coverage:
+        operating = storage_operating_periods(evidence)
+        balance_rows = [r["period_index"] for r in rows if r.get("period_index") in operating]
+        reported = {r["period_index"] for r in rows if _complete(r, "reported_balance_check")}
+        if not operating or len(balance_rows) != len(operating) or not operating.keys() <= (evaluated_indices & reported):
+            return _unavailable(cid, title, "STORAGE_OPERATING_BALANCE_SHEET_COVERAGE_INCOMPLETE",
+                                "a finite balance residual is required in every applicable operating period, including without Senior debt")
+    return verdict
 
 
 # ── 3. Senior debt roll-forward ─────────────────────────────────────────────
@@ -550,4 +563,5 @@ def run_integrity_checks(evidence: Mapping[str, Any] | None) -> RunIntegrityRepo
             results.append(check(evidence))
         except Exception:  # noqa: BLE001 - malformed evidence must not become PASS or crash the surface
             results.append(_unavailable(*_identity(check), "CHECK_EVIDENCE_MALFORMED"))
-    return RunIntegrityReport(tuple(results), evidence.get("digest"))
+    use = storage_statement_use(evidence, results)
+    return RunIntegrityReport(tuple(results), evidence.get("digest"), extras={STORAGE_STATEMENT_USE: use} if use else {})

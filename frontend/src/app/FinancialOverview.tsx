@@ -6,6 +6,7 @@ import { useReportPrecision } from "./ReportPrecision";
 import { reportAmount, reportMetric, reportUnitText } from "./reportFormatting";
 import { RunIdentityLabel } from "./runIdentity";
 import { debtMetricsHref, prepareDebtMetrics } from "./debtmetrics/debtMetricsLink";
+import { StorageStatementUseBanner } from "./bess/StorageStatementUse";
 
 export interface OverviewSupplement {
   ok: true;
@@ -58,6 +59,7 @@ export function FinancialOverview({ project, payload }: { project: string; paylo
     {usable && <p className="rx-note">Last Run: <RunIdentityLabel snapshotId={snapshot} /> · {payload.results.scenario || "Scenario unavailable"} · amounts in kEUR</p>}
     {usable && <p className="rx-note" data-overview-debt-metrics="true"><a href={debtMetricsHref()} onClick={(event) => prepareDebtMetrics(event)}>Open Debt Metrics</a> — covenants, DSCR profile, reserves and the dated debt schedule of this Run.</p>}
     {payload.state === "STALE" && <p className="rx-banner rx-banner-stale" role="status">STALE — these figures and assumptions belong to the prior saved Run. Save changes, then Run explicitly to update them.</p>}
+    <StorageStatementUseBanner use={payload.integrity?.storage_statement_use} />
     {integrity === "FAIL" && <div className="rx-status rx-status-error" role="alert" data-overview-integrity="FAIL">
       <strong>INTEGRITY FAIL — review this Run before relying on its financial results.</strong>
       <p>A completed calculation or CURRENT inputs do not establish financial viability. The financial verdict is unchanged.</p>
