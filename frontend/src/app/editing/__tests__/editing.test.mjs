@@ -384,3 +384,20 @@ test('sectionOfField keeps debt scalars in financing and everything else in inpu
     assert.equal('contracts_base_token' in A.buildSaveAllRequest(staged('H1'), ident('H1'), 'csrf', 'o1d').request, false);
   });
 }
+
+test('in-memory contract draft metadata can be restored but can never be submitted as a financial input',()=>{
+  const id={ projectId:'P',activeScenario:null,contentHash:'H',workbookVersion:'w',lastRunSnapshotId:null };
+  const doc=JSON.stringify({ version:2, streams:[{id:'hedge',type:'cfd',volume_share:'.35',reference_stream_id:'sale'}] });
+  const meta=JSON.stringify({draft:{streams:[{isNew:true,uiKey:'draft',id:'hedge'}]},pctTexts:{'0.volume_share':'invalid'},pctErrors:{'0.volume_share':'Correct percentage'},indexedIntent:{}});
+  const edit={section:'ppa',key:'hedge:added',label:'Hedge',unit:'',baseline:'',value:'new CfD',error:'Correct percentage'};
+  let s=S.pendingReducer(S.initialState(id),{type:'replaceSection',section:'ppa',edits:[edit]});
+  s=S.pendingReducer(s,{type:'document',section:'ppa',json:doc,editorDraft:meta});
+  assert.equal(A.buildSaveAllRequest(s,id,'csrf','1').ok,false);
+  assert.equal(JSON.parse(s.editorDrafts.ppa).draft.streams[0].isNew,true);
+  s=S.pendingReducer(s,{type:'replaceSection',section:'ppa',edits:[{...edit,error:undefined}]});
+  const ok=A.buildSaveAllRequest(s,id,'csrf','2');
+  assert.equal(ok.ok,true); assert.equal(ok.request.contracts_json,doc);
+  assert.ok(!JSON.stringify(ok.request).includes('pctTexts'));
+  const gone=S.pendingReducer(s,{type:'discardAll'});
+  assert.equal(gone.documents.ppa,undefined); assert.equal(gone.editorDrafts.ppa,undefined);
+});

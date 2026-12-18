@@ -95,6 +95,8 @@ export function OpexProjection({ project, reloadKey }: { project: string; reload
         <div><dt>Year 1 nominal budget incl. contingency</dt><dd data-opex-y1="true">{cell(data.kpis.year1_total_keur)} {unit}</dd></div>
         <div><dt>Year {last} nominal budget</dt><dd>{cell(data.kpis.final_year_total_keur)} {unit}</dd></div>
         <div><dt>Line items per MW (Y1 nominal)</dt><dd>{cell(data.kpis.per_mw_year1_keur)} {unit}/MW</dd></div>
+        <div><dt>Line items per MWh (Y1 nominal budget ÷ annual P50 production)</dt><dd data-opex-per-mwh="true">{typeof data.kpis.per_mwh_year1_eur === "number" && Number.isFinite(data.kpis.per_mwh_year1_eur)
+          ? data.kpis.per_mwh_year1_eur.toLocaleString("en-GB",{minimumFractionDigits:2,maximumFractionDigits:4})+" €/MWh" : "Not available"}</dd></div>
         <div><dt>Escalation</dt><dd>{data.escalation.value ?? "—"}{data.escalation.label ? ` · ${data.escalation.label}` : ""}</dd></div>
       </dl>
       <div className="rcm-scroll" tabIndex={0} role="region" aria-label="OPEX by group and year">

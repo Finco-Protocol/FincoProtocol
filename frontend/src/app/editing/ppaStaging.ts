@@ -4,7 +4,7 @@
 // (b) the exact serialised contract document Save All submits.  Percent fields are listed as the human percent the
 // user typed, with the canonical ratio carried as `canonical` (exact decimal shift, never floating point).
 
-import type { ContractModel, StreamDraft } from "../workflow/ModelWorkflowValidation";
+import { validateContractModel, type ContractModel, type StreamDraft } from "../workflow/ModelWorkflowValidation";
 import { toDisplay } from "./percent";
 import type { StageInput } from "./pendingEdits";
 
@@ -20,6 +20,8 @@ const FIELDS: readonly FieldSpec[] = [
   { field: "price_eur_mwh", label: "Tariff", unit: "€/MWh" },
   { field: "indexation_rate", label: "Annual indexation", unit: "%", percent: true },
   { field: "source_ref", label: "Source reference", unit: "" },
+  { field: "reference_stream_id", label: "Merchant reference", unit: "" },
+  { field: "merchantVolume", label: "Merchant allocation", unit: "" },
   { field: "capture_rate", label: "Capture rate", unit: "0-1" },
 ];
 
@@ -30,11 +32,13 @@ const shown = (spec: FieldSpec, canonical: string) =>
 export function ppaStageInputs(saved: ContractModel, draft: ContractModel, errors: Readonly<Record<string, string>> = {}): StageInput[] {
   const out: StageInput[] = [];
   const base = { section: "ppa" as const };
+  const seen=new Set<string>();
   draft.streams.forEach((stream, i) => {
-    const before = saved.streams[i];
+    const before = stream.isNew ? undefined : saved.streams.find(r=>r.id===(stream.originalRow?.id ?? stream.id));
+    if (before) seen.add(before.id);
     const name = (before?.id || stream.id || `Contract ${i + 1}`);
     if (!before) {
-      out.push({ ...base, key: `${stream.id || `new-${i}`}:added`, label: `${stream.id || "New contract"} · added`, unit: "", baseline: "", value: "new PPA contract", meta: { contract: stream.id } });
+      out.push({ ...base, key: `${stream.id || `new-${i}`}:added`, label: `${stream.id || "New contract"} · added`, unit: "", baseline: "", value: "new " + (stream.type === "ppa" ? "PPA" : stream.type === "cfd" ? "CfD" : "Merchant") + " contract", meta: { contract: stream.id } });
       return;
     }
     for (const spec of FIELDS) {
@@ -52,9 +56,13 @@ export function ppaStageInputs(saved: ContractModel, draft: ContractModel, error
         baseline: before.curve ? `${before.curve.length} points` : "none", value: stream.curve ? `${stream.curve.length} points` : "none", meta: { contract: before.id } });
     }
   });
-  for (let i = draft.streams.length; i < saved.streams.length; i += 1) {
-    const gone = saved.streams[i];
+  for (const gone of saved.streams.filter(r=>!seen.has(r.id))) {
     out.push({ ...base, key: `${gone.id}:removed`, label: `${gone.id} · removed`, unit: "", baseline: "contract", value: "removed", meta: { contract: gone.id } });
+  }
+  // Save All must not post an invalid draft (e.g. a missing explicit share must not become a residual sale after moving tabs).
+  if (out.length) {
+    const problem=Object.values(validateContractModel(draft))[0] ?? Object.values(errors)[0];
+    if (problem) out[0]={...out[0],error:out[0].error||problem};
   }
   return out;
 }

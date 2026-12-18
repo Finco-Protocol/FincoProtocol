@@ -78,12 +78,14 @@ export interface PendingState {
   documents: Partial<Record<EditSection, string>>;
   /** Identity each document was serialised against (bound at serialisation; a rebase never moves it). */
   documentSources: Partial<Record<EditSection, DocumentSource>>;
+  /** In-memory editor state paired with this exact document; never included in the Save All request. */
+  editorDrafts: Partial<Record<EditSection, string>>;
 }
 
 export const HISTORY_LIMIT = 100;
 
 export const initialState = (identity: EditIdentity | null = null): PendingState =>
-  ({ identity, edits: {}, past: [], future: [], counter: 0, lastKey: null, documents: {}, documentSources: {} });
+  ({ identity, edits: {}, past: [], future: [], counter: 0, lastKey: null, documents: {}, documentSources: {}, editorDrafts: {} });
 
 export const editId = (section: EditSection, key: string) => `${section}:${key}`;
 
@@ -108,7 +110,7 @@ export type PendingAction =
   | { type: "rebase"; identity: EditIdentity; baselines: Record<string, { value: string; rowVersion?: string }> }
   | { type: "markRejected"; conflicts: Record<string, EditConflict> }
   /** An editor publishes (or clears, with `null`) the serialised document of its section. */
-  | { type: "document"; section: EditSection; json: string | null; source?: DocumentSource }
+  | { type: "document"; section: EditSection; json: string | null; source?: DocumentSource; editorDraft?: string }
   /** A committed Save: drop exactly the edits that were saved. */
   | { type: "committed"; ids: string[]; identity: EditIdentity };
 
@@ -120,7 +122,7 @@ function pruneDocuments<T>(documents: Partial<Record<EditSection, T>>, edits: Re
 
 function push(state: PendingState, next: Record<string, PendingEdit>, lastKey: string | null, counter = state.counter): PendingState {
   return {
-    ...state, edits: next, counter, lastKey, documents: pruneDocuments(state.documents, next), documentSources: pruneDocuments(state.documentSources, next),
+    ...state, edits: next, counter, lastKey, documents: pruneDocuments(state.documents, next), documentSources: pruneDocuments(state.documentSources, next), editorDrafts: pruneDocuments(state.editorDrafts, next),
     past: [...state.past.slice(-(HISTORY_LIMIT - 1)), state.edits], future: [],
   };
 }
@@ -167,7 +169,7 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
       const after = Object.values(edits).filter((e) => e.section === action.section);
       if (before.length === after.length && after.every((e) => same(state.edits[e.id], e))) return state;
       const marker = `section:${action.section}`;
-      if (state.lastKey === marker && state.past.length > 0) return { ...state, edits, counter, future: [], lastKey: marker, documents: pruneDocuments(state.documents, edits), documentSources: pruneDocuments(state.documentSources, edits) };
+      if (state.lastKey === marker && state.past.length > 0) return { ...state, edits, counter, future: [], lastKey: marker, documents: pruneDocuments(state.documents, edits), documentSources: pruneDocuments(state.documentSources, edits), editorDrafts: pruneDocuments(state.editorDrafts, edits) };
       return push(state, edits, marker, counter);
     }
     case "revert": {
@@ -225,6 +227,9 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
     case "document": {
       const documents = { ...state.documents };
       const documentSources = { ...state.documentSources };
+      const editorDrafts = { ...state.editorDrafts };
+      if (action.json !== null && action.editorDraft) editorDrafts[action.section] = action.editorDraft;
+      else delete editorDrafts[action.section];
       if (action.json === null) { delete documents[action.section]; delete documentSources[action.section]; }
       else {
         documents[action.section] = action.json;
@@ -232,13 +237,13 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
           ? { projectId: state.identity.projectId, activeScenario: state.identity.activeScenario, contentHash: state.identity.contentHash } : undefined);
         if (source) documentSources[action.section] = source; else delete documentSources[action.section];
       }
-      return { ...state, documents, documentSources };
+      return { ...state, documents, documentSources, editorDrafts };
     }
     case "committed": {
       const drop = new Set(action.ids);
       const edits = Object.fromEntries(Object.entries(state.edits).filter(([id]) => !drop.has(id)));
       // A commit moves the baseline of everything: history of dropped edits would resurrect saved values.
-      return { ...state, identity: action.identity, edits, documents: pruneDocuments(state.documents, edits), documentSources: pruneDocuments(state.documentSources, edits), past: [], future: [], lastKey: null };
+      return { ...state, identity: action.identity, edits, documents: pruneDocuments(state.documents, edits), documentSources: pruneDocuments(state.documentSources, edits), editorDrafts: pruneDocuments(state.editorDrafts, edits), past: [], future: [], lastKey: null };
     }
   }
 }

@@ -45,7 +45,7 @@ export interface ChangesApi {
   rebase: (identity: EditIdentity, baselines: Record<string, { value: string; rowVersion?: string }>) => void;
   markRejected: (conflicts: Record<string, EditConflict>) => void;
   /** `source` = the identity the document was serialised against (defaults to the store's current identity). */
-  setDocument: (section: EditSection, json: string | null, source?: DocumentSource) => void;
+  setDocument: (section: EditSection, json: string | null, source?: DocumentSource, editorDraft?: string) => void;
   committed: (ids: string[], identity: EditIdentity) => void;
 }
 
@@ -97,7 +97,7 @@ export function ChangesProvider({ identity, children, shell = false }: { identit
     redo: () => send({ type: "redo" }),
     rebase: (next, baselines) => send({ type: "rebase", identity: next, baselines }),
     markRejected: (conflicts) => send({ type: "markRejected", conflicts }),
-    setDocument: (section, json, source) => send({ type: "document", section, json, source }),
+    setDocument: (section, json, source, editorDraft) => send({ type: "document", section, json, source, editorDraft }),
     committed: (ids, next) => send({ type: "committed", ids, identity: next }),
   }), [state, total, send, shell]);
 

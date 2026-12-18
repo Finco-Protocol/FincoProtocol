@@ -320,7 +320,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   return <section id="wf-inputs-interest-tax" tabIndex={-1} className="rx-card"
     aria-label="Interest tax assumptions" data-interest-tax-editor="true">
     <h2>Interest deductibility</h2>
-    <p className="rx-note">Thin capitalization is unavailable. These settings affect tax deductions. The SHL agreement controls contractual interest.</p>
+    <p className="rx-note">Thin capitalization is unavailable. These settings affect tax deductions. The SHL agreement controls contractual interest. A deductible share is not a reduction in cash owed to the sponsor. Tax expense and tax cash paid are distinct; inspect the committed Run for the cash effect.</p>
     {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
     {locked && <button type="button" className="rx-button" disabled={saving} onClick={() => void reconcile()}>Read saved assumptions</button>}
     {payload && draft && <>

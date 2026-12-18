@@ -1,3 +1,4 @@
+import { CapitalStructureSummary } from "../CapitalStructureSummary";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchSheetFields, fetchWorkspace } from '../../api';
 import { useOptionalChanges } from '../../editing/ChangesProvider';
@@ -71,6 +72,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
     <p className="pr3b2-note" data-financing-save-hint="true">
       {savedCount ? <><strong>{savedCount} staged</strong> · </> : null}Edits on this page are staged. Press <strong>Save changes</strong> once for all of them, then <strong>Run model</strong>. Saving never runs the model.
     </p>
+    <CapitalStructureSummary studio={read.studio} />
     {notice && <p role="alert">{notice}</p>}
     {BLOCKS.map(block => {
       const fs = fields.fields.filter(f => blockOf(f) === block.id && !structured(f.field_id));

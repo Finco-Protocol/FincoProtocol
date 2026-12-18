@@ -15,32 +15,38 @@ interface Props {
   canonical: string;
   disabled?: boolean;
   /** Called with the new canonical ratio ("" when cleared) or with an error and no value. */
-  onChange: (result: { canonical: string; error?: undefined } | { canonical?: undefined; error: string }) => void;
+  onChange: (result: { canonical: string; error?: undefined } | { canonical?: undefined; error: string }, typed: string) => void;
+  /** Raw invalid text restored by an editor on in-app navigation; never a canonical value. */
+  invalidText?: string;
   /** Allow an empty value (merchant share = residual).  Otherwise empty is an error. */
   allowEmpty?: boolean;
   describedBy?: string;
   invalid?: boolean;
 }
 
-export function PercentInput({ id, canonical, disabled, onChange, allowEmpty = false, describedBy, invalid }: Props) {
+export function PercentInput({ id, canonical, disabled, onChange, allowEmpty = false, describedBy, invalid, invalidText }: Props) {
   const shown = canonical === "" ? "" : toDisplay(canonical) ?? canonical;
-  const [text, setText] = useState<string>(shown);
+  const [text, setText] = useState<string>(invalidText ?? shown);
   const lastCanonical = useRef(canonical);
+  const previousInvalid = useRef(invalidText);
   // The canonical value changed from outside (reset, Undo, reload): show it.  Our own echo does not rewrite the text.
   useEffect(() => {
-    if (canonical !== lastCanonical.current) { lastCanonical.current = canonical; setText(canonical === "" ? "" : toDisplay(canonical) ?? canonical); }
-  }, [canonical]);
+    if (invalidText !== undefined) setText(invalidText);
+    else if (canonical !== lastCanonical.current || previousInvalid.current !== undefined) setText(shown);
+    lastCanonical.current = canonical;
+    previousInvalid.current = invalidText;
+  }, [canonical, invalidText, shown]);
 
   const handle = (next: string) => {
     setText(next);
     if (next.trim() === "") {
-      if (allowEmpty) { lastCanonical.current = ""; onChange({ canonical: "" }); }
-      else onChange({ error: "Enter a percentage between 0 and 100." });
+      if (allowEmpty) { lastCanonical.current = ""; onChange({ canonical: "" }, next); }
+      else onChange({ error: "Enter a percentage between 0 and 100." }, next);
       return;
     }
     const result = toCanonical(next);
-    if (result.ok) { lastCanonical.current = result.canonical; onChange({ canonical: result.canonical }); }
-    else onChange({ error: result.message });
+    if (result.ok) { lastCanonical.current = result.canonical; onChange({ canonical: result.canonical }, next); }
+    else onChange({ error: result.message }, next);
   };
 
   return (
