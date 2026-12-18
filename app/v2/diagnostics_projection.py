@@ -153,6 +153,9 @@ def _period(check, ev: Mapping, column: dict, identity: RunIdentity, digest_ok: 
         if check.check_id == "QM-SD-001":
             result = integrity.check_senior_rollforward(restricted, terminal_boundary_is_present=(
                 len(_rows(restricted, "senior_debt")) == len(_rows(ev, "senior_debt"))))
+        elif check.check_id == "QM-ACC-001":
+            # The whole-Run validator owns axis coverage; a selected column cannot prove it.
+            result = integrity.check_balance_sheet(restricted, require_storage_operating_coverage=False)
         else:
             result = PERIOD_VALIDATORS[check.check_id](restricted)
     except Exception:

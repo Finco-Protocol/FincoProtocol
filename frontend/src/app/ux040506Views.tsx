@@ -21,6 +21,7 @@ import { friendlyMessage, plain } from "./productLanguage";
 import { CostLineManager } from "./workflow/CostLineManager";
 import { buildCostLineEdits, classifyBatchAttempt, type CostLineEditWire } from "./costLinePayload";
 import { useLeaveGuard, useReportDirty, useReportPending, useSingleFlight } from "./workflow/workflowShared";
+import { StorageCashDiagnostics, StorageStatementUseBanner } from "./bess/StorageStatementUse";
 
 type FetchState<T> = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; data: T };
 
@@ -307,6 +308,8 @@ export function DiagnosticsView({ project }: { project: string }) {
       <div className="fm-card-title"><h2>Model checks &amp; diagnostics</h2><span>evaluated from the committed Last Run</span></div>
       <p className="fm-info-note" role="note">{plain(notClaims)}</p>
       <IntegrityEvidence integrity={data.integrity} />
+      <StorageStatementUseBanner use={data.integrity?.storage_statement_use} />
+      <StorageCashDiagnostics use={data.integrity?.storage_statement_use} />
       <p className="fm-info-note"><strong>Run state: {String(insight.run_state ?? data.run_state)}</strong> · {plain(String(insight.context_note ?? ""))}</p>
       <div className="fm-table-wrap">
         <table className="fm-table">

@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Optional, Sequence
 
+from app.run_integrity.storage_statement_use import STORAGE_STATEMENT_USE
 from app.v2.returns_projection import build_returns_projection
 from app.workbook.runtime_projection import (
     thaw_runtime_payload,
@@ -944,8 +945,13 @@ def _integrity(report: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     status = overall if overall in ("PASS", "FAIL", "INCOMPLETE") else "UNAVAILABLE"
     failures = [{"id": c.get("check_id"), "title": c.get("title"), "reason": c.get("reason_code")}
                 for c in report.get("checks", ()) if c.get("status") == "FAIL"]
-    return {"status": status, "label": f"Run Integrity {status}", "counts": dict(report.get("counts") or {}),
+    view = {"status": status, "label": f"Run Integrity {status}", "counts": dict(report.get("counts") or {}),
             "failures": failures}
+    use = report.get(STORAGE_STATEMENT_USE)
+    if isinstance(use, Mapping):
+        # Compact qualification in Statements and History. Model checks carry the period evidence.
+        view[STORAGE_STATEMENT_USE] = {key: use[key] for key in ("status", "reason_codes", "message")}
+    return view
 
 
 UNAVAILABLE_LABEL = "UNAVAILABLE"
@@ -990,15 +996,19 @@ def build_output_workspace(*, runtime_result: Any, workspace: Any, freshness: An
     ie = thaw_runtime_payload(getattr(workspace, "last_integrity_evidence", None) or {}) or {}
     debt = _debt_section(summary, debt_schedule, pf_periods, pnl_periods, sponsor_schedule, integrity_evidence=ie)
     service = debt.get("service_check", {"state": "NOT_APPLICABLE"})
+    integrity = _integrity(integrity_report)
+    statement_use = integrity.get(STORAGE_STATEMENT_USE) or {}
+    if "BALANCE_SHEET_IMBALANCE" in statement_use.get("reason_codes", ()) and balance["state"] != "BREAK":
+        # Rounded display tolerance cannot overrule the committed full-precision Storage failure.
+        balance.update(state="BREAK", label="The full-precision Run Integrity balance-sheet check failed.")
     checks = [balance] + ([service] if service.get("state") != "NOT_APPLICABLE" else [])
-    if any(c["state"] == "BREAK" for c in checks):
+    if statement_use.get("status") == "DIAGNOSTIC_ONLY" or any(c["state"] == "BREAK" for c in checks):
         overall = "BREAK"
-    elif any(c["state"] == "UNAVAILABLE" for c in checks):
+    elif statement_use or any(c["state"] == "UNAVAILABLE" for c in checks):
         overall = "UNVERIFIED"
     else:
         overall = "RECONCILED"
     identity = _identity(runtime_result, workspace, last_run_scenario)
-    integrity = _integrity(integrity_report)
     from app.v2.statement_drilldown import build_statement_drilldown, input_context
     from app.workbook.runtime_authority import RunContext, resolve_run_status_dimensions
     # Four independent dimensions of the displayed Run (SC-03).  Input freshness is the canonical state above; engine

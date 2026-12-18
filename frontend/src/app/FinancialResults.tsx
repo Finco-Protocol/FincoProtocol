@@ -12,6 +12,7 @@ import { reportCell as formatStatementCell, reportMetric as formatMetricDisplay 
 import { useReportPrecision } from "./ReportPrecision";
 import { dataSourceLabel, plain } from "./productLanguage";
 import { debtMetricsHref, prepareDebtMetrics } from "./debtmetrics/debtMetricsLink";
+import { StorageStatementUseBanner } from "./bess/StorageStatementUse";
 
 // Canonical presentation of the persisted Run.  Every figure on this page is a
 // server-formatted value read from the project's saved Run (statements,
@@ -590,6 +591,7 @@ export function FinancialResults({ payload, page }: { payload: StatementsPayload
         <UnitControls showPrecision={!shared} unit={unit} precision={precision} onUnit={setUnit} onPrecision={setPrecision} />
       </div>
       <RunContext payload={payload} />
+      <StorageStatementUseBanner use={payload.integrity?.storage_statement_use} />
       {stale && (
         <p className="rx-banner rx-banner-stale" role="status" data-stale-banner="true">
           Results outdated — the project changed after the last Run. These are the prior Run&rsquo;s values, not the current inputs.

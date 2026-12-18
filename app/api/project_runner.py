@@ -891,6 +891,11 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
         "pf_cash_waterfall": {"periods": pf_periods},
         "source": "assemble_financial_statements(WaterfallResult)",
     }
+    if getattr(getattr(getattr(clean_run, "project_inputs", None), "technical", None), "bess_native_config_json", ""):
+        # A completed native Storage calculation is not an accounting opinion.
+        # Keep the engine's actual statement statuses next to the returned evidence.
+        out["status"] = _status_name(fs.status)
+        out["balance_sheet"]["status"] = _status_name(fs.balance_sheet_status)
     bridge = _serialize_construction_bridge(clean_run, _fmt_date, _f) if clean_run is not None else None
     if bridge is not None:
         out["construction_bridge"] = bridge

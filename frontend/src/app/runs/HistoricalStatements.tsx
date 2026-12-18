@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { friendlyMessage } from "../productLanguage";
+import { StorageStatementUseBanner } from "../bess/StorageStatementUse";
+import type { StorageStatementUse } from "../types";
 
 interface StCell { v: number | null; text: string; unit: string; neg: boolean }
 interface StColumn { index: number; date: string; label: string; year0: boolean }
@@ -12,7 +14,7 @@ interface StPayload {
   statements: {
     history_id: string; identity: { snapshot_id: string; ran_at: string; composite_hash: string; scenario: string; engine_version: string };
     status_dimensions: { input_freshness: string | null; integrity: string; engine_currency?: string; engine_persisted_version?: string | null } | null;
-    integrity: { status: string; failures?: Array<{ title: string }> };
+    integrity: { status: string; failures?: Array<{ title: string }>; storage_statement_use?: StorageStatementUse };
     drilldown: { context: { banner: string }; statements: StStatement[] };
   };
 }
@@ -99,6 +101,7 @@ export function HistoricalStatements({ project, historyId, onBack }: { project: 
       <h2 id="hist-st-title" className="rcm-h3">Financial statements of an earlier Run <span className="rcm-badge" data-historical-badge="true">EARLIER RUN</span></h2>
       <p className="rx-note" data-hist-identity="true">Run {s.identity.ran_at} · {s.identity.scenario}</p>
       <p className="rx-banner rx-banner-stale" role="status" data-historical-banner="true">Saved record of this Run. The statement values are exactly what this Run saved; nothing is recalculated. {dims?.input_freshness === "CURRENT" ? "The project inputs are unchanged since this Run." : dims?.input_freshness === "STALE" ? "The project inputs have changed since this Run." : "Whether the inputs changed since this Run could not be checked."}</p>
+      <StorageStatementUseBanner use={s.integrity.storage_statement_use} />
       {s.integrity.status === "FAIL" && <p className="rx-banner rx-banner-fail" role="alert">Model checks failed for this Run: {(s.integrity.failures ?? []).map((f) => f.title).join("; ")}. The values below are the Run&rsquo;s evidence, shown unchanged.</p>}
       <div className="rcm-controls" role="group" aria-label="Display options (formatting only; never recalculates)">
         <label>Basis <select value={basis} data-hist-basis="true" onChange={(e) => setBasis(e.target.value as "annual" | "model")}><option value="annual">Annual</option><option value="model">Model periods · full tenor</option></select></label>
