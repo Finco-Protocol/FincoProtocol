@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,8 @@ BINDS = {
     # RC-M React Goal Seek: the same fold -> apply_snapshot_profiles -> engine order as the Legacy route, proven effective and equal to it in
     # tests/test_model_react_rcm_capex_profile_v1.py (profile changes the solve; React == Legacy on a profiled Working Copy)
     "app/v2/react_goal_seek.py": "apply_snapshot_profiles",
+    # Fixed Solar preview owns its financing dates, not the monthly CAPEX profile. The refusal is tested below.
+    "app/v2/solar_stack_review.py": "SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED",
 }
 # files that fold CAPEX but never run the engine (definitions or display) - reviewed, not bound
 NO_ENGINE_RUN = {
@@ -67,6 +70,33 @@ def test_unbound_legacy_surface_is_refused_not_run_on_default_timing():
     refuse_unbound_surface({config.SNAPSHOT_KEY: ""}, "x")
     with pytest.raises(SnapshotInputError):
         refuse_unbound_surface({config.SNAPSHOT_KEY: "{}"}, "the Last Run export")
+
+
+def test_solar_preview_refuses_saved_monthly_profile_before_materializing_inputs(monkeypatch):
+    from app.v2 import solar_stack_review as review
+
+    profile = config.canonical_json({"version": 1, "profiles": [{
+        "item_key": "base:production_units", "shape": "MILESTONE", "explicit_percent": [], "milestone_month": 2,
+    }]})
+    assert profile
+    snapshot = {"currency": "EUR", config.SNAPSHOT_KEY: profile}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a saved monthly profile must stop the Solar preview before materialization or CAPEX folding")
+
+    draft = SimpleNamespace(snapshot_origin=snapshot, to_snapshot=lambda: dict(snapshot), to_projectinputs=unexpected)
+    context = SimpleNamespace(draft_inputs=draft, project_id="solar-profile-preview")
+    monkeypatch.setattr(review, "apply_user_sub_lines_replacing_base", unexpected)
+    facility = dict(commitment_keur=500.0, rate_pct=4.0, draw_date="2030-01-01",
+                    maturity_date="2035-06-30", repayment="LEVEL_PRINCIPAL")
+    terms = dict(senior=facility, mezzanine=dict(facility, maturity_date="2036-06-30"),
+                 shl=dict(commitment_keur=100.0, rate_pct=6.0, draw_date="2030-01-01", maturity_date="2037-06-30"),
+                 day_count="act_360", junior_idc_book_life_years=8, max_lender_gearing_pct=80.0,
+                 committed_additional_equity_keur=900.0, ppa_haircut_pct=None)
+    with pytest.raises(ValueError) as exc:
+        review.evaluate(context, terms)
+    assert exc.value.code == "SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED"
+    assert snapshot == {"currency": "EUR", config.SNAPSHOT_KEY: profile}
 
 
 def test_the_legacy_entry_points_use_the_guarded_builder():

@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "frontend" / "src" / "app"
 DISPLAY = (SRC / "costGroupDisplay.ts").read_text(encoding="utf-8")
 CODE = re.compile(r"^[A-Z]\.\d{2}\b")
+# A minified property comparison such as `result.sheet!==expected` is not a spreadsheet reference.
+SHEET_PROVENANCE = re.compile(r"\bsheet\d*!(?!=)", re.I)
 U1_UI = ("CostWorkbench.tsx", "InputsCostCards.tsx", "costGroupDisplay.ts")
 
 
@@ -40,8 +42,18 @@ def test_default_report_precision_is_zero_decimals():
     assert not re.search(r"precision\s*[:=]\s*[1-3]\b", (SRC / "costAmounts.ts").read_text(encoding="utf-8")), "a non-zero default precision"
 
 
+def test_spreadsheet_provenance_does_not_confuse_js_inequality_with_sheet_references():
+    assert not SHEET_PROVENANCE.search('projection.sheet!=="project_setup"')
+    assert not SHEET_PROVENANCE.search("projection.sheet2!=expected")
+    # A standalone cell reference and a literal reference prefix are both still detected.
+    for cell_reference in ("Sheet!A1", "sheet12!$B$3", "String('Sheet7!')"):
+        assert SHEET_PROVENANCE.search(cell_reference)
+
+
 def test_u1_sources_and_bundle_carry_no_spreadsheet_or_private_provenance():
-    forbidden = [re.compile(p, re.I) for p in (r"\.xlsx?\b", r"\bsheet\d*!", r"workbook[\s_-]*cell", r"formula[\s_-]*ref", r"vendor[\s_-]*name")]
+    forbidden = (re.compile(r"\.xlsx?\b", re.I), SHEET_PROVENANCE,
+                 re.compile(r"workbook[\s_-]*cell", re.I), re.compile(r"formula[\s_-]*ref", re.I),
+                 re.compile(r"vendor[\s_-]*name", re.I))
     files = [SRC / n for n in U1_UI] + [ROOT / "docs/react_migration/u1_workbench/P00.md"]
     for path in files:
         text = path.read_text(encoding="utf-8")

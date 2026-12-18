@@ -4,10 +4,10 @@
 // arithmetic as the canonical Save/Run validation).  Nothing here computes quantities, caps or prices, and nothing here saves: the canonical
 // writer re-validates every Save and its refusal is displayed by the editor.  A late answer for an older draft never replaces a newer one.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { reviewRevenueContracts, type R04ReviewResult } from "../api";
 
-type Props = {
+type Request = {
   project: string;
   csrfToken: string;
   contentHash: string;
@@ -19,24 +19,27 @@ const mwh = (v: number) => `${v.toLocaleString("en-US", { minimumFractionDigits:
 const gwh = (v: number) => `${(v / 1000).toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} GWh`;
 const pct = (v: number) => `${(v * 100).toFixed(2)}%`;
 
-export function R04CapReview({ project, csrfToken, contentHash, contractsJson }: Props) {
-  const [result, setResult] = useState<R04ReviewResult | null>(null);
-  const [pending, setPending] = useState(false);
-  const seq = useRef(0);
+/** One request serves both the plot and this detailed evidence. A row is never
+ * used for a different proposed book, project or saved hash, even during debounce. */
+export function useRevenuePhysicalReview({project,csrfToken,contentHash,contractsJson}:Request) {
+  const key=JSON.stringify([project,contentHash,contractsJson,csrfToken]);
+  const [answer,setAnswer]=useState<{key:string;result:R04ReviewResult}|null>(null);
+  useEffect(()=>{
+    if (contractsJson===null) return;
+    let live=true;
+    const timer=window.setTimeout(async ()=>{
+      const result=await reviewRevenueContracts({project,csrfToken,contentHash,contractsJson});
+      if(live) setAnswer({key,result});
+    },350);
+    return ()=>{live=false;window.clearTimeout(timer);};
+  },[key,project,csrfToken,contentHash,contractsJson]);
+  return {result:contractsJson!==null && answer?.key===key ? answer.result : null,
+    pending:contractsJson!==null && answer?.key!==key};
+}
 
-  useEffect(() => {
-    if (contractsJson === null) { setResult(null); setPending(false); return; }
-    const mine = ++seq.current;
-    setPending(true);
-    const timer = window.setTimeout(async () => {
-      const answer = await reviewRevenueContracts({ project, csrfToken, contentHash, contractsJson });
-      if (mine !== seq.current) return;                     // a newer draft was reviewed meanwhile: never overwrite it with an older answer
-      setResult(answer);
-      setPending(false);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [project, csrfToken, contentHash, contractsJson]);
-
+export function R04CapReview({contractsJson, result, pending}:{
+  contractsJson:string|null;result:R04ReviewResult|null;pending:boolean;
+}) {
   return (
     <section className="fm-card wf-r04-review" aria-label="Global P50 cap review" data-r04-review={pending ? "pending" : result ? result.kind : "idle"}>
       <h4>Global P50 cap review <small>(all physical PPA contracts, one envelope; server-calculated, advisory until you save)</small></h4>

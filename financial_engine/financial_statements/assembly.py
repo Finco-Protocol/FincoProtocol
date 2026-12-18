@@ -958,7 +958,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         )
         # H.7: UC is the canonical typed field; None when wp absent (not zero).
         _uc_val = _wp_uc_close
-        if is_construction_period and getattr(project_inputs, "financing_collection", None) is None:
+        from finco_core.inputs.solar_layered_preview import SolarLayeredPreviewInputs
+        layered_preview = isinstance(project_inputs, SolarLayeredPreviewInputs)
+        if is_construction_period and (layered_preview or getattr(project_inputs, "financing_collection", None) is None):
             # OD-CONSTR-01 (E2E-05): build construction BS from actual staged
             # construction_funding cumulative draws/uses when dated evidence
             # exists and reconciles cleanly; otherwise mark unavailable (never

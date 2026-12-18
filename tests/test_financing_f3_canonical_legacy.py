@@ -226,6 +226,9 @@ def test_legacy_mapping_remains_nonactivating_and_f3_imports_are_narrowly_owned(
                ROOT / "app/workbook/junior_debt_config.py",
                ROOT / "financial_engine/financing/junior_debt.py",
                ROOT / "finco_core/inputs/junior_debt.py",
+               # Exact typed binder for the non-persistable Solar preview.
+               # The HTTP/service/solver layers must not construct F3 instruments directly.
+               ROOT / "finco_core/inputs/solar_layered_preview.py",
                # WF-05A F3.1 multi-tranche CANDIDATE ownership only; NON_AUTHORITATIVE, no route, no
                # activation surface. Exactly the three modules that import the contract (the package
                # __init__ imports none and is deliberately NOT listed); the reverse direction (nothing
@@ -255,6 +258,9 @@ def test_legacy_mapping_remains_nonactivating_and_f3_imports_are_narrowly_owned(
 @pytest.mark.parametrize("path", ["app/workbook/unapproved_junior.py",
     "financial_engine/financing/unapproved_junior.py", "finco_core/inputs/unapproved_junior.py",
     "app/workbook/junior_debt_config.py.extra.py", "domain/unapproved_junior.py",
+    "app/v2/react_financing.py", "app/v2/solar_stack_review.py",
+    "financial_engine/financing/solar_layered_preview.py",
+    "finco_core/inputs/solar_layered_preview.py.extra.py",
     # the F3.1 candidate allow-list is per file: unlisted siblings, the package __init__ and look-alike
     # packages are still rejected
     "app/model_v2/financing_f31_multitranche_candidate/unreviewed.py",

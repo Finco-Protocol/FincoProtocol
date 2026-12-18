@@ -80,6 +80,7 @@ export interface FinancingStudioPayload {
   senior_detail_rows: Array<[string, string | null]>;
   senior_lock_reason: string | null;
   capital_stack: CapitalStack;
+  solar_review?: { csrf_token: string };
   multisenior: { available?: boolean; active?: boolean; scope?: string };
   sources_uses: { available: boolean; reason?: string; code?: string; view?: SourcesUsesView };
 }

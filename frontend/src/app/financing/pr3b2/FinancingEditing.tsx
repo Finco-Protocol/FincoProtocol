@@ -1,4 +1,5 @@
 import { CapitalStructureSummary } from "../CapitalStructureSummary";
+import { SolarLayeredReview } from "../SolarLayeredReview";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchSheetFields, fetchWorkspace } from '../../api';
 import { useOptionalChanges } from '../../editing/ChangesProvider';
@@ -13,7 +14,7 @@ import './financingEditing.css';
 import { validateSheetField } from '../../workflow/SheetFieldsEditor';
 import type { SheetFieldPayload } from '../../types';
 
-type SavedRead = { workspace: EditingWorkspace; fields: SheetFieldsPayload; studio: FinancingStudioPayload };
+type SavedRead = { reloadKey: number; workspace: EditingWorkspace; fields: SheetFieldsPayload; studio: FinancingStudioPayload };
 
 /**
  * Senior debt inputs (B1). Every edit is STAGED in the shell's ONE pending-change store; the one "Save changes" in the top bar reviews and
@@ -41,7 +42,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
         || w.workbook.composite_hash !== fence.workbook.composite_hash || fields.save.content_hash !== fence.workbook.composite_hash
         || studio.identity.content_hash !== fence.workbook.composite_hash) throw new Error('Saved inputs changed or are unavailable. Reload to refresh.');
       if (!live.current || mine !== generation.current) return;
-      setRead({ workspace: fence as EditingWorkspace, fields, studio });
+      setRead({ reloadKey, workspace: fence as EditingWorkspace, fields, studio });
       const st = storeRef.current;
       // Re-base ONLY the staged edits of fields this sheet owns, against their stored text: a moved value is flagged, never rebased.
       if (st) st.rebase({ projectId: project, activeScenario: scenarioId, workbookVersion: fence.workbook.version,
@@ -52,8 +53,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
       })));
     } catch (e) { if (live.current && mine === generation.current) setNotice(e instanceof Error ? e.message : 'Read unavailable.'); }
     finally { if (live.current && mine === generation.current) setLoading(false); }
-  }, [project, scenarioId]);
-  useEffect(() => { void load(); }, [load, reloadKey]);
+  }, [project, scenarioId, reloadKey]);
+  useEffect(() => { void load(); }, [load]);
   const edits = store?.edits.filter(e => e.section === 'financing' && read?.fields.fields.some(f => f.field_id === e.key)) ?? [];
   useReportDirty('sheet-debt-inline', edits.length);
   if (!read) return <section aria-label="Financing inputs"><p role="status">{loading ? 'Loading saved Financing inputs…' : notice}</p><button type="button" onClick={() => void load()}>Reload saved values</button></section>;
@@ -73,6 +74,12 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
       {savedCount ? <><strong>{savedCount} staged</strong> · </> : null}Edits on this page are staged. Press <strong>Save changes</strong> once for all of them, then <strong>Run model</strong>. Saving never runs the model.
     </p>
     <CapitalStructureSummary studio={read.studio} />
+    {read.studio.solar_review && read.studio.project.code === project && read.studio.identity.scenario_id === scenarioId &&
+      read.studio.identity.workbook_version === w.workbook.version && read.reloadKey === reloadKey &&
+      <SolarLayeredReview key={JSON.stringify([project,scenarioId,reloadKey,read.studio.identity.content_hash,read.studio.identity.workbook_version])}
+        studio={read.studio} stale={loading || !!notice || (store?.identity != null &&
+          (store.identity.projectId !== project || store.identity.activeScenario !== scenarioId ||
+           store.identity.contentHash !== read.studio.identity.content_hash))} />}
     {notice && <p role="alert">{notice}</p>}
     {BLOCKS.map(block => {
       const fs = fields.fields.filter(f => blockOf(f) === block.id && !structured(f.field_id));

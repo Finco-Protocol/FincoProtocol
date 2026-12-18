@@ -35,13 +35,14 @@ import "../styles/rc-react-mvp.css";
 import "../styles/ux-pr1-workbench.css";
 import { ModelExportView } from "./workflow/ModelExportView";
 import { PpaContractsEditor } from "./workflow/PpaContractsEditor";
+import { coverageProjectBasis } from "./workflow/contractCoverage";
 import { RevenueCurvesEditor } from "./revenue/RevenueCurvesEditor";
 import { ScenarioWorkspace } from "./workflow/ScenarioWorkspace";
 import { SheetFieldsEditor } from "./workflow/SheetFieldsEditor";
 import { InterestTaxEditor } from "./tax/InterestTaxEditor";
 import { WorkflowBar } from "./workflow/WorkflowBar";
 import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from "./workflow/workflowShared";
-import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
+import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type SheetFieldsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
 import { fetchRevenueContracts } from "./api";
 import { changeLifecycle } from "./library/api";
 import { cancelTimingFocus } from "./timing/timingFocus";
@@ -156,6 +157,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const displayedInputs = useMemo(() => inputs ? financialInputOrder(inputs) : null, [inputs]);
   const [recovery, setRecovery] = useState<RecoveryPayload | null>(null);
   const [revenuePayload, setRevenuePayload] = useState<RevenueContractsPayload | null>(null);
+  const [projectFields, setProjectFields] = useState<SheetFieldsPayload | null>(null);
   // The data version the revenue projection (and so its CAS identity) was read at, and the newest request ticket: a PPA Save may use the
   // projection only when it is current, and an older answer can never replace a newer one.
   const [revenueVersion, setRevenueVersion] = useState(0);
@@ -244,6 +246,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     setRecovery(null);
     setStatements(null);
     setRevenuePayload(null);
+    setProjectFields(null);
     afterMutation();
   }, [afterMutation]);
 
@@ -661,6 +664,9 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               // One editable authority per assumption: scalar fields the canonical grid below already edits are not repeated in the typed sheet editors.
               const coveredByGrid = new Map<string, boolean>(gridPayload.grid.sections.flatMap((sec) => sec.categories.flatMap((cat) => cat.rows))
                 .map((row) => [row.field_id || row.code, row.editable] as [string, boolean]));
+              const coverageBasis = revenuePayload && revenueVersion === dataVersion &&
+                workspace.workbook.composite_hash === revenuePayload.save.content_hash
+                ? coverageProjectBasis(projectFields, project, revenuePayload.save.content_hash, revenuePayload.save.workbook_version) : null;
               return <>
                 {bench && (
                   <div hidden={!onBench} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
@@ -675,7 +681,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <InputsOverview project={project} workspace={workspace} reloadKey={dataVersion} query={inputQuery} onQuery={setInputQuery} railOpen={railOpen} onRail={() => setRailOpen((v) => !v)}
                       tools={<details className="ux-input-tools"><summary>Input shortcuts and import</summary><InputsJumpNav onJump={jumpWithinInputs} /></details>} />
                     <div id="wf-inputs-setup" tabIndex={-1}>
-                      <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid} />
+                      <SheetFieldsEditor project={project} sheet="project_setup" title="Project & Timeline" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
+                        onProjection={setProjectFields} />
                       <details className="rx-card" id="wf-inputs-timing" data-timing-section="true" open={timingOpen}
                                onToggle={(event) => {
                                  const open = (event.currentTarget as HTMLDetailsElement).open;
@@ -727,6 +734,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                           protectedReference={protectedReference}
                           contracts={revenuePayload.contracts}
                           save={revenuePayload.save}
+                          coverageBasis={coverageBasis}
                           refreshing={revenueVersion !== dataVersion}
                           onSaved={afterMutation}
                         />

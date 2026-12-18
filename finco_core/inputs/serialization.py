@@ -743,6 +743,10 @@ def _deser_accounting_policy_config(d: "dict | None") -> "AccountingPolicyConfig
 
 def project_inputs_to_dict(inputs: ProjectInputs) -> dict:
     """Serialize ProjectInputs to a full-fidelity JSON-safe dict."""
+    from finco_core.inputs.solar_layered_preview import SolarLayeredPreviewInputs
+
+    if isinstance(inputs, SolarLayeredPreviewInputs):
+        raise ValueError("SOLAR_LAYERED_PREVIEW_IS_NOT_PERSISTABLE")
     info = inputs.info
     tech = inputs.technical
     cap = inputs.capex
