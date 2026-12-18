@@ -13,6 +13,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -289,7 +290,7 @@ CSRF_CALL_SITES = frozenset({
     "app/v2/bess_workspace_router.py", "app/v2/capex_profile_router.py", "app/v2/developer_decision_router.py",
     "app/v2/grid_router.py", "app/v2/import_router.py", "app/v2/investor_f4_router.py",
     "app/v2/quarterly_calendar_router.py", "app/v2/react_goal_seek.py", "app/v2/react_new_project.py",
-    "app/v2/router.py", "app/workbook/mutation_csrf.py", "main_web.py",
+    "app/v2/router.py", "app/v2/solar_stack_review.py", "app/workbook/mutation_csrf.py", "main_web.py",
 })
 V2_ROUTER_CSRF_HANDLERS = frozenset({"v2_revenue_commercial_stress", "v2_revenue_contracts", "v2_workbook_run", "v2_workbook_update"})
 
@@ -319,3 +320,51 @@ def test_known_gap_state_changing_posts_have_no_csrf_token():
                 and ast.unparse(node.test) == "field_id == 'debt.financing.instruments'")
     assert any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                and call.func.id == "validate_csrf_token" for call in ast.walk(gate))
+
+
+def test_solar_preview_post_checks_its_bound_token_before_reading_the_workbook(monkeypatch):
+    """The new inventoried caller protects a read-only POST, not an additional workbook writer."""
+    from fastapi import FastAPI
+    from app import auth
+    from app.persistence import projects_repository
+    from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
+    from app.v2.react_financing import router
+    from app.v2.solar_stack_review import review_token
+    from app.workbook import financing_csrf
+
+    owner = "review-owner"
+    record = SimpleNamespace(project_id="test-solar-project", project_code="solar-review")
+    monkeypatch.setattr(projects_repository, "resolve_accessible_project",
+                        lambda user, project: (record, owner) if (user, project) == (owner, record.project_code) else (None, None))
+    checked = []
+
+    def stop_after_csrf(*, owner_id, project_id):
+        checked.append((owner_id, project_id))
+        raise PostRunContextChanged()
+
+    monkeypatch.setattr(PostRunRequestContext, "capture", staticmethod(stop_after_csrf))
+    app = FastAPI()
+    app.include_router(router, prefix="/v2")
+    cookie = auth.create_session_token(user_id=owner, username="preview-session")
+    request = SimpleNamespace(cookies={auth.COOKIE_NAME: cookie}, state=SimpleNamespace())
+    other_cookie = auth.create_session_token(user_id=owner, username="other-session")
+    other_request = SimpleNamespace(cookies={auth.COOKIE_NAME: other_cookie}, state=SimpleNamespace())
+    route = "/v2/model-react/financing/solar-stack-review"
+    payload = dict(project=record.project_code, content_hash="0" * 64, workbook_version="test", terms={})
+
+    with TestClient(app) as client:
+        client.cookies.set(auth.COOKIE_NAME, cookie)
+        for token in (
+            auth.generate_csrf_token(),
+            financing_csrf.issue_token(request, record.project_code, purpose="workbook-run-v1"),
+            review_token(request, "other-solar-project"),
+            review_token(other_request, record.project_code),
+        ):
+            response = client.post(route, json=dict(payload, csrf_token=token))
+            assert response.status_code == 403
+            assert response.json()["code"] == "SOLAR_REVIEW_CSRF_INVALID"
+        assert checked == []
+
+        response = client.post(route, json=dict(payload, csrf_token=review_token(request, record.project_code)))
+        assert response.status_code == 409 and response.json()["code"] == "SOLAR_REVIEW_STALE"
+        assert checked == [(owner, record.project_id)]

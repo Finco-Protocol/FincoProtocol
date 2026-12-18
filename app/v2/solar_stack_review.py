@@ -2,23 +2,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
 import json
-from math import fsum, isfinite
+from math import fsum
 from threading import BoundedSemaphore
 
-from app.capex_profiles.config import SNAPSHOT_KEY as CAPEX_PROFILES
+from app.capex_profiles.runtime import refuse_unbound_surface
 from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
 from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
 from app.workbook.financing_csrf import extract_bound_token, issue_token
 from app.workbook.multisenior_config import SNAPSHOT_KEY as LIVE_STACK, activation_financing_params, parse_state
-from finco_core.inputs.financing_instruments import (
-    DrawdownEntry, FinancingCollection, FinancingError, FinancingInstrument, InstrumentType, InterestTerms,
-    RateMode, RepaymentMode, RepaymentTerms,
-)
-from finco_core.inputs.junior_debt import JuniorDebtPolicy, activate_collection
-from finco_core.inputs.senior_rate_schedule import SeniorDayCountConvention
-from financial_engine.financing.solar_layered_preview import SolarSponsorBulletTerms, review_solar_layered_financing
+from finco_core.inputs.solar_layered_preview import SolarReviewError, SolarReviewTerms, solar_review_refusals
+from financial_engine.financing.solar_layered_preview import review_solar_layered_financing
 
 _MAX_REQUEST_BYTES = 8192
 _PURPOSE = "solar-senior-mezz-shl-preview-v1"
@@ -61,68 +55,30 @@ async def request_json(request):
     return parsed
 
 
-def _check_fields(value, expected):
-    if not isinstance(value, dict) or set(value) != expected:
-        raise FinancingError("SOLAR_REVIEW_INVALID_TERMS", "Enter all explicit facility and funding terms.")
-    return value
-
-
-def _number(value, lower, upper, *, zero_ok=False, integer=False):
-    if (type(value) not in ((int,) if integer else (int, float))
-            or not lower <= value <= upper or not isfinite(value) or (not zero_ok and value == 0)):
-        raise FinancingError("SOLAR_REVIEW_INVALID_VALUE", "Enter valid amounts, rates and terms.")
-    return value
-
-
-def _date(value):
-    try:
-        if not isinstance(value, str) or len(value) != 10:
-            raise ValueError()
-        day = date.fromisoformat(value)
-        if day.isoformat() != value:
-            raise ValueError()
-        return day
-    except ValueError as exc:
-        raise FinancingError("SOLAR_REVIEW_DATE_REQUIRED", "Enter exact draw and maturity dates.") from exc
-
-
-def _facility(value, junior):
-    v = _check_fields(value, {"commitment_keur", "rate_pct", "draw_date", "maturity_date", "repayment"})
-    amount = _number(v["commitment_keur"], 0, 1_000_000_000)
-    if v["repayment"] not in ("LEVEL_PRINCIPAL", "BULLET"):
-        raise FinancingError("SOLAR_REVIEW_AMORTIZATION_REQUIRED", "Choose Level principal or Bullet.")
-    return FinancingInstrument(instrument_id="review-mezzanine" if junior else "review-senior",
-        instrument_type=InstrumentType.JUNIOR_DEBT if junior else InstrumentType.SENIOR_TERM_LOAN,
-        name="Mezzanine" if junior else "Senior", seniority_rank=2 if junior else 1, commitment_keur=amount,
-        drawdowns=(DrawdownEntry(_date(v["draw_date"]), amount),),
-        interest=InterestTerms(RateMode.FIXED, fixed_rate=_number(v["rate_pct"], 0, 100, zero_ok=True) / 100),
-        repayment=RepaymentTerms(RepaymentMode(v["repayment"]), maturity_date=_date(v["maturity_date"])))
-
-
+@solar_review_refusals
 def _inputs(context, value):
+    from app.input_adapter import SnapshotInputError
     from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
     from app.workbook.bankability_config import SNAPSHOT_KEY as BANKABILITY, parse_config
-    v = _check_fields(value, {"senior", "mezzanine", "shl", "day_count", "junior_idc_book_life_years",
-                              "max_lender_gearing_pct", "committed_additional_equity_keur", "ppa_haircut_pct"})
-    if v["day_count"] not in ("act_360", "act_365"):
-        raise FinancingError("SOLAR_REVIEW_DAY_COUNT_REQUIRED", "Choose lender ACT/360 or ACT/365.")
     draft = context.draft_inputs
     # This candidate deliberately replaces financing assumptions only in memory.
     # Refuse incompatible existing authorities; do not strip an active contract.
     snapshot = draft.snapshot_origin
     currency = str((draft.to_snapshot() or {}).get("currency") or "EUR").strip().upper()
     if currency and currency != "EUR":
-        raise FinancingError("SOLAR_REVIEW_CURRENCY_UNSUPPORTED", "Only saved EUR models can be reviewed.")
-    if snapshot.get(CAPEX_PROFILES):
-        raise FinancingError("SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED",
-                             "A custom CAPEX spending profile is outside this review.")
+        raise SolarReviewError("SOLAR_REVIEW_CURRENCY_UNSUPPORTED", "Only saved EUR models can be reviewed.")
+    try:
+        refuse_unbound_surface(snapshot, "the fixed Solar financing review")
+    except SnapshotInputError as exc:
+        raise SolarReviewError("SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED",
+                               "A custom CAPEX spending profile is outside this review.") from exc
     if (parse_state(snapshot.get(LIVE_STACK))["scopes"].get("base", {}).get("activation") is not None
             or any(stored is not None for key, stored in parse_config(snapshot.get(BANKABILITY)).items() if key != "version")):
-        raise FinancingError("SOLAR_REVIEW_CONFLICTING_FINANCING_AUTHORITY",
+        raise SolarReviewError("SOLAR_REVIEW_CONFLICTING_FINANCING_AUTHORITY",
                              "Review needs a Base case without active structured lender or reserve terms.")
     pi = draft.to_projectinputs()
     if not 1 <= pi.info.horizon_years <= 35:
-        raise FinancingError("SOLAR_REVIEW_HORIZON_UNSUPPORTED", "Model horizon must be at most 35 years in this review.")
+        raise SolarReviewError("SOLAR_REVIEW_HORIZON_UNSUPPORTED", "Model horizon must be at most 35 years in this review.")
     # Exactly the existing cost-layer folding functions. The caller rechecks
     # the full workbook snapshot token after this read-only calculation.
     capex = apply_user_sub_lines_replacing_base(pi.capex, project_id=context.project_id)
@@ -131,34 +87,20 @@ def _inputs(context, value):
     if annual_opex:
         opex = apply_annual_exceptions_to_opex(opex, annual_opex, horizon_years=pi.info.horizon_years)
     fin = activation_financing_params(pi.financing)  # refuses non-neutral saved reserves
-    fin = replace(fin, senior_debt_interest_config=replace(fin.senior_debt_interest_config,
-                                                          day_count=SeniorDayCountConvention(v["day_count"])))
-    senior = _facility(v["senior"], False)
-    mezz = _facility(v["mezzanine"], True)
-    policy = JuniorDebtPolicy(junior_instrument_id=mezz.instrument_id, day_count=v["day_count"],
-        idc_book_life_years=_number(v["junior_idc_book_life_years"], 1, 100, integer=True),
-        idc_tax_treatment="BOOK_BASED_POLICY" if pi.tax.tax_dep_basis_source_owned else "EXCLUDED_BY_EXISTING_POLICY",
-        maximum_total_debt_gearing=_number(v["max_lender_gearing_pct"], 0, 100) / 100)
-    proposed = activate_collection(replace(pi, capex=capex, opex=opex, financing=fin),
-                                  FinancingCollection((senior, mezz)), policy)
-    shl = _check_fields(v["shl"], {"commitment_keur", "rate_pct", "draw_date", "maturity_date"})
-    amount = _number(shl["commitment_keur"], 0, 1_000_000_000)
-    bullet = SolarSponsorBulletTerms(commitment_keur=amount, annual_fixed_coupon=_number(shl["rate_pct"], 0, 100) / 100,
-        drawdowns=(DrawdownEntry(_date(shl["draw_date"]), amount),), maturity_date=_date(shl["maturity_date"]),
-        committed_additional_equity_keur=_number(v["committed_additional_equity_keur"], 0, 1_000_000_000, zero_ok=True))
-    haircut = v["ppa_haircut_pct"]
-    return proposed, bullet, None if haircut is None else _number(haircut, 0, 99.99) / 100
+    terms = SolarReviewTerms.from_request(value)
+    proposed = terms.bind_lenders(replace(pi, capex=capex, opex=opex, financing=fin))
+    return proposed, terms.sponsor_bullet, terms.haircut
 
 
 def _numbered_evidence(r, name):
-    g2c, fs = r.g2c_result, r.financial_statements_result
-    fin = g2c.financing_result
+    cash_review, fs = r.cash_review, r.financial_statements_result
+    fin = cash_review.financing_result
     tax = fin.project_model_result.tax_and_cfads
     cfads = dict(zip(tax.period_indices, tax.cfads_keur))
     cash_tax = dict(zip(tax.period_indices, tax.corporate_tax_cash_keur))
     shl_tax_allowed = dict(zip(tax.period_indices, tax.shl_deductible_interest_audit_keur))
     rows, senior_ratios, lender_ratios = [], [], []
-    for wp in g2c.waterfall_periods:
+    for wp in cash_review.waterfall_periods:
         if wp.is_construction:
             continue
         i = wp.period_index
@@ -174,7 +116,7 @@ def _numbered_evidence(r, name):
             lender_ratios.append(cfads[i] / lender_service)
         rows.append(dict(date=wp.cashflow_date.isoformat(), cfads_keur=cfads[i],
             senior_service_keur=senior_service, mezzanine_service_keur=j["junior_debt_service_keur"],
-            shl_service_keur=wp.shl_cash_interest_receipt_keur + wp.shl_principal_receipt_keur,
+            shl_service_keur=wp.shl_cash_interest_receipt_keur + wp.actual_shl_principal_paid_keur,
             senior_close_keur=senior_close, mezzanine_close_keur=j["junior_closing_keur"],
             shl_close_keur=wp.actual_shl_closing_balance_keur, cash_tax_keur=cash_tax[i],
             shl_gross_interest_keur=wp.shl_gross_interest_keur, shl_deductible_interest_keur=shl_tax_allowed.get(i),
@@ -187,7 +129,7 @@ def _numbered_evidence(r, name):
     return {"case": name, "status": "RECONCILED", "summary": {
         "uses_keur": fin.project_uses.total_project_uses_keur, "senior_keur": fin.final_senior_commitment_keur,
         "mezzanine_keur": fin.junior_facility.commitment_keur, "shl_keur": fin.derived_shl_cash_principal_keur,
-        "sponsor_equity_keur": g2c.total_legal_equity_contributed_keur,
+        "sponsor_equity_keur": cash_review.total_legal_equity_contributed_keur,
         "min_senior_dscr": min(senior_ratios, default=None), "min_lender_coverage": min(lender_ratios, default=None),
         "max_bs_residual_keur": max(abs(row.balance_check_keur) for row in fs.balance_sheet_periods),
     }, "funding_periods": funding, "periods": rows}
@@ -197,7 +139,7 @@ def _case(pi, bullet, name, factor):
     try:
         result = review_solar_layered_financing(pi, bullet, project_technology="solar", ppa_price_factor=factor)
         return _numbered_evidence(result, name)
-    except FinancingError as exc:
+    except SolarReviewError as exc:
         response = {"case": name, "status": "REFUSED", "code": exc.code,
                     "message": "These proposed terms are outside the verified financing slice. No statements were posted."}
         if exc.code == "SOLAR_LAYERED_CONTRACTUAL_SERVICE_CASH_SHORTFALL":
@@ -212,6 +154,8 @@ def _case(pi, bullet, name, factor):
             response["message"] = "The saved operating dates and the construction funding calendar do not align. No statement rows were inferred."
         elif exc.code == "SOLAR_LAYERED_SHL_COUPON_CALENDAR_MISMATCH":
             response["message"] = "The existing coupon calendar does not cover the entered SHL terms from COD. No statement rows were inferred."
+        elif exc.code == "SOLAR_LAYERED_SENIOR_LOCKUP_NOT_IN_REVIEW":
+            response["message"] = "The Senior distribution lock-up binds in this case. This preview does not model its cash retention."
         elif exc.code == "SOLAR_LAYERED_FINANCIAL_CLOSE_CASH_SHORTFALL":
             funding_shortfall = json.loads(str(exc).split(": ", 1)[1])
             response.update(message="Financial Close uses are due before the available funding. Later draws do not cover the gap.",
@@ -228,7 +172,7 @@ def _case(pi, bullet, name, factor):
 
 def evaluate(context, terms):
     if not _RUNNING.acquire(blocking=False):
-        raise FinancingError("SOLAR_REVIEW_BUSY", "A financing review is already running. Try again shortly.")
+        raise SolarReviewError("SOLAR_REVIEW_BUSY", "A financing review is already running. Try again shortly.")
     try:
         pi, bullet, haircut = _inputs(context, terms)
         output = [_case(pi, bullet, "BASE", 1.0)]

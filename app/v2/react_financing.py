@@ -101,9 +101,8 @@ async def react_solar_stack_review(request: Request):
     from app.auth import resolve_admin_session
     from app.persistence.projects_repository import resolve_accessible_project
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
-    from app.v2.solar_stack_review import available, evaluate, request_json, valid_token
+    from app.v2.solar_stack_review import SolarReviewError, available, evaluate, request_json, valid_token
     from app.workbook.workbook_identity import WorkbookIdentityError
-    from finco_core.inputs.financing_instruments import FinancingError
 
     user = resolve_admin_session(request)
     if user is None:
@@ -132,7 +131,7 @@ async def react_solar_stack_review(request: Request):
     except (PostRunContextChanged, WorkbookIdentityError, PermissionError):
         return _json({"ok": False, "code": "SOLAR_REVIEW_STALE",
                       "message": "Saved inputs changed. Reload Financing before reviewing again."}, 409)
-    except FinancingError as exc:
+    except SolarReviewError as exc:
         code = exc.code
         return _json({"ok": False, "code": code, "message":
             "A review is already running. Try again shortly." if code == "SOLAR_REVIEW_BUSY" else

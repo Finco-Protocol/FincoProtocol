@@ -155,7 +155,13 @@ def test_financing_workspace_has_the_six_sections_with_authority_and_closed_stru
         assert label.lower() in terms.lower() and (value is None or value in terms)       # labels are upper-cased by CSS
     shot(page, "overview-1440")
     open_tab(page, live_server, record.project_code, "terms")
-    page.wait_for_selector("text=Gearing")                                        # the existing scalar editor is intact
+    # The closed Solar preview also contains a gearing label. Verify the canonical terms
+    # alias actually focuses its own section and keeps the original scalar editor visible.
+    terms_block = page.locator('[data-financing-editing="true"] [data-financing-block="terms"]')
+    terms_block.locator('input[data-field-id="debt.senior.gearing_pct"]').wait_for(state="visible")
+    page.wait_for_function(
+        """() => document.activeElement?.matches('[data-financing-editing="true"] [data-financing-block="terms"]')"""
+    )
     open_tab(page, live_server, record.project_code, "bankability")
     page.wait_for_selector("[data-bankability-editor='true']")
     assert "analysis" not in page.url and "financing=bankability" in page.url

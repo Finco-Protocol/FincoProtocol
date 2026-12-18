@@ -59,7 +59,7 @@ def test_three_solar_tiers_match_independent_funding_cash_tax_and_balance_sheet(
     r = review_solar_layered_financing(pi,bullet,project_technology="solar",ppa_price_factor=factor)
     assert r.committed_run is False
     s,j = pi.financing_collection.instruments
-    fin = r.g2c_result.financing_result
+    fin = r.cash_review.financing_result
     f = r.financial_statements_result
     assert f.income_statement_status.value == f.cash_flow_status.value == f.balance_sheet_status.value == "OK"
     assert len(fin.construction_funding.periods)==3
@@ -97,8 +97,8 @@ def test_three_solar_tiers_match_independent_funding_cash_tax_and_balance_sheet(
         eq(bs.balance_check_keur,D(0))
         eq(pnl[p.period_index].shl_interest_expense_keur,D(0))
     eq(fin.project_uses.total_project_uses_keur,cumulative["capex"])
-    eq(r.g2c_result.total_shl_cash_contributed_keur,D(500))
-    eq(r.g2c_result.total_legal_equity_contributed_keur,cumulative["equity"])
+    eq(r.cash_review.total_shl_cash_contributed_keur,D(500))
+    eq(r.cash_review.total_legal_equity_contributed_keur,cumulative["equity"])
 
     op = {p.period_index:p for p in periods if p.is_operation}
     cf=fin.project_model_result.tax_and_cfads
@@ -119,7 +119,7 @@ def test_three_solar_tiers_match_independent_funding_cash_tax_and_balance_sheet(
         eq(bal[i].net_cit_payable_keur,cit_open)
         eq(bal[i].retained_earnings_keur,earned)
     cumulative_depreciation=D(0); prior=None
-    for wp in r.g2c_result.waterfall_periods:
+    for wp in r.cash_review.waterfall_periods:
         if wp.is_construction:
             continue
         i = wp.period_index
@@ -188,15 +188,23 @@ def test_no_hidden_equity_top_up_no_scoped_out_technology():
 def test_ephemeral_candidate_cannot_be_serialized_or_submitted_to_run(monkeypatch):
     from app.services.production_financial_authority import CleanProductionRunUnavailable, run_clean_production
     from finco_core.inputs import project_inputs_to_dict
-    from financial_engine import shareholder_waterfall
+    from financial_engine.financing import solar_layered_preview as module
+    from financial_engine.financing.junior_debt import run_junior_financing
+    from financial_engine.financing.project import run_project_financing_model
+    from financial_engine.financing.solar_layered_preview import PREVIEW_AUTHORITY
     pi,_,bullet=example()
-    real=shareholder_waterfall.run_project_shareholder_waterfall_model
+    real=module._review_solar_financing_ledger
     seen=[]
-    def record_preview(inputs,**kwargs):
+    def record_preview(inputs):
         seen.append(inputs)
-        return real(inputs,**kwargs)
-    monkeypatch.setattr(shareholder_waterfall,"run_project_shareholder_waterfall_model",record_preview)
-    review_solar_layered_financing(pi,bullet,project_technology="solar")
+        return real(inputs)
+    monkeypatch.setattr(module,"_review_solar_financing_ledger",record_preview)
+    result=review_solar_layered_financing(pi,bullet,project_technology="solar")
+    assert result.cash_review.financing_result.financing_authority==PREVIEW_AUTHORITY
+    with pytest.raises(FinancingError,match="F35_ACTIVE_SHL_NOT_RELEASED"):
+        run_junior_financing(seen[0],source_id=PREVIEW_AUTHORITY)
+    with pytest.raises(FinancingError,match="F35_ACTIVE_SHL_NOT_RELEASED"):
+        run_project_financing_model(seen[0],source_id=PREVIEW_AUTHORITY)
     with pytest.raises(ValueError,match="PREVIEW_IS_NOT_PERSISTABLE"):
         project_inputs_to_dict(seen[0])
     with pytest.raises(CleanProductionRunUnavailable,match="PREVIEW_IS_NOT_RUN_AUTHORITY"):
@@ -296,3 +304,13 @@ def test_preview_does_not_replace_an_unsupported_saved_tax_policy(changes):
     pi, _, bullet=example()
     with pytest.raises(FinancingError,match="SOLAR_LAYERED_EXISTING_TAX_TIMING_UNSUPPORTED"):
         review_solar_layered_financing(replace(pi,tax=replace(pi.tax,**changes)),bullet,project_technology="solar")
+
+
+def test_solar_review_refuses_a_binding_senior_lockup_even_if_fixed_payments_fit():
+    pi, _, bullet = example()
+    normal = review_solar_layered_financing(pi, bullet, project_technology="solar")
+    assert normal.cash_review.total_shl_cash_contributed_keur == 500.
+    assert sum(p.actual_shl_principal_paid_keur for p in normal.cash_review.waterfall_periods) == 500.
+    constrained = replace(pi, financing=replace(pi.financing, lockup_dscr=1_000.))
+    with pytest.raises(FinancingError, match="SOLAR_LAYERED_SENIOR_LOCKUP_NOT_IN_REVIEW"):
+        review_solar_layered_financing(constrained, bullet, project_technology="solar")

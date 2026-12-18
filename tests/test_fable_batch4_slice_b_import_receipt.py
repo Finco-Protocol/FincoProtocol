@@ -24,6 +24,8 @@ import json
 import re
 import sqlite3
 import threading
+from datetime import datetime
+from uuid import UUID
 import openpyxl
 import pytest
 from fastapi import FastAPI
@@ -156,6 +158,65 @@ def _run_canonical(client: TestClient, code: str):
     assert resp.status_code == 200, resp.text[:300]
 
 
+def _assert_private_receipt(env, receipt, *, source_digest, cell_value, forbidden):
+    # Short numeric strings can occur by chance inside timestamps, UUIDs and SHA-256.
+    # Enforce an exact structured schema, validate opaque fields independently, and
+    # then check the remaining metadata for the original value. Long secrets are
+    # still checked against the entire persisted row and public object.
+    public_keys = {
+        "receipt_id", "contract_version", "status", "project_id", "scenario_id",
+        "source_sha256", "source_format", "approval_event_id", "approval_event",
+        "approved_at", "committed_at", "workbook_version", "before_composite_hash",
+        "after_composite_hash", "approved_field_ids", "changed_field_ids",
+        "approved_count", "changed_count", "approval_digest",
+    }
+    assert set(receipt) == public_keys
+    with sqlite3.connect(env.db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        raw = dict(conn.execute(
+            "SELECT * FROM model_import_receipts WHERE receipt_id = ?", (receipt["receipt_id"],)
+        ).fetchone())
+    assert set(raw) == (public_keys - {"status", "approved_field_ids", "changed_field_ids"}) | {
+        "owner_id", "actor_id", "replay_key", "approved_field_ids_json", "changed_field_ids_json",
+    }
+    assert raw["owner_id"] == raw["actor_id"] == OWNER
+    assert raw["project_id"] == env.record.project_id
+    assert receipt["status"] == "COMMITTED"
+    assert receipt["contract_version"] == "finco-import-receipt-v1"
+    assert receipt["approval_event"] == "USER_CONFIRMED_REVIEW"
+    for key in public_keys - {"status", "approved_field_ids", "changed_field_ids", "scenario_id"}:
+        assert receipt[key] == raw[key]
+    assert receipt["scenario_id"] == (raw["scenario_id"] or None)
+    if raw["scenario_id"]:
+        assert str(UUID(raw["scenario_id"])) == raw["scenario_id"]
+    for key in ("approved_field_ids", "changed_field_ids"):
+        assert json.loads(raw[key + "_json"]) == receipt[key] == ["project_setup.technical.p50_hours"]
+    assert receipt["approved_count"] == receipt["changed_count"] == 1
+    assert re.fullmatch(r"imp_v1_[0-9a-f]{32}", receipt["receipt_id"])
+    assert str(UUID(receipt["approval_event_id"], version=4)) == receipt["approval_event_id"]
+    for key in ("approved_at", "committed_at"):
+        assert datetime.strptime(receipt[key], "%Y-%m-%dT%H:%M:%SZ").strftime("%Y-%m-%dT%H:%M:%SZ") == receipt[key]
+    digests = {"source_sha256", "before_composite_hash", "after_composite_hash", "approval_digest", "replay_key"}
+    assert all(re.fullmatch(r"[0-9a-f]{64}", raw[key]) for key in digests)
+    assert raw["source_sha256"] == source_digest
+
+    def sha(obj):
+        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+    replay = {key: raw[key] for key in ("owner_id", "project_id", "scenario_id", "approval_event_id", "source_sha256", "before_composite_hash")}
+    replay.update(contract=raw["contract_version"], approved_field_ids=receipt["approved_field_ids"])
+    assert sha(replay) == raw["replay_key"]
+    approval = {key: raw[key] for key in ("replay_key", "after_composite_hash", "workbook_version")}
+    approval.update(contract=raw["contract_version"], changed_field_ids=receipt["changed_field_ids"])
+    assert sha(approval) == receipt["approval_digest"]
+
+    opaque = digests | {"receipt_id", "project_id", "scenario_id", "approval_event_id", "approved_at", "committed_at"}
+    for record in (raw, receipt):
+        for secret in forbidden:
+            assert secret not in json.dumps(record), "Raw import content leaked into a receipt"
+        assert cell_value not in json.dumps({k: v for k, v in record.items() if k not in opaque}), "Raw cell value leaked into receipt metadata"
+
+
 def test_slice_b_csv_and_xlsx_react_and_legacy_receipt_lineage_and_privacy(imp_env):
     code = imp_env.record.project_code
     pid = imp_env.record.project_id
@@ -187,15 +248,9 @@ def test_slice_b_csv_and_xlsx_react_and_legacy_receipt_lineage_and_privacy(imp_e
     assert rcpt1["changed_field_ids"] == ["project_setup.technical.p50_hours"]
     assert rcpt1["approved_count"] == 1 and rcpt1["changed_count"] == 1
 
-    # 2. Privacy invariant: raw DB row and API response must NOT contain filename, cell value, or ticket
-    conn = sqlite3.connect(imp_env.db_path)
-    try:
-        raw_row = json.dumps(conn.execute("SELECT * FROM model_import_receipts").fetchall())
-    finally:
-        conn.close()
-    for forbidden in ("CONFIDENTIAL_CLIENT_ACME_2026", "1499", ticket1[:24], csrf[:16]):
-        assert forbidden not in raw_row, f"Forbidden secret/content leaked into DB receipt: {forbidden}"
-        assert forbidden not in json.dumps(rcpt1), f"Forbidden secret/content leaked into API receipt: {forbidden}"
+    # 2. Privacy and lineage for both raw storage and the API response.
+    _assert_private_receipt(imp_env, rcpt1, source_digest=csv_sha, cell_value="1499",
+                            forbidden=("CONFIDENTIAL_CLIENT_ACME_2026", ticket1[:24], csrf[:16]))
 
     # 3. Replay of exact same approved_ticket -> 409, zero extra receipt, zero mutation
     replay = imp_env.client.post(
@@ -224,7 +279,7 @@ def test_slice_b_csv_and_xlsx_react_and_legacy_receipt_lineage_and_privacy(imp_e
     # 5. React XLSX Apply -> receipt persisted with source_format='xlsx' & SHA-256
     xlsx_bytes = _make_xlsx_bytes("project_setup.technical.p50_hours", "1525")
     xlsx_sha = hashlib.sha256(xlsx_bytes).hexdigest()
-    before_x, _, _, resp_xlsx = _react_preview_confirm_apply(
+    before_x, csrf_x, ticket_x, resp_xlsx = _react_preview_confirm_apply(
         imp_env.client,
         code,
         filename="SECRET_XLSX_2026.xlsx",
@@ -239,8 +294,8 @@ def test_slice_b_csv_and_xlsx_react_and_legacy_receipt_lineage_and_privacy(imp_e
     newest = receipts[0]
     assert newest.source_format == "xlsx" and newest.source_sha256 == xlsx_sha
     assert newest.receipt_id == rcpt_xlsx["receipt_id"]
-    for secret_str in ("SECRET_XLSX_2026", "1525"):
-        assert secret_str not in json.dumps(rcpt_xlsx)
+    _assert_private_receipt(imp_env, rcpt_xlsx, source_digest=xlsx_sha, cell_value="1525",
+                            forbidden=("SECRET_XLSX_2026", ticket_x[:24], csrf_x[:16]))
 
     # 6. Durability across fresh app restart + owner-scoped read route (stranger gets 404)
     fresh_app = imp_env.make_app()
@@ -250,7 +305,9 @@ def test_slice_b_csv_and_xlsx_react_and_legacy_receipt_lineage_and_privacy(imp_e
         assert rlist.status_code == 200
         items = rlist.json()["receipts"]
         assert len(items) == 3
-        assert {i["source_format"] for i in items} == {"csv", "xlsx"}
+        assert {i["receipt_id"]: i for i in items} == {
+            r["receipt_id"]: r for r in (rcpt1, rcpt_noop, rcpt_xlsx)
+        }
     assert imp_env.stranger.get("/v2/model-react/import/receipts", params={"project": code}).status_code == 404
 
 
