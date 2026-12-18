@@ -120,7 +120,9 @@ def _numbered_evidence(r, name):
             senior_close_keur=senior_close, mezzanine_close_keur=j["junior_closing_keur"],
             shl_close_keur=wp.actual_shl_closing_balance_keur, cash_tax_keur=cash_tax[i],
             shl_gross_interest_keur=wp.shl_gross_interest_keur, shl_deductible_interest_keur=shl_tax_allowed.get(i),
-            dividend_keur=wp.gross_dividend_paid_keur))
+            residual_cash_after_service_keur=fsum((wp.signed_post_junior_keur,
+                                                  -wp.shl_cash_interest_receipt_keur,
+                                                  -wp.actual_shl_principal_paid_keur))))
     funding = [dict(start=p.period_start.isoformat(), end=p.period_end.isoformat(), uses_keur=p.project_cash_uses_keur,
                     senior_draw_keur=p.senior_draw_keur, mezzanine_draw_keur=p.junior_or_other_main_funding_draw_keur,
                     shl_draw_keur=p.shl_cash_draw_keur, sponsor_equity_draw_keur=fsum((p.share_capital_draw_keur,

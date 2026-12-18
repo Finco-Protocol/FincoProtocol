@@ -3197,6 +3197,33 @@ async def v2_workbook_run(
         )
         return _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
 
+    # A saved Solar draft never implies released financing. Refuse Base Run
+    # before reservation or calculation instead of silently using the old debt.
+    from app.workbook import solar_financing_draft as _solar_draft
+    if _run_type_lower == "solar" and _solar_draft.stored_text(current_identity.scalar_snapshot):
+        from app.persistence.scenarios_repository import get_scenario as _solar_scenario
+        _solar_case_id = current_identity.scenario.scenario_id or None
+        if _solar_case_id != (ws.active_scenario_id or None):
+            _scope_msg = "The selected scenario changed while preparing this Run. Reload and try again. Nothing was run."
+            if is_htmx:
+                _res = _htmx_error(_scope_msg, ws)
+                _res.status_code = 409
+                return _res
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": "SOLAR_DRAFT_RUN_SCOPE_STALE",
+                                 "message": _scope_msg, "reload": True},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+        _solar_case = _solar_scenario(_solar_case_id, workspace_owner) if _solar_case_id else None
+        _other_case = (_solar_case is not None and _solar_case.project_id == project_record.project_id
+                       and not _solar_case.archived and not _solar_case.is_base_case)
+        if not _other_case:
+            if is_htmx:
+                _res = _htmx_error(_solar_draft.RUN_MESSAGE, ws)
+                _res.status_code = 409
+                return _res
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _solar_draft.RUN_CODE,
+                                 "message": _solar_draft.RUN_MESSAGE, "section": "financing"},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+
     # ── Step 6: project type validation ───────────────────────────────────── #
     project_type_raw = (project_record.project_type or "").strip().lower()
     if project_type_raw == "solar":

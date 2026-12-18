@@ -355,7 +355,7 @@ class SaveAllCostLine(BaseModel):
 class SaveAllDocumentCell(BaseModel):
     """B1: a whole-document Financing cell (bankability / valuation configuration). Joins the SAME cell batch (same validators,
     same ownership guards) as the scalar cells; only the value bound differs, because the value is a JSON document."""
-    field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration"]
+    field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration", "debt.financing.solar_layered_draft"]
     value: str = Field("", max_length=70_000)
     #: The stored text the editor read ("" when not configured). Compared inside the transaction before the first write.
     base: str = Field(..., max_length=70_000)
@@ -384,7 +384,7 @@ class SaveAllBody(BaseModel):
     opex_annual_exceptions_base_token: Optional[str] = Field(None, max_length=128)
     cost_lines: list[SaveAllCostLine] = Field(default_factory=list, max_length=200)
     equity_shl: Optional[SaveAllEquityShl] = None
-    document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=2)
+    document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=3)
 
 
 @router.post("/workbook/save-all")
@@ -410,10 +410,21 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
     from app.capex_profiles.runtime import CapexProfileBindingError
     from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
 
+    from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD
+    solar_docs = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
+    if len(solar_docs) > 1:
+        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
+    if solar_docs and user.is_demo:
+        return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
+    solar_doc = solar_docs[0] if solar_docs else None
+    if solar_doc is not None and "value" not in solar_doc.model_fields_set:
+        return _json({"ok": False, "code": "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED"}, 422)
+    other_documents = [d for d in body.document_cells if d.field_id != SOLAR_DRAFT_FIELD]
+
     data = SaveAllInput(
         request_id=body.request_id, workbook_version=body.workbook_version, content_hash=body.content_hash,
         scenario_id=body.scenario_id,
-        cells=tuple((c.field_id, c.value) for c in body.cells) + tuple((d.field_id, d.value) for d in body.document_cells),
+        cells=tuple((c.field_id, c.value) for c in body.cells) + tuple((d.field_id, d.value) for d in other_documents),
         contracts_json=body.contracts_json, contracts_base_token=body.contracts_base_token,
         profile_json=body.profile_json, profile_base_token=body.profile_base_token,
         opex_annual_exceptions_json=body.opex_annual_exceptions_json,
@@ -424,7 +435,9 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
         equity_shl_action=body.equity_shl.action if body.equity_shl else None,
         equity_shl_config_json=body.equity_shl.config_json if body.equity_shl else None,
         equity_shl_base_token=body.equity_shl.base_token if body.equity_shl else None,
-        document_bases=tuple((d.field_id, d.base) for d in body.document_cells))
+        document_bases=tuple((d.field_id, d.base) for d in other_documents),
+        solar_financing_draft=solar_doc.value if solar_doc else None,
+        solar_financing_base=solar_doc.base if solar_doc else None)
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
     try:

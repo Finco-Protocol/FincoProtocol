@@ -139,6 +139,9 @@ class SaveAllInput:
     #: B1: (field_id, stored text the editor read) for every whole-document Financing cell in ``cells``. Compared with the stored
     #: value inside the transaction before the first mutation. Part of the fingerprint ONLY when supplied.
     document_bases: Sequence[tuple[str, str]] = field(default_factory=tuple)
+    # Structured, Base-only Solar financing draft; never an ordinary scalar write.
+    solar_financing_draft: Optional[str] = None
+    solar_financing_base: Optional[str] = None
 
     def canonical_body(self) -> str:
         body = {
@@ -159,6 +162,8 @@ class SaveAllInput:
             body["equity_shl"] = [self.equity_shl_action, self.equity_shl_config_json, self.equity_shl_base_token]
         if self.document_bases:
             body["document_bases"] = [list(b) for b in self.document_bases]
+        if self.solar_financing_draft is not None:
+            body["solar_financing_draft"] = [self.solar_financing_draft, self.solar_financing_base]
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -186,9 +191,10 @@ def _validate_shape(data: SaveAllInput) -> list:
     n_profile = 1 if data.profile_json is not None else 0
     n_opex_ann = 1 if data.opex_annual_exceptions_json is not None else 0
     n_equity = 1 if data.equity_shl_action is not None else 0
+    n_solar = 1 if data.solar_financing_draft is not None else 0
     if n_profile and not profile_enabled():
         raise SaveAllProfileNotEnabled("Saving the CAPEX profile together with other sections is not enabled; save the profile in the CAPEX planner.")
-    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity
+    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity + n_solar
     if total < 1:
         raise SaveAllInvalid("There is nothing to save.", "SAVE_ALL_EMPTY")
     if total > MAX_ITEMS:
@@ -203,6 +209,14 @@ def _validate_shape(data: SaveAllInput) -> list:
         raise SaveAllInvalid("The CAPEX profile document is too large.", "SAVE_ALL_PROFILE_TOO_LARGE")
     if data.opex_annual_exceptions_json is not None and len(data.opex_annual_exceptions_json.encode("utf-8")) > MAX_PROFILE_BYTES:
         raise SaveAllInvalid("The annual OPEX exceptions document is too large.", "SAVE_ALL_OPEX_ANNUAL_TOO_LARGE")
+    from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD, MAX_BYTES as SOLAR_DRAFT_BYTES
+    if any(field_id == SOLAR_DRAFT_FIELD for field_id, _ in data.cells):
+        raise SaveAllInvalid("Use the Financing document editor.", "SOLAR_DRAFT_DOCUMENT_REQUIRED", {"section": "financing"})
+    if bool(n_solar) != (data.solar_financing_base is not None):
+        raise SaveAllInvalid("Reload the saved Solar financing draft first.", "SOLAR_DRAFT_BASE_REQUIRED", {"section": "financing"})
+    if n_solar and (len(data.solar_financing_draft.encode("utf-8")) > SOLAR_DRAFT_BYTES
+                    or len(data.solar_financing_base.encode("utf-8")) > SOLAR_DRAFT_BYTES):
+        raise SaveAllInvalid("The Solar financing draft is too large.", "SOLAR_DRAFT_TOO_LARGE", {"section": "financing"})
     if n_equity:
         from app.workbook.equity_shl_config import MAX_BYTES as _EQUITY_MAX_BYTES
         if data.equity_shl_action not in ("save", "clear", "inherit"):
@@ -246,11 +260,21 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         _opex_project_allows(project_record)
     _check_workbook_version(data.workbook_version)
     parsed_lines = _validate_shape(data)
+    from app.workbook import solar_financing_draft as solar
+    solar_text = None
+    if data.solar_financing_draft is not None:
+        from finco_core.inputs.solar_layered_preview import SolarReviewError
+        try:
+            solar_text = solar.canonical_text(data.solar_financing_draft)
+        except (solar.SolarDraftError, SolarReviewError) as exc:
+            raise SaveAllInvalid(str(exc), exc.code, {"section": "financing", "field_id": solar.FIELD_ID}) from exc
 
     project_id: str = project_record.project_id
     body = data.canonical_body()
     body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
     counts = {"cells": len(data.cells), "contracts": 1 if data.contracts_json is not None else 0, "cost_lines": len(data.cost_lines)}
+    if solar_text is not None:
+        counts["solar_financing_draft"] = 1
     if data.profile_json is not None:
         counts["profile"] = 1
     if data.opex_annual_exceptions_json is not None:
@@ -291,6 +315,19 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         if ws_full["active_scenario_id"] != data.scenario_id:
             from app.workbook.update_service import StaleContentError
             raise StaleContentError("SAVE_ALL_SCENARIO_MISMATCH")
+
+        if solar_text is not None:
+            import hmac
+            try:
+                solar.require_base_owner_in_tx(cur, owner=user_id, project_id=project_id, scenario_id=data.scenario_id)
+            except solar.SolarDraftError as exc:
+                raise SaveAllInvalid(str(exc), exc.code, {"section": "financing", "field_id": solar.FIELD_ID}) from exc
+            current_solar = solar.stored_text(json.loads(ws_full["draft_snapshot_json"] or "{}"))
+            if not hmac.compare_digest(current_solar.encode("utf-8"), data.solar_financing_base.encode("utf-8")):
+                raise SaveAllDocumentStale(
+                    "The saved Solar financing draft changed.",
+                    code="SOLAR_DRAFT_BASE_STALE",
+                    detail={"section": "financing", "field_id": solar.FIELD_ID, "reload": True})
 
         if data.contracts_json is not None:
             # O1: the whole-document version is verified BEFORE the first mutation of any section (cells run before contracts below).
@@ -439,6 +476,19 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             from app.capex_profiles.service import save_profiles_in_tx
             save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
 
+        if solar_text is not None:
+            # Assess the final combined document and lender inputs on this cursor.
+            # A conflict rolls back ALL sections before changing the final identity.
+            final_row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
+                                    (user_id, project_id)).fetchone()
+            final_draft = json.loads(final_row["draft_snapshot_json"] or "{}")
+            try:
+                solar.apply_to_snapshot(final_draft, solar_text)
+            except ValueError as exc:
+                raise SaveAllInvalid("The Solar draft cannot replace other financing authority.",
+                    getattr(exc, "code", "SOLAR_DRAFT_CONFLICT"), {"section": "financing", "field_id": solar.FIELD_ID}) from exc
+            cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE user_id=? AND project_id=?",
+                        (json.dumps(final_draft, sort_keys=True), user_id, project_id))
         new_hash = finalize_identity_in_tx(cur, user_id, project_id, ws_row)               # ONE final identity
         cur.execute(
             "INSERT INTO save_all_requests (user_id, project_id, request_id, body_sha256, outcome_json, created_at) VALUES (?,?,?,?,?,?)",

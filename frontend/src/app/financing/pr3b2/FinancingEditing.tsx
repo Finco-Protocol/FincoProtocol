@@ -3,6 +3,7 @@ import { SolarLayeredReview } from "../SolarLayeredReview";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchSheetFields, fetchWorkspace } from '../../api';
 import { useOptionalChanges } from '../../editing/ChangesProvider';
+import { SOLAR_FINANCING_DRAFT_KEY } from '../../editing/saveAll';
 import type { SheetFieldsPayload } from '../../types';
 import { useReportDirty } from '../../workflow/workflowShared';
 import { BankabilityEditor } from '../BankabilityEditor';
@@ -48,6 +49,10 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
       if (st) st.rebase({ projectId: project, activeScenario: scenarioId, workbookVersion: fence.workbook.version,
         contentHash: fence.workbook.composite_hash, lastRunSnapshotId: fence.identity?.snapshot_id ?? null },
       Object.fromEntries(st.edits.filter(e => e.section === 'financing').flatMap(e => {
+        if (e.key === SOLAR_FINANCING_DRAFT_KEY) {
+          const saved = studio.solar_review?.saved_draft?.stored;
+          return typeof saved === 'string' ? [[e.id, { value: saved }]] : [];
+        }
         const f = fields.fields.find(x => x.field_id === e.key);
         return f ? [[e.id, { value: String(f.value ?? '') }]] : [];
       })));
@@ -55,7 +60,9 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
     finally { if (live.current && mine === generation.current) setLoading(false); }
   }, [project, scenarioId, reloadKey]);
   useEffect(() => { void load(); }, [load]);
-  const edits = store?.edits.filter(e => e.section === 'financing' && read?.fields.fields.some(f => f.field_id === e.key)) ?? [];
+  const edits = store?.edits.filter(e => e.section === 'financing' &&
+    (read?.fields.fields.some(f => f.field_id === e.key) ||
+      (e.key === SOLAR_FINANCING_DRAFT_KEY && read?.studio.solar_review?.saved_draft))) ?? [];
   useReportDirty('sheet-debt-inline', edits.length);
   if (!read) return <section aria-label="Financing inputs"><p role="status">{loading ? 'Loading saved Financing inputs…' : notice}</p><button type="button" onClick={() => void load()}>Reload saved values</button></section>;
   const w = read.workspace, fields = read.fields;
@@ -65,6 +72,18 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
   const stage = (f: SheetFieldPayload, value: string) => {
     store?.stage({ section: 'financing', key: f.field_id, label: f.label, unit: f.unit ?? '', baseline: String(f.value ?? ''), value,
       error: validateSheetField(f, value) ?? undefined }, { coalesce: true });
+  };
+  const draftBaseline = read.studio.solar_review?.saved_draft?.stored;
+  const draftEdit = store?.get('financing', SOLAR_FINANCING_DRAFT_KEY);
+  const canStageSolar = !!store && !loading && !notice && w.save_all?.available === true
+    && w.save_all.sections?.includes('cells') === true && typeof draftBaseline === 'string'
+    && !draftEdit?.conflict && read.studio.editable && !fields.project.protected_reference;
+  const stageSolar = (value: string) => {
+    if (!canStageSolar || typeof draftBaseline !== 'string') return;
+    store?.stage({section:'financing', key:SOLAR_FINANCING_DRAFT_KEY, label:'Fixed Solar financing draft',
+      unit:'', baseline:draftBaseline, value,
+      meta:{displayBaseline:draftBaseline ? 'Saved draft · Run not released' : 'Not set',
+            displayValue:value ? 'Senior → Mezzanine → SHL draft · Run not released' : 'Remove draft; use existing financing'}});
   };
   const savedCount = edits.length;
   return <section className="pr3b2" aria-label="Senior debt inputs" data-financing-editing="true" aria-busy={loading}>
@@ -77,7 +96,10 @@ export function FinancingEditing({ project, scenarioId, reloadKey }: {
     {read.studio.solar_review && read.studio.project.code === project && read.studio.identity.scenario_id === scenarioId &&
       read.studio.identity.workbook_version === w.workbook.version && read.reloadKey === reloadKey &&
       <SolarLayeredReview key={JSON.stringify([project,scenarioId,reloadKey,read.studio.identity.content_hash,read.studio.identity.workbook_version])}
-        studio={read.studio} stale={loading || !!notice || (store?.identity != null &&
+        studio={read.studio} onStage={canStageSolar ? stageSolar : undefined}
+        stagedDraft={draftEdit?.conflict ? undefined : draftEdit?.value} stageConflict={draftEdit?.conflict?.message}
+        onRevert={draftEdit ? () => { store?.revert(draftEdit.id); } : undefined}
+        stale={loading || !!notice || (store?.identity != null &&
           (store.identity.projectId !== project || store.identity.activeScenario !== scenarioId ||
            store.identity.contentHash !== read.studio.identity.content_hash))} />}
     {notice && <p role="alert">{notice}</p>}

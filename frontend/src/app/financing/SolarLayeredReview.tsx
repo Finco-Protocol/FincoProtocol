@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { FinancingStudioPayload } from "./types";
+import type { FinancingStudioPayload, SolarFinancingDraftTerms } from "./types";
 import "./solarLayeredReview.css";
 
 type Repayment = "LEVEL_PRINCIPAL" | "BULLET";
@@ -8,12 +8,33 @@ type TierInput = { commitment_keur: string; rate_pct: string; draw_date: string;
 type Summary = { uses_keur: number; senior_keur: number; mezzanine_keur: number; shl_keur: number; sponsor_equity_keur: number; min_senior_dscr: number | null; min_lender_coverage: number | null; max_bs_residual_keur: number };
 type Shortfall = { date: string; cash_keur: number; senior_due_keur: number; mezzanine_due_keur: number; shl_due_keur: number; unfunded_keur: number };
 type ConstructionShortfall = {date: string; closed_capex_uses_keur: number; same_day_facility_draws_keur: number; callable_equity_first_bucket_keur: number; unfunded_keur: number};
-type Period = { date: string; cfads_keur: number; senior_service_keur: number; mezzanine_service_keur: number; shl_service_keur: number; senior_close_keur: number; mezzanine_close_keur: number; shl_close_keur: number; cash_tax_keur: number; shl_gross_interest_keur: number; shl_deductible_interest_keur: number | null; dividend_keur: number };
+type Period = { date: string; cfads_keur: number; senior_service_keur: number; mezzanine_service_keur: number; shl_service_keur: number; senior_close_keur: number; mezzanine_close_keur: number; shl_close_keur: number; cash_tax_keur: number; shl_gross_interest_keur: number; shl_deductible_interest_keur: number | null; residual_cash_after_service_keur: number };
 type FundingPeriod = {start: string; end: string; uses_keur: number; senior_draw_keur: number; mezzanine_draw_keur: number; shl_draw_keur: number; sponsor_equity_draw_keur: number; sources_keur: number};
 type ReviewCase = { case: "BASE" | "FIXED_PPA_DOWNSIDE"; status: "RECONCILED" | "REFUSED"; code?: string; message?: string; shortfall?: Shortfall; construction_shortfall?: ConstructionShortfall; summary?: Summary; funding_periods?: FundingPeriod[]; periods?: Period[] };
 const tiers: Tier[] = ["senior", "mezzanine", "shl"];
 const labels = { senior: "Senior lender", mezzanine: "Mezzanine lender", shl: "Shareholder loan (SHL)" };
 const fresh = (): TierInput => ({ commitment_keur: "", rate_pct: "", draw_date: "", maturity_date: "", repayment: "" });
+const DRAFT_SCHEMA = "solar-fixed-financing-draft-v1";
+function editorValues(terms: SolarFinancingDraftTerms | null | undefined) {
+  const row = (tier: Tier): TierInput => {
+    if (!terms) return fresh();
+    const p = terms[tier];
+    return { commitment_keur:String(p.commitment_keur), rate_pct:String(p.rate_pct),
+      draw_date:p.draw_date, maturity_date:p.maturity_date,
+      repayment:tier === "shl" ? "" : terms[tier].repayment };
+  };
+  return { book:{senior:row("senior"), mezzanine:row("mezzanine"), shl:row("shl")},
+    choices:{ day:terms?.day_count ?? "", life:String(terms?.junior_idc_book_life_years ?? ""),
+      gearing:String(terms?.max_lender_gearing_pct ?? ""),
+      equity:String(terms?.committed_additional_equity_keur ?? ""), haircut:String(terms?.ppa_haircut_pct ?? "") } };
+}
+function effectiveTerms(staged: string | undefined, saved: SolarFinancingDraftTerms | null | undefined) {
+  if (staged === undefined) return saved;
+  try {
+    const parsed = staged && JSON.parse(staged);
+    return parsed?.schema === DRAFT_SCHEMA ? parsed.terms as SolarFinancingDraftTerms : null;
+  } catch { return null; }
+}
 const format = new Intl.NumberFormat("en", {maximumFractionDigits: 2});
 const residualFormat = new Intl.NumberFormat("en", {notation: "scientific", maximumSignificantDigits: 4});
 const show = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? format.format(v) : "Not recorded";
@@ -80,20 +101,28 @@ function CaseResult({item}: {item: ReviewCase}) {
       <summary>Period cash flows and closing debt</summary>
       <div className="solar-review-scroll" role="region" aria-label="Period cash flows and closing debt" tabIndex={0}>
         <table>
-          <caption>All amounts in kEUR. Closing balances are not payments. Tax follows the saved project policy.</caption>
-          <thead><tr>{["Period end","CFADS","Senior service","Mezzanine service","SHL service","Senior closing","Mezzanine closing","SHL closing","Cash tax","SHL gross interest","SHL deductible interest","Dividend"].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+          <caption>All amounts in kEUR. Closing balances are not payments. Tax follows the saved project policy. Cash after debt service is before distribution tests, not a lawful dividend.</caption>
+          <thead><tr>{["Period end","CFADS","Senior service","Mezzanine service","SHL service","Senior closing","Mezzanine closing","SHL closing","Cash tax","SHL gross interest","SHL deductible interest","Cash after debt service"].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
           <tbody>{periods.map((p,i) => <tr key={p.date + "-" + i}><th scope="row">{p.date}</th>
-            {[p.cfads_keur,p.senior_service_keur,p.mezzanine_service_keur,p.shl_service_keur,p.senior_close_keur,p.mezzanine_close_keur,p.shl_close_keur,p.cash_tax_keur,p.shl_gross_interest_keur,p.shl_deductible_interest_keur,p.dividend_keur].map((v,j) => <td key={j}>{show(v)}</td>)}</tr>)}</tbody>
+            {[p.cfads_keur,p.senior_service_keur,p.mezzanine_service_keur,p.shl_service_keur,p.senior_close_keur,p.mezzanine_close_keur,p.shl_close_keur,p.cash_tax_keur,p.shl_gross_interest_keur,p.shl_deductible_interest_keur,p.residual_cash_after_service_keur].map((v,j) => <td key={j}>{show(v)}</td>)}</tr>)}</tbody>
         </table>
       </div>
     </details>}
   </section>;
 }
 
-/** Preview-only: no staged edits, no persistence, no Run. The parent remounts this form on any saved identity change. */
-export function SolarLayeredReview({studio, stale}: {studio: FinancingStudioPayload; stale: boolean}) {
-  const [book,setBook] = useState<Record<Tier,TierInput>>(() => ({senior:fresh(),mezzanine:fresh(),shl:fresh()}));
-  const [choices,setChoices] = useState({ day:"", life:"", gearing:"", equity:"", haircut:"" });
+/** Local terms are staged for the same atomic Save; Calculate never writes or runs the model. */
+export function SolarLayeredReview({studio, stale, onStage, stagedDraft, stageConflict, onRevert}: {
+  studio: FinancingStudioPayload; stale: boolean; stagedDraft?: string; stageConflict?: string;
+  onStage?: (value: string) => void; onRevert?: () => void;
+}) {
+  const saved = studio.solar_review?.saved_draft;
+  const [book,setBook] = useState(() => editorValues(effectiveTerms(stagedDraft,saved?.terms)).book);
+  const [choices,setChoices] = useState(() => editorValues(effectiveTerms(stagedDraft,saved?.terms)).choices);
+  useEffect(() => {
+    const next = editorValues(effectiveTerms(stagedDraft,saved?.terms));
+    setBook(next.book); setChoices(next.choices);
+  }, [stagedDraft,saved?.stored]);
   const [pending,setPending] = useState(false), [error,setError] = useState("");
   const [results,setResults] = useState<ReviewCase[] | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -107,35 +136,48 @@ export function SolarLayeredReview({studio, stale}: {studio: FinancingStudioPayl
     setPending(false); setResults(null); setError("");
   }, [stale]);
 
+  function termsFromForm(): SolarFinancingDraftTerms {
+    const instrument = (k: Tier) => {
+      const input = book[k], label = labels[k];
+      const commitment_keur = decimal(input.commitment_keur, label + " commitment", 0, 1_000_000_000);
+      const rate_pct = decimal(input.rate_pct, label + " annual rate", 0, 100);
+      if (!(commitment_keur > 0) || (k === "shl" && !(rate_pct > 0))) throw new Error(label + ": enter a positive commitment" + (k === "shl" ? " and coupon." : "."));
+      const draw_date = date(input.draw_date, label + " draw date");
+      const maturity_date = date(input.maturity_date, label + " maturity date");
+      if (draw_date >= maturity_date) throw new Error(label + ": maturity must follow the construction draw.");
+      return {commitment_keur, rate_pct, draw_date, maturity_date};
+    };
+    const lender = (k: "senior"|"mezzanine") => {
+      const repayment = book[k].repayment;
+      if (repayment !== "LEVEL_PRINCIPAL" && repayment !== "BULLET") throw new Error(labels[k] + ": select a repayment method.");
+      return {...instrument(k), repayment: repayment as Repayment};
+    };
+    const senior = lender("senior"), mezzanine = lender("mezzanine"), shl = instrument("shl");
+    if (shl.maturity_date <= senior.maturity_date || shl.maturity_date <= mezzanine.maturity_date) throw new Error("SHL bullet maturity must follow both lender maturities.");
+    if (choices.day !== "act_360" && choices.day !== "act_365") throw new Error("Select the lender day-count convention.");
+    const junior_idc_book_life_years = decimal(choices.life, "Mezzanine IDC book life", 1, 100);
+    if (!Number.isInteger(junior_idc_book_life_years)) throw new Error("Mezzanine IDC book life must be whole years.");
+    const max_lender_gearing_pct = decimal(choices.gearing, "Maximum lender gearing", 0, 100);
+    if (!(max_lender_gearing_pct > 0)) throw new Error("Maximum lender gearing must be positive.");
+    const committed_additional_equity_keur = decimal(choices.equity, "Committed additional equity", 0, 1_000_000_000);
+    const ppa_haircut_pct = choices.haircut.trim() === "" ? null : decimal(choices.haircut, "PPA downside haircut", 0.000001, 99.99);
+    return {senior, mezzanine, shl, day_count:choices.day, junior_idc_book_life_years,
+      max_lender_gearing_pct, committed_additional_equity_keur, ppa_haircut_pct};
+  }
+
+  function stageTerms() {
+    if (stale || !onStage || stageConflict) return;
+    clear();
+    try { onStage(JSON.stringify({schema:DRAFT_SCHEMA, terms:termsFromForm()})); }
+    catch (e) { setError(e instanceof Error ? e.message : "Check the entered terms."); }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (stale || request.current || !studio.solar_review?.csrf_token) return;
     clear();
     try {
-      const instrument = (k: Tier) => {
-        const input = book[k], label = labels[k];
-        const commitment_keur = decimal(input.commitment_keur, label + " commitment", 0);
-        const rate_pct = decimal(input.rate_pct, label + " annual rate", 0, 100);
-        if (!(commitment_keur > 0) || (k === "shl" && !(rate_pct > 0))) throw new Error(label + ": enter a positive commitment" + (k === "shl" ? " and coupon." : "."));
-        const draw_date = date(input.draw_date, label + " draw date");
-        const maturity_date = date(input.maturity_date, label + " maturity date");
-        if (draw_date >= maturity_date) throw new Error(label + ": maturity must follow the construction draw.");
-        return {commitment_keur, rate_pct, draw_date, maturity_date};
-      };
-      const lender = (k: "senior"|"mezzanine") => {
-        const repayment = book[k].repayment;
-        if (repayment !== "LEVEL_PRINCIPAL" && repayment !== "BULLET") throw new Error(labels[k] + ": select a repayment method.");
-        return {...instrument(k), repayment: repayment as Repayment};
-      };
-      const senior = lender("senior"), mezzanine = lender("mezzanine"), shl = instrument("shl");
-      if (shl.maturity_date <= senior.maturity_date || shl.maturity_date <= mezzanine.maturity_date) throw new Error("SHL bullet maturity must follow both lender maturities.");
-      if (choices.day !== "act_360" && choices.day !== "act_365") throw new Error("Select the lender day-count convention.");
-      const junior_idc_book_life_years = decimal(choices.life, "Mezzanine IDC book life", 1);
-      if (!Number.isInteger(junior_idc_book_life_years)) throw new Error("Mezzanine IDC book life must be whole years.");
-      const max_lender_gearing_pct = decimal(choices.gearing, "Maximum lender gearing", 0, 100);
-      if (!(max_lender_gearing_pct > 0)) throw new Error("Maximum lender gearing must be positive.");
-      const committed_additional_equity_keur = decimal(choices.equity, "Committed additional equity", 0);
-      const ppa_haircut_pct = choices.haircut.trim() === "" ? null : decimal(choices.haircut, "PPA downside haircut", 0.000001, 99.99);
+      const terms = termsFromForm();
       const controller = new AbortController();
       request.current = controller; setPending(true);
       try {
@@ -144,8 +186,7 @@ export function SolarLayeredReview({studio, stale}: {studio: FinancingStudioPayl
           headers:{"Content-Type":"application/json","Accept":"application/json"},
           body:JSON.stringify({project:studio.project.code, csrf_token:studio.solar_review.csrf_token,
             content_hash:studio.identity.content_hash, workbook_version:studio.identity.workbook_version,
-            terms:{senior, mezzanine, shl, day_count:choices.day, junior_idc_book_life_years,
-              max_lender_gearing_pct, committed_additional_equity_keur, ppa_haircut_pct}}),
+            terms}),
         });
         const data = await response.json().catch(() => null);
         if (!alive.current || controller.signal.aborted || request.current !== controller) return;
@@ -165,12 +206,17 @@ export function SolarLayeredReview({studio, stale}: {studio: FinancingStudioPayl
   }
 
   return <details className="solar-review" data-solar-stack-review="true" onToggle={e => { if (!e.currentTarget.open) clear(); }}>
-    <summary>Solar: Senior → Mezzanine → SHL preview</summary>
-    <p>Uses saved project inputs, not staged edits. The terms below replace the saved debt terms in this preview only. Nothing here is saved or added to Run History. Both cases use the same fixed commitments.</p>
+    <summary><span>Add financing</span> <small>Solar: Senior → Mezzanine → SHL preview</small></summary>
+    <p>Ranked payment order: Senior, Mezzanine, then shareholder loan. Sponsor equity is separate. Both preview cases use the same fixed commitments and saved project inputs.</p>
+    <p>Saving these terms creates a Base-case draft, not a production financing configuration. Base Run is refused while the draft is saved. To use the existing financing, remove the draft and save.</p>
+    {saved?.status === "SAVED_DRAFT" && <p role="status" data-solar-draft-status="saved">Saved financing draft · Run not released</p>}
+    {saved?.status === "INVALID_DRAFT" && <p role="alert">This saved draft is invalid. No financing was inferred. Remove it and save, or contact the project owner if removal is unavailable.</p>}
+    {stagedDraft !== undefined && <p role="status" data-solar-draft-status="staged">{stagedDraft ? "Draft staged" : "Removal staged"}. Use Save changes to persist it.</p>}
+    {stageConflict && <p role="alert">{stageConflict}</p>}
     <p>Use the project’s actual construction draw dates and lender maturities. Each facility has one draw. SHL construction interest is 0%; from COD the coupon is cash-paid, with its bullet after both lenders. No fees, reserves, VAT facility or PIK.</p>
     <form onSubmit={submit} autoComplete="off">
       <fieldset disabled={stale}>
-        <legend>Preview terms</legend>
+        <legend>Fixed financing terms</legend>
         <div className="solar-review-tiers">{tiers.map(k => <fieldset key={k}>
           <legend>{labels[k]}</legend>
           {([
@@ -196,7 +242,14 @@ export function SolarLayeredReview({studio, stale}: {studio: FinancingStudioPayl
               onChange={e => { clear();setChoices({...choices,[field]:e.target.value}); }} /></label>)}
         </div>
         <p>Enter committed additional equity explicitly, including zero if intended. Equity must be callable when each window needs it. Leave the haircut blank for the base case only.</p>
-        <button type="submit" className="fm-btn fm-btn-primary" disabled={pending || stale}>{pending ? "Checking preview…" : "Calculate preview"}</button>
+        <div className="solar-review-actions">
+          <button type="submit" className="fm-btn" disabled={pending || stale}>{pending ? "Checking preview…" : "Calculate preview"}</button>
+          {onStage && <button type="button" className="fm-btn fm-btn-primary" disabled={pending || stale}
+            onClick={stageTerms}>Stage financing draft</button>}
+          {onStage && saved?.stored && <button type="button" className="fm-btn" disabled={pending || stale}
+            onClick={() => { clear(); onStage(""); }}>Stage removal</button>}
+          {onRevert && <button type="button" className="fm-btn" onClick={onRevert}>Discard staged financing change</button>}
+        </div>
       </fieldset>
     </form>
     {stale && <p role="status">Saved inputs need to be refreshed before using this preview.</p>}

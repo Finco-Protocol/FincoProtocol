@@ -71,7 +71,9 @@ async def react_financing_studio(request: Request, project: str, run: str | None
         freshness = context.freshness.state.value
         from app.v2.solar_stack_review import available, review_token
         if available(user, owner, context):
-            studio["solar_review"] = {"csrf_token": review_token(request, record.project_code)}
+            from app.workbook.solar_financing_draft import draft_view
+            studio["solar_review"] = {"csrf_token": review_token(request, record.project_code),
+                                      "saved_draft": draft_view(context.draft_inputs.snapshot_origin)}
         context.validate_current()
     except _InvalidSelectedRun:
         return _json({"ok": False, "code": "INVALID_RUN_ID"}, 400)

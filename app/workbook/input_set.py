@@ -83,6 +83,8 @@ _SYSTEM_META_KEYS: frozenset[str] = frozenset({
     "template_source",
     # Dedicated interest-tax writer, outside the generic workbook field grid.
     "interest_tax_config_json",
+    # Typed Save All document: a working-copy draft, not an engine input.
+    "solar_layered_financing_draft_json",
 })
 
 # BindingStatus values that are never user-editable.

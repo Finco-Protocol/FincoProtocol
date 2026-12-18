@@ -10,3 +10,4 @@
 .solar-review-scroll table { border-collapse:collapse; text-align:right; width:max-content; }
 .solar-review-scroll th,.solar-review-scroll td { border-bottom:1px solid var(--line,#c9d5e0); padding:.3rem .55rem; white-space:nowrap; }
 .solar-review-scroll caption { text-align:left; }
+.solar-review-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
