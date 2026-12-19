@@ -606,6 +606,11 @@ def check_scenario_selection_compare_and_overrides_are_isolated_and_never_run(br
         page.get_by_role("button", name="Select scenario Case A").click()
         page.wait_for_function("""() => document.querySelector("[data-active-scenario-banner='true']").innerText.includes('Case A')""")
         assert history_count(context, base, record) == 0, "selection, compare and overrides never run the model"
+        financing_trace = page.locator("[data-scenario-financing-trace='true']")
+        assert financing_trace.get_by_role("link", name="Edit funding inputs").get_attribute("href") == "#financing"
+        assert "Child scenario" in financing_trace.inner_text()
+        assert "does not freeze the old loan commitment" in financing_trace.inner_text()
+        assert financing_trace.get_by_role("link", name="See financing recorded for this Run").count() == 0
         assert page.locator("[data-kpi-compare='committed-runs']").count() == 1 and page.locator("[data-kpi-compare='unavailable']").count() == 0
         for row in page.locator("[data-scenario-row]").all():
             assert row.locator("[data-run-evidence]").get_attribute("data-run-evidence") == "UNAVAILABLE"

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from tests.finco61_support import fin_group, open_review
+from tests.finco61_support import fin_group, open_review, open_sponsor_valuation
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow, unexpected  # noqa: F401
 from tests.model_react_rcm_support import rcm_react_flag  # noqa: F401
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
@@ -57,10 +57,12 @@ def test_finco58_responsive_equity_shl_save_run_debt_metrics_and_results(
             page.locator("[data-eqshl-field='share_premium_keur']").fill("400")
             page.locator("[data-eqshl-field='other_equity_before_shl_keur']").fill("100")
             page.locator("[data-eqshl-field='annual_coupon_pct']").fill("6")
+            page.locator("details[data-fin-target='shl-detail'] > summary").click()
             page.locator("[data-eqshl-field='construction_pik_enabled']").select_option("ON")
             expect(page.locator("[data-equity-shl-editor='true'] [data-eqshl-problems='true']")).to_have_count(0)
 
-            # 3) Configure Credit Coverage Policy (LLCR/PLCR BASE CFADS @ 5.5%) + Sponsor rate (12%), then ONE Save for both
+            # 3) Disclose advanced valuation and stage Credit Coverage Policy plus Sponsor rate; one Save for both.
+            open_sponsor_valuation(page)
             page.locator("[data-shl-sponsor-authority='true']").fill("FINANCIAL_OWNER:BrowserE2E")
             page.locator("[data-shl-sponsor-rate='true']").fill("12")
             page.locator("[data-shl-coverage-case='true']").select_option("BASE")

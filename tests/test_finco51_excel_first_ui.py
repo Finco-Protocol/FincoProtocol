@@ -1,6 +1,6 @@
 """FINCO51 / FINCO51A Excel-first UI/UX polish browser verification (synthetic Wind & Solar only)."""
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output, save_via_review  # noqa: F401
+from tests.finco61_support import open_sponsor_valuation, fin_group, fin_output, save_via_review  # noqa: F401
 
 import pytest
 
@@ -104,16 +104,17 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert "8760 × capacity_mw" not in proj_text
         assert "8,760" in proj_text or "8760" in proj_text
 
-        # Valuation and SHL timing policy lives in Financing -> Equity & SHL with typed editor + historical isolation (promoted out of details).
+        # Valuation and SHL timing policy lives in Financing -> Equity & SHL with a typed advanced editor and historical isolation.
         assert "Valuation and SHL timing policy" not in proj_text
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
         fin_group(page, "equity")   # FINCO61: a section of the one Financing page, not a tab
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert "Not configured" in page.locator("[data-shl-policy-panel='unconfigured']").inner_text()
         assert page.locator("[data-shl-policy-panel='unconfigured'] input").count() == 0
 
-        # Configure via directly visible typed controls (promoted in FINCO55) -> persist -> reload -> clear -> still 0 Runs.
+        # Disclose and configure the existing typed controls -> persist -> reload -> clear -> still 0 Runs.
         page.locator("[data-shl-policy-editor='true']").wait_for(timeout=15000)
         page.locator("[data-shl-timing-basis='true']").select_option("COD_RELATIVE")
         page.locator("[data-shl-authority='true']").fill("FINANCIAL_OWNER:FINCO51A acceptance")
@@ -126,6 +127,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
         fin_group(page, "equity")
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "COD_RELATIVE" in page.locator("[data-shl-policy-panel='configured']").inner_text()
 
@@ -142,6 +144,7 @@ def test_finco51_inputs_hierarchy_single_timing_cf_copy_and_shl_moved(live_serve
         assert page.locator("[data-shl-policy-panel]").count() == 0
         assert page.locator("[data-shl-policy-editor]").count() == 0
         page.locator("[data-inv-history-current-banner='true']").click()
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         page.locator("[data-shl-policy-editor='true']").wait_for(timeout=15000)
         page.locator("[data-shl-policy-clear='true']").click()

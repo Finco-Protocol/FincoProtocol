@@ -6,6 +6,8 @@ from decimal import Decimal
 
 import pytest
 
+from tests.finco61_support import open_advanced_lender_settings
+
 from tests.model_react_wf2_browser_acceptance import history_count
 from tests.test_revenue_coverage_visual_browser import _api, _shot
 from tests.test_workflow_c_browser_v1 import browser, live_server, Sess  # noqa: F401
@@ -63,9 +65,11 @@ def test_authenticated_solar_financing_review_shows_real_three_tier_cash_without
         original = _api(sess,"statements")["results"]
         terms, expected_uses=terms_for(sess)
         panel = page.locator("[data-solar-stack-review]")
+        expect(panel).not_to_be_visible()
+        open_advanced_lender_settings(page)
         expect(panel).to_be_visible(timeout=20000)
         expect(panel).not_to_have_attribute("open", "")
-        panel.get_by_text("Solar: Senior → Mezzanine → SHL preview",exact=True).click()
+        panel.locator("[data-solar-review-open]").click()
         for tier, label in (("senior","Senior lender"),("mezzanine","Mezzanine lender"),("shl","Shareholder loan (SHL)")):
             fieldset=panel.get_by_role("group",name=label,exact=True)
             data=terms[tier]
@@ -120,6 +124,8 @@ def test_authenticated_solar_financing_review_shows_real_three_tier_cash_without
         results.get_by_text("Period cash flows and closing debt",exact=True).focus()
         _shot(results,"07-solar-three-tier-phone.png")
         page.reload()
+        expect(panel).not_to_be_visible()
+        open_advanced_lender_settings(page)
         expect(panel).to_be_visible(timeout=20000)
         expect(panel).not_to_have_attribute("open","")
         expect(panel.get_by_role("region",name="Preview results")).to_have_count(0)

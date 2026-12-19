@@ -52,6 +52,7 @@ export function activeNavigationDestination(destination: WorkspaceDestination): 
 /** Short links people can type or bookmark; the canonical hash is what the app keeps in the address bar. */
 const ALIASES: Readonly<Record<string, string>> = {
   capex: "inputs/capex", "capex/monthly": "inputs/capex/monthly", opex: "inputs/opex", "opex/years": "inputs/opex/years",
+  "inputs/financing": "financing",
 };
 
 /** The canonical form of a hash (without the leading #): `capex` -> `inputs/capex`; anything else is returned unchanged. */

@@ -6,7 +6,7 @@ policy text). These tests keep FINCO51B's guarantees through that path: an unkno
 keeps the typed values and blocks Run; a policy saved elsewhere is never overwritten; single flight; leave guards; untouched
 blocks are preserved verbatim; historical isolation; an invalid stored policy fails closed."""
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output, open_review, save_via_review  # noqa: F401
+from tests.finco61_support import open_sponsor_valuation, fin_group, fin_output, open_review, save_via_review  # noqa: F401
 
 import json
 import sqlite3
@@ -107,6 +107,7 @@ def _open_investors(page, live_server: str, project_code: str, expected_panel: s
     page.goto(f"{live_server}/v2/model-react/{project_code}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
     fin_group(page, "equity")
+    open_sponsor_valuation(page)
     page.wait_for_selector(f"[data-shl-policy-panel='{expected_panel}']", timeout=30000)
 
 
@@ -330,6 +331,7 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
         fin_group(page, "equity")
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         assert "13.5%" in page.locator("[data-shl-policy-panel='configured']").inner_text()
         assert len(context.request.get(f"{live_server}/v2/model-react/runs", params={"project": record.project_code}).json()["runs"]) == 0
@@ -349,6 +351,7 @@ def test_finco51b_shl_policy_roundtrip_preservation_clear_and_history_isolation(
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
         assert page.locator("[data-shl-policy-panel]").count() == 0
         page.locator("[data-inv-history-current-banner='true']").click()
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='configured']", timeout=30000)
         # Kept dirty draft value survives historical peek!
         _open_policy_editor(page)
@@ -410,6 +413,7 @@ def test_finco51b_invalid_stored_policy_fails_closed_on_save_allows_clear(live_s
         page.reload()
         page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
         fin_group(page, "equity")
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         assert not [e for e in errors if "Failed to load resource" not in e], errors
     finally:
@@ -535,6 +539,7 @@ def test_finco51c_shl_same_turn_immediate_actions_and_delayed_workspace(live_ser
         expect(page.locator("[data-wf-run='true']")).to_be_disabled()
         page.evaluate("""() => { document.querySelector("[data-wf-run='true']").click(); }""")
         page.locator("[data-inv-history-current-banner='true']").click()
+        open_sponsor_valuation(page)
         page.wait_for_selector("[data-shl-policy-panel='unconfigured']", timeout=30000)
         _open_policy_editor(page)
         expect(page.locator("[data-shl-project-rate='true']")).to_have_value("8.6")

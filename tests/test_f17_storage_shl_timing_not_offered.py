@@ -181,10 +181,11 @@ def _axe_path():
 
 
 def _open_policy(page, live_url, code):  # noqa: F811
-    from tests.finco61_support import fin_group
+    from tests.finco61_support import fin_group, open_sponsor_valuation
     page.goto(f"{live_url}/v2/model-react/{code}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
     fin_group(page, "equity")
+    open_sponsor_valuation(page)
     page.wait_for_selector("[data-shl-policy-editor='true']", timeout=30000)
 
 

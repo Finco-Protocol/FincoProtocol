@@ -36,6 +36,12 @@ def stored_text(snapshot) -> str:
     return raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=True, sort_keys=True)
 
 
+def is_separate_named_case(project_id: str, scenario) -> bool:
+    """Only an authorized, open, non-Base case is separate from the Base draft."""
+    return bool(scenario is not None and scenario.project_id == project_id
+                and not scenario.archived and not scenario.is_base_case)
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
