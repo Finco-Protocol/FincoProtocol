@@ -305,7 +305,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     return () => window.removeEventListener("hashchange", onHash);
   }, [confirmIfDirty]);
 
-  function navigateTo(next: WorkspaceDestination, financingView?: "terms" | "equity-shl") {
+  function navigateTo(next: WorkspaceDestination, financingView?: "terms" | "equity-shl" | "covenants") {
     if (next === destinationRef.current) return;
     const target = workspaceRoute(next);
     const adopt = () => {
@@ -605,6 +605,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           onReload={refreshAll}
           reconciliationBlocked={runRefresh !== "idle"}
           identityRefreshing={identityReads > 0 || busy}
+          financingRunBlock={workspace.financing_run_block}
         >
           <ReportPrecisionControl />
           <nav aria-label="Project actions" className="ux-project-actions">
@@ -753,7 +754,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             })()
             : <p className="rx-boot-loading" role="status">Loading the project assumptions…</p>
         )}
-        {section === "debt-metrics" && <DebtMetricsWorkspace project={project} reloadKey={dataVersion} scenarioId={workspace.workbook.scenario_id} onEditTerms={() => navigateTo("financing", "terms")}
+        {section === "debt-metrics" && <DebtMetricsWorkspace project={project} reloadKey={dataVersion} scenarioId={workspace.workbook.scenario_id} onEditTerms={() => navigateTo("financing", "covenants")}
           onEditFinancing={(group) => navigateTo("financing", group === "equity" ? "equity-shl" : "terms")} />}
         {section === "financing" && (
           <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />

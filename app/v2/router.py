@@ -3213,9 +3213,7 @@ async def v2_workbook_run(
                                  "message": _scope_msg, "reload": True},
                                 status_code=409, headers={"Cache-Control": "no-store"})
         _solar_case = _solar_scenario(_solar_case_id, workspace_owner) if _solar_case_id else None
-        _other_case = (_solar_case is not None and _solar_case.project_id == project_record.project_id
-                       and not _solar_case.archived and not _solar_case.is_base_case)
-        if not _other_case:
+        if not _solar_draft.is_separate_named_case(project_record.project_id, _solar_case):
             if is_htmx:
                 _res = _htmx_error(_solar_draft.RUN_MESSAGE, ws)
                 _res.status_code = 409

@@ -206,7 +206,7 @@ export function SolarLayeredReview({studio, stale, onStage, stagedDraft, stageCo
   }
 
   return <details className="solar-review" data-solar-stack-review="true" onToggle={e => { if (!e.currentTarget.open) clear(); }}>
-    <summary><span>Add financing</span> <small>Solar: Senior → Mezzanine → SHL preview</small></summary>
+    <summary data-solar-review-open="true"><span>Fixed Solar capital stack</span> <small>Draft &amp; preview only · Senior → Mezzanine → SHL</small></summary>
     <p>Ranked payment order: Senior, Mezzanine, then shareholder loan. Sponsor equity is separate. Both preview cases use the same fixed commitments and saved project inputs.</p>
     <p>Saving these terms creates a Base-case draft, not a production financing configuration. Base Run is refused while the draft is saved. To use the existing financing, remove the draft and save.</p>
     {saved?.status === "SAVED_DRAFT" && <p role="status" data-solar-draft-status="saved">Saved financing draft · Run not released</p>}

@@ -7,9 +7,8 @@ from uuid import uuid4
 
 import pytest
 
-from tests.finco61_support import open_review
+from tests.finco61_support import open_advanced_lender_settings, open_review
 from tests.model_react_wf2_browser_acceptance import history_count
-from tests.model_react_wf2_lifecycle_acceptance import run_button
 from tests.test_revenue_coverage_visual_browser import _api
 from tests.test_solar_layered_review_browser import terms_for
 from tests.test_workflow_c_browser_v1 import browser, live_server, Sess  # noqa: F401
@@ -71,7 +70,9 @@ def test_add_save_reload_hard_fail_and_clear_real_solar_run(live_server,browser)
         studio=_api(sess,"financing/studio")
         assert studio["solar_review"]["saved_draft"]["status"]=="NOT_SET"
         panel=page.locator("[data-solar-stack-review]")
-        panel.get_by_text("Add financing",exact=True).click()
+        expect(panel).not_to_be_visible()
+        open_advanced_lender_settings(page)
+        panel.locator("[data-solar-review-open]").click()
         terms, uses=terms_for(sess)
         _form(panel,terms)
         panel.get_by_role("button",name="Stage financing draft").click()
@@ -85,7 +86,9 @@ def test_add_save_reload_hard_fail_and_clear_real_solar_run(live_server,browser)
         assert _last_run(sess)==original
 
         page.reload()
-        panel.get_by_text("Add financing",exact=True).click()
+        expect(page.locator("[data-wf-run]")).to_be_disabled()
+        expect(page.locator(f'[data-financing-run-gate="{RUN_CODE}"]')).to_contain_text("Run is blocked")
+        page.get_by_role("button", name="Review or remove Solar draft").click()
         expect(panel.locator('[data-solar-draft-status="saved"]')).to_contain_text("Run not released")
         expect(panel.get_by_role("group",name="Mezzanine lender").get_by_label("Commitment (kEUR)")).to_have_value("210")
         expect(panel.get_by_role("group",name="Shareholder loan (SHL)").get_by_label("Cash bullet maturity date")).to_have_value(terms["shl"]["maturity_date"])
@@ -100,10 +103,18 @@ def test_add_save_reload_hard_fail_and_clear_real_solar_run(live_server,browser)
             row["cfads_keur"]-row["senior_service_keur"]-row["mezzanine_service_keur"]-row["shl_service_keur"],abs=1e-8)
         assert downside["status"]=="REFUSED" and "periods" not in downside
 
-        with page.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/v2/workbook/run")) as execution:
-            run_button(page).click()
-        assert execution.value.status==409,execution.value.text()
-        refusal=execution.value.json()
+        # The UI disables this transaction with the exact server reason, so a
+        # direct signed call also verifies the unchanged authoritative refusal.
+        assert len(sess.runs)==1
+        ws=_api(sess,"workspace")
+        assert ws["financing_run_block"]["code"]==RUN_CODE
+        contract=_api(sess,"runs")["run_contract"]
+        execution=sess.ctx.request.post(sess.base+contract["url"], headers={"Accept":"application/json"}, form={
+            "project":sess.rec.project_code, "csrf_token":contract["csrf_token"],
+            "workbook_version":ws["workbook"]["version"], "content_hash":ws["workbook"]["composite_hash"],
+        })
+        assert execution.status==409,execution.text()
+        refusal=execution.json()
         assert refusal["outcome"]=="REFUSED" and refusal["error_code"]==RUN_CODE
         assert _last_run(sess)==original
         assert _api(sess,"financing/studio")["solar_review"]["saved_draft"]["terms"]==terms
@@ -112,7 +123,7 @@ def test_add_save_reload_hard_fail_and_clear_real_solar_run(live_server,browser)
         # explicit, atomic clear is required before the existing financing runs.
         expect(panel).to_be_visible(timeout=20000)
         if panel.get_attribute("open") is None:
-            panel.get_by_text("Add financing",exact=True).click()
+            panel.locator("[data-solar-review-open]").click()
         panel.get_by_role("button",name="Stage removal").click()
         expect(panel.locator('[data-solar-draft-status="staged"]')).to_contain_text("Removal staged")
         assert _api(sess,"financing/studio")["solar_review"]["saved_draft"]["status"]=="SAVED_DRAFT"
@@ -203,6 +214,7 @@ def test_saved_base_draft_does_not_inherit_into_a_legitimate_named_solar_run(liv
         active=next(r for r in scenarios["scenarios"] if r["active"])
         assert active["name"]=="Lender sensitivity" and not active["is_base_case"]
         assert "solar_review" not in _api(s,"financing/studio")
+        assert _api(s,"workspace")["financing_run_block"] is None
         deny=_post(s,_body(s,[{**doc,"base":stored,"value":""}]))
         assert deny.status==422 and deny.json()["code"]=="SOLAR_DRAFT_SCOPE_CLOSED"
         s.open()

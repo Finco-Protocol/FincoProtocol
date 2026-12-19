@@ -243,6 +243,24 @@ def _workspace_r04_bank_readiness(ws, owner: str):
         return None
 
 
+def _solar_draft_run_block(context):
+    """Project the existing POST Run refusal without publishing draft terms or authorizing a Run."""
+    from app.workbook import solar_financing_draft as draft
+    if str(context.project_record.project_type or "").strip().lower() != "solar" or not draft.stored_text(context.identity.scalar_snapshot):
+        return None
+    scenario_id = context.identity.scenario.scenario_id
+    scenario = next((row for row in context.scenarios if row.scenario_id == scenario_id), None)
+    if scenario_id and scenario is None:
+        # The workspace's ancillary recently edited scenario list is bounded;
+        # an older active case still has the same owner/project scope.
+        from app.persistence.scenarios_repository import get_scenario
+        scenario = get_scenario(scenario_id, context.owner_id)
+    if draft.is_separate_named_case(context.project_id, scenario):
+        return None
+    return {"code": draft.RUN_CODE,
+            "message": "Run is blocked for this saved Solar draft. Remove the draft in Financing and save to run the existing terms."}
+
+
 # ───────────────────────────── workspace shell ─────────────────────────────
 
 @router.get("/model-react/workspace")
@@ -303,6 +321,7 @@ async def react_workspace_shell(request: Request, project: str):
             "engine": {"persisted_version": None, "current_version": None,
                        "currency": None, "treatment": "EVIDENCE_ONLY_D2_PENDING"},
             "bank_case_readiness": _workspace_r04_bank_readiness(context.workspace, owner),
+            "financing_run_block": _solar_draft_run_block(context),
         }
         if context.runtime_result is not None and context.freshness.state.value != "NOT_RUN":
             from app.v2.output_workspace_projection import build_output_workspace_safe

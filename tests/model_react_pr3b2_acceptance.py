@@ -34,6 +34,10 @@ SAVED_TOAST="[data-save-all-message='ok']"
 
 def open_advanced(root):
     """B1: the advanced lender terms (bankability) live behind one disclosure on the same page."""
+    parent=root.locator("details[data-financing-advanced]")
+    parent.wait_for()
+    if parent.get_attribute("open") is None:
+        parent.locator("> summary").click()
     adv=root.locator('details[data-fin-target="bankability"]')
     if adv.get_attribute('open') is None:adv.locator('> summary').click()
     return root.locator('[data-bankability-editor]')

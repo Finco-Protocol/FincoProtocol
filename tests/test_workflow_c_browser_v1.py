@@ -386,3 +386,31 @@ def test_overview_tiles_drill_down_to_their_authoritative_sheet(make):
     p.locator('[data-financial-overview="true"] a[href="#statements"]').click()
     p.wait_for_function("() => document.querySelector('#wsv2-navigation [aria-current=\"page\"]')?.getAttribute('data-workspace-destination') === 'statements'")
     assert not s.pageerrors and not s.http_errors
+
+
+def test_scenario_financing_link_reads_exact_committed_run_and_returns_to_inputs(make):
+    from app.persistence.run_history_repository import get_run_history
+    from playwright.sync_api import expect
+
+    s = make("scenario-funding-source")
+    s.open("#scenarios")
+    trace = s.page.locator("[data-scenario-financing-trace='true']")
+    expect(trace).to_contain_text("Base terms")
+    expect(trace).to_contain_text("No committed financing record is available")
+    response = s.ctx.request.get(f"{s.base}/v2/model-react/financing/equity-shl", params={"project": s.rec.project_code})
+    assert response.ok
+    authority = response.json()["equity_shl"]["authority_state"]
+    sponsor = trace.locator("[data-scenario-sponsor-authority]")
+    expect(sponsor).to_have_attribute("data-scenario-sponsor-authority", authority)
+    expect(sponsor).to_contain_text("not amounts applied in a Run")
+    s.run()
+    history = get_run_history(s.uid, s.rec.project_id)
+    assert len(history) == 1
+    s.nav_to("overview")
+    s.nav_to("scenarios")
+    trace.get_by_role("link", name="See financing recorded for this Run").click()
+    expect(s.page.locator("[data-debt-metrics='true']")).to_have_attribute("data-dm-run", history[0].history_id)
+    s.page.get_by_role("link", name="Edit funding inputs", exact=True).click()
+    expect(s.page.locator("[data-financing-editing='true']")).to_be_visible()
+    assert len(get_run_history(s.uid, s.rec.project_id)) == 1
+    assert s.pageerrors == []

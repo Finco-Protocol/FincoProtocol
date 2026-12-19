@@ -82,7 +82,10 @@ export interface FinancingStudioPayload {
   capital_stack: CapitalStack;
   solar_review?: { csrf_token: string; saved_draft?: SolarFinancingDraftView };
   multisenior: { available?: boolean; active?: boolean; scope?: string };
-  sources_uses: { available: boolean; reason?: string; code?: string; view?: SourcesUsesView };
+  sources_uses: {
+    available: boolean; reason?: string; code?: string; view?: SourcesUsesView;
+    run_at?: string | null; identity_bound?: boolean; different_case?: boolean;
+  };
 }
 
 export interface SolarFinancingDrawTerms {

@@ -3,7 +3,7 @@
 Synthetic Wind & Solar fixtures only; serves real committed bundles without route mocks for assets.
 """
 from __future__ import annotations
-from tests.finco61_support import fin_group, fin_output, open_review, save_via_review  # noqa: F401
+from tests.finco61_support import assert_two_card_financing_layout, fin_group, fin_output, open_review, open_sponsor_valuation, save_via_review  # noqa: F401
 
 import pytest
 
@@ -27,14 +27,12 @@ def test_finco55_single_page_keyboard_history_and_legacy_urls(live_server, fin_s
         _wait_fin_ready(page, "senior")
         page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']", timeout=30000)
 
-        # ONE normal page: no tab strip, no summary rail / split-screen evidence pane; both editor groups are vertical sections.
+        # ONE normal page: no tab strip/evidence rail; both Basic cards are together.
         assert page.locator("[role='tablist'][aria-label='Financing sections']").count() == 0
         assert page.locator("[data-financing-tab-button]").count() == 0
         assert page.locator(".ux-fin-rail-desktop, .ux-fin-rail-mobile, [data-financing-summary-rail]").count() == 0
         assert page.locator("[data-fin-group='senior']").is_visible() and page.locator("[data-fin-group='equity']").count() == 1
-        senior_y = page.locator("[data-fin-group='senior']").bounding_box()["y"]
-        equity_y = page.locator("[data-fin-group='equity']").bounding_box()["y"]
-        assert equity_y > senior_y, "Equity & SHL must be a later vertical section of the same page"
+        assert_two_card_financing_layout(page, 1440)
 
         # Keyboard: the link to the read-only Debt overview is reachable and Enter opens it; Back returns to the editors.
         link = page.locator("[data-fin-open-debt-overview='true']")
@@ -87,8 +85,10 @@ def test_finco55_save_vs_inplace_run_shl_promoted_and_guards(live_server, fin_se
         _wait_fin_ready(page, "senior")
         page.wait_for_selector("[data-bar-freshness='NOT_RUN']", timeout=30000)
 
-        # Navigate to Equity & SHL: SHL policy editor is directly visible (NOT collapsed <details>)
+        # The specialist document is not a second default form or Save, but stays editable when disclosed.
         fin_group(page, "equity")
+        assert page.locator("details[data-fin-target='valuation-policy']").get_attribute("open") is None
+        open_sponsor_valuation(page)
         editor = page.locator("[data-shl-policy-editor='true']")
         editor.wait_for(timeout=15000)
         assert editor.evaluate("el => el.tagName") == "SECTION"
@@ -221,12 +221,9 @@ def test_finco55_responsive_viewports_zero_clipping_and_rail_collapse(live_serve
             .filter(x => x.clipped)""")
         assert clip == [], f"Truncated nav/tab labels at {width}x{height}: {clip}"
 
-        # One vertical page at every width: no rail / split pane, both groups stack, and the page never scrolls sideways.
+        # One page at every width, no rail. Cards sit together on desktop and stack on narrow viewports.
         assert page.locator(".ux-fin-rail-desktop, .ux-fin-rail-mobile, [data-financing-summary-rail]").count() == 0
-        senior_box = page.locator("[data-fin-group='senior']").bounding_box()
-        equity_box = page.locator("[data-fin-group='equity']").bounding_box()
-        assert equity_box["y"] >= senior_box["y"] + senior_box["height"] - 2, "groups must stack vertically, not sit side by side"
-        assert senior_box["x"] + senior_box["width"] <= width + 1 and equity_box["x"] + equity_box["width"] <= width + 1
+        assert_two_card_financing_layout(page, width)
 
         # Verify real navigation to Statements and accessible section headings across breakpoints
         menu_btn = page.locator("button.wsv2-menu")

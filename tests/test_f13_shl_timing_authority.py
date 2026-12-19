@@ -171,7 +171,7 @@ def _axe_path():
 @pytest.mark.parametrize("width", [320, 1440])
 def test_policy_editor_discloses_that_equity_shl_terms_set_the_timing(live_server, fin_session, width):  # noqa: F811
     from fastapi.testclient import TestClient  # noqa: F401  (session cookies come from fin_session)
-    from tests.finco61_support import fin_group
+    from tests.finco61_support import fin_group, open_sponsor_valuation
     from tests.model_react_overnight_b_acceptance import horizontal_overflow
 
     context, page, record, errors = fin_session(f"f13-timing-{width}", kind="wind", width=width, height=900)
@@ -197,6 +197,7 @@ def test_policy_editor_discloses_that_equity_shl_terms_set_the_timing(live_serve
     page.goto(f"{base}#financing")
     page.wait_for_selector("[data-financing-studio='true'][data-financing-page='single']", timeout=30000)
     fin_group(page, "equity")
+    open_sponsor_valuation(page)
     note = page.locator("[data-shl-timing-not-effective='true']")
     note.wait_for(timeout=20000)
     assert note.get_attribute("data-shl-timing-effective") == "COD_RELATIVE"
