@@ -55,8 +55,10 @@ function Metric({ m }: { m: SponsorMetric }) {
 
 /** Investor & sponsor agreement: typed common-equity holders and actual paid-in capital, saved through the canonical F4 route
  *  (session CSRF, composite-hash CAS, agreement-version CAS); Run-bound evidence and historical Runs are read-only. */
-export function InvestorsPanel({ project, reloadKey, onSaved, onFundingMode }: {
+export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey, onSaved, onFundingMode }: {
   project: string; reloadKey: number; onSaved: () => void;
+  /** A local terms read must not refresh (and possibly overwrite) the separate agreement draft. */
+  termsReloadKey?: number;
   onFundingMode?: (mode: import("./equityShlApi").SponsorFundingMode | null) => void;
 }) {
   const { precision } = useReportPrecision();
@@ -171,7 +173,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved, onFundingMode }: {
       if (live) setShlPolicy({ state: "unavailable", raw: "", save: null, protectedRef: true });
     });
     return () => { live = false; };
-  }, [project, reloadKey, selectedHistoryId]);
+  }, [project, termsReloadKey, selectedHistoryId]);
 
   const data = read && read.ok ? read.data : null;
   const isHistorical = Boolean(data && (data.selected_history_id || data.state === "HISTORICAL"));
@@ -331,7 +333,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved, onFundingMode }: {
 
       <EquityShlEditor
         project={project}
-        reloadKey={reloadKey}
+        reloadKey={termsReloadKey}
         historical={isHistorical}
         onSaved={() => { void load(null); onSaved(); }}
         onDirtyChange={onEqShlDirtyChange}

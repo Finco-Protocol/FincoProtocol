@@ -32,6 +32,9 @@
 .wf-inline-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; align-items: end; }
 .wf-group-head { margin: 12px 0 4px; font-size: 12px; font-weight: 700; color: var(--ink-soft, #40536a); }
 .wf-inactive { opacity: .6; }
+.wf-scenario-financing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.wf-scenario-financing-actions a { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; }
+.wf-scenario-financing-actions a:focus-visible { outline: 2px solid var(--accent, #1f5f8b); outline-offset: 2px; }
 
 @media (max-width: 720px) {
   .wf-grid, .wf-inline-form { grid-template-columns: 1fr; }

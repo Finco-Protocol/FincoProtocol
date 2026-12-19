@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from tests.finco61_support import assert_two_card_financing_layout, open_review
+from tests.finco61_support import assert_two_card_financing_layout, open_coinvestors, open_review
 from tests.test_revenue_coverage_visual_browser import _api
 from tests.test_solar_financing_draft_browser import _last_run
 from tests.test_workflow_c_browser_v1 import Sess, browser, live_server  # noqa: F401
@@ -160,5 +160,38 @@ def test_basic_financing_narrow_alias_and_read_only_evidence(live_server, browse
         expect(page.locator("[data-financing-basic]")).to_have_count(0)
         assert _last_run(sess)[3] == 0
         assert not sess.pageerrors
+    finally:
+        sess.close()
+
+
+def test_local_financing_reload_does_not_reload_separate_agreement_draft(live_server, browser):
+    from playwright.sync_api import expect
+
+    sess = Sess(live_server, browser, "finance-reload-local-agreement")
+    page = sess.page
+    try:
+        sess.open("#financing")
+        open_coinvestors(page)
+        agreement = page.locator("[data-inv='agreement_id']")
+        expect(agreement).to_be_editable()
+        agreement.fill("SYNTHETIC-WORKING-DRAFT")
+        expect(page.locator("[data-wf-run]")).to_be_disabled()
+        agreement_reads, writes = [], []
+
+        def observe(request):
+            if request.method == "GET" and "/model-react/investors/agreement" in request.url:
+                agreement_reads.append(request.url)
+            elif request.method == "POST":
+                writes.append(request.url)
+
+        page.on("request", observe)
+        with page.expect_response(lambda r:r.request.method == "GET" and "/financing/equity-shl" in r.url) as read:
+            page.get_by_role("button", name="Reload saved values", exact=True).click()
+        assert read.value.ok
+        expect(page.locator("[data-financing-editing]")).to_have_attribute("aria-busy", "false")
+        expect(agreement).to_have_value("SYNTHETIC-WORKING-DRAFT")
+        expect(page.locator("[data-wf-run]")).to_be_disabled()
+        assert agreement_reads == [] and writes == []
+        assert _last_run(sess)[3] == 0
     finally:
         sess.close()

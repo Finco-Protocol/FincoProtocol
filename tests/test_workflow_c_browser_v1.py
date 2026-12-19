@@ -408,7 +408,11 @@ def test_scenario_financing_link_reads_exact_committed_run_and_returns_to_inputs
     assert len(history) == 1
     s.nav_to("overview")
     s.nav_to("scenarios")
-    trace.get_by_role("link", name="See financing recorded for this Run").click()
+    recorded = trace.get_by_role("link", name="See financing recorded for this Run")
+    expect(recorded).to_be_visible()
+    hit_box = recorded.bounding_box()
+    assert hit_box is not None and hit_box["height"] >= 24
+    recorded.click()
     expect(s.page.locator("[data-debt-metrics='true']")).to_have_attribute("data-dm-run", history[0].history_id)
     s.page.get_by_role("link", name="Edit funding inputs", exact=True).click()
     expect(s.page.locator("[data-financing-editing='true']")).to_be_visible()

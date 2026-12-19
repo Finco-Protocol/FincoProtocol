@@ -162,9 +162,11 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
         <p><strong>Financing inputs</strong> · {activeCase && !activeCase.is_base_case ? "Child scenario" : "Base terms"}</p>
         <p>Standard senior sizing terms are shared project inputs. A scenario can change cash flows used by sizing; selecting it does not freeze the old loan commitment or payment schedule. Scenario-specific terms, where supported, are identified in their own editor.</p>
         {activeCase && canEditFunding && <SponsorScenarioSource key={activeCase.scenario_id} project={project} scenario={activeCase} />}
-        <p>{canEditFunding && <a href="#financing">Edit funding inputs</a>}{canEditFunding && activeRun?.history_id && " · "}
+        <div className="wf-scenario-financing-actions">
+          {canEditFunding && <a href="#financing">Edit funding inputs</a>}
           {activeRun?.history_id && <a href={debtMetricsHref()} onClick={(event) => prepareDebtMetrics(event, activeRun.history_id)}>See financing recorded for this Run</a>}
-          {!activeRun?.history_id && <> · {runsRead.state === "loading" ? "Checking committed Run history…" : runsRead.state === "error" ? "Committed Run history is unavailable." : "No committed financing record is available for this case."}</>}</p>
+          {!activeRun?.history_id && <span>{runsRead.state === "loading" ? "Checking committed Run history…" : runsRead.state === "error" ? "Committed Run history is unavailable." : "No committed financing record is available for this case."}</span>}
+        </div>
       </div>}
       <div className="wf-table-wrap">
         <table className="fm-table">

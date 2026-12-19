@@ -237,7 +237,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
           <strong>Two saved Senior facilities are active.</strong> Their terms own rates, fees, repayment and maturity. An unchanged commitment is not proof of an unchanged service schedule.</p>}
       </section>
       <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label="Sponsor funding">
-        <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey + sponsorReload} onSaved={onSaved}
+        <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey} termsReloadKey={reloadKey + sponsorReload} onSaved={onSaved}
           onFundingMode={reportSponsor} />
       </section>
     </div>
