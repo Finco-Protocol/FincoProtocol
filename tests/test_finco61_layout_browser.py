@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.finco61_support import assert_two_card_financing_layout
+
 from tests.model_react_rcm_financing_acceptance import fin_session, no_page_overflow  # noqa: F401
 from tests.model_react_rcm_support import rcm_react_flag  # noqa: F401
 from tests.model_react_wf1_browser_acceptance import run_canonical
@@ -42,15 +44,13 @@ def test_finco61_inputs_financing_and_debt_overview_fit_every_viewport(live_serv
         assert len(ids) == len(set(ids)), "a field appears as two editable rows in the sheet editors"
         assert not (set(ids) & set(cells)), f"an assumption is editable in both the sheet and the grid: {sorted(set(ids) & set(cells))}"
 
-        # Financing: ONE normal page, groups stacked vertically, no tab strip / split pane.
+        # Financing: two Basic cards in one responsive page; no tab strip or inspector rail.
         page.goto(f"{base}#financing")
         page.wait_for_selector("[data-financing-studio][data-financing-page='single']", timeout=30000)
         page.wait_for_selector("[data-financing-editing='true'][aria-busy='false']", timeout=30000)
         no_page_overflow(page)
         assert page.locator("[role='tablist']").count() == 0
-        senior = page.locator("[data-fin-group='senior']").bounding_box()
-        equity = page.locator("[data-fin-group='equity']").bounding_box()
-        assert equity["y"] >= senior["y"] + senior["height"] - 2
+        assert_two_card_financing_layout(page, width)
         _shot(page, f"financing-{width}")
 
         # Debt overview: read-only saved-Run evidence, with the way back to the editors.

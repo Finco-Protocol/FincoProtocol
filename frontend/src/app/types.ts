@@ -121,6 +121,8 @@ export interface WorkspacePayload {
   status_dimensions: StatusDimensions | null;
   engine: EngineProjection;
   bank_case_readiness?: R04BankCaseReadiness | null;
+  /** A read-only echo of a specific existing Run refusal; absence is not a readiness certificate. */
+  financing_run_block?: { code: string; message: string } | null;
 }
 
 export interface LibraryProject {

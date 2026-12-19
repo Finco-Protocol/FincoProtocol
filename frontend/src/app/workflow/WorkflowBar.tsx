@@ -17,7 +17,7 @@ import { clearRunIntent, createRunIntent, loadRunIntent, type RunIntent } from "
 import { RunFailureNotice } from "../RunFailureNotice";
 import { BessRunConfirmation } from "../bess/BessRunConfirmation";
 import type { ConfirmedRun } from "../workspaceExtensions";
-import type { RunsPayload } from "../types";
+import type { RunsPayload, WorkspacePayload } from "../types";
 import { SAVE_ALL_EXCLUDES } from "../InputsGuide";
 import { useSaveAllBridge } from "../saveAllBridge";
 import { StatusNote, useCanonicalRead, useDirtyTotal, useReportPending, useUnresolvedLock, type StatusMessage } from "./workflowShared";
@@ -30,6 +30,7 @@ interface Props {
   workbookVersion: string;
   reconciliationBlocked?: boolean;
   identityRefreshing?: boolean;
+  financingRunBlock?: WorkspacePayload["financing_run_block"];
   /** Presentation only: shown in the top bar. */
   projectName?: string;
   technology?: string;
@@ -46,7 +47,7 @@ const MEANING: Record<string, string> = {
   NOT_RUN: "No committed Run yet.",
 };
 
-export function WorkflowBar({ project, freshness, protectedReference, contentHash, workbookVersion, onRan, onReload, reconciliationBlocked = false, identityRefreshing = false, projectName, technology, scenarioName, children }: Props) {
+export function WorkflowBar({ project, freshness, protectedReference, contentHash, workbookVersion, onRan, onReload, reconciliationBlocked = false, identityRefreshing = false, financingRunBlock, projectName, technology, scenarioName, children }: Props) {
   const saveAll = useSaveAllBridge();
   const { total, breakdown, pendingKeys, confirmIfDirty, getLiveState } = useDirtyTotal();
   const fetcher = useCallback(() => fetchRuns(project), [project]);
@@ -81,7 +82,7 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
     : total > 0 ? `Save or cancel your ${total} unsaved edit${total === 1 ? "" : "s"} before running.`
       : pendingKeys.some((k) => k !== "run") ? "A save or change is still in progress or unresolved. Wait for it, or reload to reconcile, before running."
         : locked || resuming ? "The last Run outcome is not confirmed. Resume it, or reload to reconcile, before starting a new Run."
-          : !contract ? "Run is unavailable until the run contract is loaded." : "";
+          : financingRunBlock?.message || (!contract ? "Run is unavailable until the run contract is loaded." : "");
 
   // Last committed Run identity (newest by time). A STALE result is the prior Run, so its id and date are always shown with the label.
   const runs = read.state === "ready" ? read.data.runs : [];
@@ -185,8 +186,9 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
           </button>
         )}
       </div>
-      <p id="wf-run-hint" className={blockedReason || resuming ? "ci-hint" : "ci-hint rx-sr-only"}>
+      <p id="wf-run-hint" data-financing-run-gate={financingRunBlock?.code} className={blockedReason || resuming ? "ci-hint" : "ci-hint rx-sr-only"}>
         {blockedReason || "Run is a separate, deliberate action: Save, scenario selection and comparison never execute the model."}
+        {financingRunBlock && blockedReason === financingRunBlock.message && <> <a href="#financing">Open Financing</a></>}
         {resuming && " Resuming asks the server for that Run's original result; it does not calculate again."}
       </p>
       <details className="ci-help" data-bar-help="true">

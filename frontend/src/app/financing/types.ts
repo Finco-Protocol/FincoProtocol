@@ -36,7 +36,7 @@ export interface CapitalStack {
   last_run_label?: string; unsupported?: Array<{ name: string; reason: string; status: string }>; debt_service_priority?: string;
 }
 
-export interface SuRow { label: string; value: number | null; display: string; authority: string; reason: string }
+export interface SuRow { label: string; value: number | null; display: string; authority: string; reason: string; component_key?: string }
 export interface SourcesUsesView {
   run_kind: string; freshness: string; has_run: boolean; has_financing_evidence: boolean;
   sources?: SuRow[]; uses?: SuRow[]; total_sources?: SuRow | number | string | null; total_uses?: SuRow | number | string | null;
@@ -82,7 +82,10 @@ export interface FinancingStudioPayload {
   capital_stack: CapitalStack;
   solar_review?: { csrf_token: string; saved_draft?: SolarFinancingDraftView };
   multisenior: { available?: boolean; active?: boolean; scope?: string };
-  sources_uses: { available: boolean; reason?: string; code?: string; view?: SourcesUsesView };
+  sources_uses: {
+    available: boolean; reason?: string; code?: string; view?: SourcesUsesView;
+    run_at?: string | null; identity_bound?: boolean; different_case?: boolean;
+  };
 }
 
 export interface SolarFinancingDrawTerms {

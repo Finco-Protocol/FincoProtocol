@@ -32,6 +32,32 @@ def fin_group(page, group):
     page.locator(f"[data-fin-group='{group}']").scroll_into_view_if_needed()
 
 
+def open_sponsor_valuation(page):
+    """The existing typed sponsor valuation and timing settings are disclosed only on demand."""
+    disclosure = page.locator("details[data-fin-target='valuation-policy']")
+    disclosure.wait_for(timeout=30000)
+    if disclosure.get_attribute("open") is None:
+        disclosure.locator("> summary").click()
+
+
+def open_advanced_lender_settings(page):
+    disclosure = page.locator("details[data-financing-advanced]")
+    disclosure.wait_for(timeout=30000)
+    if disclosure.get_attribute("open") is None:
+        disclosure.locator("> summary").click()
+
+
+def assert_two_card_financing_layout(page, width):
+    senior = page.locator("[data-financing-basic] [data-fin-group='senior']").bounding_box()
+    sponsor = page.locator("[data-financing-basic] [data-fin-group='equity']").bounding_box()
+    assert senior and sponsor
+    if width >= 1200:
+        assert abs(senior["y"] - sponsor["y"]) <= 2
+        assert sponsor["x"] >= senior["x"] + senior["width"], "the two cards should sit side by side, with no overlap"
+    else:
+        assert sponsor["y"] >= senior["y"] + senior["height"], "the Sponsor card should follow Senior at narrow widths"
+    assert all(0 <= box["x"] and box["x"] + box["width"] <= width + 1 for box in (senior, sponsor))
+
 def fin_output(page, section="overview"):
     """FINCO61: Sources & Uses / term sheet / Run compare are read-only Debt overview sections (opened here)."""
     page.evaluate("() => { location.hash = '#debt-metrics'; }")

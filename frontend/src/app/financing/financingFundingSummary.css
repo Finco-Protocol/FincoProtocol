@@ -1,0 +1,8 @@
+.fin-funding-summary { min-width: 0; padding: 1rem; border: 1px solid var(--line, #c9d5e0); border-radius: .6rem; }
+.fin-funding-summary h3, .fin-funding-summary h4 { margin: 0 0 .45rem; }
+.fin-funding-summary p { margin: .35rem 0; overflow-wrap: anywhere; }
+.fin-funding-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: .75rem 1.25rem; }
+.fin-funding-rows { margin: 0; }
+.fin-funding-rows > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .7rem; border-block-end: 1px solid var(--line, #c9d5e0); padding-block: .22rem; }
+.fin-funding-rows dd { margin: 0; font-variant-numeric: tabular-nums; }
+.fin-funding-rows [data-fin-funding-residual="UNDERFUNDED"], .fin-funding-rows [data-fin-funding-residual="OVERFUNDED"] { font-weight: 700; }

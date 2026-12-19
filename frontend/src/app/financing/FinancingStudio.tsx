@@ -1,11 +1,9 @@
 import { useEffect, useRef } from "react";
 import "../../styles/rcm-financing.css";
-import { InvestorsPanel } from "./InvestorsPanel";
-import { FinancingEditing } from "./pr3b2/FinancingEditing";
+import { FINANCING_GROUP_ID, FinancingEditing } from "./pr3b2/FinancingEditing";
 
-// FINCO61 — Financing is ONE normal Inputs page: vertically grouped sections, no tab strip, no evidence pane.
-// Results (Sources & Uses, term sheet, run compare, debt metrics) live on Debt overview (Outputs) and are read-only.
-// Every editor below is the single existing typed writer for its inputs (this component adds no writer and no store).
+// Financing is one Inputs destination. Sources & Uses here is a read of committed evidence, not a second output/editor.
+// Debt overview remains the read-only destination for committed schedules and evidence.
 
 export type FinancingGroup = "senior" | "equity";
 export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet" | "facilities";
@@ -13,16 +11,22 @@ export type DebtOverviewSection = "overview" | "sources-uses" | "term-sheet" | "
 /** Legacy `?financing=` aliases that mean an input group. Unknown values land on the first group. */
 const INPUT_ALIAS: Readonly<Record<string, FinancingGroup>> = {
   workspace: "senior", "debt-bankability": "senior", terms: "senior", bankability: "senior", facilities: "senior",
-  "equity-shl": "equity", investors: "equity",
+  "equity-shl": "equity", investors: "equity", valuation: "equity", "solar-preview": "senior", covenants: "senior",
 };
 /** Aliases that name a subsection of an input group: the canonical subsection is opened (never a second copy of it). */
-export type FinancingTarget = "terms" | "bankability" | "facilities" | "investors";
-const TARGET_ALIAS: Readonly<Record<string, FinancingTarget>> = { terms: "terms", bankability: "bankability", facilities: "facilities", investors: "investors" };
+export type FinancingTarget = "terms" | "bankability" | "facilities" | "investors" | "valuation" | "solar-preview" | "covenants";
+const TARGET_ALIAS: Readonly<Record<string, FinancingTarget>> = {
+  terms: "terms", bankability: "bankability", facilities: "facilities", investors: "investors",
+  valuation: "valuation", "solar-preview": "solar-preview", covenants: "covenants",
+};
 const TARGET_SELECTOR: Readonly<Record<FinancingTarget, string>> = {
   terms: '[data-financing-block="terms"]',
   bankability: 'details[data-fin-target="bankability"]',
   facilities: 'details[data-fin-target="facilities"]',
   investors: 'details[data-fin-target="investors"]',
+  valuation: 'details[data-fin-target="valuation-policy"]',
+  "solar-preview": 'details[data-solar-stack-review]',
+  covenants: '[data-financing-advanced-block="repayment"]',
 };
 /** Legacy aliases that meant a read-only output; they land on the matching Debt overview section. */
 const OUTPUT_ALIAS: Readonly<Record<string, DebtOverviewSection>> = {
@@ -40,8 +44,6 @@ export function financingAliasFromUrl(search: string = window.location.search): 
   return { group: null, target: null, output: null };
 }
 
-const GROUP_ID: Record<FinancingGroup, string> = { senior: "wf-fin-senior", equity: "wf-fin-equity" };
-
 /**
  * Bring an alias target into view ONCE for this navigation. The target mounts asynchronously (the editors read saved values first), so a
  * MutationObserver waits for it instead of polling; a `details` target is opened; keyboard focus is never taken from a field the user is
@@ -53,7 +55,10 @@ function revealFinancingTarget(group: FinancingGroup, target: FinancingTarget | 
   let timer = 0;
   const finish = () => { done = true; observer?.disconnect(); window.clearTimeout(timer); };
   const show = (el: Element, focusEl: HTMLElement | null) => {
-    if (el instanceof HTMLDetailsElement) el.open = true;
+    // A previous alias can now address a nested Advanced disclosure. Open each containing disclosure before focusing.
+    for (let parent: Element | null = el; parent && !parent.hasAttribute("data-financing-studio"); parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+    }
     const active = document.activeElement;
     const typing = active instanceof HTMLElement && active !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
     if (typing) return;
@@ -62,9 +67,9 @@ function revealFinancingTarget(group: FinancingGroup, target: FinancingTarget | 
   };
   const attempt = () => {
     if (done) return;
-    const groupEl = document.getElementById(GROUP_ID[group]);
+    const groupEl = document.getElementById(FINANCING_GROUP_ID[group]);
     if (!groupEl) return;
-    const el = target ? groupEl.querySelector(TARGET_SELECTOR[target]) : groupEl;
+    const el = target ? groupEl.closest("[data-financing-studio]")?.querySelector(TARGET_SELECTOR[target]) : groupEl;
     if (!el) return;
     finish();
     show(el, el instanceof HTMLDetailsElement ? el.querySelector("summary") : el as HTMLElement);
@@ -74,7 +79,7 @@ function revealFinancingTarget(group: FinancingGroup, target: FinancingTarget | 
   timer = window.setTimeout(() => {
     if (done) return;
     finish();
-    const groupEl = document.getElementById(GROUP_ID[group]);
+    const groupEl = document.getElementById(FINANCING_GROUP_ID[group]);
     if (groupEl) show(groupEl, groupEl);
   }, 20000);
   attempt();
@@ -117,17 +122,12 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved, onOpe
 
   return (
     <div data-financing-studio="true" data-financing-page="single" className="fin-page">
-      <header className="fin-head">
-        <h2>Financing</h2>
-        <p className="rx-note">Every financing assumption is edited on this page. Results, Sources &amp; Uses and the term sheet are on{" "}
-          <a href="#debt-metrics" data-fin-open-debt-overview="true">Debt overview</a> and are read-only.</p>
+      <header className="fin-head fin-workflow-head">
+        <div><p className="fin-eyebrow">Inputs / Financing</p><h2>Project financing</h2>
+          <p className="rx-note">Set the Senior loan and how the sponsor funds the project. Both use the same review and save.</p></div>
+        <a href="#debt-metrics" data-fin-open-debt-overview="true">Open Debt overview <span aria-hidden="true">↗</span></a>
       </header>
-      <section id={GROUP_ID.senior} tabIndex={-1} className="fin-group" data-fin-group="senior" aria-label="Senior debt, covenants and reserves">
-        <FinancingEditing project={project} scenarioId={scenarioId} reloadKey={reloadKey} onSaved={onSaved} />
-      </section>
-      <section id={GROUP_ID.equity} tabIndex={-1} className="fin-group" data-fin-group="equity" aria-label="Equity and shareholder loan">
-        <InvestorsPanel project={project} reloadKey={reloadKey} onSaved={onSaved} />
-      </section>
+      <FinancingEditing project={project} scenarioId={scenarioId} reloadKey={reloadKey} onSaved={onSaved} />
     </div>
   );
 }

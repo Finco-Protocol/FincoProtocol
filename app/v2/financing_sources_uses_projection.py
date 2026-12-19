@@ -42,6 +42,13 @@ class Amount:
         return self.value is not None
 
 
+@dataclass(frozen=True)
+class FundingSourceAmount(Amount):
+    """Stable presentation key on validated, canonical funding source rows."""
+
+    component_key: str = ""
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -258,7 +265,7 @@ def build_sources_uses_projection(
         su, bank, construction = finance
         prefix = "RuntimeResult.runtime_summary.financing_evidence."
         sources = tuple(
-            amount(label, su[key], prefix + "sources_uses." + key)
+            FundingSourceAmount(row.label, row.value, row.display, row.authority, row.reason, component_key=key)
             for label, key in (
                 ("Senior debt (contractual)" if rs.get("financing_evidence", {}).get("facility_authority")
                  == "F3_TWO_SENIOR_EXPLICIT_COMMITMENTS_V1" else "Senior debt (actual sized)", "senior_debt_keur"),
@@ -266,6 +273,7 @@ def build_sources_uses_projection(
                 ("Share capital and other equity (aggregate)", "share_capital_and_other_equity_keur"),
                 ("Shareholder loan cash principal", "shareholder_loan_cash_keur"),
             )
+            for row in (amount(label, su[key], prefix + "sources_uses." + key),)
         )
         uses = tuple(
             amount(label, su[key], prefix + "sources_uses." + key)

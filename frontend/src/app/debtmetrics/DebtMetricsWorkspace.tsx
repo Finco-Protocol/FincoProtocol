@@ -66,7 +66,7 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
     return <div className="dm-root" data-debt-overview-empty="true">
       <div className="dm-head">
         <h2 className="dm-title">Debt overview</h2>
-        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit financing assumptions</a>}
+        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit funding inputs</a>}
       </div>
       <section data-dm-empty="true" className="dm-card"><h3 className="rcm-h3">Debt Metrics</h3>
         <p className="rx-empty" role="status">No committed Run yet. Enter and save inputs, then choose Run model. No debt metric is estimated before a Run.</p></section>
@@ -82,7 +82,7 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
     <div className="dm-root" data-debt-metrics="true" data-dm-run={String(run.identity.history_id)} data-dm-state={String(run.identity.state)} data-dm-available={view.available}>
       <div className="dm-head">
         <h2 className="dm-title">Debt overview</h2>
-        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit financing assumptions</a>}
+        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit funding inputs</a>}
         <label className="dm-picker">Committed Run
           <select aria-label="Committed Run" value={String(run.identity.history_id)} onChange={(e) => choose(e.target.value)} data-dm-picker="true">
             {payload.history_rows.map((r) => <option key={r.history_id} value={r.history_id}>{r.is_last ? "Last Run · " : ""}{r.ran_at} · {r.scenario}</option>)}
@@ -136,7 +136,7 @@ function TermsPanel({ view, onEditTerms }: { view: import("./types").DebtMetrics
           <dd data-dm-term="achieved">{view.kpis.achieved_min_dscr.available ? view.kpis.achieved_min_dscr.display : "Not available"}</dd></div>
       </dl>
       <p className="dm-note">{t.note} The Senior sizing target and the lock-up threshold are separate controls and are not these terms.{" "}
-        {onEditTerms && <button type="button" className="dm-link" onClick={onEditTerms} data-dm-edit-terms="true">Edit the two terms in Financing</button>}</p>
+        {onEditTerms && <button type="button" className="dm-link" onClick={onEditTerms} data-dm-edit-terms="true">Edit DSCR terms in Inputs → Financing</button>}</p>
       <p className="dm-note" data-dm-model-condition="true">{MODEL_CONDITION}</p>
       <details className="dm-more"><summary>Test basis</summary>
         <ul>{Object.entries(t.test_basis).map(([k, v]) => <li key={k}><strong>{label(k)}:</strong> {v}</li>)}</ul></details>

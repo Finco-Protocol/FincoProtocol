@@ -37,6 +37,7 @@ export function EquityShlEditor({
   discardNonce = 0,
   onApplicable,
   onShlTimingAuthority,
+  onFundingMode,
 }: {
   project: string;
   reloadKey: number;
@@ -49,6 +50,8 @@ export function EquityShlEditor({
   onApplicable?: (applicable: boolean | null) => void;
   /** F-13/F-17: the saved document the Run's SHL timing basis comes from (null while unknown). */
   onShlTimingAuthority?: (authority: ShlTimingAuthority | null) => void;
+  /** Working sponsor choice only, never a funded amount. Null while its scope cannot be verified. */
+  onFundingMode?: (mode: SponsorFundingMode | null) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (v: number | null | undefined) => (v == null ? "—" : reportAmount(v, precision));
@@ -114,6 +117,11 @@ export function EquityShlEditor({
 
   const identity = store?.identity ?? null;
   const sameVersion = !!payload && !!identity && identity.projectId === project && payload.save.content_hash === identity.contentHash;
+  const visibleMode = !historical && !loading && sameVersion && projData?.applicable && !projData.parse_error
+    && !movedUnderneath && !mine.some(e => e.conflict) && action === "save" ? draft.sponsorFundingMode : null;
+  useEffect(() => {
+    onFundingMode?.(visibleMode);
+  }, [onFundingMode, visibleMode]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
   const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
     if (!store || !identity || !payload) return;
@@ -198,14 +206,8 @@ export function EquityShlEditor({
 
   return (
     <div className="ux-eq-shl-top" data-equity-shl-panel="ready" data-equity-shl-state={projData.authority_state}>
-      <h4 className="rcm-h4">
-        Equity &amp; Shareholder Loan (SHL) Structure{" "}
-        <span className="rcm-badge rcm-badge-input" data-eqshl-scope-badge="true">
-          {scope?.label || "Base"} · {authBadge}
-        </span>
-      </h4>
-      <p className="rx-note">
-        Configure paid-in equity (Share Capital, Share Premium), residual SHL funding, coupon rate, construction PIK, and repayment terms. Saving updates working inputs only — press <strong>Run</strong> to compute new schedules and returns.
+      <p className="fin-authority">
+        <span data-eqshl-scope-badge="true">{scope?.label || "Base"} · {authBadge}</span>
       </p>
 
       {!sameVersion && !protectedRef && (
@@ -230,38 +232,26 @@ export function EquityShlEditor({
         </p>
       )}
 
-      {lastRun?.available && (
-        <details style={{ marginBottom: "0.75rem" }} data-eqshl-lastrun-details="true">
-          <summary className="rcm-h5">Last Run funding &amp; valuation <small>— LAST RUN · READ ONLY · not the inputs above</small></summary>
-          <dl className="rcm-facts" data-eqshl-lastrun="true">
-            <div><dt>Senior Debt</dt><dd>{money(lastRun.senior_debt_keur)} kEUR</dd></div>
-            <div><dt>Total Uses</dt><dd>{money(lastRun.total_uses_keur)} kEUR</dd></div>
-            <div><dt>Total Sponsor Commitment</dt><dd>{money(lastRun.total_sponsor_commitment_keur)} kEUR</dd></div>
-            <div><dt>Pure Equity Paid-In</dt><dd>{money(lastRun.pure_equity_keur)} kEUR</dd></div>
-            <div><dt>Derived SHL Cash Draw</dt><dd>{money(lastRun.derived_shl_cash_keur)} kEUR</dd></div>
-            <div><dt>Construction SHL PIK</dt><dd>{money(lastRun.shl_construction_pik_keur)} kEUR</dd></div>
-            <div><dt>Opening Operating SHL</dt><dd>{money(lastRun.opening_operating_shl_keur)} kEUR</dd></div>
-            <div><dt>Pure Equity NPV</dt><dd>{money(lastRun.pure_equity_npv_keur)} kEUR</dd></div>
-            <div><dt>Total Sponsor NPV</dt><dd>{money(lastRun.sponsor_npv_keur)} kEUR</dd></div>
-          </dl>
-        </details>
-      )}
-
-      <fieldset className="rcm-fieldset" data-equity-shl-editor="true" disabled={disabled}>
-        <legend>Sponsor Capital Stack &amp; SHL Terms</legend>
+      <fieldset className="rcm-fieldset fin-sponsor-editor" data-equity-shl-editor="true" disabled={disabled}>
+        <legend>Sponsor terms</legend>
         <div className="rcm-grid3">
-          <label className="rcm-field">
-            Sponsor funding (equity and shareholder loan; Senior debt is set separately)
+          <label className="rcm-field fin-sponsor-choice">
+            Sponsor funding method
             <select
               value={draft.sponsorFundingMode}
               disabled={disabled}
               data-eqshl-field="sponsor_funding_mode"
               onChange={(e) => updateDraft({ sponsorFundingMode: e.target.value as SponsorFundingMode })}
             >
-              <option value="SHARE_CAPITAL_THEN_SHL">Share capital, then shareholder loan (SHL) for the rest</option>
-              <option value="EQUITY_ONLY">Sponsor equity only, no shareholder loan (Senior debt unchanged)</option>
+              <option value="SHARE_CAPITAL_THEN_SHL">Equity + shareholder loan for the remainder</option>
+              <option value="EQUITY_ONLY">Sponsor equity only (no shareholder loan)</option>
             </select>
           </label>
+          <p className="rx-note fin-sponsor-choice" data-sponsor-residual-policy={draft.sponsorFundingMode}>
+            {draft.sponsorFundingMode === "EQUITY_ONLY"
+              ? "The model calculates the remaining sponsor funding as equity. No shareholder loan is drawn; Senior debt is unchanged."
+              : "The model allocates the remaining sponsor funding to a shareholder loan after the equity below. That loan is not legal equity or an entered commitment."}
+          </p>
           <label className="rcm-field">
             Share Capital (kEUR)
             <input
@@ -285,7 +275,7 @@ export function EquityShlEditor({
             />
           </label>
           <label className="rcm-field">
-            Other Committed Equity before SHL (kEUR)
+            Other committed equity (kEUR)
             <input
               type="text"
               inputMode="decimal"
@@ -311,10 +301,8 @@ export function EquityShlEditor({
           </label>
         </div>
 
-        {projData.capabilities?.solar_wind_zero_senior_note && (
-          <p className="rx-note" style={{ marginTop: "0.4rem" }}>
-            {projData.capabilities.solar_wind_zero_senior_note}
-          </p>
+        {projData.capabilities?.solar_wind_zero_senior_note && draft.sponsorFundingMode === "EQUITY_ONLY" && (
+          <p className="rx-note">Changing the sponsor choice does not make the project debt-free.</p>
         )}
 
         {draft.sponsorFundingMode === "EQUITY_ONLY" && discard && (
@@ -347,19 +335,6 @@ export function EquityShlEditor({
               />
             </label>
             <label className="rcm-field">
-              Day-Count Basis
-              <select
-                value={draft.dayCountConvention}
-                disabled={disabled}
-                data-eqshl-field="day_count_convention"
-                onChange={(e) => updateDraft({ dayCountConvention: e.target.value as ShlDayCountConvention })}
-              >
-                <option value="PERIOD_AXIS_ACTUAL_YEAR">Model Period Axis (Actual / Actual Year)</option>
-                <option value="ACT_365_FIXED">ACT/365 Fixed</option>
-                <option value="ACT_360">ACT/360</option>
-              </select>
-            </label>
-            <label className="rcm-field">
               Repayment Method
               <select
                 value={draft.repaymentMethod}
@@ -367,95 +342,111 @@ export function EquityShlEditor({
                 data-eqshl-field="repayment_method"
                 onChange={(e) => updateDraft({ repaymentMethod: e.target.value as ShlRepaymentMethod })}
               >
-                <option value="CASH_SWEEP">Cash Sweep (after senior debt &amp; reserves)</option>
+                <option value="CASH_SWEEP">Cash sweep after Senior and reserves</option>
                 <option value="BULLET">Bullet at SHL Maturity</option>
               </select>
             </label>
-            <label className="rcm-field">
-              Construction PIK
-              <select
-                value={draft.constructionPikEnabled ? "ON" : "OFF"}
-                disabled={disabled}
-                data-eqshl-field="construction_pik_enabled"
-                onChange={(e) => updateDraft({ constructionPikEnabled: e.target.value === "ON" })}
-              >
-                <option value="OFF">Off — COD-only accrual (no construction PIK)</option>
-                <option value="ON">On — Capitalize construction SHL interest (PIK)</option>
-              </select>
-            </label>
-            <label className="rcm-field">
-              Construction PIK Method
-              <select
-                value={draft.constructionInterestMethod}
-                disabled={disabled || !draft.constructionPikEnabled}
-                data-eqshl-field="construction_interest_method"
-                onChange={(e) =>
-                  updateDraft({ constructionInterestMethod: e.target.value as ShlConstructionInterestMethod })
-                }
-              >
-                <option value="SIMPLE">Simple construction accrual</option>
-                <option value="COMPOUND_PERIODIC">Periodic compounding</option>
-              </select>
-            </label>
-            <label className="rcm-field">
-              Repayment Schedule Timing
-              <select
-                value={draft.timingBasis}
-                disabled={disabled}
-                data-eqshl-field="timing_basis"
-                onChange={(e) => updateDraft({ timingBasis: e.target.value as ShlTimingBasis })}
-              >
-                <option value="COD_RELATIVE">COD-relative (automatic operating grid)</option>
-                <option value="ABSOLUTE_INDEX">Explicit operating period dates</option>
-              </select>
-            </label>
-            {draft.timingBasis === "ABSOLUTE_INDEX" && (
-              <>
-                <label className="rcm-field">
-                  Principal Eligibility Start Period
-                  <select
-                    value={draft.principalEligibilityStartPeriod}
-                    disabled={disabled}
-                    data-eqshl-field="principal_eligibility_start_period"
-                    onChange={(e) => updateDraft({ principalEligibilityStartPeriod: e.target.value })}
-                  >
-                    <option value="">Select operating period…</option>
-                    {opPeriods.map((p) => (
-                      <option key={p.period_index} value={String(p.period_index)}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="rcm-field">
-                  SHL Maturity Period
-                  <select
-                    value={draft.maturityPeriodIndex}
-                    disabled={disabled}
-                    data-eqshl-field="maturity_period_index"
-                    onChange={(e) => updateDraft({ maturityPeriodIndex: e.target.value })}
-                  >
-                    <option value="">Select operating period…</option>
-                    {opPeriods.map((p) => (
-                      <option key={p.period_index} value={String(p.period_index)}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </>
-            )}
-            <div className="rcm-metric" style={{ display: "flex", flexDirection: "column", justifyContent: "center" }}>
-              <span style={{ fontSize: "10px", textTransform: "uppercase", fontWeight: 700, color: "var(--muted, #5d6470)" }}>Priority</span>
-              <strong style={{ margin: "2px 0 0", fontWeight: 600 }}>Subordinated after senior debt &amp; reserves</strong>
-            </div>
           </div>
         )}
 
         {draft.sponsorFundingMode === "SHARE_CAPITAL_THEN_SHL" && (
-          <p className="rx-note" style={{ marginTop: "0.4rem" }}>
-            Construction cash-pay SHL interest is not supported; disabling Construction PIK means SHL interest accrues from COD only. Senior debt priority and reserve requirements are always preserved.
-          </p>
+          <details className="rcm-advanced fin-shl-detail" data-fin-target="shl-detail">
+            <summary>SHL dates, day count &amp; construction interest <small>
+              · {draft.timingBasis === "COD_RELATIVE" ? "COD-relative" : "saved period dates"}
+              {" · "}{draft.constructionPikEnabled ? "construction interest capitalized" : "construction interest off"}
+            </small></summary>
+            <div className="rcm-grid3">
+              <label className="rcm-field">
+                Day-Count Basis
+                <select
+                  value={draft.dayCountConvention}
+                  disabled={disabled}
+                  data-eqshl-field="day_count_convention"
+                  onChange={(e) => updateDraft({ dayCountConvention: e.target.value as ShlDayCountConvention })}
+                >
+                  <option value="PERIOD_AXIS_ACTUAL_YEAR">Model Period Axis (Actual / Actual Year)</option>
+                  <option value="ACT_365_FIXED">ACT/365 Fixed</option>
+                  <option value="ACT_360">ACT/360</option>
+                </select>
+              </label>
+              <label className="rcm-field">
+                Construction PIK
+                <select
+                  value={draft.constructionPikEnabled ? "ON" : "OFF"}
+                  disabled={disabled}
+                  data-eqshl-field="construction_pik_enabled"
+                  onChange={(e) => updateDraft({ constructionPikEnabled: e.target.value === "ON" })}
+                >
+                  <option value="OFF">Off — COD-only accrual (no construction PIK)</option>
+                  <option value="ON">On — Capitalize construction SHL interest (PIK)</option>
+                </select>
+              </label>
+              <label className="rcm-field">
+                Construction PIK Method
+                <select
+                  value={draft.constructionInterestMethod}
+                  disabled={disabled || !draft.constructionPikEnabled}
+                  data-eqshl-field="construction_interest_method"
+                  onChange={(e) =>
+                    updateDraft({ constructionInterestMethod: e.target.value as ShlConstructionInterestMethod })
+                  }
+                >
+                  <option value="SIMPLE">Simple construction accrual</option>
+                  <option value="COMPOUND_PERIODIC">Periodic compounding</option>
+                </select>
+              </label>
+              <label className="rcm-field">
+                Repayment Schedule Timing
+                <select
+                  value={draft.timingBasis}
+                  disabled={disabled}
+                  data-eqshl-field="timing_basis"
+                  onChange={(e) => updateDraft({ timingBasis: e.target.value as ShlTimingBasis })}
+                >
+                  <option value="COD_RELATIVE">COD-relative (automatic operating grid)</option>
+                  <option value="ABSOLUTE_INDEX">Explicit operating period dates</option>
+                </select>
+              </label>
+              {draft.timingBasis === "ABSOLUTE_INDEX" && (
+                <>
+                  <label className="rcm-field">
+                    Principal Eligibility Start Period
+                    <select
+                      value={draft.principalEligibilityStartPeriod}
+                      disabled={disabled}
+                      data-eqshl-field="principal_eligibility_start_period"
+                      onChange={(e) => updateDraft({ principalEligibilityStartPeriod: e.target.value })}
+                    >
+                      <option value="">Select operating period…</option>
+                      {opPeriods.map((p) => (
+                        <option key={p.period_index} value={String(p.period_index)}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="rcm-field">
+                    SHL Maturity Period
+                    <select
+                      value={draft.maturityPeriodIndex}
+                      disabled={disabled}
+                      data-eqshl-field="maturity_period_index"
+                      onChange={(e) => updateDraft({ maturityPeriodIndex: e.target.value })}
+                    >
+                      <option value="">Select operating period…</option>
+                      {opPeriods.map((p) => (
+                        <option key={p.period_index} value={String(p.period_index)}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+            <p className="rx-note">Cash-pay interest during construction is not supported. With capitalization off,
+              accrual starts from COD. The shareholder loan ranks after Senior debt and reserves.</p>
+          </details>
         )}
 
         {(() => {
@@ -496,6 +487,22 @@ export function EquityShlEditor({
           )}
         </div>
       </fieldset>
+      {lastRun?.available && (
+        <details style={{ marginBottom: "0.75rem" }} data-eqshl-lastrun-details="true">
+          <summary className="rcm-h5">Committed sponsor detail <small>· Last Run, read-only</small></summary>
+          <dl className="rcm-facts" data-eqshl-lastrun="true">
+            <div><dt>Senior Debt</dt><dd>{money(lastRun.senior_debt_keur)} kEUR</dd></div>
+            <div><dt>Total Uses</dt><dd>{money(lastRun.total_uses_keur)} kEUR</dd></div>
+            <div><dt>Total Sponsor Commitment</dt><dd>{money(lastRun.total_sponsor_commitment_keur)} kEUR</dd></div>
+            <div><dt>Pure Equity Paid-In</dt><dd>{money(lastRun.pure_equity_keur)} kEUR</dd></div>
+            <div><dt>Derived SHL Cash Draw</dt><dd>{money(lastRun.derived_shl_cash_keur)} kEUR</dd></div>
+            <div><dt>Construction SHL PIK</dt><dd>{money(lastRun.shl_construction_pik_keur)} kEUR</dd></div>
+            <div><dt>Opening Operating SHL</dt><dd>{money(lastRun.opening_operating_shl_keur)} kEUR</dd></div>
+            <div><dt>Pure Equity NPV</dt><dd>{money(lastRun.pure_equity_npv_keur)} kEUR</dd></div>
+            <div><dt>Total Sponsor NPV</dt><dd>{money(lastRun.sponsor_npv_keur)} kEUR</dd></div>
+          </dl>
+        </details>
+      )}
     </div>
   );
 }

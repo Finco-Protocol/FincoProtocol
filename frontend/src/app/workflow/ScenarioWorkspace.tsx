@@ -11,6 +11,8 @@ import { useCallback, useMemo, useState } from "react";
 import { fetchScenarios } from "../api";
 import { fetchInsightsHistory } from "../insights";
 import { RunIdentityLabel } from "../runIdentity";
+import { debtMetricsHref, prepareDebtMetrics } from "../debtmetrics/debtMetricsLink";
+import { fetchEquityShl, type EquityShlGetPayload } from "../financing/equityShlApi";
 import { labelWithUnit } from "../fieldLabel";
 import type { HistoryPayload } from "../insights";
 import type { ScenarioRecordPayload, ScenariosPayload } from "../types";
@@ -125,6 +127,10 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
   const protectedRef = data.project.protected_reference;
   const readOnlyReason = data.project.read_only_reason;
   const disabled = protectedRef || Boolean(readOnlyReason) || busy || locked;
+  const activeCase = data.scenarios.find((scenario) => scenario.active)
+    ?? (!data.active_scenario_id ? data.scenarios.find((scenario) => scenario.is_base_case && !scenario.archived) : undefined);
+  const activeRun = activeCase ? evidenceOf(activeCase) : undefined;
+  const canEditFunding = !protectedRef && !readOnlyReason;
   const nameTaken = (name: string) => data.scenarios.some((s) => !s.archived && s.name.trim().toLowerCase() === name.trim().toLowerCase());
 
   const create = async () => {
@@ -152,6 +158,16 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
         Active scenario: <strong>{data.active_scenario_name || "Base Case"}</strong>. Its Last Run is <strong data-active-freshness={freshness}>{freshness === "NOT_RUN" ? "NOT RUN" : freshness}</strong>.
         Edits in Inputs, Financing and Revenue are saved to the project.
       </p>
+      {(canEditFunding || activeRun?.history_id) && <div className="rx-boundary" data-scenario-financing-trace="true">
+        <p><strong>Financing inputs</strong> · {activeCase && !activeCase.is_base_case ? "Child scenario" : "Base terms"}</p>
+        <p>Standard senior sizing terms are shared project inputs. A scenario can change cash flows used by sizing; selecting it does not freeze the old loan commitment or payment schedule. Scenario-specific terms, where supported, are identified in their own editor.</p>
+        {activeCase && canEditFunding && <SponsorScenarioSource key={activeCase.scenario_id} project={project} scenario={activeCase} />}
+        <div className="wf-scenario-financing-actions">
+          {canEditFunding && <a href="#financing">Edit funding inputs</a>}
+          {activeRun?.history_id && <a href={debtMetricsHref()} onClick={(event) => prepareDebtMetrics(event, activeRun.history_id)}>See financing recorded for this Run</a>}
+          {!activeRun?.history_id && <span>{runsRead.state === "loading" ? "Checking committed Run history…" : runsRead.state === "error" ? "Committed Run history is unavailable." : "No committed financing record is available for this case."}</span>}
+        </div>
+      </div>}
       <div className="wf-table-wrap">
         <table className="fm-table">
           <thead><tr><th scope="col">Scenario</th><th scope="col">Type</th><th scope="col">Overrides</th><th scope="col">Committed Run evidence</th><th scope="col">Actions</th></tr></thead>
@@ -293,6 +309,33 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
 
 // ───────────────────────────── what a scenario can change ─────────────────────────────
 
+const SPONSOR_SOURCE_TEXT = {
+  CONFIGURED_BASE: "Saved Base terms",
+  INHERITED_FROM_BASE: "Inherits saved Base terms",
+  CONFIGURED_SCENARIO: "Scenario override",
+  LEGACY_DEFAULT: "Existing model defaults",
+} as const;
+
+/** The existing Sponsor editor's scoped read; never derive authority from the override count or infer a Run result. */
+function SponsorScenarioSource({ project, scenario }: { project: string; scenario: ScenarioRecordPayload }) {
+  const fetcher = useCallback(() => fetchEquityShl(project), [project]);
+  const read = useCanonicalRead<EquityShlGetPayload>(fetcher, [project, scenario.scenario_id]);
+  if (read.state === "loading") return null;
+  if (read.state === "error") return <p>Sponsor funding input source is unavailable.</p>;
+  const sponsor = read.data.equity_shl;
+  if (!sponsor.applicable) return null;
+  const scope = sponsor.scope;
+  const matches = read.data.project.code === project && scope && scope.is_base_case === scenario.is_base_case
+    && (scope.scenario_id === scenario.scenario_id || (scenario.is_base_case && !scope.scenario_id));
+  const source = sponsor.authority_state;
+  const mode = sponsor.config?.sponsor_funding_mode;
+  if (!matches || sponsor.parse_error || !source || !SPONSOR_SOURCE_TEXT[source] || !mode) return <p>Sponsor funding input source is unavailable.</p>;
+  return <p data-scenario-sponsor-authority={source}><strong>Sponsor funding inputs:</strong> {SPONSOR_SOURCE_TEXT[source]} · {
+    mode === "EQUITY_ONLY" ? "Equity only (no shareholder loan)"
+      : mode === "SHARE_CAPITAL_THEN_SHL" ? "Equity + residual shareholder loan" : "Funding method unavailable"
+  }. These are effective inputs, not amounts applied in a Run.</p>;
+}
+
 /** The assumptions a scenario may override, exactly as the canonical authority lists them. */
 function OverrideBoundary({ supported }: { supported?: Array<{ field_id: string; label: string; unit: string }> }) {
   if (!supported) return null;
@@ -303,7 +346,7 @@ function OverrideBoundary({ supported }: { supported?: Array<{ field_id: string;
         {supported.length
           ? <>A scenario can override {supported.length === 1 ? "this assumption" : `these ${supported.length} assumptions`}: {supported.map((f) => labelWithUnit(f.label, f.unit)).join(", ")}.</>
           : "A scenario cannot currently override any assumption."}
-        {" "}Every other assumption is inherited from the project and cannot differ between scenarios, even if it can be edited in Inputs.
+        {" "}Other scalar terms, including standard Senior sizing terms, are inherited from the project and cannot be changed in this override editor. Dedicated editors can have their own supported scenario terms.
         {" "}A scenario created by <em>What-if</em> carries its one reviewed assumption change (counted under Overrides); that change is made in What-if, not edited here.
       </p>
     </div>

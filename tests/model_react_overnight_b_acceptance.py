@@ -693,7 +693,8 @@ def check_scenario_override_boundary_matches_the_canonical_capability(browser, b
         text = boundary.inner_text()
         for field in capability:
             assert field["label"] in text, field
-        assert "inherited from the project" in text and "cannot differ between scenarios" in text
+        assert "inherited from the project" in text and "cannot be changed in this override editor" in text
+        assert "Dedicated editors can have their own supported scenario terms" in text
         # the override editor offers exactly the supported fields and no others
         page.locator("#wf-new-scenario").fill("ONB boundary")
         page.get_by_role("button", name="Create scenario").click()

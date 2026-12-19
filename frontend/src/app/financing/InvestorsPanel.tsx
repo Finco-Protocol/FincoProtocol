@@ -55,7 +55,12 @@ function Metric({ m }: { m: SponsorMetric }) {
 
 /** Investor & sponsor agreement: typed common-equity holders and actual paid-in capital, saved through the canonical F4 route
  *  (session CSRF, composite-hash CAS, agreement-version CAS); Run-bound evidence and historical Runs are read-only. */
-export function InvestorsPanel({ project, reloadKey, onSaved }: { project: string; reloadKey: number; onSaved: () => void }) {
+export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey, onSaved, onFundingMode }: {
+  project: string; reloadKey: number; onSaved: () => void;
+  /** A local terms read must not refresh (and possibly overwrite) the separate agreement draft. */
+  termsReloadKey?: number;
+  onFundingMode?: (mode: import("./equityShlApi").SponsorFundingMode | null) => void;
+}) {
   const { precision } = useReportPrecision();
   const money = (value: number | null) => reportAmount(value, precision);
   const [read, setRead] = useState<Read | null>(null);
@@ -168,7 +173,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
       if (live) setShlPolicy({ state: "unavailable", raw: "", save: null, protectedRef: true });
     });
     return () => { live = false; };
-  }, [project, reloadKey, selectedHistoryId]);
+  }, [project, termsReloadKey, selectedHistoryId]);
 
   const data = read && read.ok ? read.data : null;
   const isHistorical = Boolean(data && (data.selected_history_id || data.state === "HISTORICAL"));
@@ -286,26 +291,18 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
   return (
     <section
-      className="rx-card rcm-fin"
+      className="rcm-fin fin-sponsor-panel"
       data-investors-panel="true"
       data-investor-workflow={data.workflow.state}
       data-investor-scope={data.identity.scope || (isHistorical ? "HISTORICAL" : "CURRENT")}
       aria-labelledby="rcm-inv-title"
     >
-      <h3 id="rcm-inv-title" className="rcm-h3">Sponsor equity &amp; shareholder loan <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span></h3>
-      <p className="rx-status rx-status-conflict" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>
+      <p className="fin-eyebrow">02 / Sponsor</p>
+      <h3 id="rcm-inv-title" className="rcm-h3">Sponsor funding</h3>
+      <p className="fin-card-lead">Enter equity separately from shareholder lending. This does not change the Senior loan settings.</p>
+      {isHistorical && <p className="rx-note" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>}
       {loadingSelection && (
         <p className="rx-note" role="status" data-investor-loading="true">Loading selected Run view…</p>
-      )}
-      {!isHistorical && data.draft_warning?.incomplete_draft && (
-        <p className="rx-status rx-status-conflict" role="alert" data-investor-draft-warning={data.draft_warning.code}>
-          {data.draft_warning.message}
-        </p>
-      )}
-      {!isHistorical && data.draft_warning?.advisory_message && (
-        <p className="rx-status rx-status-conflict" role="status" data-investor-funding-advisory={data.draft_warning.funding_reference_state || data.draft_warning.code}>
-          {data.draft_warning.advisory_message}
-        </p>
       )}
       {(!data.editable || isHistorical) && (
         <div className="rx-status rx-status-conflict" data-investors-readonly="true">
@@ -336,17 +333,19 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
 
       <EquityShlEditor
         project={project}
-        reloadKey={reloadKey}
+        reloadKey={termsReloadKey}
         historical={isHistorical}
         onSaved={() => { void load(null); onSaved(); }}
         onDirtyChange={onEqShlDirtyChange}
         discardNonce={eqShlDiscardNonce}
         onApplicable={setEqShlApplicable}
         onShlTimingAuthority={setShlTimingAuthority}
+        onFundingMode={onFundingMode}
       />
 
-      {/* FINCO55: the Valuation & SHL timing policy editor stays directly visible (never collapsed); B1 stages it with the other changes. */}
-      <div data-fin-target="valuation-policy">
+      {/* Keep the staged policy's dirty registration mounted during a historical peek. */}
+      <details className="rcm-advanced" data-fin-target="valuation-policy" data-fin-advanced="true" hidden={isHistorical}>
+        <summary>Advanced sponsor valuation &amp; timing</summary>
       <ShlPolicyReadOnly
         project={project}
         historical={isHistorical}
@@ -360,7 +359,7 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
         discardNonce={shlDiscardNonce}
         onSaved={() => { void load(null); onSaved(); }}
       />
-      </div>
+      </details>
 
       {/* F-17: the derived SHL summary is shown only where editable Equity & SHL terms apply (never a phantom SHL summary for Storage). */}
       {!isHistorical && eqShlApplicable === true && (
@@ -392,6 +391,18 @@ export function InvestorsPanel({ project, reloadKey, onSaved }: { project: strin
           <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="investors" open={coInvestorsOpen || undefined}
             onToggle={(e) => setCoInvestorsOpen(e.currentTarget.open)}>
           <summary className="rcm-h4">Co-investors &amp; ownership allocation <small>— advanced · versioned agreement, saved with its own Save</small> <span className="rcm-badge rcm-badge-input">DRAFT</span></summary>
+          <p className="rx-status rx-status-conflict" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>
+          <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span>
+      {!isHistorical && data.draft_warning?.incomplete_draft && (
+        <p className="rx-status rx-status-conflict" role="alert" data-investor-draft-warning={data.draft_warning.code}>
+          {data.draft_warning.message}
+        </p>
+      )}
+      {!isHistorical && data.draft_warning?.advisory_message && (
+        <p className="rx-status rx-status-conflict" role="status" data-investor-funding-advisory={data.draft_warning.funding_reference_state || data.draft_warning.code}>
+          {data.draft_warning.advisory_message}
+        </p>
+      )}
           <p className="rx-note" data-investors-separate-save="true">The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
           <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
           <fieldset className="rcm-fieldset" disabled={disabled}>

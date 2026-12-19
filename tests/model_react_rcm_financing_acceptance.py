@@ -81,8 +81,13 @@ def open_tab(page, base, code, tab):
         return
     page.goto(f"{base}/v2/model-react/{code}?financing={tab}#financing")
     page.wait_for_selector("[data-financing-studio='true']", timeout=30000)
-    page.wait_for_selector({"terms": "[data-sheet-editor], .rx-card", "bankability": "[data-bankability-editor='true'], [data-bankability-state]",
-                            "facilities": "[data-capital-stack='true']"}[tab], timeout=30000)
+    # Wait for the alias's actual section, not whichever retained Advanced card
+    # happens to be first in the DOM while still undisclosed.
+    page.wait_for_selector({
+        "terms": "[data-financing-basic] [data-fin-group='senior'] [data-financing-block='terms']",
+        "bankability": "[data-fin-target='bankability'][open] :is([data-bankability-editor='true'], [data-bankability-state])",
+        "facilities": "[data-fin-target='facilities'][open] [data-capital-stack='true']",
+    }[tab], timeout=30000)
 
 
 def studio(context, base, code):

@@ -160,7 +160,15 @@ def _sources_uses(context, owner: str, record) -> dict[str, Any]:
     except (FinancingEvidenceInvalid, ValueError, TypeError, AttributeError) as exc:
         return {"available": False, "reason": "Financing evidence for the last Run is unavailable or inconsistent.",
                 "code": type(exc).__name__}
-    return {"available": True, "view": view}
+    run_at = getattr(workspace, "last_runtime_at", None) if view["has_run"] else None
+    # The compact input-page summary must not promote a legacy scalar-fresh
+    # Run without the exact identity required to bind these financial amounts.
+    bound = bool(view["has_financing_evidence"] and getattr(context.runtime_result, "snapshot_id", None)
+                 and workspace.last_runtime_composite_hash)
+    different_case = (bound and workspace.last_runtime_scenario_id != workspace.active_scenario_id
+                      and context.freshness.source != "pre_scenario_base_equivalence")
+    return {"available": True, "view": view, "run_at": run_at.isoformat() if run_at else None,
+            "identity_bound": bound, "different_case": different_case}
 
 
 class _InvalidSelectedRun(Exception):
