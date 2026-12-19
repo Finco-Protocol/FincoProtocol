@@ -92,7 +92,7 @@ def _click_every_tab(page, label, seen):
         page.wait_for_selector("[data-financing-studio='true']")
         # FINCO61: no tabs; the two editor groups are sections of the page, the read-only evidence is on Debt overview.
         destinations = (
-            ("senior", '[data-fin-group="senior"] [data-financing-editing]'),
+            ("senior", '[data-financing-editing] [data-financing-basic] [data-fin-group="senior"] [data-financing-block="terms"]'),
             ("equity", '[data-fin-group="equity"] [data-investors-panel]'),
         )
         for view, marker in destinations:

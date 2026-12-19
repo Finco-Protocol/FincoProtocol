@@ -77,8 +77,12 @@ def test_pr3b1_actual_solar_wind_last_run(live_server,fin_session,kind):
     page.evaluate("window.__pr3b1_terms_document = true; location.hash='#debt-metrics'")
     page.wait_for_selector('[data-dm-edit-terms="true"]',timeout=60000)
     page.locator('[data-dm-edit-terms="true"]').click()
-    page.wait_for_selector('[data-financing-block="terms"]',timeout=60000)      # FINCO61: Edit terms lands on the in-page Financing terms block
-    assert 'financing=terms' in page.url
+    from playwright.sync_api import expect
+    covenants = page.locator('[data-financing-advanced][open] [data-financing-advanced-block="repayment"]')
+    expect(covenants.get_by_label("Minimum DSCR", exact=True)).to_be_visible()
+    expect(covenants.get_by_label("Contractual DSCR (covenant)", exact=True)).to_be_visible()
+    expect(covenants).to_be_focused()
+    assert 'financing=covenants' in page.url
     assert page.evaluate('window.__pr3b1_terms_document === true')
     assert not writes
     assert not [e for e in errors if 'Failed to load resource' not in e]

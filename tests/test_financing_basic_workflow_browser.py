@@ -90,8 +90,15 @@ def test_basic_financing_one_atomic_review_reopen_then_explicit_run(live_server,
         expect(page.locator("[data-fin-funding-freshness='STALE']")).to_be_visible()
         assert _api(sess, "financing/equity-shl")["equity_shl"]["config"]["share_capital_keur"] == original_share_capital
         assert _api(sess, "financing/studio")["sources_uses"]["view"]["total_uses"] == original_funding
+        # A local recovery read remains available and does not clear either
+        # type of staged edit or change the prior Run.
+        with page.expect_response(lambda r:r.request.method == "GET" and "/financing/equity-shl" in r.url):
+            page.get_by_role("button", name="Reload saved values", exact=True).click()
+        expect(rate).to_have_value(new_rate)
+        expect(_eq(page, "sponsor_funding_mode")).to_have_value(mode)
+        expect(_eq(page, "share_capital_keur")).to_have_value("716")
         modal = open_review(page)
-        assert not saving and _last_run(sess) == prior, "opening review may not Save or Run"
+        assert not saving and _last_run(sess) == prior, "reloading or opening review may not Save or Run"
         expect(modal.locator("[data-change-id='financing:debt.senior.interest_rate_pct']")).to_have_count(1)
         with page.expect_response(lambda r:r.request.method == "POST" and r.url.endswith("/workbook/save-all")) as saved:
             modal.locator("[data-review-confirm]").click()

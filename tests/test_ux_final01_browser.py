@@ -10,7 +10,7 @@ import shutil
 import subprocess
 
 import pytest
-from tests.finco61_support import fin_group, fin_output  # noqa: F401
+from tests.finco61_support import assert_two_card_financing_layout, fin_group, fin_output, open_advanced_lender_settings  # noqa: F401
 
 from tests.test_workflow_c_browser_v1 import live_server, browser  # noqa: F401
 from tests.model_react_rcm_support import rcm_react_flag  # noqa: F401
@@ -54,15 +54,20 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
     page.wait_for_selector("[data-financing-editing='true'] .pr3b2-row", timeout=30000)
     fin_group(page, "senior")
     page.wait_for_selector("[data-financing-editing='true'] .pr3b2-row", timeout=30000)
-    # every Financing input shows its unit on the same line as its label (B1 compact rows: label | value | unit in one grid row;
-    # the label is at most a wrapped pair and the unit is never stacked below it)
-    rows = page.locator("[data-financing-editing='true'] .pr3b2-row")
-    assert rows.count() >= 3
-    for i in range(rows.count()):
-        geo = rows.nth(i).evaluate("""(row) => { const r = (s) => row.querySelector(s).getBoundingClientRect();
-            const l = r('.pr3b2-label'), u = r('.pr3b2-unit'); return {lh: l.height, lt: l.top, lb: l.bottom, ut: u.top, ub: u.bottom, uw: u.width}; }""")
-        assert geo["lh"] < 48, f"label {i} is {geo['lh']}px tall"
-        assert geo["uw"] > 0 and geo["ut"] < geo["lb"] and geo["ub"] > geo["lt"], f"unit {i} is not on its label's line: {geo}"
+    # Basic is immediately visible. Advanced rows must not be exposed until
+    # explicitly opened, then their own label/unit pairs must also align.
+    basic = page.locator("[data-financing-basic] .pr3b2-row")
+    advanced = page.locator("[data-financing-advanced] .pr3b2-row")
+    assert basic.count() >= 3 and advanced.count() >= 2
+    assert advanced.locator("input:visible").count() == 0
+    no_page_overflow(page)
+    open_advanced_lender_settings(page)
+    for group, rows in (("basic", basic), ("advanced", advanced)):
+        for i in range(rows.count()):
+            geo = rows.nth(i).evaluate("""(row) => { const r = (s) => row.querySelector(s).getBoundingClientRect();
+                const l = r('.pr3b2-label'), u = r('.pr3b2-unit'); return {lh: l.height, lt: l.top, lb: l.bottom, ut: u.top, ub: u.bottom, uw: u.width}; }""")
+            assert 0 < geo["lh"] < 48, f"{group} label {i} has invalid geometry: {geo}"
+            assert geo["uw"] > 0 and geo["ut"] < geo["lb"] and geo["ub"] > geo["lt"], f"{group} unit {i} is not on its label's line: {geo}"
     # the project bar keeps Reload, Save changes and Run model reachable at touch size on phones
     for selector in ("[data-wf-reload]", "[data-bar-save-all]", "[data-wf-run]"):
         box = page.locator(selector).bounding_box()
@@ -84,8 +89,8 @@ def test_financing_no_run_layout_units_and_bar(live_server, fin_session, ux_buil
 
 
 @pytest.mark.parametrize("width", [1440, 768])
-def test_financing_is_one_stacked_input_page_without_a_side_evidence_pane(live_server, fin_session, ux_build, width):  # noqa: F811
-    """FINCO61: Financing is ONE vertically grouped Inputs page: no tab strip, no split-screen evidence pane, groups stacked in reading order, and no writer is added."""
+def test_financing_is_one_responsive_input_page_without_a_side_evidence_pane(live_server, fin_session, ux_build, width):  # noqa: F811
+    """One Inputs page with responsive cards, no tab strip, split-screen inspector or new writer."""
     context, page, record, errors = fin_session(f"ux-final01-single-{width}", width=width, height=900)
     _assets(context, ux_build)
     writes = []
@@ -93,9 +98,7 @@ def test_financing_is_one_stacked_input_page_without_a_side_evidence_pane(live_s
     page.goto(f"{live_server}/v2/model-react/{record.project_code}#financing")
     page.wait_for_selector("[data-financing-page='single'] [data-fin-group='equity']", timeout=30000)
     assert page.locator("[role='tablist'], [data-financing-tab-button], .ux-fin-evidence, [data-financing-inspector]").count() == 0
-    senior, equity = page.locator("[data-fin-group='senior']").bounding_box(), page.locator("[data-fin-group='equity']").bounding_box()
-    assert equity["y"] >= senior["y"] + senior["height"] - 1, (senior, equity)      # stacked, one column
-    assert abs(equity["x"] - senior["x"]) < 4
+    assert_two_card_financing_layout(page, width)
     assert page.locator("[data-fin-open-debt-overview='true']").count() == 1
     no_page_overflow(page)
     _shot(page, f"financing-single-{width}")

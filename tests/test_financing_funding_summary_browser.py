@@ -27,6 +27,12 @@ def test_financing_funding_summary_is_bound_to_the_run_and_not_working_terms(liv
         expect(summary.locator("time")).to_have_attribute("datetime", evidence["run_at"])
         source_rows = summary.locator("[data-fin-funding-source]")
         expect(source_rows).to_have_count(4)
+        projected_keys = [row["component_key"] for row in evidence["view"]["sources"]]
+        assert projected_keys == [
+            "senior_debt_keur", "junior_or_other_keur",
+            "share_capital_and_other_equity_keur", "shareholder_loan_cash_keur",
+        ]
+        assert source_rows.evaluate_all("rows => rows.map(row => row.dataset.finFundingSource)") == projected_keys
         snapshot = source_rows.all_inner_texts()
 
         field = page.locator('[data-field-id="debt.senior.interest_rate_pct"] input:visible, '

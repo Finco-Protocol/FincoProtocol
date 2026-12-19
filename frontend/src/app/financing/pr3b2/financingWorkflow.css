@@ -21,7 +21,10 @@
 .fin-sponsor-panel .fin-sponsor-editor {border:0;padding:0;margin:.6rem 0;min-width:0}
 .fin-sponsor-panel .fin-sponsor-editor legend {font-size:.8rem;color:var(--muted,#526374);padding:0;margin-bottom:.3rem}
 .fin-sponsor-editor .rcm-actions-row button {margin-top:.25rem}
-.fin-workflow-status {border-left:3px solid var(--line,#dce3e9);padding:.14rem .65rem}
+.fin-workflow-status {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.3rem .8rem;
+  border-left:3px solid var(--line,#dce3e9);padding:.14rem .65rem}
+.fin-workflow-status > button {font-size:.82rem}
+.fin-workflow-status > .fin-workflow-read-error {flex-basis:100%}
 .fin-workflow-status p {font-size:.82rem;margin:.24rem 0}
 .fin-workflow-status p > span {display:block;margin-top:.16rem;color:var(--muted,#526374)}
 .fin-draft-warning {background:var(--surface-warm,#fff5de);color:var(--text,#203247);border:1px solid var(--line,#dce3e9);border-radius:6px;padding:.65rem .8rem}

@@ -244,6 +244,10 @@ def test_real_solar_wind_last_run_and_immutable_history(client, seeded, kind):
     assert proj["total_uses"].value == su["total_uses_keur"]
     assert proj["total_sources"].value == su["total_sources_keur"]
     assert proj["residual"].value == su["difference_keur"]
+    assert {row.component_key: row.value for row in proj["sources"]} == {
+        key: su[key] for key in ("senior_debt_keur", "junior_or_other_keur",
+                                 "share_capital_and_other_equity_keur", "shareholder_loan_cash_keur")
+    }
     assert proj["sources"][2].value == su["share_capital_and_other_equity_keur"]
     assert proj["sources"][3].value == su["shareholder_loan_cash_keur"]
     assert proj["uses"][1].value == su["capitalized_idc_keur"]

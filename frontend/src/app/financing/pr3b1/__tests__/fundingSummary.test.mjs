@@ -18,8 +18,7 @@ await build({
 const {FinancingFundingSummary} = await import(pathToFileURL(file));
 test.after(() => rm(dir, {recursive: true, force: true}));
 
-const authority = "RuntimeResult.runtime_summary.financing_evidence.sources_uses.";
-const value = (key, value) => ({authority: authority + key, value, label: "", display: "", reason: ""});
+const value = (key, value) => ({component_key: key, authority: "provenance is not a presentation key", value, label: "", display: "", reason: ""});
 const cases = (senior, state, pending = false) => renderToStaticMarkup(createElement(FinancingFundingSummary, {
   workingChanges: pending,
   sourcesUses: {

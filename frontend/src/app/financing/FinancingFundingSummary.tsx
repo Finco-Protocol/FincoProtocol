@@ -68,7 +68,7 @@ export function FinancingFundingSummary({ sourcesUses, workingChanges = false, s
         {f1 ? <dl className="fin-funding-rows">
           <div><dt>Total uses</dt><dd>{display(amount(f1.total_uses))} <small>kEUR</small></dd></div>
           {fundingSources.map(([key, label]) => {
-            const value = amount(f1.sources?.find(row => row.authority === "RuntimeResult.runtime_summary.financing_evidence.sources_uses." + key));
+            const value = amount(f1.sources?.find(row => row.component_key === key));
             return <div key={key} data-fin-funding-source={key}><dt>{label}</dt><dd>{display(value)}{value !== null && <> <small>kEUR</small></>}</dd></div>;
           })}
           <div><dt>Total sources</dt><dd>{display(amount(f1.total_sources))} <small>kEUR</small></dd></div>

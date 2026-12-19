@@ -56,6 +56,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const [read, setRead] = useState<SavedRead | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
+  const [sponsorReload, setSponsorReload] = useState(0);
   const [sponsorSelection, setSponsorSelection] = useState<{ project: string; scenarioId: string | null; mode: SponsorFundingMode | null } | null>(null);
   const reportSponsor = useCallback((mode: SponsorFundingMode | null) => setSponsorSelection({ project, scenarioId, mode }), [project, scenarioId]);
   const generation = useRef(0), live = useRef(true);
@@ -102,6 +103,13 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   }, [project, scenarioId, reloadKey]);
   useEffect(() => { void load(); }, [load]);
 
+  // Refresh canonical reads without resetting the shared pending changes.
+  // This is the recovery step after a stale Save, not the global discard/reload.
+  function reloadSavedValues() {
+    setSponsorReload(n => n + 1);
+    void load();
+  }
+
   // Do not display another project's or scenario's cached financing as the
   // selected case while its canonical inputs are loading.
   const scoped = read?.studio.project.code === project && read.studio.identity.scenario_id === scenarioId ? read : null;
@@ -111,7 +119,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   useReportDirty("sheet-debt-inline", edits.length);
   if (!scoped) return <section aria-label="Financing inputs">
     <p role={notice ? "alert" : "status"}>{notice || "Loading saved financing inputs…"}</p>
-    {notice && <button type="button" onClick={() => void load()}>Reload saved values</button>}
+    {notice && <button type="button" disabled={loading} onClick={reloadSavedValues}>Reload saved values</button>}
   </section>;
 
   const { workspace: w, fields, studio } = scoped;
@@ -208,7 +216,9 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
       <p role="status"><strong>{financingEdits.length ? `${financingEdits.length} staged for review`
         : studio.freshness === "STALE" ? "Saved inputs · Run to update results" : "Saved inputs"}</strong>
         <span>Use <strong>Save changes</strong> in the top bar to review and save both cards together. <strong>Run model</strong> is separate.</span></p>
-      {notice && <p role="alert">{notice} <button type="button" disabled={loading} onClick={() => void load()}>Reload saved values</button></p>}
+      <button type="button" className="fm-btn" data-fin-reload-saved="true" disabled={loading}
+        title="Read the latest saved terms without discarding staged edits." onClick={reloadSavedValues}>Reload saved values</button>
+      {notice && <p className="fin-workflow-read-error" role="alert">{notice}</p>}
     </div>
     {hasSavedDraft && <div className="fin-draft-warning" data-financing-run-blocked="true" role="status">
       <strong>Draft only · Run is blocked for this Solar Base case</strong>
@@ -227,7 +237,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
           <strong>Two saved Senior facilities are active.</strong> Their terms own rates, fees, repayment and maturity. An unchanged commitment is not proof of an unchanged service schedule.</p>}
       </section>
       <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label="Sponsor funding">
-        <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey} onSaved={onSaved}
+        <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey + sponsorReload} onSaved={onSaved}
           onFundingMode={reportSponsor} />
       </section>
     </div>
