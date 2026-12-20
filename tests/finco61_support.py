@@ -48,9 +48,20 @@ def open_advanced_lender_settings(page):
 
 
 def assert_two_card_financing_layout(page, width):
-    senior = page.locator("[data-financing-basic] [data-fin-group='senior']").bounding_box()
-    sponsor = page.locator("[data-financing-basic] [data-fin-group='equity']").bounding_box()
-    assert senior and sponsor
+    # Read both cards in the same browser task. Separate bounding_box() calls
+    # can straddle asynchronous Financing hydration or scroll anchoring and
+    # compare coordinates from different layouts rather than one actual frame.
+    senior, sponsor = page.locator("[data-financing-basic]").evaluate("""grid => {
+        const measure = group => {
+            const card = grid.querySelector('[data-fin-group="' + group + '"]');
+            if (!card || !card.getClientRects().length) return null;
+            const {x, y, width, height} = card.getBoundingClientRect();
+            return {x, y, width, height};
+        };
+        return [measure("senior"), measure("equity")];
+    }""")
+    assert senior and sponsor, "both Basic financing cards must be rendered"
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (senior, sponsor))
     if width >= 1200:
         assert abs(senior["y"] - sponsor["y"]) <= 2
         assert sponsor["x"] >= senior["x"] + senior["width"], "the two cards should sit side by side, with no overlap"
