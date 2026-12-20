@@ -58,18 +58,18 @@ def test_tighter_shared_ancestor_still_fails_when_host_and_service_fit():
     sample = _sample()
     assert evaluate(sample)["status"] == "SUFFICIENT_IN_SUBMITTED_SAMPLE"
     sample["budgets"].append(dict(
-        sample["budgets"][1], label="budget-parent", effective_limit_bytes=5 * GIB,
+        sample["budgets"][1], label="budget-parent", effective_limit_bytes=3 * GIB + 512 * 1024**2,
     ))
     review = evaluate(sample)
     assert review["status"] == "INSUFFICIENT"
-    assert review["budgets"][-1]["required_bytes"] == 3_220_000_000
+    assert review["budgets"][-1]["required_bytes"] == 1_000_000_000
     assert review["budgets"][-1]["surplus_or_deficit_bytes"] < 0
     assert "NOT_D7_ROLLOUT_APPROVAL" in review["scope"]
 
 
 def test_apparently_sufficient_host_headroom_is_unknown_without_measured_overlap():
     sample = _sample()
-    sample["budgets"][0].update(baseline_mem_available_bytes=3482 * 1024**2, overlap_measured=False)
+    sample["budgets"][0].update(baseline_mem_available_bytes=1200 * 1024**2, overlap_measured=False)
     assert evaluate(sample)["status"] == "UNVERIFIED"
     sample["budgets"][0]["overlap_measured"] = True
     assert evaluate(sample)["status"] == "INSUFFICIENT"
@@ -107,7 +107,7 @@ def test_bad_or_missing_measurements_are_unverified(mutate):
 def test_operator_cli_returns_machine_readable_outcome(status, code):
     sample = _sample()
     if code == 1:
-        sample["budgets"][0]["eligible_web_workers"] = 4
+        sample["budgets"][0]["eligible_web_workers"] = 8
     if code == 2:
         sample["all_shared_budgets_accounted_for"] = False
     result = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(sample),

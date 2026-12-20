@@ -9,7 +9,7 @@ import sys
 from typing import Any
 
 # Decimal GB, aligned with the released Storage envelope in app/workbook/bess_config.py.
-REQUIRED_BYTES_PER_WORKER = 1_610_000_000
+REQUIRED_BYTES_PER_WORKER = 500_000_000
 _SCOPE = "MEMORY_SAMPLE_ONLY_NOT_D7_ROLLOUT_APPROVAL"
 
 

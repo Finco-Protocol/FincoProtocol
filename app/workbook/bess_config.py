@@ -170,14 +170,15 @@ def assert_storage_v1_open_in_tx(cursor, project_id) -> None:
 
 # FINCO53G D7 — Storage-only operating envelope (owner-approved selection rule 2026-12-05; see docs/bess53 decision packet §11).
 # Until sanitized production host evidence supports a larger approved row, the release uses the SMALLEST approved row:
-# horizon <= 25 years and at most ONE Storage Run per web worker process (required free headroom 1.61 GB per web worker
-# process in addition to baseline web, OS and other services; aggregate = web worker processes x 1.61 GB). The cap is
+# horizon <= 25 years and at most ONE Storage Run per web worker process (required free headroom 0.5 GB per web worker
+# process in addition to baseline web, OS and other services; aggregate = web worker processes x 0.5 GB; owner decision
+# 2026-12-20, decision packet §12, re-measured after the bounded-memory settlement). The cap is
 # PROCESS-LOCAL like the shared admission gate (app/runtime/model_execution.py); it does not change the global
 # concurrency, execution mode, timeout or any other vertical. The 300,000-hour native contract ceiling is unchanged.
 STORAGE_ENVELOPE_ID = "D7_25Y_1_PER_PROCESS"
 STORAGE_MAX_HORIZON_YEARS = 25
 STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS = 1
-STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS = 1.61
+STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS = 0.5
 HORIZON_ENVELOPE_EXCEEDED = "BESS_STORAGE_HORIZON_ENVELOPE_EXCEEDED"
 ENVELOPE_DISCLOSURE = (f"Storage operating envelope {STORAGE_ENVELOPE_ID}: project horizon up to {STORAGE_MAX_HORIZON_YEARS} years and "
                        f"{STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS} Storage Run at a time per server process; a further Storage Run "
