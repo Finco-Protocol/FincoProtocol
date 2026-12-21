@@ -36,7 +36,7 @@ from app.input_helpers import (
     build_capex_summary_table,
     build_inputs_summary_table,
 )
-from app.output_tables import build_debt_table, build_revenue_table
+from app.output_tables import available_ratio, build_debt_table, build_revenue_table
 from app.ui.project_context import ProjectContext, get_project_context
 from app.validation_status import MetricValidationLevel, get_validation_status
 from domain.financial_statements import assemble_financial_statements
@@ -1901,6 +1901,9 @@ def _write_dataframe_section(sheet, start_row: int, title: str, dataframe, sourc
     for row_offset, (index_label, row_values) in enumerate(dataframe.iterrows(), start=2):
         sheet.cell(row=start_row + row_offset, column=1, value=str(index_label))
         for col_idx, value in enumerate(row_values.tolist(), start=2):
+            if index_label == "DSCR":
+                ratio = available_ratio(value)
+                value = ratio if ratio is not None else "n/a"
             cell = sheet.cell(row=start_row + row_offset, column=col_idx, value=value)
             if isinstance(value, (int, float)):
                 cell.number_format = K_EUR_FORMAT if str(index_label) != "DSCR" else MULTIPLE_FORMAT

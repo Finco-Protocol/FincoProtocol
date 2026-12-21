@@ -1,8 +1,13 @@
 """Output table adapters — stable bridge between engine results and UI."""
 from __future__ import annotations
-import pandas as pd
+from collections.abc import Mapping
+from decimal import Decimal
+import math
+from numbers import Real
 import re
 from typing import Any
+
+import pandas as pd
 
 # Re-export input helpers for convenience
 from app.input_helpers import (
@@ -14,10 +19,10 @@ from app.input_helpers import (
 
 def _period_label(period: Any) -> str:
     """Return a period label string from a period object."""
-    if hasattr(period, 'end_date'):
-        return str(period.end_date)[:10]  # YYYY-MM-DD
-    if hasattr(period, 'date'):
-        return str(period.date)[:10]
+    for name in ("end_date", "date"):
+        value = getattr(period, name, None)
+        if value is not None:
+            return str(value)[:10]  # YYYY-MM-DD
     if hasattr(period, 'period'):
         return str(period.period)
     return str(period) if period is not None else "P?"
@@ -152,6 +157,21 @@ def build_revenue_table(result) -> pd.DataFrame:
     return df
 
 
+def available_ratio(value: Any) -> float | None:
+    """Preserve signed numeric coverage; missing, malformed and non-finite stay unavailable."""
+    if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
+        return None
+    try:
+        ratio = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return ratio if math.isfinite(ratio) else None
+
+
+def _debt_dscr(period: Any) -> float | None:
+    return available_ratio(period.get("dscr") if isinstance(period, Mapping) else getattr(period, "dscr", None))
+
+
 def build_debt_table(result) -> pd.DataFrame:
     if result is None or not hasattr(result, 'periods') or not result.periods:
         return pd.DataFrame(columns=["P1"])
@@ -164,7 +184,7 @@ def build_debt_table(result) -> pd.DataFrame:
         "Senior Principal": [_safe_get(p, 'senior_principal_keur') for p in periods],
         "Senior Debt Service": [_safe_get(p, 'senior_debt_service_keur') for p in periods],
         "Senior Debt Balance": [_safe_get(p, 'senior_debt_balance_keur') for p in periods],
-        "DSCR": [_safe_get(p, 'dscr') for p in periods],
+        "DSCR": [_debt_dscr(p) for p in periods],
         "LLCR": [_safe_get(p, 'llcr') for p in periods],
         "PLCR": [_safe_get(p, 'plcr') for p in periods],
     }
@@ -279,7 +299,7 @@ def aggregate_period_table_annual(df: pd.DataFrame, ratio_rows: tuple[str, ...] 
 
     Columns are expected to be date-like (YYYY-MM-DD).
     Groups by year prefix (first 4 chars) and sums numeric rows.
-    For ratio rows, takes the minimum over the year.
+    For ratio rows, takes the minimum of available finite values over the year.
     """
     if df.empty or len(df.columns) == 0:
         return df
@@ -304,7 +324,8 @@ def aggregate_period_table_annual(df: pd.DataFrame, ratio_rows: tuple[str, ...] 
         for year, cols in sorted(year_groups.items()):
             year_vals = [row[c] for c in cols if c in row.index]
             if is_ratio:
-                agg_values.append(min(year_vals))
+                available = [ratio for value in year_vals if (ratio := available_ratio(value)) is not None]
+                agg_values.append(min(available, default=None))
             else:
                 agg_values.append(sum(year_vals))
         result_rows[row_label] = agg_values

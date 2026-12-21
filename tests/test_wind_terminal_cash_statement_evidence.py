@@ -166,6 +166,13 @@ def test_wind_terminal_cash_is_not_hidden_by_nonnegative_balance(env, monkeypatc
     assert xlsx.status_code == 200 and "spreadsheetml" in xlsx.headers["content-type"]
     wb = load_workbook(BytesIO(xlsx.content), read_only=True, data_only=True)
     try:
+        senior_debt = list(wb["Senior Debt"].values)
+        dscr_index, dscr_row = next((i, vals) for i, vals in enumerate(senior_debt) if vals[0] == "DSCR")
+        dates = [p["date"] for p in ws.last_debt_schedule["periods"]]
+        header = senior_debt[dscr_index - 5]
+        assert list(header[1:1 + len(dates)]) == dates
+        for period, val in zip(ws.last_debt_schedule["periods"], dscr_row[1:]):
+            assert val == ("n/a" if period["dscr"] is None else period["dscr"])
         exec_rows = list(wb["Executive_Overview"].values)
         assert any(row[:2] == ("Run Integrity", expected) for row in exec_rows)
         for tab in ("P&L", "Cash Flow", "Balance Sheet", "Tax", "Tax_Bridge"):

@@ -1,13 +1,14 @@
 """Existing workbook revenue check must reflect the selected Run's dated raw amounts."""
 from copy import deepcopy
 from dataclasses import replace
+from io import BytesIO
 from types import MappingProxyType
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from app.export.institutional_workbook import (
-    _build_export_bundle, _write_dataframe_section, _write_reconciliation_sheet,
+    _build_export_bundle, _write_dataframe_section, _write_reconciliation_sheet, export_institutional_workbook_from_bundle,
 )
 from app.export.revenue_reconciliation import (
     PERIOD_TABLE, REVENUE_CHECK, REVENUE_LINE, persisted_revenue_period_table, read_revenue_period_total,
@@ -32,10 +33,13 @@ def _evidence():
     return {"period_count": 3, "revenue_periods": rows}, schedule
 
 
-def _table(derivation, schedule):
+def _table(derivation, schedule, *, frequency=None):
     # Same immutable mapping/tuples contract as persisted RuntimeResult.
     raw = dict(derivation, revenue_periods=tuple(MappingProxyType(row) for row in derivation["revenue_periods"]))
-    return persisted_revenue_period_table(_RuntimeResultAdapter({"revenue_derivation": MappingProxyType(raw)}, schedule))
+    summary = {"revenue_derivation": MappingProxyType(raw)}
+    if frequency is not None:
+        summary["financing_evidence"] = MappingProxyType(frequency)
+    return persisted_revenue_period_table(_RuntimeResultAdapter(summary, schedule))
 
 
 def test_raw_receipt_joins_dates_not_position_or_rounded_pnl_and_does_not_mutate():
@@ -72,15 +76,69 @@ def test_unusable_or_partial_receipts_fail_unavailable_instead_of_zero(case):
     assert t.empty and t.attrs["unavailable_reason"]
 
 
-def test_quarterly_keys_and_genuinely_zero_are_supported():
+def _quarterly(d, s):
+    # The partial last period ends in July; it remains Q3, not Q2.
+    for raw, slot, saved in zip(d["revenue_periods"], (2, 3, 4), (s["periods"][2], s["periods"][3], s["periods"][1])):
+        raw["period_label"] = f'Y{saved["year_index"]}-Q{slot}'
+        saved["period_in_year"] = slot
+
+
+@pytest.mark.parametrize("tag", [None, {"period_months": 3, "operating_frequency": "3/3"}])
+def test_quarterly_keys_and_genuinely_zero_are_supported(tag):
     d, s = _evidence()
+    _quarterly(d, s)
     for r in d["revenue_periods"]:
-        r["period_label"] = r["period_label"].replace("H", "Q")
         r["revenue_keur_raw"] = 0.0
-    df = _table(d, s)
+    df = _table(d, s, frequency=tag)
     ws = Workbook().active
     _write_dataframe_section(ws, 1, PERIOD_TABLE, df, "runtime", "")
     assert read_revenue_period_total(ws, df.columns) == (0.0, "")
+
+
+@pytest.mark.parametrize("damage", ["shifted_calendar_year", "swapped_halves", "swapped_quarters",
+                                     "contradicts_saved_frequency", "conflicting_frequency_tags"])
+def test_agreeing_period_labels_and_slots_do_not_override_the_actual_dates(damage):
+    d, s = _evidence()
+    freq = None
+    if damage == "shifted_calendar_year":
+        for p in s["periods"][1:]:
+            p["year_index"] += 1
+        for row in d["revenue_periods"]:
+            old, slot = row["period_label"].split("-")
+            row["period_label"] = f"Y{int(old[1:]) + 1}-{slot}"
+    elif damage == "swapped_halves":
+        for p in s["periods"][1:]:
+            p["period_in_year"] = 3 - p["period_in_year"]
+        for row in d["revenue_periods"]:
+            row["period_label"] = row["period_label"][:-1] + str(3 - int(row["period_label"][-1]))
+    elif damage == "swapped_quarters":
+        _quarterly(d, s)
+        s["periods"][2]["period_in_year"], s["periods"][3]["period_in_year"] = 3, 2
+        d["revenue_periods"][0]["period_label"], d["revenue_periods"][1]["period_label"] = "Y2033-Q3", "Y2033-Q2"
+    elif damage == "contradicts_saved_frequency":
+        _quarterly(d, s)
+        freq = {"period_months": 6, "operating_frequency": "6/6"}
+    elif damage == "conflicting_frequency_tags":
+        freq = {"period_months": 6, "operating_frequency": "3/3"}
+    original = deepcopy((d, s, freq))
+    table = _table(d, s, frequency=freq)
+    assert table.empty and "calendar" in table.attrs["unavailable_reason"]
+    assert (d, s, freq) == original
+
+
+def test_bad_calendar_cannot_pass_even_when_lifetime_revenue_matches_in_serialized_xlsx(reference_bundle):
+    d, s = _evidence()
+    s["periods"][-1]["year_index"] += 1
+    d["revenue_periods"][1]["period_label"] = "Y2034-H2"
+    table = _table(d, s)
+    run_total = sum(p["revenue_keur_raw"] for p in d["revenue_periods"])
+    bundle = replace(reference_bundle, revenue_table=table, runtime_result=replace(
+        reference_bundle.runtime_result, total_revenue_keur=run_total))
+    wb = load_workbook(BytesIO(export_institutional_workbook_from_bundle(bundle)), data_only=True)
+    row = next(r for r in wb["Reconciliation"].iter_rows() if r[0].value == REVENUE_CHECK)
+    assert row[6].value == "NOT_AVAILABLE"
+    assert row[1].value is None and row[2].value == pytest.approx(run_total)
+    assert row[6].comment and "calendar" in row[6].comment.text
 
 
 @pytest.mark.parametrize("value", [None, "0.0", "1,002 kEUR", True, float("nan"), float("inf")])

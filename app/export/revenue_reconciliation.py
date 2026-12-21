@@ -40,16 +40,39 @@ def _unavailable(reason):
     return table
 
 
-def _period_key(period, prefix):
+def _period_key(period, end_date: date, prefix: str, months: int):
     year, slot = period.get("year_index"), period.get("period_in_year")
-    if isinstance(year, int) and not isinstance(year, bool) and isinstance(slot, int) and not isinstance(slot, bool):
-        if 1 <= slot <= (4 if prefix == "Q" else 2):
+    if type(year) is int and type(slot) is int:
+        # The Run's real period-end date is the authority, including mid-period
+        # and terminal stubs. The stored year/slot are corroboration, not a basis
+        # for silently moving revenue to a different calendar period.
+        calendar_slot = (end_date.month - 1) // months + 1
+        if year == end_date.year and slot == calendar_slot:
             return f"Y{year}-{prefix}{slot}"
         return None
     number = period.get("period")
-    if year is None and slot is None and isinstance(number, int) and not isinstance(number, bool):
+    if year is None and slot is None and type(number) is int and number >= 0:
         return f"P{number}"
     return None
+
+
+def _calendar_conventions(financing_evidence):
+    """Use a committed frequency when recorded; otherwise require consistent old evidence."""
+    defaults = (("H", 6), ("Q", 3))
+    if not isinstance(financing_evidence, Mapping):
+        return defaults
+    by_months = {6: "6/6", 3: "3/3"}
+    has_months = "period_months" in financing_evidence
+    has_name = "operating_frequency" in financing_evidence
+    if not has_months and not has_name:
+        return defaults
+    raw_months = financing_evidence.get("period_months")
+    raw_frequency = financing_evidence.get("operating_frequency")
+    if has_months and (type(raw_months) is not int or raw_months not in by_months):
+        return ()
+    return tuple((prefix, months) for prefix, months in defaults
+                 if (not has_months or raw_months == months)
+                 and (not has_name or raw_frequency == by_months[months]))
 
 
 def persisted_revenue_period_table(result):
@@ -76,15 +99,17 @@ def persisted_revenue_period_table(result):
     dates = [_date(p.get('date')) for p in periods]
     if None in dates or len(set(dates)) != count or dates != sorted(dates):
         return _unavailable("Operating period-end dates are missing, duplicated, invalid or not in time order.")
-    # Older saved calendars do not persist their frequency tag, but both axes
-    # preserve the year and slot. The *entire* ID set must match one convention.
-    for prefix in ("H", "Q"):
-        keys = [_period_key(p, prefix) for p in periods]
+    actual_end_dates = [date.fromisoformat(value) for value in dates]
+    conventions = _calendar_conventions(result.financing_evidence)
+    if not conventions:
+        return _unavailable("Saved calendar frequency evidence is invalid or contradictory.")
+    for prefix, months in conventions:
+        keys = [_period_key(p, end_date, prefix, months) for p, end_date in zip(periods, actual_end_dates)]
         if len(set(keys)) == count and set(keys) == amounts.keys():
             table = pd.DataFrame([[amounts[key] for key in keys]], index=[REVENUE_LINE], columns=dates)
             table.index.name = "Line Item"
             return table
-    return _unavailable("Run revenue periods cannot be mapped one-to-one onto this operating calendar.")
+    return _unavailable("Run revenue period identifiers or saved slots do not match the dated operating calendar.")
 
 
 def read_revenue_period_total(worksheet, expected_dates):
