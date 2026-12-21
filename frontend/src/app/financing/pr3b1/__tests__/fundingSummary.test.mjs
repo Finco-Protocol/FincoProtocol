@@ -70,3 +70,47 @@ test("refuse financial rows when a purported F1 run lacks a binding", () => {
   assert.match(page, /no complete, identity-bound Sources &amp; Uses evidence/);
   assert.doesNotMatch(page, /data-fin-funding-source=|data-fin-funding-freshness="CURRENT"/);
 });
+
+function schedule({ bound = true, other = false, kind = "LAST_RUN", stale = false, rows } = {}) {
+  const construction = rows ?? [{
+    period: 1, date: "2026-06-30", fields: [
+      value("project_cash_uses_keur", 31), value("senior_draw_keur", 0), value("share_capital_draw_keur", null),
+      value("shl_cash_draw_keur", 4), value("sponsor_shl_cash_contribution_keur", 23),
+      value("total_sources_keur", 28), value("sources_uses_difference_keur", -3),
+      value("additional_equity_draw_keur", 5), value("additional_equity_draw_keur", 8),
+    ],
+  }];
+  return renderToStaticMarkup(createElement(FinancingFundingSummary, {
+    workingChanges: stale, sizingAssumption: "Working input 99",
+    sourcesUses: {
+      available: true, identity_bound: bound, different_case: other,
+      view: { run_kind: kind, has_run: true, has_financing_evidence: true, freshness: "CURRENT",
+        construction_rows: construction },
+    },
+  }));
+}
+
+test("construction rows use keys, preserve zero, keep SHL timing distinct, and preserve the signed residual", () => {
+  const markup = schedule();
+  assert.match(markup, /data-fin-construction-period="1".*?2026-06-30/);
+  assert.match(markup, /data-fin-construction-component="senior_draw_keur">0</);
+  assert.match(markup, /data-fin-construction-component="share_capital_draw_keur">Not available</);
+  assert.match(markup, /data-fin-construction-component="additional_equity_draw_keur">Not available</);
+  assert.match(markup, /data-fin-construction-component="shl_cash_draw_keur">4</);
+  assert.match(markup, /data-fin-construction-component="sponsor_shl_cash_contribution_keur">23</);
+  assert.match(markup, /data-fin-construction-component="sources_uses_difference_keur">-3</);
+  assert.match(markup, /data-fin-construction-component="total_sources_keur">28</);
+  assert.doesNotMatch(markup.slice(markup.indexOf("data-fin-construction-funding")), /Working input 99/);
+  assert.match(schedule({stale:true}), /data-fin-funding-freshness="STALE".*?data-fin-construction-period="1"/);
+});
+
+test("construction date evidence fails closed for another project case, historical, unbound, and undated data", () => {
+  for (const options of [{other:true},{kind:"HISTORICAL_RUN"},{bound:false}]) {
+    assert.doesNotMatch(schedule(options), /data-fin-construction-funding/);
+  }
+  for (const rows of [[],[{period:1,date:"2026-02-31",fields:[]}],[{period:1,date:null,fields:[]}]]) {
+    const markup = schedule({rows});
+    assert.match(markup, /No complete dated construction schedule/);
+    assert.doesNotMatch(markup, /data-fin-construction-period/);
+  }
+});

@@ -869,6 +869,11 @@ async def react_sheet_fields(request: Request, sheet_id: str, project: str):
     except Exception:  # noqa: BLE001 - fail closed
         return _json({"ok": False, "code": "SHEET_PROJECTION_UNAVAILABLE",
                       "message": "The sheet could not be projected. Reload to refresh."}, 503)
+    production = {}
+    if sheet_id == "project_setup" and str(getattr(record, "project_type", "") or "").strip().lower() in {"solar", "wind"}:
+        from app.v2.effective_production_basis import effective_production_basis
+
+        production["production_basis"] = effective_production_basis(pis)
     return _json({
         "ok": True,
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -876,6 +881,7 @@ async def react_sheet_fields(request: Request, sheet_id: str, project: str):
         "project": {"code": record.project_code,
                     "protected_reference": _is_protected(record)},
         "fields": fields,
+        **production,
         "save": {"url": "/v2/workbook/update",
                  "method": "form",
                  "csrf_token": mutation_token(request, project, "workbook-update"),

@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 
 from app.depreciation_audit_visibility import build_depreciation_audit_dataframe
+from app.output_tables import available_ratio
 
 from app.portfolio_ui import (
     build_portfolio_summary_table,
@@ -114,12 +115,14 @@ def build_excel_export(
 
         # ── DSCR Summary ────────────────────────────────────────────────────
         if result is not None and hasattr(result, "target_dscr"):
+            target = available_ratio(result.target_dscr)
+            minimum = available_ratio(result.actual_min_dscr)
             rows = [
                 ("Metric", "Value"),
-                ("Target DSCR", f"{result.target_dscr:.3f}"),
-                ("Actual Min DSCR", f"{result.actual_min_dscr:.3f}"),
-                ("Actual Avg DSCR", f"{result.actual_avg_dscr:.3f}"),
-                ("Deviation", f"{result.actual_min_dscr - result.target_dscr:+.3f}"),
+                ("Target DSCR", _coverage_text(target)),
+                ("Actual Min DSCR", _coverage_text(minimum)),
+                ("Actual Avg DSCR", _coverage_text(result.actual_avg_dscr)),
+                ("Deviation", f"{minimum - target:+.3f}" if minimum is not None and target is not None else "n/a"),
             ]
             dscr_df = pd.DataFrame(rows[1:], columns=["Metric", "Value"])
             _write_sheet(writer, "DSCR Summary", dscr_df)
@@ -474,8 +477,8 @@ def _write_model_notes_sheet(
         ("KPI Summary", ""),
         ("Project IRR", f"{result.project_irr * 100:.3f}%" if hasattr(result, "project_irr") else "n/a"),
         ("Equity IRR (share capital only)", f"{result.equity_irr * 100:.3f}%" if hasattr(result, "equity_irr") else "n/a"),
-        ("Avg DSCR", f"{result.actual_avg_dscr:.3f}" if hasattr(result, "actual_avg_dscr") else "n/a"),
-        ("Min DSCR", f"{result.actual_min_dscr:.3f}" if hasattr(result, "actual_min_dscr") else "n/a"),
+        ("Avg DSCR", _coverage_text(getattr(result, "actual_avg_dscr", None))),
+        ("Min DSCR", _coverage_text(getattr(result, "actual_min_dscr", None))),
         ("Debt (kEUR)", f"{result.sculpting_result.debt_keur:,.0f}" if (
             hasattr(result, "sculpting_result") and result.sculpting_result
         ) else "n/a"),
@@ -525,11 +528,19 @@ def _get_merchant_profile_name(project_inputs) -> str:
 
 
 
+def _coverage_text(value) -> str:
+    ratio = available_ratio(value)
+    return f"{ratio:.3f}" if ratio is not None else "n/a"
+
+
 def _write_sheet(writer, name: str, df: pd.DataFrame,
                  number_format: dict | None = None) -> None:
     """Write a DataFrame to a sheet with bold headers, frozen row, auto-width, and number formats."""
     if df is None or df.empty:
         df = pd.DataFrame({"Note": ["No data available"]})
+    if name in ("Debt", "Waterfall") and "DSCR" in df.index:
+        df = df.astype(object)
+        df.loc["DSCR"] = df.loc["DSCR"].where(df.loc["DSCR"].notna(), "n/a")
     df.to_excel(writer, sheet_name=name[:31], index=True)
     ws = writer.sheets[name[:31]]
 
@@ -573,7 +584,7 @@ def _write_sheet(writer, name: str, df: pd.DataFrame,
                         cell.number_format = "0.0%"
                     # DSCR / LLCR / PLCR format
                     elif any(p in label_lower for p in dscr_patterns):
-                        cell.number_format = "0.00x"
+                        cell.number_format = '0.00"x"'
                     # kEUR format
                     elif any(p in label_lower for p in keur_patterns):
                         cell.number_format = "#,##0"

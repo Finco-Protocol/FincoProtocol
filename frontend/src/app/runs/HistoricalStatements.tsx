@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { friendlyMessage } from "../productLanguage";
 import { StorageStatementUseBanner } from "../bess/StorageStatementUse";
+import { StatementIntegrityWarning } from "../StatementIntegrityWarning";
 import type { StorageStatementUse } from "../types";
 
 interface StCell { v: number | null; text: string; unit: string; neg: boolean }
@@ -102,7 +103,7 @@ export function HistoricalStatements({ project, historyId, onBack }: { project: 
       <p className="rx-note" data-hist-identity="true">Run {s.identity.ran_at} · {s.identity.scenario}</p>
       <p className="rx-banner rx-banner-stale" role="status" data-historical-banner="true">Saved record of this Run. The statement values are exactly what this Run saved; nothing is recalculated. {dims?.input_freshness === "CURRENT" ? "The project inputs are unchanged since this Run." : dims?.input_freshness === "STALE" ? "The project inputs have changed since this Run." : "Whether the inputs changed since this Run could not be checked."}</p>
       <StorageStatementUseBanner use={s.integrity.storage_statement_use} />
-      {s.integrity.status === "FAIL" && <p className="rx-banner rx-banner-fail" role="alert">Model checks failed for this Run: {(s.integrity.failures ?? []).map((f) => f.title).join("; ")}. The values below are the Run&rsquo;s evidence, shown unchanged.</p>}
+      <StatementIntegrityWarning integrity={s.integrity} />
       <div className="rcm-controls" role="group" aria-label="Display options (formatting only; never recalculates)">
         <label>Basis <select value={basis} data-hist-basis="true" onChange={(e) => setBasis(e.target.value as "annual" | "model")}><option value="annual">Annual</option><option value="model">Model periods · full tenor</option></select></label>
         <label className="rcm-check"><input type="checkbox" checked={year0} data-hist-year0="true" onChange={(e) => setYear0(e.target.checked)} /> Year 0 (initial period): {year0 ? "shown" : "hidden"}</label>

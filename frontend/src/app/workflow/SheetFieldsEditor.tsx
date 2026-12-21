@@ -17,6 +17,7 @@ import { isIsoDate, parseStrictDecimal } from "./ModelWorkflowValidation";
 import { BINDING_PLAIN, STRUCTURED_PLAIN, plainFieldHelp, plainOptionLabel } from "../plainCopy";
 import { requestTimingFocus } from "../timing/timingFocus";
 import { splitLabelUnit } from "../fieldLabel";
+import { EffectiveProductionBasis } from "./EffectiveProductionBasis";
 import {
   LoadingNote, StatusNote, UnavailableNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight,
   useUnresolvedLock, type StatusMessage,
@@ -244,6 +245,8 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       {protectedRef && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Start a project from this template to edit.</span></div>}
       {locked && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last save outcome is unknown. Reload the workspace before saving again.</span></div>}
       <StatusNote status={status} />
+      {sheet === "project_setup" && data?.production_basis !== undefined &&
+        <EffectiveProductionBasis basis={data.production_basis} refreshing={read.refreshing} />}
       {sections.map((section) => (
         <div key={section.label} className="wfx-group">
           <p className="wf-group-head">{section.label}</p>

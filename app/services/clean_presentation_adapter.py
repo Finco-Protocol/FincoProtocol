@@ -9,7 +9,10 @@ PR-8 presentation-adapter contract:
   MAY NOT rerun any engine, reconstruct tax/CFADS/Senior/DSCR/SHL/
           distributions, repair values, or mix clean and legacy vectors.
 
-Every mapped value is a pass-through of one clean computed vector. Legacy-only
+Every mapped value is a pass-through of one clean computed vector. Reported
+DSCR is not applicable without scheduled Senior service under the existing
+Run Integrity applicability threshold; the canonical amounts are unchanged.
+Legacy-only
 concepts with no clean counterpart surface as None plus an explicit
 machine-readable unavailable-fields manifest. Phase C1 Project XIRR and Phase
 C2 valuation/coverage results pass through from canonical G2C results.
@@ -17,6 +20,9 @@ C2 valuation/coverage results pass through from canonical G2C results.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
+
+from app.workbook.dscr_contract_terms import DEBT_SERVICE_DUE_KEUR
 
 from finco_core.engine.period_engine import map_period_vector
 from financial_engine.shareholder_waterfall.contracts import (
@@ -432,9 +438,15 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
         si = senior_by_idx.get(idx)
         wp = wp_by_date.get(getattr(mp, "period_end", None))
 
-        dscr = _at(senior.base_dscr, si) if si is not None else None
         cash_tax = _at(tax.corporate_tax_cash_keur, ti) if ti is not None else None
         senior_ds = _at(senior.senior_debt_service_keur, si) if si is not None else None
+        # Apply the same *period applicability* as the published debt tests.
+        # Do not change the service/cash amounts or the engine's lockup decision.
+        dscr = (
+            _at(senior.base_dscr, si)
+            if senior_ds is not None and math.isfinite(senior_ds) and senior_ds > DEBT_SERVICE_DUE_KEUR
+            else None
+        )
         senior_close = _at(senior.senior_debt_closing_keur, si) if si is not None else None
         senior_interest = _at(senior.senior_interest_keur, si) if si is not None else None
         senior_principal = _at(senior.senior_principal_keur, si) if si is not None else None
@@ -557,6 +569,12 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
     project_npv = valuation.project_npv
     lender_coverage = valuation.lender_coverage
     unavailable_fields = dict(_UNAVAILABLE_FIELDS)
+    if not dscr_values and not any(
+        p.senior_ds_keur is not None and p.senior_ds_keur > DEBT_SERVICE_DUE_KEUR
+        for p in period_views
+    ):
+        for key in ("min_dscr", "avg_dscr"):
+            unavailable_fields[key] = "No material scheduled Senior debt service recorded for this Run."
     # C3 FS handoff: financial_statements is now populated from the clean run.
     if clean_run.financial_statements_result is not None:
         unavailable_fields.pop("financial_statements", None)

@@ -18,6 +18,9 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app.export.revenue_reconciliation import (
+    PERIOD_TABLE, REVENUE_CHECK, finite_revenue_amount, read_revenue_period_total,
+)
 from app.export_metadata import build_export_metadata, metadata_rows
 from app.export.workbook_index import (
     INSTITUTIONAL_SHEET_INVENTORY,
@@ -33,7 +36,7 @@ from app.input_helpers import (
     build_capex_summary_table,
     build_inputs_summary_table,
 )
-from app.output_tables import build_debt_table, build_revenue_table
+from app.output_tables import available_ratio, build_debt_table, build_revenue_table
 from app.ui.project_context import ProjectContext, get_project_context
 from app.validation_status import MetricValidationLevel, get_validation_status
 from domain.financial_statements import assemble_financial_statements
@@ -941,7 +944,9 @@ def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             ("Revenue authority", "Native BESS dispatch plan (user-declared; no forecast, no optimisation)", "run evidence", "See BESS_Assumptions."),
             ("Runtime total revenue", bundle.runtime_result.total_revenue_keur, "runtime", "Persisted Last Run output.", K_EUR_FORMAT),
         ]
-        _write_key_value_section(sheet, 6, "Revenue totals", rows, include_format=True)
+        next_row = _write_key_value_section(sheet, 6, "Revenue totals", rows, include_format=True)
+        _write_dataframe_section(sheet, next_row, PERIOD_TABLE, bundle.revenue_table, "runtime",
+                                 "Dated revenue evidence; not the lifetime KPI.")
         return
     if bundle.context.technology == "Data Center":
         # Data Center contract: no PPA/CO2/merchant revenue abstraction. The
@@ -967,7 +972,7 @@ def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             ("Merchant start operating period", getattr(revenue, "first_merchant_operating_period_index", "NOT_AVAILABLE"), "template assumption", "Existing revenue input where available."),
         ]
     next_row = _write_key_value_section(sheet, 6, "Revenue assumptions and totals", rows, include_format=True)
-    next_row = _write_dataframe_section(sheet, next_row, "Revenue period table", bundle.revenue_table, "runtime", "Existing revenue table builder.")
+    next_row = _write_dataframe_section(sheet, next_row, PERIOD_TABLE, bundle.revenue_table, "runtime", "Dated revenue evidence; not the lifetime KPI.")
     rb = (bundle.authority_metadata or {}).get("revenue_breakdown")
     if isinstance(rb, dict) and rb.get("periods"):
         rb_summary = [
@@ -1449,7 +1454,7 @@ def _write_reconciliation_sheet(sheet, bundle: WorkbookExportBundle) -> None:
         total_uses = _su_uses
         total_sources = (senior_debt + equity_total) if senior_debt is not None else None
 
-    runtime_revenue = _safe_float(getattr(rt, "total_revenue_keur", None))
+    runtime_revenue = finite_revenue_amount(getattr(rt, "total_revenue_keur", None))
     runtime_opex = _safe_float(getattr(rt, "total_opex_keur", None))
     runtime_project_irr = _safe_float(getattr(rt, "project_irr", None))
     runtime_equity_irr = _safe_float(getattr(rt, "equity_irr", None))
@@ -1481,19 +1486,15 @@ def _write_reconciliation_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     if capex_items_sum is not None:
         checks.append(_check("CAPEX line items sum vs context total (kEUR)", capex_items_sum, total_capex, _TOL_ZERO))
 
-    # Revenue detail vs runtime total
-    revenue_detail_total = None
-    try:
-        rev_df = bundle.revenue_table
-        if rev_df is not None and not rev_df.empty:
-            revenue_row = rev_df[rev_df.index.astype(str).str.lower().str.contains("revenue")]
-            if not revenue_row.empty:
-                revenue_detail_total = float(revenue_row.iloc[0].sum())
-    except Exception:
-        revenue_detail_total = None
-
-    if revenue_detail_total is not None and runtime_revenue is not None:
-        checks.append(_check("Revenue period sum vs runtime total revenue (kEUR)", revenue_detail_total, runtime_revenue, _TOL_ZERO))
+    # Reconcile the actual period cells against the separately stored lifetime KPI.
+    # Older Runs without complete raw evidence are unavailable, never zero or PASS.
+    revenue_detail_total, revenue_reason = read_revenue_period_total(
+        sheet.parent["Revenue"] if "Revenue" in sheet.parent else None, bundle.revenue_table.columns,
+    )
+    revenue_reason = bundle.revenue_table.attrs.get("unavailable_reason") or revenue_reason
+    if runtime_revenue is None and not revenue_reason:
+        revenue_reason = "This Run has no lifetime revenue KPI."
+    checks.append(_check(REVENUE_CHECK, revenue_detail_total, runtime_revenue, _TOL_ZERO))
 
     # OPEX: true read-back from the serialized OPEX sheet cell, not a self-comparison.
     opex_from_sheet = _read_labeled_cell(sheet.parent, "OPEX", "Runtime total OPEX")
@@ -1567,6 +1568,8 @@ def _write_reconciliation_sheet(sheet, bundle: WorkbookExportBundle) -> None:
         sheet.cell(row=next_row + row_offset, column=5, value=tol)
         sheet.cell(row=next_row + row_offset, column=6, value=unit)
         status_cell = sheet.cell(row=next_row + row_offset, column=7, value=status)
+        if label == REVENUE_CHECK and status == "NOT_AVAILABLE":
+            status_cell.comment = Comment(revenue_reason, "FINCO")
 
         fmt = RATIO_FORMAT if unit == "ratio" else (MULTIPLE_FORMAT if "x" in unit else K_EUR_FORMAT)
         exp_cell.number_format = fmt
@@ -1598,7 +1601,7 @@ def _write_audit_sheet(sheet, bundle: WorkbookExportBundle) -> None:
         ("Runtime source", "production_waterfall_seam.execute_production_waterfall (PR-8 project-level authority)", "runtime", "Clean G2C for clean-ready projects; explicitly classified legacy calibration for blocked projects."),
         ("Project assumption source", "ProjectContext + template-bound ProjectInputs", "template assumption", "Read-only context layer."),
         _fs_row,
-        ("Revenue period source", "build_revenue_table(runtime_result)", "runtime", "Existing output table builder."),
+        ("Revenue period source", "Dated revenue period table", "runtime", "Persisted Run: raw revenue joined to operating dates; reference: runtime period rows."),
         ("Debt period source", "build_debt_table(runtime_result)", "runtime", "Existing output table builder."),
         ("Workbook-only formulas", "none", "review", "Presentation-only export branch."),
         ("Runtime / evidence rule", "Sheets label runtime-derived sections separately from template assumptions", "review", "Runtime authority remains explicit."),
@@ -1898,6 +1901,9 @@ def _write_dataframe_section(sheet, start_row: int, title: str, dataframe, sourc
     for row_offset, (index_label, row_values) in enumerate(dataframe.iterrows(), start=2):
         sheet.cell(row=start_row + row_offset, column=1, value=str(index_label))
         for col_idx, value in enumerate(row_values.tolist(), start=2):
+            if index_label == "DSCR":
+                ratio = available_ratio(value)
+                value = ratio if ratio is not None else "n/a"
             cell = sheet.cell(row=start_row + row_offset, column=col_idx, value=value)
             if isinstance(value, (int, float)):
                 cell.number_format = K_EUR_FORMAT if str(index_label) != "DSCR" else MULTIPLE_FORMAT

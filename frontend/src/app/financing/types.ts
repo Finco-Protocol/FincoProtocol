@@ -37,10 +37,12 @@ export interface CapitalStack {
 }
 
 export interface SuRow { label: string; value: number | null; display: string; authority: string; reason: string; component_key?: string }
+export interface ConstructionFundingRow { period: number; date: string | null; fields: SuRow[] }
 export interface SourcesUsesView {
   run_kind: string; freshness: string; has_run: boolean; has_financing_evidence: boolean;
   sources?: SuRow[]; uses?: SuRow[]; total_sources?: SuRow | number | string | null; total_uses?: SuRow | number | string | null;
   residual?: SuRow | number | string | null; balance_status?: string; integrity?: string; integrity_note?: string;
+  construction_rows?: ConstructionFundingRow[];
 }
 
 export interface DsraCashRow { period: number | string | null; date: string | null; cfads: EvidenceMetric; service: EvidenceMetric; funding: EvidenceMetric; release: EvidenceMetric }

@@ -333,8 +333,12 @@ def build_sources_uses_projection(
         construction_rows = tuple({
             "period": row["period_index"],
             "date": row.get("cashflow_date") or row.get("period_end") or "Not dated",
-            "fields": tuple(amount(label, row[key], prefix+"construction_funding.periods."+key)
-                            for label, key in construction_fields),
+            "fields": tuple(
+                FundingSourceAmount(field.label, field.value, field.display, field.authority, field.reason,
+                                    component_key=key)
+                for label, key in construction_fields
+                for field in (amount(label, row[key], prefix+"construction_funding.periods."+key),)
+            ),
         } for row in construction["periods"])
         nc = construction.get("non_construction_fc_use")
         non_construction = ({
