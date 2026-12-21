@@ -660,7 +660,9 @@ def _write_debt(wb: Workbook, ev: RunEvidence) -> None:
         keep, _ = _metrics_present(full, _FULL_DEBT_SPECS)
         g = cur.grid("Full-precision senior debt (Run Integrity evidence)", labels, None,
                      [(a, u, _col(full, k), f) for a, u, k, f in keep],
-                     note="Unrounded values recorded at commit. Opening balance and CFADS are available here only.")
+                     note="Unrounded values recorded at commit, including opening balance and CFADS. "
+                          "The raw DSCR here is diagnostic only when scheduled Senior debt service is "
+                          "at or below the Run Integrity precision; it is not an applicable coverage ratio.")
         header = header or g
     else:
         cur.note("Full-precision senior debt evidence is not persisted for this Run (legacy Run).", warn=True)
@@ -735,7 +737,28 @@ def _write_tax(wb: Workbook, ev: RunEvidence) -> None:
     _setup(sh, {"A": 40, "B": 8, "C": 8, "D": 20, "E": 14}, freeze=f"F{header + 1}")
 
 
-def _write_integrity(wb: Workbook, ev: RunEvidence) -> None:
+def _qualify_statement_sheets(wb: Workbook, *, last_run_layout: bool) -> None:
+    """Display selected-Run failure without shifting or replacing existing figures."""
+    message = ("Run Integrity FAIL. Do not rely on these statements for a lender or investment decision. "
+               "Saved figures unchanged; see Run_Integrity.")
+    for name in (SHEET_PNL, SHEET_CASHFLOW, SHEET_BALANCE, SHEET_TAX, "Tax"):
+        if name not in wb.sheetnames:
+            continue
+        sheet = wb[name]
+        # Last Run statement metadata uses columns A and B. The V2 statement
+        # and Tax Bridge layouts leave row 5 unused below their subtitle.
+        row, col = (3, 3) if last_run_layout and name != SHEET_TAX else (5, 1)
+        cell = sheet.cell(row, col, message)
+        cell.font, cell.fill = _H, _FAIL_FILL
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+        sheet.merge_cells(start_row=row, start_column=col, end_row=row, end_column=8)
+        sheet.row_dimensions[row].height = max(sheet.row_dimensions[row].height or 0, 30)
+        if row == 5:
+            sheet.print_title_rows = "1:5"
+
+
+def _write_integrity(wb: Workbook, ev: RunEvidence) -> bool:
+    """Render the existing check results; return whether this Run explicitly failed."""
     from app.run_integrity import run_integrity_checks
 
     sh = wb.create_sheet(SHEET_INTEGRITY)
@@ -754,6 +777,7 @@ def _write_integrity(wb: Workbook, ev: RunEvidence) -> None:
     cur.note("Integrity checks test internal consistency of the Run. They are not a covenant test, "
              "credit decision or external model review.", warn=True)
     _setup(sh, {"A": 48, "B": 16, "C": 34, "D": 12, "E": 18, "F": 14, "G": 70})
+    return report.overall.value == "FAIL"
 
 
 def _expected_items(ev: RunEvidence) -> list[tuple[str, bool, str]]:
@@ -905,7 +929,8 @@ def write_reporting_v2_sheets(wb: Workbook, ev: RunEvidence, *, inputs=None,
     _write_debt(wb, ev)
     _write_reserves(wb, ev)
     _write_tax(wb, ev)
-    _write_integrity(wb, ev)
+    if _write_integrity(wb, ev):
+        _qualify_statement_sheets(wb, last_run_layout=True)
     _write_disclosures(wb, ev)
     return names
 
@@ -938,7 +963,8 @@ def build_run_evidence_workbook(ev: RunEvidence) -> bytes:
                      "totals the runtime did not publish are not constructed.")
     _write_tax(wb, ev)
     _write_returns(wb, ev)
-    _write_integrity(wb, ev)
+    if _write_integrity(wb, ev):
+        _qualify_statement_sheets(wb, last_run_layout=False)
     _write_disclosures(wb, ev)
     for sh in wb.worksheets:
         sh.sheet_properties.tabColor = {"Report_Guide": "1F4E79", "Disclosures": "7F7F7F"}.get(sh.title, "2E75B6")

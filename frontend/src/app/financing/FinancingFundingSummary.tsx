@@ -1,4 +1,5 @@
-import type { FinancingStudioPayload, SuRow } from "./types";
+import type { ConstructionFundingRow, FinancingStudioPayload, SuRow } from "./types";
+import { isIsoDate } from "../workflow/ModelWorkflowValidation";
 import "./financingFundingSummary.css";
 
 type SourcesUses = FinancingStudioPayload["sources_uses"];
@@ -27,6 +28,48 @@ const fundingSources = [
   ["share_capital_and_other_equity_keur", "Equity (including premium and other equity)"],
   ["shareholder_loan_cash_keur", "Shareholder loan (SHL)"],
 ] as const;
+
+const constructionColumns = [
+  ["project_cash_uses_keur", "Project uses"],
+  ["senior_draw_keur", "Senior draw"],
+  ["junior_or_other_main_funding_draw_keur", "Junior / other draw"],
+  ["share_capital_draw_keur", "Share capital"],
+  ["share_premium_draw_keur", "Share premium"],
+  ["other_committed_equity_draw_keur", "Other committed equity"],
+  ["additional_equity_draw_keur", "Additional equity"],
+  ["shl_cash_draw_keur", "SHL allocated to uses"],
+  ["sponsor_shl_cash_contribution_keur", "SHL contribution (memo)"],
+  ["total_sources_keur", "Total sources"],
+  ["sources_uses_difference_keur", "Residual (sources − uses)"],
+] as const;
+
+function ConstructionFundingSchedule({ rows }: { rows: ConstructionFundingRow[] | undefined }) {
+  // Projections without a full set of credible dates must not suggest they are a
+  // complete dated cash schedule. Never fill gaps from current/working inputs.
+  const dated = rows && rows.length > 0
+    && rows.every(row => Number.isInteger(row.period) && !!row.date && isIsoDate(row.date))
+    && new Set(rows.map(row => row.period)).size === rows.length;
+  return <details className="fin-construction-funding" data-fin-construction-funding>
+    <summary>Construction funding by period · Last Run</summary>
+    <p>Source: the committed Last Run’s modeled construction allocations. Draws are not commitments or proof of cash paid. Funding outside construction periods is not shown.</p>
+    {dated && rows ? <>
+      <p>SHL allocated to project uses and the timing of sponsor SHL cash contributions are distinct. The memo column is not an additional source.</p>
+      <div className="fin-construction-scroll" tabIndex={0} role="region" aria-label="Scrollable construction funding schedule">
+        <table className="rcm-table" aria-label="Construction funding by period (kEUR)">
+          <thead><tr><th scope="col">Period</th><th scope="col">Model date</th>{constructionColumns.map(([key, label]) => <th scope="col" key={key}>{label}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row.period} data-fin-construction-period={row.period}>
+            <th scope="row">{row.period}</th>
+            <td>{row.date}</td>
+            {constructionColumns.map(([key]) => {
+              const matches = row.fields.filter(field => field.component_key === key);
+              return <td key={key} data-fin-construction-component={key}>{display(matches.length === 1 ? amount(matches[0]) : null)}</td>;
+            })}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </> : <p role="status">No complete dated construction schedule was recorded for this Run.</p>}
+  </details>;
+}
 
 /** Bound, committed evidence only. Working assumptions never add to or overwrite these amounts. */
 export function FinancingFundingSummary({ sourcesUses, workingChanges = false, sizingAssumption, sponsorAssumption }: {
@@ -74,6 +117,7 @@ export function FinancingFundingSummary({ sourcesUses, workingChanges = false, s
           <div><dt>Total sources</dt><dd>{display(amount(f1.total_sources))} <small>kEUR</small></dd></div>
           <div data-fin-funding-residual={status}><dt>{residualLabel}</dt><dd>{display(residualAmount)}{residualAmount !== null && <> <small>kEUR</small></>}</dd></div>
         </dl> : <p>{hasRun ? "This Run has no complete, identity-bound Sources & Uses evidence." : sourcesUses.reason || "No committed Sources & Uses is available."}</p>}
+        {f1 && sourcesUses.different_case === false && <ConstructionFundingSchedule rows={f1.construction_rows} />}
       </div>
     </div>
   </section>;

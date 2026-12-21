@@ -150,6 +150,17 @@ class _RuntimeResultAdapter:
         object.__setattr__(self, "_ds_periods", list(raw_periods or []))
 
     @property
+    def total_revenue_keur(self):
+        # Lifetime KPI must remain independently typed, never parsed from display text.
+        from app.export.revenue_reconciliation import finite_revenue_amount
+        return finite_revenue_amount(self._rs.get("total_revenue_keur"))
+
+    @property
+    def saved_operating_axis(self):
+        """Unconverted saved rows; date strings must not be silently truncated."""
+        return tuple(self._ds_periods)
+
+    @property
     def periods(self) -> list:
         return [_PeriodAdapter(p) for p in self._ds_periods]
 
@@ -215,7 +226,8 @@ def _build_persisted_bundle(
         build_capex_summary_table,
         build_inputs_summary_table,
     )
-    from app.output_tables import build_debt_table, build_revenue_table
+    from app.output_tables import build_debt_table
+    from app.export.revenue_reconciliation import persisted_revenue_period_table
     from app.ui.project_context import get_project_context
 
     project_key_norm = (project_key or "generic_wind_reference").strip().lower()
@@ -327,7 +339,7 @@ def _build_persisted_bundle(
         inputs_summary=build_inputs_summary_table(project_inputs),
         capex_summary=build_capex_summary_table(project_inputs),
         capex_items=build_capex_items_table(project_inputs),
-        revenue_table=build_revenue_table(result_adapter),
+        revenue_table=persisted_revenue_period_table(result_adapter),
         debt_table=build_debt_table(result_adapter),
         project_id=_project_id,
         input_composite_hash=_input_composite_hash,

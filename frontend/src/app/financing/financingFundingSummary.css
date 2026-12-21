@@ -6,3 +6,10 @@
 .fin-funding-rows > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .7rem; border-block-end: 1px solid var(--line, #c9d5e0); padding-block: .22rem; }
 .fin-funding-rows dd { margin: 0; font-variant-numeric: tabular-nums; }
 .fin-funding-rows [data-fin-funding-residual="UNDERFUNDED"], .fin-funding-rows [data-fin-funding-residual="OVERFUNDED"] { font-weight: 700; }
+
+.fin-funding-columns > div, .fin-construction-funding { min-width: 0; }
+.fin-construction-funding { margin-top: .65rem; }
+.fin-construction-funding summary { cursor: pointer; font-weight: 650; }
+.fin-construction-scroll { max-width: 100%; overflow-x: auto; margin-block: .4rem; }
+.fin-construction-scroll td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fin-construction-scroll th { min-width: 5.5rem; }

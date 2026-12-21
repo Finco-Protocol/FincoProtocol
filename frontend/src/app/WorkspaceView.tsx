@@ -32,6 +32,7 @@ import { RunIdentityLabel } from "./runIdentity";
 import { VerticalScopeBanner } from "./VerticalScope";
 import BessWorkspace from "./bess/BessWorkspace";
 import { StorageStatementUseBanner } from "./bess/StorageStatementUse";
+import { StatementIntegrityWarning } from "./StatementIntegrityWarning";
 import "../styles/rc-react-mvp.css";
 import "../styles/ux-pr1-workbench.css";
 import { ModelExportView } from "./workflow/ModelExportView";
@@ -779,6 +780,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <div data-statements-view="true" data-statements-state={statements.state}>
                 <VerticalScopeBanner vertical={workspace.vertical} />
                 <StorageStatementUseBanner use={statements.integrity?.storage_statement_use} />
+                <StatementIntegrityWarning integrity={statements.integrity} />
                 <StatementWorkbook
                   projectIdentity={{ code: workspace.project.code, name: workspace.project.name, type: workspace.project.project_type }}
                   snapshot={statements.state === "NOT_RUN" || statements.state === "UNAVAILABLE" ? null : toStatementSnapshot(statements)}

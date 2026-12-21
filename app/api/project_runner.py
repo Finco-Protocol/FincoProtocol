@@ -24,17 +24,23 @@ def _build_runtime_derivation_evidence(result, project_inputs=None):
         for period in getattr(result, "periods", [])
         if getattr(period, "is_operation", False)
     ]
+    paying_periods = [
+        p for p in operation_periods if float(getattr(p, "senior_ds_keur", 0.0) or 0.0) > 0.0
+    ]
+    # A raw cash movement may be real but too small to support a coverage ratio.
+    # Match the published DSCR cohort, without removing that cash period from CFADS.
+    from app.workbook.dscr_contract_terms import DEBT_SERVICE_DUE_KEUR
     dscr_periods = [
-        period
-        for period in getattr(result, "periods", [])
-        if getattr(period, "is_operation", False) and float(getattr(period, "senior_ds_keur", 0.0) or 0.0) > 0.0
+        p for p in paying_periods
+        if p.senior_ds_keur > DEBT_SERVICE_DUE_KEUR and getattr(p, "dscr", None) is not None
     ]
     if not operation_periods:
         return {}
 
     operation_period_count = len(operation_periods)
     representative_operation_period = min(operation_periods, key=lambda period: getattr(period, "period", 0))
-    total_cfads = sum(float(getattr(period, "cf_after_tax_keur", 0.0) or 0.0) for period in dscr_periods)
+    paying_cfads = sum(float(getattr(p, "cf_after_tax_keur", 0.0) or 0.0) for p in paying_periods)
+    covered_cfads = sum(float(getattr(p, "cf_after_tax_keur", 0.0) or 0.0) for p in dscr_periods)
     total_senior_ds = sum(float(getattr(period, "senior_ds_keur", 0.0) or 0.0) for period in dscr_periods)
 
     capex = getattr(project_inputs, "capex", None)
@@ -118,36 +124,34 @@ def _build_runtime_derivation_evidence(result, project_inputs=None):
                 "senior_interest_keur, senior_ds_keur"
             ),
         }
-    if not dscr_periods:
-        return evidence
-
-    representative_dscr_period = min(dscr_periods, key=lambda period: getattr(period, "period", 0))
-    evidence.update({
-        "dscr": {
+    if paying_periods:
+        paying_sample = min(paying_periods, key=lambda p: getattr(p, "period", 0))
+        evidence["cfads"] = {
+            "display_value_keur": paying_cfads,
+            "summary_method": "Total CFADS across operating periods with positive senior debt service.",
+            "period_formula": "CFADS_t = WaterfallPeriod.cf_after_tax_keur",
+            "period_count": len(paying_periods),
+            "sample_period_label": _period_label(paying_sample),
+            "sample_ebitda_keur": getattr(paying_sample, "ebitda_keur", None),
+            "sample_tax_keur": getattr(paying_sample, "tax_keur", None),
+            "sample_cfads_keur": getattr(paying_sample, "cf_after_tax_keur", None),
+            "audit_source": "WaterfallResult.periods[].cf_after_tax_keur (supporting fields shown: ebitda_keur, tax_keur)",
+        }
+    if dscr_periods:
+        representative_dscr_period = min(dscr_periods, key=lambda p: getattr(p, "period", 0))
+        evidence["dscr"] = {
             "display_value": getattr(result, "actual_avg_dscr", None),
-            "summary_method": "Average of operating-period DSCR values with positive senior debt service.",
+            "summary_method": "Average of operating-period DSCR values with a reported ratio and material senior debt service.",
             "period_formula": "DSCR_t = CFADS_t / Senior Debt Service_t",
             "period_count": len(dscr_periods),
-            "total_cfads_keur": total_cfads,
+            "total_cfads_keur": covered_cfads,
             "total_senior_debt_service_keur": total_senior_ds,
             "sample_period_label": _period_label(representative_dscr_period),
             "sample_cfads_keur": getattr(representative_dscr_period, "cf_after_tax_keur", None),
             "sample_senior_debt_service_keur": getattr(representative_dscr_period, "senior_ds_keur", None),
             "sample_dscr": getattr(representative_dscr_period, "dscr", None),
             "audit_source": "WaterfallResult.periods[].cf_after_tax_keur, senior_ds_keur, dscr",
-        },
-        "cfads": {
-            "display_value_keur": total_cfads,
-            "summary_method": "Total CFADS across operating periods with positive senior debt service.",
-            "period_formula": "CFADS_t = WaterfallPeriod.cf_after_tax_keur",
-            "period_count": len(dscr_periods),
-            "sample_period_label": _period_label(representative_dscr_period),
-            "sample_ebitda_keur": getattr(representative_dscr_period, "ebitda_keur", None),
-            "sample_tax_keur": getattr(representative_dscr_period, "tax_keur", None),
-            "sample_cfads_keur": getattr(representative_dscr_period, "cf_after_tax_keur", None),
-            "audit_source": "WaterfallResult.periods[].cf_after_tax_keur (supporting fields shown: ebitda_keur, tax_keur)",
-        },
-    })
+        }
     return evidence
 
 

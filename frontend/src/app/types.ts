@@ -360,11 +360,22 @@ export interface SheetFieldPayload {
   help_text?: string | null;
 }
 
+export interface EffectiveProductionBasis {
+  capacity_mw: number;
+  p50_hours: number;
+  gross_mwh: number;
+  plant_availability: number;
+  grid_availability: number;
+  after_availability_mwh: number;
+  degradation_annual: number;
+}
+
 export interface SheetFieldsPayload {
   ok: true;
   sheet: string;
   project: { code: string; protected_reference: boolean };
   fields: SheetFieldPayload[];
+  production_basis?: EffectiveProductionBasis | null;
   save: {
     url: string;
     method: string;
