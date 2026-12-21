@@ -58,8 +58,8 @@ def test_envelope_constants_match_the_approved_smallest_row():
     from app.workbook import bess_config
     assert bess_config.STORAGE_MAX_HORIZON_YEARS == 25
     assert bess_config.STORAGE_MAX_CONCURRENT_RUNS_PER_PROCESS == 1
-    assert bess_config.STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS == 1.61        # 1.29 GB x 1.25 (decision packet §10.2)
-    assert round(1.29 * 1.25, 2) == bess_config.STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS
+    assert bess_config.STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS == 0.5         # decision packet §12
+    assert 0.376 * 1.25 <= bess_config.STORAGE_REQUIRED_HEADROOM_GB_PER_PROCESS        # measured 0.376 GB + 25 %, rounded up
     from domain.bess.contracts import MAX_HOURS
     assert MAX_HOURS == 300_000                                                # native ceiling unchanged
     lane = bess_config.storage_run_lane()

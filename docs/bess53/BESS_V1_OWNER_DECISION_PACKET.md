@@ -3,7 +3,8 @@
 > Historical decision record. For current source limits, measured staging capacity and rollback criteria, use the [Storage rollout runbook](../operations/STORAGE_D7_ROLLOUT_GATE.md).
 
 Status (current): **SUPERSEDED BY §11 — FINCO53G owner decision of 2026-12-05.** D1–D6 and D8 are approved as recorded in §11; the D7
-decision rule is approved and its measured-envelope status is recorded separately there (`D7_HOST_EVIDENCE_MISSING`). Sections 0–10 are
+decision rule is approved and its measured-envelope status is recorded separately there (`D7_HOST_EVIDENCE_MISSING`). **The D7 memory
+reserve was replaced by §12 (2026-12-20).** Sections 0–10 are
 kept unchanged as the historical record; their "PENDING / nothing approved" wording describes the state at the time they were written.
 
 Historical status (FINCO53B–F): **DECISION PACKET — NOTHING BELOW IS APPROVED.** `app/workbook/bess_config.py::ACTIVATION_ENABLED` was the literal `False`;
@@ -348,3 +349,37 @@ Committed Runs, history and historical XLSX stay readable; every Storage writer,
 (`BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED`), pre-closure tokens included. No automatic DB restore or data deletion; take the documented
 database backup before deploying either direction (`docs/operations/FINCO49A_BACKUP_RESTORE_RUNBOOK.md`). Previous release pointer: the
 merge commit before the FINCO53G merge on `main`.
+
+## 12. D7 memory reserve — owner decision of 2026-12-20
+
+**Decision.** The Storage reserve is **0.5 GB per eligible web worker** (two workers sharing a budget: 1.0 GB), replacing 1.61 GB. It applies
+to the unchanged envelope: 25 years, one Storage Run per web worker process. Concurrency, workers, execution mode, timeout, the activation
+switch and every financial convention are unchanged. The §10.2 and §11.3 figures above stay as the historical record.
+
+**Reason.** 1.61 GB was 1.29 GB × 1.25, measured before FINCO53H (`f107c55a`, 2026-12-08). Until then a Run kept every hour of the project
+life in memory; it now folds the hours one at a time, so the earlier peak no longer describes the released code.
+
+**Measurement (2026-12-20, `e8c4621b`).** Synthetic projects, PROCESS executor, V11 native path, the dependency versions in
+`constraints.txt`, memory-capped disposable instances, one calculation at a time per instance. Tree = anonymous memory of every process.
+
+| Operation | Wall time | Tree peak |
+|---|---|---|
+| Storage 25 y, Senior | 13.9–20.4 s | 240 MB |
+| Storage 25 y, all equity | 13.9 s | 232 MB |
+| Storage 25 y, itemized costs | 13.9 s | 236 MB |
+| Storage 25 y, 1000 outages (contract maximum), 219 144 h | 14.6 s | 241 MB |
+| Solar / Wind / Data Center / EV Run | 1.6–11.9 s | 239 MB |
+| Solar / Wind 5×5 sensitivity | 54–59 s | 250 MB |
+| Solar / Wind goal seek | 54–58 s | 243 MB |
+| Workbook export (Storage, Solar, Wind) | 3–4 s | 246 MB |
+
+**Derivation.** Same rule as before: peak process tree + 25 %. Calculation process 121 MB + largest web process observed in service 243 MB +
+helper process 12 MB (kernel RSS high-water marks) = 376 MB; × 1.25 = 470 MB; rounded up to 500 MB.
+
+**Not proven.** Concurrent Storage on every worker with overlapping non-Storage work, two real web workers, dependency versions other than
+those in `constraints.txt`, and memory growth over many different projects. The value is a planning reserve for the capacity check; it does
+not cap a Run.
+
+**Status.** `D7_CAPACITY_UNRESOLVED`. This decision does not approve a rollout. The measured overlap, the staging witness and the separate
+operator decision in the [rollout runbook](../operations/STORAGE_D7_ROLLOUT_GATE.md) are still required. If the mixed measurement exceeds
+0.5 GB per worker, this reserve must be reviewed again.

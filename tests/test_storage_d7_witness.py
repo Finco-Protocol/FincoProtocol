@@ -20,9 +20,9 @@ def sample():
         "candidate_sha": COMMIT, "measured_utc": "2026-01-09T12:00:00Z",
         "target_profile_sha256": "b" * 64, "staging_profile_sha256": "b" * 64,
         "memory": {"candidate_sha": COMMIT, "all_shared_budgets_accounted_for": True, "budgets": [
-            dict(shared, kind="host", label="budget-1", baseline_mem_available_bytes=4_000_000_000),
+            dict(shared, kind="host", label="budget-1", baseline_mem_available_bytes=1_780_000_000),
             dict(shared, kind="cgroup", label="budget-2", baseline_current_bytes=1_000_000_000,
-                 effective_limit_bytes=5_000_000_000),
+                 effective_limit_bytes=2_780_000_000),
         ]},
         "execution": {
             "mode": "process", "worker_count": 2, "replica_count": 1, "slots_per_worker": 2,
