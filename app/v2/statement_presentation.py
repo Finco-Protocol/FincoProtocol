@@ -43,7 +43,29 @@ def financial_statement_tables(projection, *, payload=None, runtime_result=None)
         if table_id == "cash_flow" and runtime_result is not None:
             table = enrich_pf_cash_flow_table(table, runtime_result=runtime_result)
         result.append(table)
+    kept = payload.get("terminal_cash")
+    if kept:      # only a Run made with the method carries this section
+        result.append(terminal_cash_table(kept))
     return result
+
+
+TERMINAL_CASH_LINES = (
+    ("opening_cash_keur", "Opening cash"), ("cash_needed_keur", "Needed for coming payments"), ("cash_kept_keur", "Kept"),
+    ("cash_released_keur", "Released"), ("payment_keur", "Payment"), ("closing_cash_keur", "Closing cash"),
+    ("total_cash_keur", "Total cash after operation"), ("net_cit_payable_keur", "Tax payable after operation"),
+    ("balance_check_keur", "Balance check after operation"),
+)
+
+
+def terminal_cash_table(kept):
+    """Cash kept for coming payments, exactly as the Run stored it."""
+    periods = kept.get("periods") or []
+    rows = [{"key": key, "label": label, "values": [p.get(key) for p in periods]} for key, label in TERMINAL_CASH_LINES
+            if any(p.get(key) is not None for p in periods)]
+    table = statement_table(rows, [p.get("date") for p in periods], "terminal_cash", "Cash for coming payments",
+                            "Cash kept so that later payments can be made on their dates.", "", periods, "period_index")
+    table["annual"] = statement_table([], [], "terminal_cash-annual", "Cash for coming payments")
+    return table
 
 
 def statements_from_run(runtime_result, stale=False):

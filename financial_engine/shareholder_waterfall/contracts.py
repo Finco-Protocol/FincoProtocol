@@ -38,6 +38,7 @@ from financial_engine.valuation.contracts import DecisionCompleteValuationSummar
 
 from financial_engine.financing.contracts import ProjectFinancingResult
 from financial_engine.sponsor_returns.contracts import ReturnMetricStatus
+from financial_engine.terminal_cash.contracts import TerminalCashResult
 
 
 class ReserveSupportGateStatus(Enum):
@@ -281,6 +282,13 @@ class CovenantGatedWaterfallResult:
     @property
     def shl_schedule_reconciliation(self) -> ShlScheduleReconciliation | None:
         return getattr(self, "_shl_schedule_reconciliation", None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TerminalCashWaterfallResult(CovenantGatedWaterfallResult):
+    """Result of a run that asked for cash to be kept for coming payments."""
+
+    terminal_cash: TerminalCashResult
 
 
 @dataclass(frozen=True)

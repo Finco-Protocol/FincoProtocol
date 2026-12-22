@@ -697,6 +697,17 @@ def _write_reserves(wb: Workbook, ev: RunEvidence) -> None:
         labels, _ = _axis(periods, idx, ("date",))
         g = cur.grid(title, labels, None, [(a, u, _col(periods, k), f) for a, u, k, f in keep])
         header = header or g
+    kept = (ev.financial_statements or {}).get("terminal_cash")
+    if kept:      # only a Run made with the method carries this section
+        from app.v2.statement_presentation import TERMINAL_CASH_LINES
+        rows = kept["periods"]
+        labels, _ = _axis(rows, "period_index", ("date",))
+        g = cur.grid("Cash for coming payments", labels, None,
+                     [(label, "kEUR", _col(rows, key), KEUR_FORMAT) for key, label in TERMINAL_CASH_LINES
+                      if any(r.get(key) is not None for r in rows)],
+                     note="Cash kept so that later payments can be made on their dates. Dates after operation have payments only.",
+                     default_kind=STOCK)
+        header = header or g
     _setup(sh, {"A": 40, "B": 8, "C": 8, "D": 20, "E": 14}, freeze=f"F{header + 1}" if header else None)
 
 
