@@ -2,8 +2,9 @@
 
 The engine multiplies hours by plant and grid availability. A study that already reports net energy would be reduced
 twice. The saved basis states which of the two factors is embedded; that factor is then 1 for the Run, while the saved
-availability itself is kept, so changing the basis back restores it. Nothing else (curtailment, wake, electrical losses,
-balancing) is modelled here. Every key is optional: an absent or blank value keeps the template value unchanged.
+availability itself is kept, so changing the basis back restores it. An availability of 0 % cannot be embedded: a positive
+yield cannot already contain a total loss, so that combination is refused. Nothing else (curtailment, wake, electrical
+losses, balancing) is modelled here. Every key is optional: an absent or blank value keeps the template value unchanged.
 """
 from __future__ import annotations
 
@@ -57,8 +58,19 @@ def saved_basis(snapshot: Mapping[str, Any]) -> Optional[str]:
     return text or None
 
 
+def refuse_embedded_zero(snapshot: Mapping[str, Any]) -> None:
+    """Refuse a basis that says the entered yield already contains a 0 % availability (a total loss)."""
+    basis = saved_basis(snapshot)
+    for label, key, bases in (("Plant", PLANT_KEY, _PLANT_EMBEDDED), ("Grid", GRID_KEY, _GRID_EMBEDDED)):
+        if basis in bases and percent_fraction(snapshot, key) == 0:
+            raise ValueError(
+                f"YIELD_BASIS_ZERO_AVAILABILITY_EMBEDDED: {label} availability is 0 %, so the entered yield cannot already "
+                f"include it. Enter another {label.lower()} availability, clear it, or choose a basis that does not include it.")
+
+
 def resolve(technical: Any, snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """Saved assumptions and the factors the Run applies. ``technical`` supplies the template values."""
+    refuse_embedded_zero(snapshot)
     basis = saved_basis(snapshot)
     effective = basis or GROSS
     out: dict[str, Any] = {"loss_basis": effective, "loss_basis_explicit": basis is not None}

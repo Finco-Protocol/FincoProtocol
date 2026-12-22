@@ -9,12 +9,15 @@ from finco_core.revenue.generation import annual_generation_mwh
 
 
 def _template_technical(pis: Any, applied: Any, snapshot: Mapping[str, Any]) -> Any:
-    """Technical block before the saved basis: the applied one, unless a basis key replaced something."""
+    """Technical block before the saved basis: the applied one, unless a basis key replaced something.
+
+    Only the scalar template stage is read. Building a whole project without the basis would test the saved contracts
+    against a gross yield nobody entered (for example the R04 P50 cap) and hide a valid receipt.
+    """
     if not any(str(snapshot.get(key) or "").strip() for key in SNAPSHOT_KEYS):
         return applied
-    from app.workbook.input_set import ProjectInputSet
-    without = {k: v for k, v in snapshot.items() if k not in SNAPSHOT_KEYS}
-    return ProjectInputSet.from_snapshot(without).to_projectinputs().technical
+    from app.input_adapter import pre_yield_technical
+    return pre_yield_technical(dict(snapshot))
 
 
 def effective_production_basis(pis: Any) -> dict[str, Any] | None:

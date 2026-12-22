@@ -643,6 +643,8 @@ class WorkbookUpdateService:
             raise FieldValidationError(
                 f"YIELD_BASIS_UNSUPPORTED_VERTICAL: {validation.spec.label} applies to Solar and Wind only.",
                 FieldErrorClass.INVALID)
+        if field_id in _yield_fields:
+            _validate_proposed_yield_basis(ws.draft_snapshot, [(field_id, validation.typed_value)])
 
         # --- C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically ---
         if field_id == "revenue.multistream.contracts" or field_id.startswith("project_setup.technical."):
@@ -804,6 +806,10 @@ class WorkbookUpdateService:
                     snap[spec_i.snapshot_key] = raw_v
             validate_proposed_p90_p50_snapshot(snap)
 
+        from app.workbook.yield_basis import FIELD_IDS as _yield_fields
+        if seen_ids & _yield_fields:
+            _validate_proposed_yield_basis(ws.draft_snapshot, updates)
+
         if reject_line_owned:
             # Early typed refusal (all blocked fields, before any transaction).  The AUTHORITATIVE enforcement is repeated inside the
             # exclusive transaction below (v2_apply_batch_draft_update_in_tx), against ownership as it is at commit time.
@@ -948,6 +954,20 @@ def _validate_proposed_cod_construction_axis(proposed_snapshot: Mapping[str, Any
             "close month (for example the 28th or the 1st) or a construction period that keeps the day.",
             FieldErrorClass.INVALID,
         )
+
+
+def _validate_proposed_yield_basis(draft_snapshot: Mapping[str, Any] | None, updates) -> None:
+    """Refuse a contradictory yield basis on the complete proposed state, before any write."""
+    from app.workbook.yield_basis import refuse_embedded_zero
+    proposed = dict(draft_snapshot or {})
+    for field_id, value in updates:
+        key = WORKBOOK.field(field_id).snapshot_key
+        if key:
+            proposed[key] = "" if value is None else str(value)
+    try:
+        refuse_embedded_zero(proposed)
+    except ValueError as exc:
+        raise FieldValidationError(str(exc), FieldErrorClass.INVALID) from exc
 
 
 def validate_proposed_p90_p50_snapshot(proposed_snapshot: Mapping[str, Any]) -> None:

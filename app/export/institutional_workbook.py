@@ -942,6 +942,22 @@ def _availability_note(context, factor: str) -> str:
     return "Applied to the entered yield."
 
 
+def _production_factor_rows(bundle: WorkbookExportBundle) -> list[tuple]:
+    """Availability rows; the entered yield basis and degradation exist for Solar and Wind only."""
+    context = bundle.context
+    if context.technology not in ("Solar PV", "Wind"):
+        return [
+            ("Plant availability", context.plant_availability, "template assumption", "Read-only project context.", RATIO_FORMAT),
+            ("Grid availability", context.grid_availability, "template assumption", "Read-only project context.", RATIO_FORMAT),
+        ]
+    return [
+        ("Plant availability", context.plant_availability, "input assumption", _availability_note(context, "PLANT"), RATIO_FORMAT),
+        ("Grid availability", context.grid_availability, "input assumption", _availability_note(context, "GRID"), RATIO_FORMAT),
+        ("Annual degradation", bundle.project_inputs.technical.pv_degradation, "input assumption",
+         "Compounding, first applied in the second operating year.", RATIO_FORMAT),
+    ]
+
+
 def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     _write_metadata_block(sheet, bundle, "runtime + template assumptions")
     revenue = bundle.project_inputs.revenue
@@ -970,9 +986,7 @@ def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     else:
         rows = [
             ("P50 operating hours", bundle.context.operating_hours_p50, "template assumption", "Read-only project context.", K_EUR_FORMAT),
-            ("Plant availability", bundle.context.plant_availability, "input assumption", _availability_note(bundle.context, "PLANT"), RATIO_FORMAT),
-            ("Grid availability", bundle.context.grid_availability, "input assumption", _availability_note(bundle.context, "GRID"), RATIO_FORMAT),
-            ("Annual degradation", bundle.project_inputs.technical.pv_degradation, "input assumption", "Compounding, first applied in the second operating year.", RATIO_FORMAT),
+            *_production_factor_rows(bundle),
             ("PPA tariff EUR/MWh", bundle.context.ppa_tariff_eur_mwh, "template assumption", "Read-only project context.", K_EUR_FORMAT),
             ("PPA term years", bundle.context.ppa_term_years, "template assumption", "Read-only project context.", K_EUR_FORMAT),
             ("PPA index", bundle.context.ppa_index_pct, "template assumption", "Read-only project context.", RATIO_FORMAT),

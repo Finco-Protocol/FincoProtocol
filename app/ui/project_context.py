@@ -1501,14 +1501,21 @@ def build_project_context_for_record(
         production_factors = {
             "plant_availability": effective_technical.plant_availability,
             "grid_availability": effective_technical.grid_availability,
+            # Wind without an entered rate has no degradation assumption (None); an entered 0 stays 0.
             "pv_degradation": (effective_technical.pv_degradation
-                               if technology != "Wind" or effective_technical.pv_degradation else None),
+                               if technology != "Wind" or effective_technical.pv_degradation
+                               or snapshot.get("annual_degradation_pct") not in (None, "") else None),
             "yield_loss_basis": str(snapshot.get("yield_loss_basis") or "").strip() or None,
         }
+
+    revenue_items = tuple(
+        {**item, "value": production_factors[item["code"]]} if production_factors.get(item.get("code")) is not None else item
+        for item in base.revenue_items)
 
     return replace(
         base,
         **production_factors,
+        revenue_items=revenue_items,
         code=project_code.upper(),
         name=(snapshot.get("project_name") or project_name),
         company="User-created project record",
