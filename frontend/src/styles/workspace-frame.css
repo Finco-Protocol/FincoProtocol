@@ -220,3 +220,7 @@ body:has(.wsf) { margin: 0; }
 .wsf-tip { position: absolute; top: 8px; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--w-line); border-radius: 6px; background: var(--w-surface); font-size: 13px; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 12%); }
 .wsf-tip b { font-variant-numeric: tabular-nums; margin-left: 8px; }
 .wsf-results .rx-live-table td, .wsf-results .rx-live-table th { font-family: inherit; }
+.wsf-scenarios th, .wsf-scenarios td { white-space: nowrap; min-width: 130px; }
+.wsf-scenarios input[type="text"] { border-color: #b9c6d2; background: var(--w-surface); }
+.wsf-scenarios small { font-weight: 400; color: var(--w-muted); }
+.wsf-scenarios .is-same { color: var(--w-muted); }

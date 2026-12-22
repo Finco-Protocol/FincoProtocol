@@ -18,6 +18,7 @@ import { labelWithUnit } from "../fieldLabel";
 import type { HistoryPayload } from "../insights";
 import type { ScenarioRecordPayload, ScenariosPayload } from "../types";
 import { ScenarioCompareView } from "../ux07ScenarioViews";
+import { useFramed } from "../frame/layout";
 import { ScenarioKpiComparison } from "./ScenarioKpiComparison";
 import { fetchScenarioOverrides, postWorkflowForm } from "./workflowApi";
 import { validateOverrideValue } from "./ModelWorkflowValidation";
@@ -43,6 +44,7 @@ interface Props {
 }
 
 export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDataChanged }: Props) {
+  const framed = useFramed();        // the new workspace changes values in the grid above; here a scenario is made, chosen, renamed or removed
   const fetcher = useCallback(() => fetchScenarios(project), [project]);
   const read = useCanonicalRead<ScenariosPayload>(fetcher, [project]);
   // Committed-Run attribution comes from the canonical insights history (the same authority as the KPI comparison),
@@ -112,13 +114,14 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
     const fresh = await fetchScenarios(project);
     setBusy(false);
     if (fresh.ok === true && verify(fresh)) {
-      setStatus({ tone: "ok", text: `${success} Verified in the fresh projection. No Run was started.` });
+      setStatus({ tone: "ok", text: framed ? success : `${success} Verified in the fresh projection. No Run was started.` });
       read.reload();
       if (scope) onScenarioChanged(); else onDataChanged();
       return true;
     }
     setLocked(true);
-    setStatus({ tone: "conflict", text: "The scenario action answered success, but the fresh projection could not confirm THIS change. Reload to reconcile - do not re-submit blindly." });
+    setStatus({ tone: "conflict", text: framed ? "We could not confirm this change. Reload the page before you try again."
+      : "The scenario action answered success, but the fresh projection could not confirm THIS change. Reload to reconcile - do not re-submit blindly." });
     return false;
   };
 
@@ -143,23 +146,23 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
     const ok = await new Promise<boolean>((resolve) => guardScope(() => {
       void act(data.mutations.create.url, { project, scenario_name: name },
         (fresh) => fresh.scenarios.some((s) => s.name === name && !data.scenarios.some((old) => old.scenario_id === s.scenario_id)),
-        `Scenario "${name}" created from the Base Case (no overrides yet) and selected.`, true).then(resolve);
+        framed ? `Scenario "${name}" was added and is in use.` : `Scenario "${name}" created from the Base Case (no overrides yet) and selected.`, true).then(resolve);
     }, () => resolve(false)));
     if (ok) setNewName("");
   };
 
   return (
     <section className="fm-card fm-section wf-section" aria-label="Scenario management" data-scenario-workspace="true">
-      <div className="fm-card-title"><h2>Scenarios</h2><span>selecting or editing a scenario never runs the model</span></div>
+      <div className="fm-card-title"><h2>{framed ? "Add, use or remove a scenario" : "Scenarios"}</h2>{!framed && <span>selecting or editing a scenario never runs the model</span>}</div>
       {protectedRef && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">References have a single immutable case. Start a project from this template to manage scenarios.</span></div>}
       {readOnlyReason && <p className="fm-info-note">{readOnlyReason}</p>}
       {locked && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last scenario action could not be confirmed. Reload the workspace before changing scenarios again.</span></div>}
       <StatusNote status={status} />
-      <p className="fm-info-note" data-active-scenario-banner="true">
+      {!framed && <p className="fm-info-note" data-active-scenario-banner="true">
         Active scenario: <strong>{data.active_scenario_name || "Base Case"}</strong>. Its Last Run is <strong data-active-freshness={freshness}>{freshness === "NOT_RUN" ? "NOT RUN" : freshness}</strong>.
         Edits in Inputs, Financing and Revenue are saved to the project.
-      </p>
-      {(canEditFunding || activeRun?.history_id) && <div className="rx-boundary" data-scenario-financing-trace="true">
+      </p>}
+      {!framed && (canEditFunding || activeRun?.history_id) && <div className="rx-boundary" data-scenario-financing-trace="true">
         <p><strong>Financing inputs</strong> · {activeCase && !activeCase.is_base_case ? "Child scenario" : "Base terms"}</p>
         <p>Standard senior sizing terms are shared project inputs. A scenario can change cash flows used by sizing; selecting it does not freeze the old loan commitment or payment schedule. Scenario-specific terms, where supported, are identified in their own editor.</p>
         {activeCase && canEditFunding && <SponsorScenarioSource key={activeCase.scenario_id} project={project} scenario={activeCase} />}
@@ -171,40 +174,40 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
       </div>}
       <div className="wf-table-wrap">
         <table className="fm-table">
-          <thead><tr><th scope="col">Scenario</th><th scope="col">Type</th><th scope="col">Overrides</th><th scope="col">Committed Run evidence</th><th scope="col">Actions</th></tr></thead>
+          <thead><tr><th scope="col">Scenario</th>{!framed && <th scope="col">Type</th>}{!framed && <th scope="col">Overrides</th>}<th scope="col">{framed ? "Last run" : "Committed Run evidence"}</th><th scope="col">{framed ? <span className="fm-sr-only">Actions</span> : "Actions"}</th></tr></thead>
           <tbody>
-            {data.scenarios.map((s) => {
+            {data.scenarios.filter((s) => !framed || !s.archived).map((s) => {
               const run = evidenceOf(s);
               return (
                 <tr key={s.scenario_id} data-scenario-row={s.name} data-archived={s.archived || undefined}>
-                  <th scope="row">{s.name}{s.active && <strong data-active-scenario="true"> · active</strong>}</th>
-                  <td>{s.is_base_case ? "Base Case" : s.archived ? "Archived" : "Child scenario"}</td>
-                  <td>{s.is_base_case ? "—" : s.override_count}</td>
+                  <th scope="row">{framed && s.is_base_case ? "Base" : s.name}{s.active && <strong data-active-scenario="true">{framed ? " in use" : " · active"}</strong>}</th>
+                  {!framed && <td>{s.is_base_case ? "Base Case" : s.archived ? "Archived" : "Child scenario"}</td>}
+                  {!framed && <td>{s.is_base_case ? "—" : s.override_count}</td>}
                   <td data-run-evidence={run ? "AVAILABLE" : "UNAVAILABLE"}>
-                    {runsRead.state !== "ready" ? "Unavailable"
+                    {framed ? (runsRead.state !== "ready" ? "…" : run?.ran_at ? run.ran_at.slice(0, 16).replace("T", " ") : "Not run yet") : runsRead.state !== "ready" ? "Unavailable"
                       : run ? <><RunIdentityLabel snapshotId={run.snapshot_id} historyId={run.history_id} ranAt={run.ran_at} />{s.active ? ` · ${freshness === "NOT_RUN" ? "NOT RUN" : freshness}` : " · historical"}</>
                         : "No committed Run"}
                   </td>
                   <td>
                     <span className="fm-toolbar" style={{ flexWrap: "wrap" }}>
                       {!s.active && !s.archived && (
-                        <button type="button" className="fm-btn" disabled={disabled} aria-label={`Select scenario ${s.name}`}
+                        <button type="button" className="fm-btn" disabled={disabled} aria-label={`${framed ? "Use" : "Select"} scenario ${s.name}`}
                                 onClick={() => guardScope(() => void act(data.mutations.select.url, { project, scenario_id: s.scenario_id },
-                                  (fresh) => fresh.active_scenario_id === s.scenario_id, `Scenario "${s.name}" selected.`, true))}>Select</button>
+                                  (fresh) => fresh.active_scenario_id === s.scenario_id, framed ? `"${s.name}" is in use.` : `Scenario "${s.name}" selected.`, true))}>{framed ? "Use" : "Select"}</button>
                       )}
                       {!s.is_base_case && !s.archived && (
                         <>
                           <button type="button" className="fm-btn" disabled={disabled} aria-label={`Rename scenario ${s.name}`}
                                   onClick={() => setDialog({ kind: "rename", scenario: s })}>Rename</button>
-                          <button type="button" className="fm-btn" disabled={disabled} aria-label={`Edit overrides of ${s.name}`}
+                          {!framed && <button type="button" className="fm-btn" disabled={disabled} aria-label={`Edit overrides of ${s.name}`}
                                   aria-pressed={overrideId === s.scenario_id}
                                   onClick={() => confirmIfDirty(() => setOverrideId(overrideId === s.scenario_id ? "" : s.scenario_id),
-                                    { ignore: (key) => !key.startsWith("scenario-overrides-") })}>Overrides</button>
-                          <button type="button" className="fm-btn" disabled={disabled} aria-label={`Archive scenario ${s.name}`}
-                                  onClick={() => setDialog({ kind: "archive", scenario: s })}>Archive</button>
+                                    { ignore: (key) => !key.startsWith("scenario-overrides-") })}>Overrides</button>}
+                          <button type="button" className="fm-btn" disabled={disabled} aria-label={`${framed ? "Remove" : "Archive"} scenario ${s.name}`}
+                                  onClick={() => setDialog({ kind: "archive", scenario: s })}>{framed ? "Remove" : "Archive"}</button>
                         </>
                       )}
-                      {!s.archived && (
+                      {!s.archived && !(framed && s.is_base_case) && (
                         <button type="button" className="fm-btn" aria-label={`Compare with scenario ${s.name}`}
                                 aria-pressed={compareId === s.scenario_id}
                                 onClick={() => setCompareId(compareId === s.scenario_id ? "" : s.scenario_id)}>Compare</button>
@@ -219,12 +222,12 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
         </table>
       </div>
 
-      <OverrideBoundary supported={data.override_capability?.supported} />
+      {!framed && <OverrideBoundary supported={data.override_capability?.supported} />}
 
       {!protectedRef && (
         <div className="wf-inline-form">
           <Field id="wf-new-scenario" label="New scenario name" error={nameError}
-                 hint="Forks the Base Case with no overrides, becomes the active scenario and is not run.">
+                 hint={framed ? "Starts the same as base and is put in use. It is not run." : "Forks the Base Case with no overrides, becomes the active scenario and is not run."}>
             {(p) => <input {...p} className="fm-input" value={newName} disabled={disabled} maxLength={80}
                            onChange={(e) => { setNewName(e.target.value); setNameError(undefined); }}
                            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void create(); } }} />}
@@ -241,8 +244,8 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
 
       {compareId && <ScenarioCompareView project={project} scenarioId={compareId} />}
 
-      <ScenarioKpiComparison project={project} />
-      <p className="fm-info-note">{data.mutations.note}</p>
+      {framed ? <details><summary>Compare saved runs</summary><ScenarioKpiComparison project={project} /></details>
+        : <><ScenarioKpiComparison project={project} /><p className="fm-info-note">{data.mutations.note}</p></>}
 
       {dialog?.kind === "rename" && (
         <WorkflowDialog title={`Rename "${dialog.scenario.name}"`} confirmLabel="Rename" busy={busy}
@@ -257,14 +260,15 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
           }} />
       )}
       {dialog?.kind === "archive" && (
-        <WorkflowDialog title={`Archive "${dialog.scenario.name}"?`} danger confirmLabel="Archive scenario" busy={busy}
-          description="An archived scenario can no longer be selected or compared. Its committed Run history is kept. This does not run the model."
+        <WorkflowDialog title={`${framed ? "Remove" : "Archive"} "${dialog.scenario.name}"?`} danger confirmLabel={framed ? "Remove scenario" : "Archive scenario"} busy={busy}
+          description={framed ? "It can no longer be used or compared. Its saved runs stay in History."
+            : "An archived scenario can no longer be selected or compared. Its committed Run history is kept. This does not run the model."}
           onCancel={() => setDialog(null)}
           onConfirm={() => {
             const sc = dialog.scenario;
             setDialog(null);
             void act(data.mutations.archive.url, { project, scenario_id: sc.scenario_id },
-              (fresh) => fresh.scenarios.some((x) => x.scenario_id === sc.scenario_id && x.archived), `Scenario "${sc.name}" archived.`);
+              (fresh) => fresh.scenarios.some((x) => x.scenario_id === sc.scenario_id && x.archived), framed ? `Scenario "${sc.name}" was removed.` : `Scenario "${sc.name}" archived.`);
           }} />
       )}
       {dialog?.kind === "reset" && (

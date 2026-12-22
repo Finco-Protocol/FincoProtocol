@@ -107,6 +107,12 @@ def test_owned_workflow_and_foreign_archive_base_denials(secured,kind):
 
 def request_spec(env,record,operation):
     p=record.project_code;data=identity(record,env.owner)
+    if operation=='scenario-grid-save':
+        sc=child(record,env.owner);url='/v2/model-react/scenario-grid'
+        body=env.client.get(url,params={'project':p}).json()
+        column=next(c for c in body['columns'] if c['id']==sc.scenario_id)
+        return url,{'project':p,'csrf_token':body['save']['csrf_token'],'workbook_version':body['save']['workbook_version'],
+                    'edits':[{'scenario_id':sc.scenario_id,'version':column['version'],'values':{'price':95}}]},True
     if operation.startswith('scenario-'):
         sc=child(record,env.owner)
         data.update(scenario_id=sc.scenario_id,scenario_name='Attempt',new_name='Attempt',tariff_eur_mwh='95',field='tariff_eur_mwh')
@@ -244,7 +250,7 @@ def test_each_operation_rejects_missing_invalid_cross_scope_tokens_without_write
                 values['csrf_token']=secured.token(record.project_code,operation)
         before=snapshot();response=secured.client.post(url,**({'json':values} if is_json else {'data':values}),follow_redirects=False)
         assert response.status_code==403,(operation,bad,response.status_code,response.text[:200])
-        if operation in ('opex-annual-exceptions','revenue-curves-save'):
+        if operation in ('opex-annual-exceptions','revenue-curves-save','scenario-grid-save'):
             assert response.json().get('code')=='CSRF_INVALID',(bad,response.text[:200])
         assert snapshot()==before,(operation,bad)
 

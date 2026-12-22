@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
 import { Shell } from "../finco/_shared/FincoShell";
 import { AnalysisTools } from "./analysis/AnalysisTools";
+import { ScenarioGrid } from "./frame/ScenarioGrid";
 import { TornadoPanel } from "./analysis/TornadoPanel";
 import { FinancingStudio } from "./financing/FinancingStudio";
 import { workspaceHeading } from "./adapters";
@@ -827,10 +828,11 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const financingBlock = () => (
           <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />
         );
-  const scenariosBlock = () => (
+  const scenariosBlock = () => (<>
+          {framed && <ScenarioGrid project={project} reloadKey={`${dataVersion}|${scopeEpoch}|${workspace.workbook.composite_hash}`} onSaved={afterMutation} />}
           <ScenarioWorkspace project={project} freshness={workspace.freshness.state}
             onScenarioChanged={onScenarioChanged} onDataChanged={afterMutation} />
-        );
+        </>);
   const resultBlocks = () => <>
         {section === "diagnostics" && <DiagnosticsView project={project} />}
         {section === "trust" && <TrustView project={project} />}

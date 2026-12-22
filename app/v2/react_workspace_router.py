@@ -2102,3 +2102,7 @@ router.include_router(_rcux_router)
 from app.v2.react_interest_tax import router as _interest_tax_router  # noqa: E402
 
 router.include_router(_interest_tax_router)
+
+from app.v2.react_scenario_grid import router as _scenario_grid_router  # noqa: E402
+
+router.include_router(_scenario_grid_router)
