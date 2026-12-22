@@ -211,3 +211,67 @@ def test_results_without_a_loan_say_none_and_not_applicable(battery):  # noqa: F
     fact = lambda name: page.locator(f"[data-fact='{name}'] dd").inner_text()  # noqa: E731
     assert fact("Senior loan") == "None" and fact("Lowest cover (DSCR)") == fact("Senior loan repaid") == "n/a"
     assert axe_violations(page) == []
+
+
+@pytest.mark.parametrize("half", [0, 10])
+def test_twenty_confirmed_saves_and_runs_never_hang(battery, half):  # noqa: F811
+    """B-14: the tax changes ten times in each half, so every run asks for the check again; none may stay in Saving or Running."""
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    rate = "[data-field-id='tax.assumptions.cit_rate_pct'] input, input[data-field-id='tax.assumptions.cit_rate_pct'], [data-ci-field='tax.assumptions.cit_rate_pct'] input"
+    for n in range(10):
+        value = str(10 + half + n)
+        go(page, "tax")
+        page.locator(rate).first.fill(value)
+        page.keyboard.press("Tab")
+        page.locator("[data-frame-save-run]").click()
+        page.wait_for_selector("[data-battery-check]", timeout=20000)
+        assert f"{value} %" in page.locator("[data-battery-check]").inner_text()
+        confirm(page)
+        assert runs(code) == n + 1
+    assert page.locator("[data-save-report]").count() == 0
+
+
+def set_years(code, years):
+    """The years stand before the first battery plan, as on a new project."""
+    from app.persistence.workspace_repository import save_workspace_state
+    from app.persistence.projects_repository import get_project_by_code
+    record, snapshot = get_project_by_code(USER, code), dict(workspace(code).draft_snapshot, horizon_years=str(years))
+    save_workspace_state(user_id=USER, project_id=record.project_id, project_code=code, draft_snapshot=snapshot, saved_snapshot=snapshot,
+                         last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+
+
+def test_26_years_are_refused_in_plain_words(battery):  # noqa: F811
+    """B-15 on the page; the server rules themselves are in test_finco53g_bess_activation."""
+    _, page, code = battery
+    set_years(code, 26)
+    page.reload()
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    press_run(page)
+    page.wait_for_function("() => document.body.innerText.includes('25 years')", timeout=20000)
+    shown = page.evaluate("() => document.body.innerText")
+    assert "BESS_" not in shown and "envelope" not in shown.lower() and runs(code) == 0
+
+
+def test_a_second_battery_run_at_the_same_time_is_refused_in_plain_words(battery):  # noqa: F811
+    from app.workbook.bess_config import storage_run_lane
+
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    lane = storage_run_lane()
+    lane.acquire()                                                           # another battery run is under way in this server
+    try:
+        press_run(page)
+        page.wait_for_selector("[data-battery-check]")
+        page.locator("[data-battery-check-confirm]").click()
+        page.wait_for_function("() => /busy/i.test(document.body.innerText)", timeout=20000)
+        shown = page.evaluate("() => document.body.innerText")
+        assert "BUSY" not in shown and "ADMISSION" not in shown and runs(code) == 0
+    finally:
+        lane.release()
+    press_run(page)                                                          # afterwards the same press runs the model
+    page.wait_for_function("() => document.querySelector('[data-frame-status]')?.textContent.includes('up to date')", timeout=20000)
+    assert runs(code) == 1

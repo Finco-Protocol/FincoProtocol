@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
 import { Shell } from "../finco/_shared/FincoShell";
 import { AnalysisTools } from "./analysis/AnalysisTools";
+import { HistoryCertificate, HistoryChecks, HistoryRuns } from "./frame/HistoryPages";
+import { OverviewLastRun } from "./frame/OverviewLastRun";
 import { ScenarioGrid } from "./frame/ScenarioGrid";
 import { TornadoPanel } from "./analysis/TornadoPanel";
 import { FinancingStudio } from "./financing/FinancingStudio";
@@ -834,8 +836,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             onScenarioChanged={onScenarioChanged} onDataChanged={afterMutation} />
         </>);
   const resultBlocks = () => <>
-        {section === "diagnostics" && <DiagnosticsView project={project} />}
-        {section === "trust" && <TrustView project={project} />}
+        {!framed && section === "diagnostics" && <DiagnosticsView project={project} />}
+        {!framed && section === "trust" && <TrustView project={project} />}
         {section === "statements" && runRefresh === "idle" && (
           statements
             ? statementsConflict
@@ -886,15 +888,15 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               ? <StatementIdentityConflict workspace={workspace} statements={statements} />
               : <>
                 <VerticalScopeBanner vertical={workspace.vertical} />
-                <p className="rx-note" data-analysis-scope="last-run">
+                {!framed && <p className="rx-note" data-analysis-scope="last-run">
                   Charts below show the project&rsquo;s Last Run. Credit intelligence further down reads only the committed Runs you select explicitly.
-                </p>
+                </p>}
                 <FinancialResults payload={statements} page="analysis" />
               </>
               : <p className="rx-boot-loading" role="status">Loading the analysis…</p>}
-            <div data-financial-insights="true">
+            {!framed && <div data-financial-insights="true">
               <FinancialInsights project={project} />
-            </div>
+            </div>}
           </div>
             )} />
         )}
@@ -927,15 +929,16 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             <div className="wsv2-content" id="wsv2-content" data-held={held || undefined} {...(held ? { inert: "" } : {})}>
               <div key={`scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
                 {section === "overview" && <OverviewToFix workspace={workspace} inputs={displayedInputs} onNavigate={navigateTo} />}
-                {overviewBlock()}
+                {section === "overview" && <OverviewLastRun workspace={workspace} statements={statementsConflict ? null : statements} />}
                 {(seen.inputs || seen.financing) && technology.trim().toLowerCase() === "storage" && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE")
                   && <BessWorkspace page={here} project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
                 {seen.inputs && <div hidden={section !== "inputs"}>{inputsBlock()}</div>}
                 {seen.financing && <div hidden={section !== "financing"} data-search-page="funding">{financingBlock()}</div>}
                 {section === "debt-metrics" && debtBlock()}
                 {resultBlocks()}
-                {section === "history" && <><RunsView project={project} showFinancingTax={["solar", "wind"].includes(technology.toLowerCase())} />
-                  <ModelExportView project={project} freshness={workspace.freshness.state} /></>}
+                {section === "history" && <HistoryRuns project={project} freshness={workspace.freshness.state} reloadKey={dataVersion} showFunding={["solar", "wind"].includes(technology.toLowerCase())} />}
+                {section === "diagnostics" && <HistoryChecks project={project} reloadKey={dataVersion} />}
+                {section === "trust" && <HistoryCertificate project={project} reloadKey={dataVersion} />}
               </div>
               <div key="scenarios">{section === "scenarios" && scenariosBlock()}</div>
             </div>

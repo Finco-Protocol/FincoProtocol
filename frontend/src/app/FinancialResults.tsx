@@ -1,3 +1,4 @@
+import { Say } from "./frame/SayText";
 import { ResultsPage } from "./frame/ResultsPage";
 import { useFramed } from "./frame/layout";
 import { CashChart } from "./frame/CashChart";
@@ -225,7 +226,7 @@ export function MetricCards({ payload, unit, precision }: { payload: StatementsP
         </div>
       ))}
       <details className="rx-live-tech" data-metric-sources="true">
-        <summary>Technical source of each figure</summary>
+        <summary><Say>Technical source of each figure</Say></summary>
         <ul>
           {metrics.map((metric) => <li key={metric.label}><strong>{metric.label}</strong>: <code>{metric.source}</code></li>)}
         </ul>
@@ -249,15 +250,15 @@ function LenderMetrics({ payload, unit, precision }: { payload: StatementsPayloa
         {rows.map((row) => (
           <div key={row.key} className={`rx-live-kpi${row.available ? "" : " rx-live-kpi-unavailable"}`}
             data-lender-metric={row.key} data-lender-metric-available={row.available ? "true" : "false"}>
-            <div className="rx-live-kpi-label">{row.label}</div>
+            <div className="rx-live-kpi-label"><Say>{row.label}</Say></div>
             <div className="rx-live-kpi-value">{row.available && row.display ? metricDisplay(row.display, unit, precision) : "Not available"}</div>
-            <div className="rx-live-kpi-source">{row.available ? "Published by this Run." : row.reason}</div>
+            <div className="rx-live-kpi-source"><Say>{row.available ? "Published by this Run." : row.reason ?? ""}</Say></div>
           </div>
         ))}
       </div>
       <p className="rx-note" data-lender-note="true">
-        Only metrics the committed Run publishes are shown. Any other lender metric stays unavailable; none is
-        estimated or replaced by zero. This is not a full set of lender-grade metrics.
+        <Say>Only metrics the committed Run publishes are shown. Any other lender metric stays unavailable; none is
+        estimated or replaced by zero. This is not a full set of lender-grade metrics.</Say>
       </p>
     </div>
   );
@@ -290,7 +291,7 @@ function PeriodTable({ model, unit, precision }: { model: PeriodTableModel; unit
             {model.rows.map((row) => (
               <tr key={row.key}>
                 <th scope="row" title={row.source} data-unit-source={row.unitSource}>
-                  {row.label}{row.format.kind !== "money" && !row.label.includes(`(${formatUnitLabel(row.format, unit)})`) && <span className="rx-live-row-unit"> ({formatUnitLabel(row.format, unit)})</span>}
+                  <Say>{row.label}</Say>{row.format.kind !== "money" && !row.label.includes(`(${formatUnitLabel(row.format, unit)})`) && <span className="rx-live-row-unit"> ({formatUnitLabel(row.format, unit)})</span>}
                 </th>
                 {model.periods.map((period, index) => {
                   const canonical = row.texts[index] ?? "—";
@@ -307,9 +308,9 @@ function PeriodTable({ model, unit, precision }: { model: PeriodTableModel; unit
           </tbody>
         </table>
       </div>
-      {model.note && <p className="rx-note">{plain(model.note)}</p>}
+      {model.note && <p className="rx-note"><Say>{plain(model.note)}</Say></p>}
       {model.technical && (
-        <details className="rx-live-tech"><summary>Technical source</summary><p className="rx-note">{model.technical}</p></details>
+        <details className="rx-live-tech"><summary><Say>Technical source</Say></summary><p className="rx-note">{model.technical}</p></details>
       )}
     </section>
   );
@@ -414,13 +415,13 @@ export function TimeSeriesChart({ chart, unit, precision }: { chart: ChartModel;
         ) : null)}
       </svg>
       <div className="rx-live-legend">
-        {series.map((item, s) => <span key={item.key}><i className={`rx-live-swatch rx-live-s${s}`} data-kind={item.kind} />{item.label}{item.format.kind !== "money" ? ` (${unitText(item)})` : ""}</span>)}
+        {series.map((item, s) => <span key={item.key}><i className={`rx-live-swatch rx-live-s${s}`} data-kind={item.kind} /><Say>{item.label}</Say>{item.format.kind !== "money" ? ` (${unitText(item)})` : ""}</span>)}
       </div>
       <details className="rx-live-values">
         <summary>View {chart.title.toLowerCase()} values</summary>
         <div className="rx-live-scroll" role="region" tabIndex={0} aria-label={`${chart.title} values`}>
           <table className="rx-live-table">
-            <thead><tr><th scope="col">Period</th>{series.map((item) => <th scope="col" key={item.key}>{item.label}</th>)}</tr></thead>
+            <thead><tr><th scope="col">Period</th>{series.map((item) => <th scope="col" key={item.key}><Say>{item.label}</Say></th>)}</tr></thead>
             <tbody>
               {chart.periods.map((period, index) => (
                 <tr key={`${period}-${index}`}>

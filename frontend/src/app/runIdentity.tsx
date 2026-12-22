@@ -12,6 +12,7 @@
 // the canonical shape is shown verbatim and never shortened.
 
 import { useState } from "react";
+import { useFramed } from "./frame/layout";
 
 const SNAPSHOT_SHAPE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{4})?$/;
 // Protected reference Runs are stamped `canonical_last_run__<template>__<UTC time with microseconds, no separators>Z`.
@@ -83,10 +84,12 @@ interface RunIdentityProps {
  * snapshot id is "No saved Run".
  */
 export function RunIdentityLabel({ snapshotId, historyId, ranAt }: RunIdentityProps) {
+  const framed = useFramed();        // identifiers stand under "Details for support" on the History page
   const id = (snapshotId ?? "").trim();
   if (!id) return <span className="rx-run-id" data-run-identity="">No saved Run</span>;
   const parsed = parseRunSnapshotId(id);
   const history = (historyId ?? "").trim();
+  if (framed) return <span className="rx-run-id" data-run-identity={id} data-run-history-id={history || undefined}><time dateTime={parsed?.iso}>{parsed?.label ?? ranAt ?? "time not stored"}</time></span>;
   return (
     <span className="rx-run-id" data-run-identity={id} data-run-history-id={history || undefined}>
       {parsed ? (

@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, reportEvidence } from "../reportFormatting";
 import "../../styles/rcm-financing.css";
@@ -64,7 +65,7 @@ export function OverviewView({ studio }: { studio: FinancingStudioPayload }) {
 
       <h4 className="rcm-h4">Not released</h4>
       <ul className="rcm-closed" data-financing-closed="true">
-        {(studio.capital_stack.unsupported ?? []).map((u) => <li key={u.name}><strong>{u.name}</strong> — {unsupportedReason(u)}</li>)}
+        {(studio.capital_stack.unsupported ?? []).map((u) => <li key={u.name}><strong>{u.name}</strong> — <Say>{unsupportedReason(u)}</Say></li>)}
       </ul>
     </section>
   );
@@ -124,7 +125,7 @@ export function CapitalStackView({ studio }: { studio: FinancingStudioPayload })
         this page shows exactly what is saved and what the last Run used.
       </p>
       <h4 className="rcm-h4">Not released</h4>
-      <ul className="rcm-closed">{(stack.unsupported ?? []).map((u) => <li key={u.name}><strong>{u.name}</strong> — {unsupportedReason(u)}</li>)}</ul>
+      <ul className="rcm-closed">{(stack.unsupported ?? []).map((u) => <li key={u.name}><strong>{u.name}</strong> — <Say>{unsupportedReason(u)}</Say></li>)}</ul>
     </section>
   );
 }

@@ -244,7 +244,7 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
 
       {compareId && <ScenarioCompareView project={project} scenarioId={compareId} />}
 
-      {framed ? <details><summary>Compare saved runs</summary><ScenarioKpiComparison project={project} /></details>
+      {framed ? <p><a href="#analysis">Compare saved runs</a></p>
         : <><ScenarioKpiComparison project={project} /><p className="fm-info-note">{data.mutations.note}</p></>}
 
       {dialog?.kind === "rename" && (

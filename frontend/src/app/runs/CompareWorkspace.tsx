@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { DebtBasisNote } from "../analysis/LoanInCases";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, dedicatedPrecision, reportCell, reportDelta } from "../reportFormatting";
@@ -53,7 +54,7 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
 
   if (historyIds.length < 2) {
     return <section className="rx-card" data-compare-state="IDLE"><h2>Compare Runs</h2>
-      <p className="rx-empty" role="status">Select two or three committed Runs in the history above to compare them. The first selected Run is the reference.</p></section>;
+      <p className="rx-empty" role="status"><Say>Select two or three committed Runs in the history above to compare them. The first selected Run is the reference.</Say></p></section>;
   }
 
   const exportRows = (p: ComparePayload): string[][] => [

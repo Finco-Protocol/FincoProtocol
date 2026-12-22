@@ -1,3 +1,4 @@
+import { useSay } from "../frame/say";
 import { useState, type ReactNode } from "react";
 import "../../styles/rcm-analysis.css";
 import { GoalSeekPanel } from "./GoalSeekPanel";
@@ -26,6 +27,7 @@ export function AnalysisTools({ project, protectedReference, workbookHash, onApp
   project: string; protectedReference: boolean; workbookHash: string; onApplied: () => void; overview: ReactNode;
 }) {
   const [tool, setTool] = useState<AnalysisTool>(toolFromUrl);
+  const say = useSay();
 
   function choose(next: AnalysisTool) {
     setTool(next);
@@ -44,7 +46,7 @@ export function AnalysisTools({ project, protectedReference, workbookHash, onApp
                     const i = TOOLS.findIndex((x) => x.id === tool);
                     if (e.key === "ArrowRight") { e.preventDefault(); choose(TOOLS[(i + 1) % TOOLS.length].id); }
                     if (e.key === "ArrowLeft") { e.preventDefault(); choose(TOOLS[(i + TOOLS.length - 1) % TOOLS.length].id); }
-                  }}>{t.label}</button>
+                  }}>{say(t.label)}</button>
         ))}
       </div>
       <div id="rcm-tool-panel" role="tabpanel" aria-labelledby={`rcm-tab-${tool}`}>

@@ -84,6 +84,7 @@ export function plainMessage(message: string | null | undefined, code?: string |
   const raw = (message ?? "").trim(), all = `${code ?? ""} ${raw}`;
   const done = (text: string) => ({ text, details: text === raw && !code ? null : [code && !raw.includes(code) ? code : "", raw].filter(Boolean).join(": ") || null });
   for (const [pattern, text] of [...BATTERY, ...OTHER]) if (pattern.test(all)) return done(text);
+  if (/^Run committed\. Results come/.test(raw)) return { text: "The run is finished.", details: null };
   const words = plainWords(raw);
   if (/[a-z]{3,}.* .*[a-z]{2,}/i.test(words) && !/^[A-Z0-9 :.-]+$/.test(words)) {
     const sentence = words.charAt(0).toUpperCase() + words.slice(1);

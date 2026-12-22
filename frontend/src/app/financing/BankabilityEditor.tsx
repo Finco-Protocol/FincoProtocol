@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { SaveWord } from "../frame/Words";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import "../../styles/rcm-financing.css";
@@ -159,13 +160,13 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
             : <p className="rx-note">Renewable production-yield cases do not apply to this project.</p>}
         </div>
         <p className="rx-note">Lender sizing does not replace the operating production case. Requested gearing is a cap, not funded debt. Frozen schedules and minimum-DSCR mode are not executable here.</p>
-        <p className="rx-note">Repayment profile follows this saved sizing selection: DSCR sculpting with gearing cap, or level principal. There is no independent facility repayment override here. Inherit preserves the existing strategy; Save does not Run.</p>
+        <p className="rx-note"><Say>Repayment profile follows this saved sizing selection: DSCR sculpting with gearing cap, or level principal. There is no independent facility repayment override here. Inherit preserves the existing strategy; Save does not Run.</Say></p>
       </fieldset>
 
       <fieldset className="rcm-fieldset" disabled={disabled}>
         <legend>C · Interest rate</legend>
         <div className="rcm-grid2">
-          <label className="rcm-field">Rate authority
+          <label className="rcm-field"><Say>Rate authority</Say>
             <select data-bank="rates_mode" value={draft.ratesMode} onChange={(e) => set("ratesMode", e.target.value as RatesMode)}>
               <option value="inherit">Existing rate authority (no override)</option>
               <option value="periods">Explicit all-in rates by operating period</option>
@@ -182,7 +183,7 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
       <fieldset className="rcm-fieldset" disabled={disabled}>
         <legend>D · Repayment &amp; sculpting</legend>
         <div className="rcm-grid2">
-          <label className="rcm-field">Target DSCR authority
+          <label className="rcm-field"><Say>Target DSCR authority</Say>
             <select data-bank="targets_mode" value={draft.targetsMode} onChange={(e) => set("targetsMode", e.target.value as TargetsMode)}>
               <option value="inherit">Existing target authority (no override)</option>
               <option value="scalar">Single target for all periods</option>
@@ -263,8 +264,8 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
           </p>
         )}
         <p className="rx-note" data-bank-reserve-release-note="true">
-          Released reserve policies: no override, NONE, and CASH_DSRA with a fixed amount (funds a cash reserve in Uses). Forward-looking debt-service coverage and DSRF standby
-          support (commitment fees, drawn interest, replenishment, hybrid cash/facility cover) are not released and cannot be newly selected.
+          <Say>Released reserve policies: no override, NONE, and CASH_DSRA with a fixed amount (funds a cash reserve in Uses). Forward-looking debt-service coverage and DSRF standby
+          support (commitment fees, drawn interest, replenishment, hybrid cash/facility cover) are not released and cannot be newly selected.</Say>
         </p>
       </fieldset>
 

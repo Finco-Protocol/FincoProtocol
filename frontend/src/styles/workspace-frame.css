@@ -224,3 +224,10 @@ body:has(.wsf) { margin: 0; }
 .wsf-scenarios input[type="text"] { border-color: #b9c6d2; background: var(--w-surface); }
 .wsf-scenarios small { font-weight: 400; color: var(--w-muted); }
 .wsf-scenarios .is-same { color: var(--w-muted); }
+/* The page title and the header already say which project, run and state these statements belong to. */
+.wsf .fm-sw :is(.fm-sw-head, .fm-sw-warning[role="note"], .fm-sw-active-cell) { display: none; }
+.finco-root .wsf .wsf-page :is(.fm-sw-subbar, .fm-sw-subbar *, .fm-sw-footnote, .fm-sw-footnote *, .fm-sw-scroll-btn, .fm-sw-unavailable, .dm-sub, .dm-role, .dm-chip, .dm-chip *, .dm-tag, .dm-mx-src, .dm-na-badge, .rcm-tag, .rcm-chip,
+  .rx-live-legend, .rx-live-legend *, .rx-live-kpi-label, .rx-live-kpi-source, .rx-run-copy, .wf-status) { font-size: 13px; }
+.finco-root .wsf .wf-status { font-size: 14px; }
+.finco-root .wsf .fm-theme-select-caption { font-size: 13px; }
+.finco-root .wsf .wsf-page .dm-dot { font-size: 12px; }

@@ -1,3 +1,4 @@
+import { useSay } from "../frame/say";
 import { Fragment, useEffect, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { copyTsv, downloadCsv } from "../analysis/shared";
@@ -31,6 +32,7 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
   const c = useCapexProfileDraft();
   const { data, draft, saved, plan, loadError, orphans, readOnly } = c;
   const [bulk, setBulk] = useState("UNIFORM");
+  const say = useSay();
   const [focusKey, setFocusKey] = useState<string | null>(() => takeProfileFocus());
   const [lineNames, setLineNames] = useState<Record<string, string>>({});
   const [groupTotals, setGroupTotals] = useState<Record<string, number | null> | null>(null);
@@ -72,9 +74,9 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
 
   return (
     <section className="rx-card" data-capex-studio="ready" data-capex-vertical={data.project.vertical} aria-label="CAPEX spending profile">
-      <h2>CAPEX spending profile <span className="rcm-badge">PREVIEW IS NOT A RESULT</span></h2>
+      <h2>{say("CAPEX spending profile")} <span className="rcm-badge">{say("PREVIEW IS NOT A RESULT")}</span></h2>
       <p className="rx-note" data-capex-binding={binding.saved ? (binding.bound ? "bound" : "unbound") : "none"}>
-        {!binding.saved && "Default: per-category construction timing (no monthly override saved; no monthly amounts inferred pre-Run)."}
+        {!binding.saved && say("Default: per-category construction timing (no monthly override saved; no monthly amounts inferred pre-Run).")}
         {binding.saved && binding.bound && `Saved profile covers ${binding.items} item${binding.items === 1 ? "" : "s"}. Next Run allocates them monthly; funding, IDC and Total Uses recompute on Run.`}
         {binding.saved && !binding.bound && `A saved profile exists but cannot be applied (${binding.code}). The Run will refuse to execute until it is corrected or removed.`}
         {" "}Construction: {data.months} months ({data.timeline.available ? data.timeline.source : data.timeline.reason}). Save writes only this profile and never runs the model. {data.semantics.idc_and_sources_uses}
@@ -200,7 +202,7 @@ function CapexStudioView({ project, reloadKey }: { project: string; reloadKey?: 
       )}
 
       <div className="rcm-result" data-capex-last-run={data.last_run.available ? (data.last_run.freshness ?? "") : "none"}>
-        <h3 className="rcm-h3">Committed Last Run — Sources &amp; Uses and IDC</h3>
+        <h3 className="rcm-h3">{say("Committed Last Run — Sources & Uses and IDC")}</h3>
         {!data.last_run.available && <p className="rx-note">{data.last_run.note}</p>}
         {data.last_run.available && data.last_run.sources_uses && (<>
           <p className="rcm-status-line">

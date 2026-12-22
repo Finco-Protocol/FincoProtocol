@@ -624,7 +624,7 @@ export function RevenueCurvesEditor({
         <div className="wf-curves-badges">
           {curves.freshness && (
             <span className="wf-class" data-curves-freshness={curves.freshness.state}>
-              Last Run: {curves.freshness.state}
+              {framed ? (curves.freshness.state === "CURRENT" ? "Used in the last run" : curves.freshness.state === "NOT_RUN" ? "Not run yet" : "Changed after the last run") : <>Last Run: {curves.freshness.state}</>}
             </span>
           )}
           {(merchantDirty > 0 || co2Dirty > 0) && (
