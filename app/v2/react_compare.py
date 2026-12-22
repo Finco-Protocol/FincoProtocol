@@ -154,6 +154,22 @@ def build_supplementary_rows(entries) -> list[dict[str, Any]]:
     return rows
 
 
+def _run_loan(entry) -> dict[str, Any]:
+    """The senior loan of one saved Run, read from its own evidence (N-01)."""
+    from app.services.case_debt import with_debt
+    from app.v2.run_history_projection import _enriched_kpis
+    summary = entry.runtime_summary if isinstance(entry.runtime_summary, dict) else {}
+    return with_debt({}, {"kpis": _enriched_kpis(entry), "financing_evidence": summary.get("financing_evidence") or {},
+                          "debt_schedule": entry.debt_schedule or {}})
+
+
+def build_loans(entries) -> dict[str, Any]:
+    """How each Run treated its senior loan, its amount and its last repayment. Words and dates: there is no change to calculate."""
+    from app.services.case_debt import basis_of, debt_view
+    loans = [_run_loan(e) for e in entries]
+    return {"debt_basis": basis_of(loans), "loans": [debt_view(loan) for loan in loans]}
+
+
 def build_cashflow(entries) -> dict[str, Any]:
     """Period-aligned persisted series for each Run (model-period index axis).  Totals are plain sums of persisted periods."""
     series = []
@@ -271,6 +287,7 @@ async def react_compare(request: Request, project: str = ""):
             "reference_history_id": entries[0].history_id,
             "columns": [{**i, "links": run_links(record.project_code, i["history_id"])} for i in identities],
             "rows": build_kpi_rows(entries, identities) + build_supplementary_rows(entries),
+            **build_loans(entries),
             "cashflow": build_cashflow(entries),
             "assumptions": build_assumption_differences(entries),
             "semantics": {"read_only": True, "is_a_run": False,

@@ -90,7 +90,8 @@ def compare_commercial_cases(project_inputs, *, shock: str, amount_pct: float, e
     """Execute two independent canonical sensitivity runs; never persist either."""
     if not hasattr(project_inputs.revenue, "multistream_config_json"):
         raise CommercialStressUnavailable("STRESS_NO_CONTRACTS: inactive Revenue V2")
-    from app.services.sensitivity_service import _run_once, KPI_DEFS
+    from app.services.sensitivity_service import _run_once_with_loan, KPI_DEFS
+    from app.services.case_debt import basis_of, debt_view
     book_raw = project_inputs.revenue.multistream_config_json
     try:
         variant = changed_book(book_raw, shock, amount_pct, expiry_date=expiry_date)
@@ -105,8 +106,8 @@ def compare_commercial_cases(project_inputs, *, shock: str, amount_pct: float, e
     # Protected input authority: same complete upstream model, different explicit
     # prices/expiry only. Do NOT invoke legacy scalar sensitivity aliases.
     try:
-        base = _run_once(project_inputs)
-        outcome = _run_once(stressed)
+        base, base_loan = _run_once_with_loan(project_inputs)
+        outcome, stress_loan = _run_once_with_loan(stressed)
     except Exception as exc:
         raise CommercialStressCalculationFailed() from exc
     rows = []
@@ -130,4 +131,6 @@ def compare_commercial_cases(project_inputs, *, shock: str, amount_pct: float, e
             "figures use FINCO's existing canonical financing methodology."
         ),
         "persistence": "NONE",
+        "debt_basis": basis_of([base_loan, stress_loan]),
+        "debt": {"base": debt_view(base_loan), "stress": debt_view(stress_loan)},
     }

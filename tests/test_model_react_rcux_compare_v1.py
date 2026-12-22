@@ -238,3 +238,12 @@ def test_historical_run_stays_historical_and_stale_working_copy_is_labelled(comp
 def test_relative_change_is_undefined_not_zero_for_missing_or_zero_reference(value, reference, expected):
     from app.v2.react_compare import relative_change
     assert relative_change(value, reference) == expected
+
+
+def test_compare_of_two_saved_runs_equals_their_own_evidence(compare):
+    record, base, down, _ = two_runs(compare)
+    body = get(compare, record, base, down).json()
+    assert body["debt_basis"]["key"] == "RECALCULATED"
+    for shown, entry in zip(body["loans"], (base, down)):
+        repayment = entry.runtime_summary["financing_evidence"]["senior_debt_evidence"]["repayment"]
+        assert shown["last_repayment_date"] == repayment["actual_payoff_date"] and shown["loan_keur"] > 0

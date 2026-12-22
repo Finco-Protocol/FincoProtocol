@@ -596,6 +596,11 @@ def _apply_shock(proj: Any, shock_type: str, level_pct: float,
 
 
 def _run_once(proj: Any) -> dict[str, Optional[float]]:
+    return _run_once_with_loan(proj)[0]
+
+
+def _run_once_with_loan(proj: Any) -> tuple[dict[str, Optional[float]], dict[str, Any]]:
+    """The KPIs of one run and, read from the same run, its senior loan (N-01)."""
     # PR-8 correction pass: every sensitivity shock executes through the ONE
     # shared production authority seam — clean G2C for clean-ready projects
     # (exactly one clean calculation per shocked snapshot), explicitly
@@ -607,7 +612,9 @@ def _run_once(proj: Any) -> dict[str, Optional[float]]:
     clean_run = getattr(execution, "clean_run", None)
     model = clean_run.g2c_result.financing_result.project_model_result if clean_run is not None else None
     tax_cfads = getattr(model, "tax_and_cfads", None)
-    return _extract_kpis(execution.result, base_cfads=getattr(tax_cfads, "cfads_keur", None))
+    kpis = _extract_kpis(execution.result, base_cfads=getattr(tax_cfads, "cfads_keur", None))
+    from app.services.case_debt import loan_of_clean_run
+    return kpis, loan_of_clean_run(clean_run)
 
 
 def run_sensitivity(

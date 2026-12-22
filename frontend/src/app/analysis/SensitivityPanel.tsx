@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
 import { fetchSensitivityCatalog, runMatrix, runStrip } from "./analysisApi";
-import { DebtBasisNote, MatrixLoanTable, basisLine, matrixLoanRows } from "./LoanInCases";
+import { DebtBasisNote, MatrixLoanTable, TREATMENT_COLUMNS, treatmentCells } from "./LoanInCases";
 import { TierNote, downloadCsv, copyTsv } from "./shared";
 import type { AdapterFailure, DriverInfo, MatrixResult, SensitivityCatalog, StripResult } from "./types";
 
@@ -202,9 +202,11 @@ function RunFooter({ run, provenance }: { run: StripResult["run"]; provenance: s
 }
 
 function StripTable({ result }: { result: StripResult }) {
-  const header = ["Case", `${result.driver.label} (${result.driver.unit})`, "Driver input", "Senior loan", "Last repayment", ...result.columns.map((c) => `${c.label}${c.unit ? ` (${c.unit})` : ""}`)];
-  const rows = result.rows.map((r) => [r.label, r.status, r.input.text || (r.is_base ? "base" : "—"), r.debt.loan, r.debt.last_repayment, ...result.columns.map((c) => r.values[c.key]?.display ?? "—")]);
-  const exported = [basisLine(result.debt_basis), header, ...rows];
+  const header = ["Case", "Status", `Driver input: ${result.driver.label} (${result.driver.unit})`, "Senior loan", "Last repayment",
+    ...result.columns.map((c) => `${c.label}${c.unit ? ` (${c.unit})` : ""}`), ...TREATMENT_COLUMNS];
+  const rows = result.rows.map((r) => [r.label, r.status, r.input.text || (r.is_base ? "base" : "—"), r.debt.loan, r.debt.last_repayment, ...result.columns.map((c) => r.values[c.key]?.display ?? "—"), ...treatmentCells(r.debt)]);
+  // The header is the first line and every case is one row; how the loan was treated is in the last two columns of its row.
+  const exported = [header, ...rows];
   return (
     <div data-strip-result="true">
       <h3 className="rcm-h3">{result.driver.label} — {result.levels.length} evaluated levels</h3>
@@ -247,7 +249,7 @@ function MatrixTable({ result }: { result: MatrixResult }) {
   const m = result.matrix;
   const header = [`${m.driver_b.label} ↓ / ${m.driver_a.label} →`, ...m.driver_a.levels.map((l) => l.label)];
   const rows = m.rows.map((row, j) => [m.driver_b.levels[j].label, ...row.map((c) => (c.status === "OK" ? c.display : c.status))]);
-  const exported = [basisLine(result.debt_basis), header, ...rows, [], ...matrixLoanRows(m)];
+  const exported = [header, ...rows];
   return (
     <div data-matrix-result="true">
       <h3 className="rcm-h3">{m.metric.label}: {m.driver_a.label} × {m.driver_b.label}</h3>

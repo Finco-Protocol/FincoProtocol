@@ -147,9 +147,10 @@ async def matrix_run(
         "scenario": basis.scenario_display, "scenario_id": basis.scenario_id or "",
         "basis_hash": str(context.identity.composite_hash)[:12],
     }
-    from app.services.case_debt import basis_of, debt_view
+    from app.services.case_debt import basis_of
+    from app.v2.output_metric_projection import case_loan
     for cell in view["cells"]:
-        cell["debt"] = debt_view(cell_outputs.get((cell["i"], cell["j"])))
+        cell["debt"] = case_loan(cell_outputs.get((cell["i"], cell["j"])))
     view["goal_seek_hint"] = "tariff" in (spec_a.key, spec_b.key)
 
     try:  # the Working Copy / scenario must not have changed while the batch ran

@@ -6347,12 +6347,12 @@ async def v2_workbook_goal_seek_run(
             target_value=str(target_pct),
         )
 
-    from app.services.case_debt import basis_of
-    output_at = getattr(evaluator, "output_at", None)
-    debt_basis = basis_of([output_at(t) for t in (result.started_from_value, result.solved_input_value)]) if output_at else None
+    from app.v2.react_goal_seek import goal_seek_debt
+    debt = goal_seek_debt(result, evaluator) if hasattr(evaluator, "output_at") else None
     return _render_goal_seek_results({
         "result": result,
-        "debt_basis": debt_basis,
+        "debt": debt,
+        "debt_basis": debt["basis"] if debt else None,
         "apply": apply_ctx,
         "request": request,
     })

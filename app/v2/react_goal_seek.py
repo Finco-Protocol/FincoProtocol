@@ -331,17 +331,12 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
 
 def goal_seek_debt(result, evaluator) -> dict[str, Any]:
     """N-01: the loan of the two runs shown, read from those runs. A tariff that was not evaluated is said to be not available."""
-    from app.services.case_debt import basis_of, debt_view
-    from app.v2.output_metric_projection import _apply_fmt, _safe_float
+    from app.services.case_debt import basis_of
+    from app.v2.output_metric_projection import case_loan
 
-    def at(tariff) -> dict[str, Any]:
-        output = evaluator.output_at(tariff)
-        dscr = _safe_float(((output or {}).get("kpis") or {}).get("min_dscr"))
-        return dict(debt_view(output), min_dscr=_apply_fmt(dscr, "ratio") if dscr is not None else None)
-
-    outputs = [evaluator.output_at(t) for t in (result.started_from_value, result.solved_input_value)]
-    return {"basis": basis_of(outputs), "started": at(result.started_from_value),
-            "solved": None if result.solved_input_value is None else at(result.solved_input_value)}
+    started, solved = (evaluator.output_at(t) for t in (result.started_from_value, result.solved_input_value))
+    return {"basis": basis_of([started, solved]), "started": case_loan(started),
+            "solved": None if result.solved_input_value is None else case_loan(solved)}
 
 
 def _candidate(project: str, field_id: str, value: str, content_hash: str, workbook_version: str) -> str:

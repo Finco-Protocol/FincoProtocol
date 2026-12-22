@@ -31,6 +31,8 @@ export interface RunInfo {
 export interface CaseDebt {
   status: "DEBT" | "NO_DEBT" | "MISSING" | "FAILED" | "NO_CASE"; loan: string; last_repayment: string;
   loan_keur: number | null; last_repayment_date: string | null; min_dscr?: string | null;
+  /** How this case's own run treated the loan. */
+  treatment: string; treatment_label: string; treatment_text: string;
 }
 export interface DebtBasis { key: string; label: string; text: string }
 

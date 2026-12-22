@@ -61,6 +61,42 @@ def test_no_loan_failed_missing_and_not_repaid_are_told_apart():
     assert all(s["loan_keur"] is None for s in shown[1:5]), "a loan that is not known is never a zero"
     assert [basis_of([c])["key"] for c in cases] == ["RECALCULATED", "NO_DEBT", "UNKNOWN", "UNKNOWN", "UNKNOWN", "RECALCULATED"]
     assert basis_of(cases)["key"] == "MIXED"
+    assert basis_of([cases[0], cases[2]])["key"] == "PARTLY", "a case that says nothing is not a different treatment"
+    assert [s["treatment"] for s in shown] == ["RECALCULATED", "NO_DEBT", "UNKNOWN", "FAILED", "NO_CASE", "RECALCULATED"]
+    assert debt_view({"debt": case_debt(_loan_result(payoff_status=None))})["last_repayment"] == "Not available", "no proof, no date"
+
+
+def _entered(closing_b, *, commitment_b=60.0, periods=(3, 4)):
+    """Two entered loans, 40 and 60 kEUR; both pay twice, the second may keep a balance."""
+    dates = [{"period": p, "date": d, "senior_principal_keur": 1.0} for p, d in ((3, "2031-06-30"), (4, "2031-12-31"))]
+    loan = lambda size, closing: {"commitment_keur": size, "period_indices": list(periods), "principal_keur": [size / 2, size / 2 - (closing[-1] or 0)],  # noqa: E731
+                                  "closing_keur": closing}
+    return {"kpis": {"senior_debt_keur": 100.0}, "debt_schedule": {"periods": dates}, "financing_evidence": {
+        "senior_debt_evidence": {"status": "UNSUPPORTED_FACILITY_STRUCTURE", "reason": "F3_TWO_SENIOR: per-facility evidence lives in facility_schedules"},
+        "facility_schedules": [loan(40.0, [20.0, 0.0]), loan(commitment_b, closing_b)]}}
+
+
+@pytest.mark.parametrize("closing,commitment,repaid,shown", [
+    ([30.0, 0.0], 60.0, True, "31 Dec 2031"),
+    ([30.0, 12.5], 60.0, False, "Not fully repaid (last payment 31 Dec 2031)"),
+    ([30.0, None], 60.0, None, "Repayment not confirmed (last payment 31 Dec 2031)"),
+    ([30.0], 60.0, None, "Repayment not confirmed (last payment 31 Dec 2031)"),
+    ([25.0, 0.0], 50.0, None, "Repayment not confirmed (last payment 31 Dec 2031)"),       # the schedules do not cover the whole loan amount
+])
+def test_entered_loans_are_repaid_only_when_every_balance_ends_at_zero(closing, commitment, repaid, shown):
+    debt = case_debt(_entered(closing, commitment_b=commitment))
+    assert debt["fully_repaid"] is repaid and debt["last_principal_date"] == "2031-12-31"
+    assert debt["last_repayment_date"] == ("2031-12-31" if repaid else None)
+    assert debt_view({"debt": debt})["last_repayment"] == shown
+    no_schedules = _entered(closing)
+    del no_schedules["financing_evidence"]["facility_schedules"]
+    assert case_debt(no_schedules)["fully_repaid"] is None
+
+
+def test_a_loan_that_cannot_be_read_never_fails_the_case():
+    from app.services.case_debt import with_debt
+    broken = {"financing_evidence": {"senior_debt_evidence": {"status": "RECORDED", "sizing": 5}}}
+    assert with_debt({"kpis": {"project_irr": 0.1}}, broken) == {"kpis": {"project_irr": 0.1}}
 
 
 @pytest.mark.parametrize("kind", ["solar", "wind", "data_center"])
@@ -151,13 +187,11 @@ def test_reading_the_loan_changes_no_figure(env):  # noqa: F811
     assert run_sensitivity_points(RUNTIME_KEYS["wind"], [pi])[0]["kpis"] == result["kpis"]
 
 
-def test_the_copied_and_downloaded_tables_say_how_the_loan_was_treated():
+def test_scenario_pages_say_how_the_loan_is_treated():
+    """The copied and downloaded tables themselves are read in ``test_n01_exports_browser.py``."""
     from pathlib import Path
     app = Path(__file__).resolve().parents[1] / "frontend/src/app"
-    panel = (app / "analysis/SensitivityPanel.tsx").read_text(encoding="utf-8")
-    assert panel.count("const exported = [basisLine(result.debt_basis)") == 2
-    assert panel.count("copyTsv(exported)") == 2 and panel.count(", exported)") == 2
-    for name in ("whatif/WhatIfPanel.tsx", "workflow/ScenarioWorkspace.tsx", "runs/CompareWorkspace.tsx"):
+    for name in ("whatif/WhatIfPanel.tsx", "workflow/ScenarioWorkspace.tsx"):
         assert "{SCENARIO_LOAN_NOTE}" in (app / name).read_text(encoding="utf-8"), name
 
 
@@ -168,3 +202,49 @@ def test_the_older_result_pages_say_the_same(env):  # noqa: F811
     matrix = env.client.post("/v2/workbook/sensitivity/matrix/run", data={
         "project": record.project_code, "driver_a": "tariff", "driver_b": "opex", "metric": "min_dscr", "grid": "3"})
     assert matrix.status_code == 200 and 'data-debt-basis="RECALCULATED"' in matrix.text and matrix.text.count("data-loan-cell") == 9
+    assert matrix.text.count("Min DSCR ") >= 9 and "Min DSCR not available" not in matrix.text
+
+
+def test_the_older_goal_seek_page_shows_the_loan_at_both_prices(goal_env):  # noqa: F811
+    from tests.test_model_react_rcm_goal_seek_v1 import baseline_irr_pct
+    record = goal_env.create("solar")
+    target = f"{baseline_irr_pct(goal_env, record) + 0.4:.2f}"
+    body = call(goal_env.client, "solve", project=record.project_code, target_metric="project_irr", target_value=target).json()
+    page = goal_env.client.post("/v2/workbook/goal-seek/run", data={"project": record.project_code, "target_metric": "project_irr", "target_value": target})
+    assert page.status_code == 200 and 'data-debt-basis="RECALCULATED"' in page.text, page.text[:600]
+    for when, side in (("starting", "started"), ("solved", "solved")):
+        shown = page.text.split(f'data-gs-loan="{when}"')[1].split("</div>")[0]
+        for value in (body["debt"][side]["loan"], body["debt"][side]["last_repayment"], body["debt"][side]["min_dscr"]):
+            assert value in shown, (when, value, shown)
+
+
+def test_the_commercial_comparison_shows_the_loan_of_both_runs(env):  # noqa: F811
+    import json
+    from app.services import sensitivity_service
+    from app.workbook.revenue_commercial_stress import compare_commercial_cases
+    from tests.test_revenue_v2_advanced_curves import book
+    from app.workbook.revenue_multistream import apply_config
+
+    pi, _axis, _operating, payload = book("solar", with_cfd=False)
+    before = apply_config(pi, json.dumps(payload), project_type="solar")
+    result = compare_commercial_cases(before, shock="merchant_down", amount_pct=25)
+    base, stress = result["debt"]["base"], result["debt"]["stress"]
+    assert result["debt_basis"]["key"] == "RECALCULATED" and base["status"] == stress["status"] == "DEBT"
+    kpis, loan = sensitivity_service._run_once_with_loan(before)
+    assert base["loan_keur"] == loan["debt"]["loan_keur"] and base["loan_keur"] != stress["loan_keur"], "each side is its own run"
+    assert kpis == sensitivity_service._run_once(before)
+
+
+def test_compare_reads_the_loan_of_each_saved_run(env):  # noqa: F811
+    from types import SimpleNamespace
+    from app.v2.react_compare import build_loans
+    def entry(result):
+        return SimpleNamespace(runtime_summary={"financing_evidence": result["financing_evidence"], "kpis": result["kpis"], **result["kpis"]},
+                               debt_schedule=result.get("debt_schedule"), sponsor_schedule={}, financial_statements={}, tax_schedule={}, distribution_schedule={})
+    none = {"kpis": {}, "financing_evidence": {"senior_debt_evidence": {"status": "NOT_APPLICABLE_NO_SENIOR"}}}
+    silent = {"kpis": {}, "financing_evidence": {}}
+    shown = build_loans([entry(_loan_result()), entry(none), entry(silent)])
+    assert [d["loan"] for d in shown["loans"]] == ["100 kEUR", "No loan", "Not available"]
+    assert [d["last_repayment"] for d in shown["loans"]] == ["31 Dec 2041", "No loan", "Not available"]
+    assert [d["treatment"] for d in shown["loans"]] == ["RECALCULATED", "NO_DEBT", "UNKNOWN"]
+    assert shown["debt_basis"]["key"] == "MIXED"

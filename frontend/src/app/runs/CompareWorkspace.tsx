@@ -1,4 +1,4 @@
-import { SCENARIO_LOAN_NOTE } from "../analysis/LoanInCases";
+import { DebtBasisNote } from "../analysis/LoanInCases";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, dedicatedPrecision, reportCell, reportDelta } from "../reportFormatting";
 import { resolveRowFormat } from "../units";
@@ -8,6 +8,9 @@ import { runIdentityText } from "../runIdentity";
 import { dataSourceLabel, resultStatus, runStateLabel } from "../productLanguage";
 import { fetchCompare } from "./api";
 import type { CashflowSeries, ComparePayload, CompareRow } from "./types";
+
+/** Words and dates of each Run's own loan, so there is no change column to fill. */
+const LOAN_ROWS = [["Senior loan", "loan"], ["Senior loan: last repayment", "last_repayment"], ["Senior loan: how it was calculated", "treatment_label"]] as const;
 
 type DeltaMode = "abs" | "pct" | "both";
 
@@ -56,18 +59,20 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
   const exportRows = (p: ComparePayload): string[][] => [
     ["Metric", "Unit", ...p.columns.flatMap((c, i) => i === 0 ? [`${c.scenario} ${c.history_id} (reference)`] : [`${c.scenario} ${c.history_id}`, "Absolute change", "Relative change"])],
     ...p.rows.map((r) => [r.label, r.unit, ...r.values.flatMap((v, i) => i === 0 ? [v] : [v, r.abs_deltas[i], r.pct_deltas[i]])]),
+    ...LOAN_ROWS.map(([label, field]) => [label, "", ...p.loans.flatMap((d, i) => i === 0 ? [d[field]] : [d[field], "—", "—"])]),
   ];
 
   return (
     <section className="rx-card" aria-label="Run comparison" data-compare-state={busy ? "LOADING" : error ? "ERROR" : matching ? "READY" : "IDLE"}>
       <h2>Compare Runs <span className="rcm-badge">COMMITTED EVIDENCE · READ-ONLY</span></h2>
-      <p className="rx-note">Comparing {historyIds.length} committed Runs. Nothing here saves, runs or changes the project; a metric a Run did not persist is shown as unavailable. <span data-debt-basis="SCENARIO">{SCENARIO_LOAN_NOTE}</span></p>
+      <p className="rx-note">Comparing {historyIds.length} committed Runs. Nothing here saves, runs or changes the project; a metric a Run did not persist is shown as unavailable.</p>
       <div className="rcm-table-actions"><button type="button" className="rx-button rx-button-secondary" data-compare-clear="true" onClick={onClear}>Clear selection</button></div>
       {busy && <p className="rx-note" role="status" data-compare-loading="true">Reading the selected committed evidence…</p>}
       {error && <p className="rx-status rx-status-error" role="alert" data-compare-error={error.code}>{error.message}</p>}
       {matching && payload && (
         <>
           <p className="rx-note" data-compare-freshness={payload.working_copy.freshness}>Project results: {resultStatus(payload.working_copy.freshness)}. {payload.semantics.basis}</p>
+          <DebtBasisNote basis={payload.debt_basis} />
           <div className="rcm-modes" role="group" aria-label="Change display">
             {([["abs", "Absolute"], ["pct", "Percent"], ["both", "Both"]] as const).map(([id, label]) => (
               <button key={id} type="button" className={`rcm-mode${mode === id ? " active" : ""}`} aria-pressed={mode === id} data-delta-mode={id} onClick={() => setMode(id)}>{label}</button>
@@ -106,6 +111,13 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
                       </td>
                     ))}
                     <td className="rcm-input-cell" style={{ whiteSpace: "normal" }} title={r.source}>{dataSourceLabel(r.source)}{r.reason ? ` — ${r.reason}` : ""}</td>
+                  </tr>
+                ))}
+                {LOAN_ROWS.map(([label, field]) => (
+                  <tr key={field} data-compare-loan={field}>
+                    <th scope="row" className="rcm-sticky">{label}</th><td className="rcm-input-cell">—</td>
+                    {payload.loans.map((d, i) => <td key={payload.columns[i].history_id} data-loan-status={d.status} style={{ whiteSpace: "normal" }}>{d[field]}</td>)}
+                    <td className="rcm-input-cell">Each Run's own saved loan</td>
                   </tr>
                 ))}
               </tbody>

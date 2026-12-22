@@ -272,13 +272,11 @@ async def react_sensitivity_matrix(request: Request, project: str, driver_a: str
     view = build_matrix(spec_a=spec_a, spec_b=spec_b, levels_a=axis_a, levels_b=axis_b, metric_key=metric,
                         cell_outputs=state["cell_outputs"], base_output=state["base_output"], threshold=limit,
                         shock_info=state["evidence"])
-    from app.services.case_debt import basis_of, debt_view
-    from app.v2.output_metric_projection import _apply_fmt, _safe_float
+    from app.services.case_debt import basis_of
+    from app.v2.output_metric_projection import case_loan
 
     for cell in view["cells"]:          # the loan and the DSCR of the same run the cell's metric comes from
-        output = state["cell_outputs"].get((cell["i"], cell["j"]))
-        dscr = _safe_float(((output or {}).get("kpis") or {}).get("min_dscr"))
-        cell["debt"] = dict(debt_view(output), min_dscr=_apply_fmt(dscr, "ratio") if dscr is not None else None)
+        cell["debt"] = case_loan(state["cell_outputs"].get((cell["i"], cell["j"])))
     run = dict(state["run"], completed=view["counts"]["OK"], failed=view["counts"]["FAILED"], unavailable=view["counts"]["UNAVAILABLE"])
     return _json({"ok": True, "kind": "matrix", "vertical": _vertical_json(record), "matrix": _jsonable(view), "run": run,
                   "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),

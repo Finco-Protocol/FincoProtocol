@@ -89,5 +89,11 @@
       canonical. Goal Seek candidate runs never touched Run History or Last Run.
     </p>
   {% endif %}
+  {% if debt is defined and debt %}
+  <div class="v2-gs-facts">{% for when, d in (("starting", debt.started), ("solved", debt.solved)) %}{% if d and d.status != "NO_CASE" %}
+    <div class="v2-gs-fact" data-gs-loan="{{ when }}"><span class="v2-gs-fact-label">Senior loan at the {{ when }} price</span>
+      <span class="v2-gs-fact-value">{{ d.loan }}{% if d.status == "DEBT" %} · last repayment {{ d.last_repayment }} · Min DSCR {{ d.min_dscr or "not available" }}{% endif %}</span></div>
+  {% endif %}{% endfor %}</div>
+  {% endif %}
   {% include "partials/_loan_basis.html" %}
 </div>

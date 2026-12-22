@@ -342,3 +342,11 @@ def extract_numeric_runtime_kpis(runtime_summary: Any) -> dict:
             except (TypeError, ValueError):
                 continue
     return result
+
+
+def case_loan(output) -> dict:
+    """N-01: the senior loan and the minimum DSCR of one analysis case, both from that case's own run."""
+    from app.services.case_debt import debt_view
+
+    dscr = _safe_float(((output or {}).get("kpis") or {}).get("min_dscr"))
+    return dict(debt_view(output), min_dscr=_apply_fmt(dscr, "ratio") if dscr is not None else None)
