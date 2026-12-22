@@ -253,6 +253,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       {sheet === "project_setup" && data?.production_basis !== undefined && p50Field && capacityField && editable(p50Field) &&
         <AnnualEnergyConverter capacityMw={Number(drafts[capacityField.field_id] ?? capacityField.value ?? NaN)}
           disabled={locked || inFlight !== null || read.refreshing}
+          staged={drafts[p50Field.field_id] !== undefined && drafts[p50Field.field_id] !== String(p50Field.value ?? "")}
           onHours={(hours) => setDraft(p50Field, hours, String(p50Field.value ?? ""))} />}
       {sections.map((section) => (
         <div key={section.label} className="wfx-group">

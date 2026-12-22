@@ -54,10 +54,12 @@ def test_net_energy_and_zero_degradation_are_staged_saved_and_reloaded(live_serv
         energy.fill("100000")
         energy.press("Enter")
         expect(page.locator(f"input[data-field-id='{prefix}p50_hours']")).to_have_value("2500")
+        expect(page.get_by_text("Not saved yet.")).to_be_visible()
         page.locator(f"select[data-field-id='{prefix}yield_loss_basis']").select_option("NET_OF_PLANT_AND_GRID_AVAILABILITY")
         page.locator(f"input[data-field-id='{prefix}annual_degradation_pct']").fill("0")
         expect(basis.get_by_role("row", name="Gross annual P50", exact=False)).to_contain_text("60,000")
         save_via_review(page)
+        expect(page.get_by_text("Not saved yet.")).to_have_count(0)
         for _ in range(2):      # after Save, and again after a full reload
             expect(basis.get_by_role("row", name="P50 after availability", exact=False)).to_contain_text("100,000", timeout=15000)
             expect(basis.get_by_role("row", name="Plant availability", exact=False)).to_contain_text("not applied again")

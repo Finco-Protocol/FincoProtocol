@@ -42,8 +42,8 @@ export function EffectiveProductionBasis({ basis, refreshing }: { basis: Basis |
 }
 
 /** Stages P50 hours from annual MWh. Nothing is saved until the user saves the P50 field. */
-export function AnnualEnergyConverter({ capacityMw, disabled, onHours }: {
-  capacityMw: number; disabled: boolean; onHours: (hours: string) => void;
+export function AnnualEnergyConverter({ capacityMw, disabled, staged, onHours }: {
+  capacityMw: number; disabled: boolean; staged: boolean; onHours: (hours: string) => void;
 }) {
   const [mwh, setMwh] = useState("");
   const [error, setError] = useState("");
@@ -56,12 +56,12 @@ export function AnnualEnergyConverter({ capacityMw, disabled, onHours }: {
   };
   return <div className="wfx-group" data-annual-energy-converter="true">
     <label htmlFor="wf-annual-mwh">Enter P50 as annual energy (MWh/yr)</label>{" "}
-    <input id="wf-annual-mwh" className="fm-input" type="text" inputMode="decimal" autoComplete="off" value={mwh} disabled={disabled}
+    <input id="wf-annual-mwh" className="fm-input wfx-annual-energy" type="text" inputMode="decimal" autoComplete="off" value={mwh} disabled={disabled}
            aria-invalid={error ? true : undefined} aria-describedby="wf-annual-mwh-note"
            onChange={(e) => { setMwh(e.target.value); setError(""); setNote(""); }}
            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } }} />{" "}
     <button type="button" className="fm-btn" disabled={disabled || !mwh.trim()} onClick={apply}>Set P50 hours</button>
     <p id="wf-annual-mwh-note" className={error ? "wf-error" : "wf-hint"} role={error ? "alert" : "status"}>
-      {error || note || `Divided by the capacity on screen, ${quantity.format(capacityMw)} MW. Changing capacity later does not change the hours.`}</p>
+      {error || (staged && note) || `Divided by the capacity on screen, ${quantity.format(capacityMw)} MW. Changing capacity later does not change the hours.`}</p>
   </div>;
 }
