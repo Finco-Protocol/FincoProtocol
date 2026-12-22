@@ -225,6 +225,18 @@ def _lender_metrics(runtime_result) -> list[dict[str, Any]]:
     return rows
 
 
+def _result_notes(runtime_result) -> dict[str, Any] | None:
+    """Facts the Results page says beside the figures; ``None`` when the stored statements cannot be read."""
+    try:
+        from app.v2.result_notes import result_notes
+        from app.v2.run_history_projection import _enriched_kpis
+
+        uses = _enriched_kpis(runtime_result).get("total_project_uses_keur")
+        return {**result_notes(runtime_result), "to_fund_keur": float(uses) if isinstance(uses, (int, float)) and not isinstance(uses, bool) else None}
+    except Exception:  # noqa: BLE001 - presentation adapter fails closed, never fabricates
+        return None
+
+
 def _senior_debt_metric(runtime_result) -> dict[str, Any]:
     """The Senior debt amount the committed Run itself persisted (kEUR), or an explicit absence.
 
@@ -606,6 +618,7 @@ async def react_workspace_statements(request: Request, project: str):
                                            if context.runtime_result is not None and state != "NOT_RUN" else []),
                         "senior_debt": (_senior_debt_metric(context.runtime_result)
                                         if context.runtime_result is not None and state != "NOT_RUN" else None),
+                        "notes": _result_notes(context.runtime_result) if context.runtime_result is not None and state != "NOT_RUN" else None,
                         "distributions": distributions,
                         "sponsor_table": returns.get("sponsor"),
                         "sponsor_source": returns.get("sponsor_source"),

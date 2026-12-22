@@ -209,6 +209,12 @@ export interface ResultsPayload {
   lender_metrics?: Array<{ key: string; label: string; unit: string; available: boolean; display: string | null; reason: string }>;
   /** The Senior debt amount (kEUR) the committed Run itself persisted; absent/unavailable means "not in this Run" (never sized or defaulted here). */
   senior_debt?: { available: boolean; value_keur: number | null; reason: string } | null;
+  /** Plain facts read from the statements this Run stored (absent on older servers, empty entries when the Run has no such rows). */
+  notes?: {
+    negative_retained_earnings: { date: string | null; retained_earnings_keur: number; dividends_keur: number; periods: number } | null;
+    building_cost_dates: { count: number; monthly: boolean } | null;
+    senior_repaid_on: string | null; to_fund_keur: number | null;
+  } | null;
   distributions: CanonicalTable | null;
   sponsor_table: CanonicalTable | null;
   sponsor_source: string | null;

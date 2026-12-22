@@ -193,3 +193,21 @@ def test_battery_costs_are_on_the_costs_page_and_the_phone_page_fits(battery):  
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 1") and not axe_violations(page)
     page.locator("[data-page-select]").select_option("battery")
     expect(page.locator("#bess-costs")).to_be_hidden()
+
+
+def test_results_without_a_loan_say_none_and_not_applicable(battery):  # noqa: F811
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    go(page, "funding")
+    page.locator("[data-battery-funding-choice='ALL_EQUITY']").check()
+    status(page, "2 changes not saved")
+    save(page)
+    press_run(page)
+    page.locator("[data-battery-check-confirm]").wait_for()
+    confirm(page)
+    go(page, "results")
+    page.wait_for_selector("[data-results-facts]")
+    fact = lambda name: page.locator(f"[data-fact='{name}'] dd").inner_text()  # noqa: E731
+    assert fact("Senior loan") == "None" and fact("Lowest cover (DSCR)") == fact("Senior loan repaid") == "n/a"
+    assert axe_violations(page) == []

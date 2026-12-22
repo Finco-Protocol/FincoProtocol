@@ -48,7 +48,7 @@ export function ProductionPage({ data: read, disabled }: { data: SheetFieldsPayl
   const changed = read === null || [...PRODUCTION_FIELDS, `${T}capacity_mw`].some((id) => { const e = store?.get(sectionOfField(id), id); return e !== undefined && e.value !== e.baseline; });
   const run = data.last_run_production ?? [], full = run.find((y) => y.complete);
   const p50 = field("p50_hours"), mw = Number(store?.get(sectionOfField(`${T}capacity_mw`), `${T}capacity_mw`)?.value ?? saved("capacity_mw"));
-  return <div className="wsf-split" data-production-page="true">
+  return <div className="wsf-two" data-production-page="true">
     <section className="wsf-panel" aria-label="Production">
       <h2>Hours at full power</h2>
       <div className="wsf-fields">{input("p50_hours", "Expected year (P50)", "hours a year")}
