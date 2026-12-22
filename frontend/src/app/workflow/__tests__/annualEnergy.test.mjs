@@ -1,17 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
+import { build } from "esbuild";
 
 const dir = await mkdtemp(join(tmpdir(), "finco-annual-energy-"));
-for (const name of ["ModelWorkflowValidation", "annualEnergy"]) {
-  const source = await readFile(new URL(`../${name}.ts`, import.meta.url), "utf8");
-  const out = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 } }).outputText;
-  await writeFile(join(dir, `${name}.mjs`), out.replace(/from "(\.\/[A-Za-z]+)"/g, 'from "$1.mjs"'));
-}
+await build({ entryPoints: [new URL("../annualEnergy.ts", import.meta.url).pathname], bundle: true, outfile: join(dir, "annualEnergy.mjs"), format: "esm", platform: "node" });
 const { hoursFromAnnualMwh } = await import(pathToFileURL(join(dir, "annualEnergy.mjs")));
 test.after(() => rm(dir, { recursive: true, force: true }));
 
