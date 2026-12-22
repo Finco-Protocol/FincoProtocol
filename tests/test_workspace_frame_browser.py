@@ -954,7 +954,8 @@ def test_a_field_outside_the_table_is_never_replaced_unseen(opened, live_server,
     assert now == mine or float(now) == float(mine)
 
 
-def test_a_contingency_that_did_not_arrive_goes_on_after_someone_elses_save(opened, live_server):  # noqa: F811
+@pytest.mark.parametrize("theirs", [None, "9"], ids=["another-page", "same-contingency"])
+def test_a_contingency_that_did_not_arrive_goes_on_after_someone_elses_save(opened, live_server, theirs):  # noqa: F811
     context, page, record = opened(at="inputs/capex")
     box = contingency(page)
     box.fill("7")
@@ -963,10 +964,20 @@ def test_a_contingency_that_did_not_arrive_goes_on_after_someone_elses_save(open
     page.locator("[data-frame-save]").click()
     page.wait_for_selector("[data-check-now]")
     page.unroute(calls)
-    save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1600")
+    if theirs is None:
+        save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1600")
+    else:
+        other = elsewhere(context, live_server, record, "inputs/capex")
+        contingency(other).fill(theirs)
+        other.locator("[data-frame-save]").click()
+        status(other, "Saved. Not run yet")
+        go(page, "production")                                          # the answer is read on another page than Costs
     page.locator("[data-check-now]").click()
-    page.wait_for_selector("[data-frame-note]")
+    note = page.locator("[data-frame-note]")
+    note.wait_for()
+    assert ("Saved now: 9 %" in note.inner_text()) is (theirs is not None), note.inner_text()
+    go(page, "costs")
     assert box.input_value() == "7" and box.is_enabled()
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
-    assert box.input_value() == "7" and saved_text(context, live_server, record) == "1600"
+    assert box.input_value() == "7" and (theirs is not None or saved_text(context, live_server, record) == "1600")

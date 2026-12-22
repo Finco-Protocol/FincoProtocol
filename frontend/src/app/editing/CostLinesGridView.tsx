@@ -303,6 +303,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     else void load(true);
   }), [registerDiscard, contKey, data, project, sheet, adoptContingency, load, setContLocked]);
 
+  /** New workspace: what the last read-back found; the header says the same sentence, because Costs may not be the page on screen. */
+  const contMovedText = useRef("");
   function classifyContingencyReadback(back: CostLinesPayload | null): "saved" | "same" | "unread" | "other" {
     const attempt = contAttemptRef.current;
     if (!attempt) return "other";
@@ -351,7 +353,9 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       // The project moved on without this change, so a late copy of the request is refused by its version. The typed value goes on from here.
       const clash = continueContingency(back, base);
       contAttemptRef.current = null; contLockedRef.current = false; setContLocked(false);
-      setContStatus({ tone: "conflict", text: clash ?? "The project was changed by someone else. Your contingency is kept. Save again." });
+      const said = clash ?? "The project was changed by someone else. Your contingency is kept. Save again.";
+      contMovedText.current = said;
+      setContStatus({ tone: "conflict", text: said });
       return "other";
     }
     setContStatus({
@@ -484,7 +488,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     setContBusy(false);
     const okBack = backRes && (backRes as { ok?: unknown }).ok === true ? (backRes as CostLinesPayload) : null;
     const seen = classifyContingencyReadback(okBack);
-    if (framed && seen === "other") return { kind: "refused", message: "The project was changed by someone else. Your contingency is kept. Look at Costs, then save again." };
+    if (framed && seen === "other") return { kind: "refused", message: contMovedText.current };
     return seen === "saved" ? { kind: "saved", hash: contBaseRef.current?.contentHash }
       : { kind: "unknown", message: "We could not confirm the contingency." };
   }) ?? { kind: "refused", message: "A cost save is already in progress." };
@@ -509,7 +513,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       if (seen === "saved") return { kind: "saved", hash: contBaseRef.current?.contentHash };
       if (seen === undefined || seen === "unread") return { kind: "unknown", message: "The saved contingency could not be read." };
       if (seen === "same") unlockContingencyNow();
-      return { kind: "not_saved", message: seen === "other" ? "The project was changed by someone else. Look at Costs, then save again." : undefined };
+      return { kind: "not_saved", message: seen === "other" ? contMovedText.current : undefined };
     },
   } : null);
 
