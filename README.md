@@ -228,7 +228,7 @@ This repository contains only synthetic reference data:
 | --- | --- | --- |
 | Generic Solar Reference | Generic Market A (`XA`) | renewable RWA modelling demonstration |
 | Generic Wind Reference | Generic Market B (`XB`) | renewable RWA modelling demonstration |
-| Generic Storage Reference | Generic Market C (`XC`) | storage / BESS reference capability (view-only; runtime not released) |
+| Generic Storage Reference | Generic Market C (`XC`) | standalone grid-merchant battery modelling demonstration (view-only reference; start a new Storage project to model your own) |
 | Generic Data Center Reference | Generic Market D (`XD`) | data-center RWA modelling demonstration |
 | Generic EV Charging Hub Reference | Generic Market E (`XE`) | EV charging RWA modelling demonstration |
 
