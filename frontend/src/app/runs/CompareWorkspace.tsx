@@ -1,3 +1,4 @@
+import { SCENARIO_LOAN_NOTE } from "../analysis/LoanInCases";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, dedicatedPrecision, reportCell, reportDelta } from "../reportFormatting";
 import { resolveRowFormat } from "../units";
@@ -60,7 +61,7 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
   return (
     <section className="rx-card" aria-label="Run comparison" data-compare-state={busy ? "LOADING" : error ? "ERROR" : matching ? "READY" : "IDLE"}>
       <h2>Compare Runs <span className="rcm-badge">COMMITTED EVIDENCE · READ-ONLY</span></h2>
-      <p className="rx-note">Comparing {historyIds.length} committed Runs. Nothing here saves, runs or changes the project; a metric a Run did not persist is shown as unavailable.</p>
+      <p className="rx-note">Comparing {historyIds.length} committed Runs. Nothing here saves, runs or changes the project; a metric a Run did not persist is shown as unavailable. <span data-debt-basis="SCENARIO">{SCENARIO_LOAN_NOTE}</span></p>
       <div className="rcm-table-actions"><button type="button" className="rx-button rx-button-secondary" data-compare-clear="true" onClick={onClear}>Clear selection</button></div>
       {busy && <p className="rx-note" role="status" data-compare-loading="true">Reading the selected committed evidence…</p>}
       {error && <p className="rx-status rx-status-error" role="alert" data-compare-error={error.code}>{error.message}</p>}

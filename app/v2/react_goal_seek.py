@@ -315,7 +315,7 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
             "lower_bound": result.lower_bound, "upper_bound": result.upper_bound,
             "bracket_lower": result.bracket_lower, "bracket_upper": result.bracket_upper,
         },
-        "budgets": _budgets(), "apply": None,
+        "budgets": _budgets(), "apply": None, "debt": goal_seek_debt(result, evaluator),
         "provenance": "Every candidate is the original run_project on the saved Working Copy with only the tariff replaced; "
                       "nothing was saved and no Run was recorded.",
     }
@@ -327,6 +327,21 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
                                 request, _candidate(record.project_code, result.solve_field_id, repr(float(result.solved_input_value)),
                                                     content_after or content_before, workbook_version), purpose=PURPOSE)}
     return _json(payload)
+
+
+def goal_seek_debt(result, evaluator) -> dict[str, Any]:
+    """N-01: the loan of the two runs shown, read from those runs. A tariff that was not evaluated is said to be not available."""
+    from app.services.case_debt import basis_of, debt_view
+    from app.v2.output_metric_projection import _apply_fmt, _safe_float
+
+    def at(tariff) -> dict[str, Any]:
+        output = evaluator.output_at(tariff)
+        dscr = _safe_float(((output or {}).get("kpis") or {}).get("min_dscr"))
+        return dict(debt_view(output), min_dscr=_apply_fmt(dscr, "ratio") if dscr is not None else None)
+
+    outputs = [evaluator.output_at(t) for t in (result.started_from_value, result.solved_input_value)]
+    return {"basis": basis_of(outputs), "started": at(result.started_from_value),
+            "solved": None if result.solved_input_value is None else at(result.solved_input_value)}
 
 
 def _candidate(project: str, field_id: str, value: str, content_hash: str, workbook_version: str) -> str:

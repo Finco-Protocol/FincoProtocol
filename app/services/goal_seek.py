@@ -746,6 +746,7 @@ def make_canonical_evaluator(
     """
     from dataclasses import replace as _dc_replace
     regimes = {}
+    outputs_at = {}
 
     def _with_tariff(pi: Any, tariff: float) -> Any:
         if getattr(pi.revenue, "multistream_config_json", ""):
@@ -774,6 +775,7 @@ def make_canonical_evaluator(
         values: list[Optional[float]] = []
         for tariff, out in zip(tariffs, outputs):
             regimes[float(tariff)] = out.get("regime") if isinstance(out, dict) else None
+            outputs_at[float(tariff)] = out if isinstance(out, dict) else None
             if not isinstance(out, dict) or "error" in out:
                 values.append(None)
                 continue
@@ -786,4 +788,6 @@ def make_canonical_evaluator(
         return values
 
     _evaluate.regime_at = lambda tariff: regimes.get(float(tariff))
+    #: Read-only: the worker output of a tariff that WAS evaluated (N-01 reports the loan of that very run), else None.
+    _evaluate.output_at = lambda tariff: None if tariff is None else outputs_at.get(float(tariff))
     return _evaluate
