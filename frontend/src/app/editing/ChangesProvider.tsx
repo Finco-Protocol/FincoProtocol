@@ -14,10 +14,11 @@ import {
   type ReactNode,
 } from "react";
 import {
-  conflicted, countBySection, editId, initialState, invalid, orderedEdits, pendingReducer, totalCount,
+  conflicted, countBySection, editId, initialState, initialStateWithDocuments, invalid, orderedEdits, pendingReducer, totalCount,
   blockingReason, type DocumentSource, type EditConflict, type EditIdentity, type EditSection, type PendingAction, type PendingEdit,
   type PendingState, type StageInput,
 } from "./pendingEdits";
+import { useFramed } from "../frame/layout";
 
 export interface ChangesApi {
   /** True for the shell's ONE provider (its total is reported to the leave guard once); false for a private fallback provider. */
@@ -54,7 +55,7 @@ export interface ChangesApi {
 const ChangesContext = createContext<ChangesApi | null>(null);
 
 export function ChangesProvider({ identity, children, shell = false }: { identity: EditIdentity | null; children: ReactNode; shell?: boolean }) {
-  const [state, dispatch] = useReducer(pendingReducer, identity, initialState);
+  const [state, dispatch] = useReducer(pendingReducer, identity, useFramed() ? initialStateWithDocuments : initialState);
   const identityKey = identity ? `${identity.projectId}|${identity.activeScenario}|${identity.contentHash}` : "";
   const first = useRef(true);
   // A new canonical identity (reload, committed change elsewhere, scenario switch) is re-read, never rebased silently:

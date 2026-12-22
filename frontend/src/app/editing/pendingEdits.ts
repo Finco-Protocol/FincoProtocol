@@ -80,12 +80,17 @@ export interface PendingState {
   documentSources: Partial<Record<EditSection, DocumentSource>>;
   /** In-memory editor state paired with this exact document; never included in the Save All request. */
   editorDrafts: Partial<Record<EditSection, string>>;
+  /** New workspace: Undo and Redo bring back the documents that belong to a step. Without it the documents stay as they are. */
+  documentHistory?: true;
 }
 
 export const HISTORY_LIMIT = 100;
 
 export const initialState = (identity: EditIdentity | null = null): PendingState =>
   ({ identity, edits: {}, past: [], future: [], counter: 0, lastKey: null, documents: {}, documentSources: {}, editorDrafts: {} });
+/** The state of the new workspace: Undo and Redo also bring back the documents. */
+export const initialStateWithDocuments = (identity: EditIdentity | null = null): PendingState =>
+  ({ ...initialState(identity), documentHistory: true });
 
 export const editId = (section: EditSection, key: string) => `${section}:${key}`;
 
@@ -117,11 +122,13 @@ export type PendingAction =
   | { type: "committed"; ids: string[]; identity: EditIdentity };
 
 type StagedDocuments = Pick<PendingState, "documents" | "documentSources" | "editorDrafts">;
-/** The documents that belong to an edit set, so Undo / Redo brings back both. A step without a record leaves the documents as they are. */
+/** The documents that belong to an edit set, so Undo / Redo brings back both. Every edit set has a record; a document that an editor
+ *  publishes right after its edits replaces the one of that set. */
 const documentsOf = new WeakMap<object, StagedDocuments>();
 const withDocuments = (state: PendingState): PendingState => {
-  const kept = documentsOf.get(state.edits);
-  return kept ? { ...state, documents: kept.documents, documentSources: kept.documentSources, editorDrafts: kept.editorDrafts } : state;
+  if (!state.documentHistory) return state;
+  const kept = documentsOf.get(state.edits) ?? { documents: {}, documentSources: {}, editorDrafts: {} };
+  return { ...state, documents: kept.documents, documentSources: kept.documentSources, editorDrafts: kept.editorDrafts };
 };
 
 /** A section document only lives while that section still has edits. */
@@ -152,6 +159,14 @@ function applyStage(edits: Record<string, PendingEdit>, input: StageInput, count
 }
 
 export function pendingReducer(state: PendingState, action: PendingAction): PendingState {
+  const next = reduce(state, action);
+  if (next.documentHistory && (action.type === "document" || !documentsOf.has(next.edits))) {
+    documentsOf.set(next.edits, { documents: next.documents, documentSources: next.documentSources, editorDrafts: next.editorDrafts });
+  }
+  return next;
+}
+
+function reduce(state: PendingState, action: PendingAction): PendingState {
   switch (action.type) {
     case "stage": {
       const id = editId(action.edit.section, action.edit.key);
@@ -249,7 +264,6 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
           ? { projectId: state.identity.projectId, activeScenario: state.identity.activeScenario, contentHash: state.identity.contentHash } : undefined);
         if (source) documentSources[action.section] = source; else delete documentSources[action.section];
       }
-      documentsOf.set(state.edits, { documents, documentSources, editorDrafts });
       return { ...state, documents, documentSources, editorDrafts };
     }
     case "committed": {

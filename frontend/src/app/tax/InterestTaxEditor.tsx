@@ -277,6 +277,35 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
     });
   }
 
+  /** The project was saved by someone else. The draft goes on when these terms did not change; otherwise the user decides. */
+  async function continueDraft(): Promise<StepResult> {
+    let current: Payload;
+    try { current = await read(); } catch {
+      setLocked(true);
+      const message = "The project changed and the saved tax terms could not be read. Your terms are kept.";
+      setNotice({ text: message, error: true });
+      return { kind: "refused", message };
+    }
+    const same = Boolean(payload) && JSON.stringify(current.effective) === JSON.stringify(payload?.effective);
+    if (same) setPayload(current); else setLocked(true);
+    const message = same ? "The project was changed by someone else. Your tax terms are kept. Save again."
+      : "Someone else changed the interest tax terms. Yours are kept. Choose on the Tax page which ones to use.";
+    setNotice({ text: message, error: true });
+    return { kind: "refused", message };
+  }
+
+  async function keepMine() {
+    await singleFlight(async () => {
+      try {
+        const current = await read();
+        if (!active.current) return;
+        setPayload(current);
+        setLocked(false);
+        setNotice({ text: "Your terms are kept and not saved yet.", error: false });
+      } catch { setNotice({ text: "The saved tax terms could not be read. Try again.", error: true }); }
+    });
+  }
+
   async function submit(action: "save" | "clear" | "inherit"): Promise<StepResult> {
     if (!payload?.editable || !draft || locked || saving) return { kind: "refused", message: "The interest tax terms cannot be saved now." };
     let config: Config | null = null;
@@ -308,6 +337,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
         if (response.status >= 500) throw new Error("Unknown save outcome");
         const result = await response.json();
         if (!response.ok) {
+          if (response.status === 409 && framed) return await continueDraft();
           if (response.status === 409) setLocked(true);
           const message = typeof result.detail === "string" ? result.detail : "The assumptions could not be saved.";
           setNotice({ text: message, error: true });
@@ -357,7 +387,8 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
     <h2>Interest deductibility</h2>
     <p className="rx-note">Thin capitalization is unavailable. These settings affect tax deductions. The SHL agreement controls contractual interest. A deductible share is not a reduction in cash owed to the sponsor. Tax expense and tax cash paid are distinct; inspect the committed Run for the cash effect.</p>
     {notice && <p role={notice.error ? "alert" : "status"}>{notice.text}</p>}
-    {locked && <button type="button" className="rx-button" disabled={saving} onClick={() => void reconcile()}>Read saved assumptions</button>}
+    {locked && <button type="button" className="rx-button" disabled={saving} onClick={() => void reconcile()}>{framed ? "Use the saved terms" : "Read saved assumptions"}</button>}
+    {locked && framed && <button type="button" className="rx-button" disabled={saving} data-tax-keep="true" onClick={() => void keepMine()}>Keep my terms</button>}
     {payload && draft && <>
       <p className="rx-note">{payload.scenario_name || "Base Case"} · {payload.scenario_override ? "Scenario override" :
         payload.scenario_edit && payload.configured ? "Inherited from Base Case" : payload.configured ? "Saved assumptions" : "Model settings"}</p>

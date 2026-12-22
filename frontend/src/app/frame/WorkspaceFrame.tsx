@@ -1,6 +1,6 @@
 // B1a: the header of the new workspace. One count, one sentence, one Save. It holds no project value and calculates nothing:
 // Save calls the existing server writers in a fixed order, Run is the existing Run control.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BessRunConfirmation } from "../bess/BessRunConfirmation";
 import { useChanges } from "../editing/ChangesProvider";
 import { ReportPrecisionControl } from "../ReportPrecision";
@@ -48,6 +48,8 @@ export interface FrameHeaderProps {
   financingRunBlock?: WorkspacePayload["financing_run_block"];
   onRan: (run: ConfirmedRun) => Promise<void>;
   onReload: () => void;
+  /** The page may not be changed while a save is on its way or not confirmed: the reply speaks for exactly the values that were sent. */
+  onLock: (locked: boolean) => void;
   onNavigate: (destination: WorkspaceDestination) => void;
   onLibrary: () => void;
   inputs: InputsPayload | null;
@@ -158,12 +160,24 @@ export function FrameHeader(props: FrameHeaderProps) {
     } finally { setChecking(false); }
   };
 
+  const holding = saving || unknown !== null || checking;
+  const { onLock } = props;
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (holding) { focused.current = document.activeElement as HTMLElement | null; onLock(true); return; }
+    onLock(false);
+    const back = focused.current; focused.current = null;
+    if (back) window.setTimeout(() => { if (document.contains(back) && (document.activeElement === document.body || document.activeElement === null)) back.focus({ preventScroll: true }); }, 0);
+  }, [holding, onLock]);
+  const lockedNow = useRef(false);
+  lockedNow.current = saving || control.running || runWhen !== null || unknown !== null || checking;
+
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || document.querySelector('[aria-modal="true"]')) return;
       const key = event.key.toLowerCase();
       if (key === "s" && !event.shiftKey) { event.preventDefault(); void saveRef.current(false); return; }
-      if (key === "z" && !isTextBox(event.target)) { event.preventDefault(); if (event.shiftKey) changes.redo(); else changes.undo(); }
+      if (key === "z" && !isTextBox(event.target)) { event.preventDefault(); if (lockedNow.current || inFlight.current) return; if (event.shiftKey) changes.redo(); else changes.undo(); }
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);

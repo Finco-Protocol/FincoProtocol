@@ -132,7 +132,7 @@ export function EditTable(props: EditTableProps) {
     const closed = rows.filter((r) => selected.has(r.id) && (r.cells[column.id]?.fixed || r.cells[column.id]?.choices?.find((c) => c.value === read.value)?.disabled));
     if (closed.length) { setMessage({ text: `${column.label} cannot be changed for ${closed.map((r) => r.name).join(", ")}. Nothing was changed.`, error: true }); return; }
     props.onLeave();
-    props.onChange(chosen.map((rowId) => ({ rowId, columnId: column.id, value: read.value })));
+    props.onChange(chosen.map((rowId) => ({ rowId, columnId: column.id, value: read.value, typed: bulk.text })));
     props.onLeave();
     setMessage({ text: `${column.label} set for ${chosen.length} ${noun}${chosen.length === 1 ? "" : "s"}. Not saved yet.`, error: false });
   };

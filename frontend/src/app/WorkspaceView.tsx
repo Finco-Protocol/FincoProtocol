@@ -197,6 +197,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [timingOpen, setTimingOpen] = useState(true);
   /** New workspace: input pages stay open (hidden) once visited. */
   const seenRef = useRef({ inputs: false, financing: false });
+  const [held, setHeld] = useState(false);
   const [searched, setSearched] = useState(false);
   // FINCO53E-A: a pending "focus the construction start" intent never survives a project or workspace-route change.
   useEffect(() => () => cancelTimingFocus(), [project, section]);
@@ -902,7 +903,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
             workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy} reconciliationBlocked={runRefresh !== "idle"}
-            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onNavigate={navigateTo}
+            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
             {extensions?.renderChanges?.(extensionContext)}
@@ -910,7 +911,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               {pageInfo && pageInfo.parts.length > 1 && <nav aria-label={pageInfo.label} className="wsf-parts">{pageInfo.parts.map((part) => (
                 <a key={part.destination} href={`#${part.destination}`} aria-current={part.destination === destination ? "page" : undefined} onClick={go(part.destination)}>{part.label}</a>))}</nav>}</div>
             {alerts}
-            <div className="wsv2-content" id="wsv2-content">
+            <div className="wsv2-content" id="wsv2-content" data-held={held || undefined} {...(held ? { inert: "" } : {})}>
               <div key={`scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
                 {section === "overview" && <OverviewToFix workspace={workspace} inputs={displayedInputs} onNavigate={navigateTo} />}
                 {overviewBlock()}

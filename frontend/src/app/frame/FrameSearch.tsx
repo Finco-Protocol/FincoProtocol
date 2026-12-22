@@ -41,7 +41,7 @@ function openControls(technology: string): SearchEntry[] {
       if (name) out.push({ id: `contract:${name}`, label: name, where: `${pageLabel(page)}, contract`, words: ["contract"], target: { destination: pageDestination(page), by: { kind: "contract", id: name } } });
     });
     host.querySelectorAll<HTMLInputElement>(`${CONTROL}, [data-revenue-curves-editor] button`).forEach((el) => {
-      if (el.disabled || el.readOnly || el.closest("[data-edit-table], [role='dialog'], table[role='grid']") || hiddenInPage(el, host)) return;
+      if (el.matches(":disabled") || el.readOnly || el.closest("[data-edit-table], [role='dialog'], table[role='grid']") || hiddenInPage(el, host)) return;
       const field = el.dataset.fieldId;
       const label = field ? text(el.closest("tr")?.querySelector("th, td")) || labelOf(el) : el.tagName === "BUTTON" ? text(el) : labelOf(el);
       if (!label) return;
@@ -60,7 +60,7 @@ const find = (by: NonNullable<SearchTarget["by"]>): HTMLElement | null => {
   const all = by.kind === "field" ? `[data-field-id="${id}"]` : by.kind === "line" ? `[data-line="${id}"] input, [data-line="${id}"] button, [data-base-row="${id}"] input`
     : by.kind === "mark" ? `[data-search-mark="${id}"]` : `[data-row="${id}"] [data-cell='name'], [data-open-row]`;
   const found = Array.from(document.querySelectorAll<HTMLElement>(all));
-  return found.find((el) => !(el as HTMLInputElement).disabled && el.tagName !== "OUTPUT"
+  return found.find((el) => !el.matches(":disabled") && el.tagName !== "OUTPUT"
     && (by.kind !== "contract" || el.dataset.cell === "name" || text(el.querySelector("strong")) === by.id)) ?? null;
 };
 

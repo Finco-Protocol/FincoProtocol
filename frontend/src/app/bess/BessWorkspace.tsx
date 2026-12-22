@@ -128,13 +128,15 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [ack, setAck] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
   const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
-  const dirtyRef = useRef(false); dirtyRef.current = dirty || costDirty;
+  const framed = useFramed();
+  // New workspace: reviewed starting values are a change to save, although no value was typed.
+  const unsaved = dirty || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
+  const dirtyRef = useRef(false); dirtyRef.current = unsaved || costDirty;
   const lockedRef = useRef(false); lockedRef.current = locked;
   const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const singleFlight = useSingleFlight();
-  const framed = useFramed();
 
   // A superseded or aborted read can never overwrite a newer one, and a read for another project is never shown.
   const read = useCallback(async (): Promise<BessRead | null> => {
@@ -178,7 +180,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }, [project]);
   useEffect(() => { void load(false); }, [load, reloadKey]);
   useEffect(() => () => { sequence.current += 1; controller.current?.abort(); }, []);
-  useReportDirty("bess-contract", dirty ? 1 : 0);
+  useReportDirty("bess-contract", unsaved ? 1 : 0);
   useReportPending("bess-contract", busy || locked);
   const registerDiscard = useRegisterDiscard();
   useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
@@ -285,7 +287,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }
 
   useSeparateWriter(framed && data ? {
-    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty, hash: latest?.save.content_hash ?? null,
+    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved, hash: latest?.save.content_hash ?? null,
     save: async () => {
       if (data.starting_values && !ack) {
         const text = "Confirm on the Battery page that you reviewed the starting values, then save.";
@@ -391,7 +393,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
             setCostDirty(false); setStatus({ tone: "ok", text });
             if (!framed) { onSaved(); void load(true); return undefined; }
             // Clean here: the battery draft was saved before the cost lines, or was never open.
-            if (dirtyRef.current && dirty) await load(false); else await load(true);
+            if (dirtyRef.current && unsaved) await load(false); else await load(true);
             const hash = dataRef.current?.save.content_hash;
             rememberOwnSave(hash); onSaved();
             return hash;

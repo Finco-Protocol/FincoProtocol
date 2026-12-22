@@ -563,3 +563,126 @@ def test_search_says_when_nothing_is_found_and_never_lists_a_locked_value(opened
     page.locator("[data-found]").first.click()
     page.wait_for_selector("[data-frame-page='funding'], [data-frame-page='debt']")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+# ── nothing typed is lost, nothing unseen is saved ──────────────────────────
+
+def test_undo_across_two_pages_saves_the_contract_that_is_shown(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/revenue")
+    add_contract(page, price="55")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    cell(page, 0, "price").fill("60")
+    set_and_leave(page, "production", HOURS, "1525")
+    go(page, "revenue")
+    cell(page, 0, "price").fill("70")
+    page.locator("[data-frame-undo]").click()
+    page.wait_for_function("() => document.querySelector(\"[data-edit-table='contract'] [data-cell='price']\").value === '60'")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    raw = api(context, live_server, f"/v2/model-react/revenue?project={record.project_code}")["contracts"]["raw"]
+    assert json.loads(raw)["streams"][0]["price_eur_mwh"] == 60
+    assert saved_text(context, live_server, record) == "1525"
+
+
+def set_and_leave(page, page_id, field_id, value):
+    go(page, page_id)
+    set_field(page, field_id, value)
+    page.locator("h1").click()
+
+
+def test_the_page_waits_while_a_save_is_open_and_the_cursor_comes_back(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/technical")
+    set_field(page, HOURS, "1525")
+    held = []
+    page.route(SAVE_ALL, lambda r: held.append(r))
+    page.keyboard.press("Control+s")
+    page.wait_for_selector("[data-held]")
+    page.keyboard.type("9")
+    page.keyboard.press("Control+z")
+    assert field(page, HOURS).input_value() == "1525"
+    page.wait_for_timeout(300)
+    held[0].continue_()
+    status(page, "Saved")
+    page.wait_for_function("id => document.activeElement?.dataset.fieldId === id", arg=HOURS)
+    assert saved_text(context, live_server, record) == "1525" and page.locator("[data-held]").count() == 0
+
+
+def co2_on(page, price):
+    if not page.locator("[data-co2-enabled-select]").is_visible():
+        page.locator("[data-co2-toggle]").click()
+    page.locator("[data-co2-enabled-select]").select_option(index=1)
+    page.locator("[data-co2-scalar-input]").fill(price)
+
+
+@pytest.mark.parametrize("reply", ["refused", "cut"])
+def test_a_price_saved_by_someone_else_never_replaces_the_typed_one(opened, live_server, reply):  # noqa: F811
+    context, page, record = opened(at="inputs/revenue")
+    co2_on(page, "7")
+    other = context.new_page()
+    other.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/revenue")
+    other.wait_for_selector("[data-co2-toggle]")
+    co2_on(other, "5")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    if reply == "cut":
+        page.route("**/v2/model-react/revenue/curves*", lambda r: r.abort() if r.request.method == "POST" else r.fallback())
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector(f"[data-save-report='{'refused' if reply == 'refused' else 'unknown'}']")
+    if reply == "cut":
+        page.unroute("**/v2/model-react/revenue/curves*")
+        page.locator("[data-check-now]").click()
+        page.wait_for_selector("[data-frame-note='error']")
+        assert "was not saved" in page.locator("[data-frame-note]").inner_text()
+    assert page.locator("[data-co2-scalar-input]").input_value() == "7"
+    status(page, "not saved")
+    page.wait_for_selector("[data-curves-unresolved-lock]")
+    page.locator("[data-frame-save]").click()                         # the other price has to be seen first
+    page.wait_for_function("() => document.querySelector('[data-save-reason]')?.textContent.includes('saved prices changed')")
+    page.locator("[data-curves-ack-unlock]").click()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    curves = api(context, live_server, f"/v2/model-react/revenue/curves?project={record.project_code}")["curves"]
+    assert float(curves["co2"]["scalar_eur_mwh"]) == 7
+
+
+def test_tax_terms_continue_after_someone_else_saved_something_else(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/tax")
+    stage_tax_limit(page)
+    other = context.new_page()
+    other.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/technical")
+    set_field(other, HOURS, "1525")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert "Save again" in page.locator("[data-save-reason]").inner_text()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    assert saved_text(context, live_server, record) == "1525"
+
+
+def test_the_starting_plan_of_a_battery_is_saved_after_it_was_reviewed(opened, live_server, monkeypatch):  # noqa: F811
+    import app.services.reference_seed_service as seeds
+    monkeypatch.setattr(seeds, "create_reference_seeded_project", lambda user_id, requested_name, **_: seeds.create_storage_project_once(
+        user_id=user_id, requested_name=requested_name, capacity_mw=20.0, country_market="HR", create_request_id="0b1c2d3e-0000-4000-8000-000000000001")[0])
+    _, page, _ = opened("storage", at="inputs/technical")
+    page.locator("[data-bess-ack]").wait_for()
+    assert page.locator("[data-frame-save]").is_disabled()
+    page.locator("[data-bess-ack]").check()
+    status(page, "1 change not saved")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert page.locator("[data-bess-ack]").count() == 0
+
+
+def test_search_does_not_list_a_control_of_a_locked_form(opened, live_server):  # noqa: F811
+    def lock(route):
+        reply = route.fetch()
+        route.fulfill(response=reply, body=json.dumps({**reply.json(), "editable": False}))
+    _, page, _ = opened()
+    page.route("**/v2/model-react/tax/interest?*", lock)
+    search(page, "annual interest limit")
+    page.wait_for_timeout(2500)
+    assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Annual interest limit" in t]

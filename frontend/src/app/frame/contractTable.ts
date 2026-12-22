@@ -3,7 +3,7 @@
 import { formatDecimal, parseDecimal, shift } from "../editing/decimal";
 import { toCanonical, toDisplay } from "../editing/percent";
 import { newRevenueStream, type ContractModel, type StreamDraft } from "../workflow/ModelWorkflowValidation";
-import type { CellColumn, PasteCheck } from "./paste";
+import { unitOf, type CellColumn, type PasteCheck } from "./paste";
 import type { TableCell } from "./EditTable";
 
 type Kind = "ppa" | "merchant" | "cfd";
@@ -19,9 +19,9 @@ export const contractColumns: readonly CellColumn[] = [
   { id: "quantity", label: "Quantity", kind: "choice", choices: [
     { value: "share", label: "Share", aliases: ["Share, %", "%"] }, { value: "mwh", label: "MWh a year", aliases: ["MWh"] },
     { value: "gwh", label: "GWh a year", aliases: ["GWh"] }, { value: "rest", label: LEFT, aliases: ["Rest"] }] },
-  { id: "amount", label: "Share, % or amount", kind: "number", aliases: ["Share", "Share, %", "Share %", "Amount"] },
-  { id: "price", label: "Price, €/MWh", kind: "number", aliases: ["Price", "Tariff"] },
-  { id: "rise", label: "Rise, % a year", kind: "percent", aliases: ["Rise", "Rise, %", "Indexation"] },
+  { id: "amount", label: "Share, % or amount", kind: "number", units: ["%", "MWh", "GWh"], aliases: ["Share", "Share, %", "Share %", "Amount"] },
+  { id: "price", label: "Price, €/MWh", kind: "number", units: ["€", "EUR", "€/MWh", "EUR/MWh"], aliases: ["Price", "Tariff"] },
+  { id: "rise", label: "Rise, % a year", kind: "percent", units: ["%"], aliases: ["Rise", "Rise, %", "Indexation"] },
 ];
 
 const isAnnual = (s: StreamDraft) => s.annual_amount.trim() !== "" || s.annual_unit !== "";
@@ -71,8 +71,8 @@ const typePatch = (kind: Kind): Partial<StreamDraft> => ({ type: kind, volume_sh
   merchantVolume: kind === "merchant" ? "share" : undefined, reference_stream_id: kind === "cfd" ? "" : undefined, ...(kind === "cfd" ? { indexation_rate: "0" } : {}),
   ...(kind === "merchant" ? {} : { capture_rate: "" }) });
 
-/** The draft change for one cell. `error`: the text is a number but not a possible one for this cell. */
-export function contractChange(s: StreamDraft, columnId: string, value: string): { patch: Partial<StreamDraft>; field: keyof StreamDraft; error?: string } {
+/** The draft change for one cell. `raw`: the text as typed or pasted; a unit in it must be the unit of this contract. `error`: the text is a number but not a possible one for this cell. */
+export function contractChange(s: StreamDraft, columnId: string, value: string, raw = ""): { patch: Partial<StreamDraft>; field: keyof StreamDraft; error?: string } {
   const field = fieldOf(s, columnId);
   switch (columnId) {
     case "type": return { field, patch: value === "" || value === s.type ? {} : typePatch(value as Kind) };
@@ -84,6 +84,10 @@ export function contractChange(s: StreamDraft, columnId: string, value: string):
         ...(s.type === "merchant" ? { merchantVolume: value === "rest" ? "residual" as const : "share" as const } : {}) } };
     }
     case "amount": {
+      const unit = unitOf(raw), own = isAnnual(s) ? (s.annual_unit === "GWh" ? "GWh" : "MWh") : "%";
+      if (unit !== null && unit.toLowerCase() !== own.toLowerCase()) {
+        return { field, patch: { [field]: "" }, error: `${unit} does not match the quantity of this contract (${own}).` };
+      }
       if (isAnnual(s) || value === "") return { field, patch: isAnnual(s) ? { annual_amount: value } : { volume_share: "" } };
       const ratio = toCanonical(value, ".");
       return ratio.ok ? { field, patch: { volume_share: ratio.canonical } } : { field, patch: { volume_share: "" }, error: "Use a share from 0 to 100." };
@@ -97,23 +101,33 @@ export function contractChange(s: StreamDraft, columnId: string, value: string):
   }
 }
 
-/** A new name is followed by the contracts that refer to it. */
-export function renameContract(model: ContractModel, i: number, name: string): ContractModel {
+/** While a name is being typed it can be empty or equal to another contract. Which contracts follow it is then known only from here. */
+export type RenameMemory = Map<string, { last: string; followers: ReadonlySet<string> }>;
+
+/** A new name is followed by the contracts that refer to this row, also when the name passes through an empty or a taken one. */
+export function renameContract(model: ContractModel, i: number, name: string, memory: RenameMemory): ContractModel {
+  const keyOf = (k: number) => model.streams[k].uiKey ?? `#${k}`;
   const before = model.streams[i].id;
-  const only = before !== "" && model.streams.filter((s) => s.id === before).length === 1;
+  const clear = before !== "" && model.streams.filter((s) => s.id === before).length === 1;
+  const known = memory.get(keyOf(i));
+  const followers: ReadonlySet<string> = clear
+    ? new Set(model.streams.flatMap((s, k) => s.type === "cfd" && s.reference_stream_id === before ? [keyOf(k)] : []))
+    : known?.last === before ? known.followers : new Set<string>();
+  memory.set(keyOf(i), { last: name, followers });
   return { ...model, streams: model.streams.map((s, k) => k === i ? { ...s, id: name }
-    : only && s.type === "cfd" && s.reference_stream_id === before ? { ...s, reference_stream_id: name } : s) };
+    : s.type === "cfd" && s.reference_stream_id === before && followers.has(keyOf(k)) ? { ...s, reference_stream_id: name } : s) };
 }
 
 /** Enters checked rows as one change, or nothing. `from`: first shown row to fill; null = the same name changes a contract, a new name adds one. */
 export function contractsFromPaste(model: ContractModel, order: readonly number[], check: PasteCheck, from: number | null,
   window: { start: string; end: string } | null): { model: ContractModel; touched: string[] } | { problem: string } {
   let next = model;
+  const names: RenameMemory = new Map();
   const touched: string[] = [];
   if (from === null) {
-    const names = check.rows.map((r) => r.cells.name?.value ?? "");
-    if (names.some((n) => n === "")) return { problem: `Row ${names.indexOf("") + 1} has no contract name.` };
-    const twice = names.find((n, k) => names.indexOf(n) !== k);
+    const given = check.rows.map((r) => r.cells.name?.value ?? "");
+    if (given.some((n) => n === "")) return { problem: `Row ${given.indexOf("") + 1} has no contract name.` };
+    const twice = given.find((n, k) => given.indexOf(n) !== k);
     if (twice) return { problem: `${twice} is there twice.` };
   }
   for (const [r, row] of check.rows.entries()) {
@@ -139,10 +153,10 @@ export function contractsFromPaste(model: ContractModel, order: readonly number[
         if (cell.fixed || !cell.choices?.some((c) => c.value === text && !c.disabled)) return { problem: `Row ${r + 1}: ${label} cannot be changed for ${s.id}.` };
       }
       if (id === "type" && text === "") continue;
-      const { patch, field, error } = contractChange(s, id, text);
+      const { patch, field, error } = contractChange(s, id, text, row.cells[id]?.raw);
       if (error) return { problem: `Row ${r + 1}, ${label}: ${error}` };
       touched.push(`${i}.${field}`);
-      next = id === "name" ? renameContract(next, i, text) : { ...next, streams: next.streams.map((x, k) => (k === i ? { ...x, ...patch } : x)) };
+      next = id === "name" ? renameContract(next, i, text, names) : { ...next, streams: next.streams.map((x, k) => (k === i ? { ...x, ...patch } : x)) };
     }
   }
   if (next.streams.length > 24) return { problem: "A project can have at most 24 contracts." };

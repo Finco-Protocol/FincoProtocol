@@ -13,7 +13,7 @@ import { useFramed } from "../frame/layout";
 import type { PasteCheck } from "../frame/paste";
 import type { StepResult } from "../frame/saveInOrder";
 import { SAVE_TRIED, rememberOwnSave, useSeparateWriter, WRITER_ORDER, type CheckResult } from "../frame/writers";
-import { contractCells, contractChange, contractColumns, contractsFromPaste, renameContract } from "../frame/contractTable";
+import { contractCells, contractChange, contractColumns, contractsFromPaste, renameContract, type RenameMemory } from "../frame/contractTable";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { saveRevenueContracts } from "../api";
 import { PercentInput } from "../editing/PercentInput";
@@ -122,6 +122,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
 
   // WS-2: staged contract edits live in the shell's pending-change store, so they survive moving between sections.
   const store = useOptionalChanges();
+  const renames = useRef<RenameMemory>(new Map());
   const framed = useFramed();
   const storeRef = useRef(store);
   storeRef.current = store;
@@ -702,12 +703,12 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
       for (const c of list) {
         const i = at.get(c.rowId);
         if (i === undefined) continue;
-        const { patch, field, error } = contractChange(next.streams[i], c.columnId, c.error ? "" : c.value);
+        const { patch, field, error } = contractChange(next.streams[i], c.columnId, c.error ? "" : c.value, c.typed);
         const key = `${i}.${field}`;
         const wrong = c.error ?? error;
         if (wrong) bad.push([key, wrong, c.typed ?? c.value]); else good.push(key);
         if (c.columnId === "quantity") good.push(`${i}.volume_share`, `${i}.annual_amount`);
-        next = c.columnId === "name" ? renameContract(next, i, c.error ? next.streams[i].id : c.value)
+        next = c.columnId === "name" ? renameContract(next, i, c.error ? next.streams[i].id : c.value, renames.current)
           : { ...next, streams: next.streams.map((s, k) => (k === i ? { ...s, ...patch } : s)) };
       }
       setPctErrors((prev) => ({ ...omit(prev, good), ...Object.fromEntries(bad.map(([k, e]) => [k, e])) }));

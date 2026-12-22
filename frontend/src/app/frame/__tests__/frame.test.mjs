@@ -9,11 +9,11 @@ import { build } from 'esbuild';
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
 await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
-  export * as Table from './contractTable'; export * as Search from './search'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
 await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
-const { Save, Count, Pages, Paste, Table, Search, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
+const { Save, Count, Pages, Paste, Table, Search, Keep, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
 test.after(() => rm(output, { recursive: true, force: true }));
 
 const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
@@ -98,7 +98,7 @@ test('contracts: a paste changes by name, adds new names, or changes nothing', (
   assert.match(paste('Contract\tPrice\nA\t1\nA\t2').problem, /twice/);
   assert.match(paste('Contract\tPrice\n\t1').problem, /no contract name/);
   assert.match(paste('A\nB\nC\nD', 0).problem, /past the end/);
-  assert.equal(Table.renameContract(m, 1, 'Market').streams[2].reference_stream_id, 'Market', 'a hedge follows the new name');
+  assert.equal(Table.renameContract(m, 1, 'Market', new Map()).streams[2].reference_stream_id, 'Market', 'a hedge follows the new name');
 });
 
 test('search: every word must match, other names work, locked fields are not its business', () => {
@@ -125,4 +125,39 @@ test('a changed cost note is sent as a note, never as an amount', () => {
   assert.equal(built.ok, true, built.reason);
   const [line] = built.request.cost_lines;
   assert.deepEqual([line.label, line.amount_keur, line.notes], ['Cables', '120', 'Quote 7']);
+});
+
+test('undo brings back the contract document of that step, also after a change on another page', () => {
+  const identity = { projectId: 'p', workbookVersion: 'v', contentHash: 'h', activeScenario: null, lastRunSnapshotId: null };
+  const run = (initial) => {
+    let s = initial;
+    const price = (v) => { s = S.pendingReducer(s, { type: 'replaceSection', section: 'ppa', edits: [{ section: 'ppa', key: 'a:price', label: 'P', unit: '', baseline: '55', value: v }] });
+      s = S.pendingReducer(s, { type: 'document', section: 'ppa', json: v }); };
+    price('60');
+    s = S.pendingReducer(s, { type: 'stage', edit: { section: 'inputs', key: 'h', label: 'H', unit: '', baseline: '1', value: '2' } });
+    price('70');
+    return S.pendingReducer(s, { type: 'undo' });
+  };
+  assert.equal(run(S.initialStateWithDocuments(identity)).documents.ppa, '60');
+  assert.equal(run(S.initialState(identity)).documents.ppa, '70', 'today\'s layout keeps its behaviour');
+});
+
+test('a rename follows its own row through a taken and an empty name', () => {
+  const row = (uiKey, id, type, ref) => ({ uiKey, id, type, reference_stream_id: ref });
+  let m = { streams: [row('a', 'merchant', 'merchant'), row('b', 'merchant-2', 'merchant'), row('c', 'cfd', 'cfd', 'merchant-2'), row('d', 'cfd-1', 'cfd', 'merchant')] };
+  const memory = new Map();
+  for (const name of ['', 'm', 'merchant', 'merchant n', 'merchant north']) m = Table.renameContract(m, 1, name, memory);
+  assert.deepEqual(m.streams.map((s) => s.reference_stream_id), [undefined, undefined, 'merchant north', 'merchant']);
+});
+
+test('a unit after a number must be the unit of that cell', () => {
+  assert.deepEqual([read('price', '5%'), read('price', '61 €/MWh'), read('price', '61 MWh'), read('rise', '2 %'), read('rise', '2 MWh')], ['NO', '61', 'NO', '2', 'NO']);
+  const yearly = { type: 'ppa', annual_amount: '1', annual_unit: 'MWh', volume_share: '' }, share = { type: 'ppa', annual_amount: '', annual_unit: '', volume_share: '0.5' };
+  assert.ok(Table.contractChange(yearly, 'amount', '50', '50 GWh').error && Table.contractChange(share, 'amount', '70', '70 MWh').error);
+  assert.ok(!Table.contractChange(yearly, 'amount', '50', '50 MWh').error && !Table.contractChange(share, 'amount', '70', '70 %').error);
+});
+
+test('typed values stay when the saved ones move, and only real clashes are named', () => {
+  assert.deepEqual(Keep.keepTyped({ a: '1', b: '1', c: '1', d: '1' }, { a: '7', b: '1', c: '3', d: '9' }, { a: '5', b: '2', c: '3', d: '1' }),
+    { values: { a: '7', b: '2', c: '3', d: '9' }, clashes: ['a'] });
 });
