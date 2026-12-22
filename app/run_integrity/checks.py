@@ -282,9 +282,49 @@ def check_dscr_identity(evidence: Mapping[str, Any]) -> IntegrityCheck:
 
 # ── 6. No unfunded cash deficit ─────────────────────────────────────────────
 
+def _kept_cash_verdict(kept: Any, movement: Mapping[str, Any], pidx: int, bs_row: Mapping[str, Any],
+                       bs_by_period: Mapping[int, Mapping[str, Any]]) -> str:
+    """Recompute from both balance sheets whether cash kept earlier paid this period's deficit."""
+    if not isinstance(kept, Mapping) or not _complete(kept, "opening", "net_cash", "released", "closing"):
+        return "MISSING"
+    before = bs_by_period.get(pidx - 1)
+    opening = before.get("distribution_account") if before is not None else None
+    if opening is None and abs(kept["opening"]) <= TOL_KEUR:
+        opening = kept["opening"]                     # no earlier balance recorded and none claimed
+    if (
+        opening is None or abs(kept["opening"] - opening) > TOL_KEUR
+        or abs(bs_row["distribution_account"] - kept["closing"]) > TOL_KEUR
+        or abs(kept["opening"] + kept["net_cash"] - kept["released"] - kept["closing"]) > TOL_KEUR
+        or kept["net_cash"] > movement["cash_after"] + TOL_KEUR   # fees can lower it, nothing can raise it
+        or kept["released"] < -TOL_KEUR
+    ):
+        return "CONTRADICTORY"
+    return "SHORT" if kept["closing"] < -TOL_KEUR else "FUNDED"
+
+
+def _later_payments(rows: Any, closing_cash: Any, unfunded_later: dict[str, float] | None) -> float | None:
+    """Worst unfunded amount of the payments after operation; ``-1`` when the rows do not add up, ``None`` when unreadable."""
+    if not isinstance(rows, list) or not all(isinstance(r, Mapping) and _complete(r, "opening", "payment", "closing")
+                                            and isinstance(r.get("date"), str) for r in rows):
+        return None
+    cash, worst, day = closing_cash, 0.0, ""
+    for r in rows:
+        if (not isinstance(cash, (int, float)) or abs(r["opening"] - cash) > TOL_KEUR or r["payment"] < -TOL_KEUR
+                or abs(r["opening"] - r["payment"] - r["closing"]) > TOL_KEUR or r["date"] <= day):
+            return -1.0
+        cash, day = r["closing"], r["date"]
+        if cash < -TOL_KEUR:
+            worst = max(worst, -cash)
+            if unfunded_later is not None:
+                unfunded_later[day] = -cash
+    return worst
+
+
 def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
-                              unfunded: dict[int, float] | None = None) -> IntegrityCheck:
-    """``unfunded`` optionally receives period index -> unfunded kEUR for each deficit this check measures."""
+                              unfunded: dict[int, float] | None = None,
+                              unfunded_later: dict[str, float] | None = None) -> IntegrityCheck:
+    """``unfunded`` optionally receives period index -> unfunded kEUR for each deficit this check measures;
+    ``unfunded_later`` receives payment date -> unfunded kEUR for payments after operation."""
     unfunded = {} if unfunded is None else unfunded
 
     def measured(pidx: Any, amount: float) -> None:
@@ -321,6 +361,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
     service_by_period = {row["period_index"]: row["debt_service"] for row in debt_rows
                          if _complete(row, "period_index", "debt_service")}
     funded_shortfalls: list[tuple[int, float]] = []
+    funded_by_kept = 0
     missing_funding = False
     contradictory_funding = False
     worst_unfunded = worst_post
@@ -358,6 +399,19 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
             contradictory_funding = True
             continue
 
+        kept = c.get("kept_cash")
+        if kept is not None and movement["cash_after"] < -TOL_KEUR:
+            verdict = _kept_cash_verdict(kept, movement, pidx, bs_row, bs_by_period)
+            if verdict == "FUNDED":
+                funded_by_kept += 1
+                continue
+            if verdict == "CONTRADICTORY":
+                contradictory_funding = True
+                continue
+            if verdict == "SHORT":
+                worst_unfunded = max(worst_unfunded, -kept["closing"])
+                measured(pidx, -kept["closing"])
+                continue
         # Known remaining debt-service or operating shortfall is never erased by a floored BS cash balance.
         if movement["cash_after"] < -TOL_KEUR:
             worst_unfunded = max(worst_unfunded, -movement["cash_after"])
@@ -370,6 +424,16 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
             continue
         funded_shortfalls.append((pidx, -pre_val))
 
+    later = _section(evidence, "terminal_cash", "after_operation")
+    if later is not None:
+        last_bs = bs_by_period.get(max(bs_by_period, default=-1), {})
+        problem = _later_payments(later, last_bs.get("distribution_account"), unfunded_later)
+        if problem is None:
+            return _unavailable(cid, title, "PAYMENTS_AFTER_OPERATION_MALFORMED")
+        contradictory_funding = contradictory_funding or problem < 0.0
+        worst_unfunded = max(worst_unfunded, problem)
+        evaluated += len(later)
+
     if worst_unfunded > TOL_KEUR:
         return IntegrityCheck(cid, title, CheckStatus.FAIL, "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE",
                               evaluated, worst_unfunded, TOL_KEUR,
@@ -381,6 +445,10 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
     if missing_funding:
         return _unavailable(cid, title, "CASH_DEFICIT_FUNDING_EVIDENCE_MISSING",
                             "a nonnegative closing balance alone does not establish how the deficit was funded")
+    if funded_by_kept and not funded_shortfalls:
+        return IntegrityCheck(cid, title, CheckStatus.PASS, "PAID_FROM_CASH_KEPT_EARLIER", evaluated,
+                              max(worst_post, 0.0), TOL_KEUR,
+                              f"{funded_by_kept} period(s) paid from cash kept on earlier dates; every balance >= 0")
     if funded_shortfalls:
         summary = ", ".join(
             f"P{p}:{amt:.2f} kEUR"
@@ -568,16 +636,23 @@ def first_unfunded_cash(evidence: Mapping[str, Any]) -> dict[str, Any] | None:
     A presentation of the recorded evidence. It never chooses a funding source and never changes a cash flow.
     """
     periods: dict[int, float] = {}
-    if check_no_unfunded_deficit(evidence, unfunded=periods).reason_code != "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE" or not periods:
+    later: dict[str, float] = {}
+    if check_no_unfunded_deficit(evidence, unfunded=periods, unfunded_later=later
+                                 ).reason_code != "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE" or not (periods or later):
         return None
+    if not periods:      # the first shortfall is a payment after operation, which has a date but no model period
+        day = min(later)
+        return {"period_index": None, "amount_keur": later[day], "periods": len(later), "period_end": day}
     first = min(periods)
-    return {"period_index": first, "amount_keur": periods[first], "periods": len(periods)}
+    return {"period_index": first, "amount_keur": periods[first], "periods": len(periods) + len(later)}
 
 
 def dated_unfunded_cash(item: Any, financial_statements: Any) -> dict[str, Any] | None:
     """The same item with the period end the SAME Run's cash statement recorded (``None`` when it recorded none)."""
     if not isinstance(item, Mapping):
         return None
+    if item.get("period_index") is None and item.get("period_end"):
+        return dict(item)
     rows = _section(financial_statements, "pf_cash_waterfall", "periods") if isinstance(financial_statements, Mapping) else None
     dates = [r.get("date") for r in (rows if isinstance(rows, (list, tuple)) else ())
              if isinstance(r, Mapping) and r.get("period_index") == item.get("period_index")]

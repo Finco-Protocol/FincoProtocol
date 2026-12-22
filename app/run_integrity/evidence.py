@@ -151,11 +151,12 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
     }
 
 
-def _cash(model, *, storage_waterfall=()) -> list[dict[str, Any]]:
+def _cash(model, *, storage_waterfall=(), kept_waterfall=()) -> list[dict[str, Any]]:
     post = model.post_senior_cash
     reserve = getattr(model, "cash_dsra", None)
     reserve_by_period = {row.period_index: row for row in getattr(reserve, "period_results", ())}
     storage_by_period = {row.period_index: row for row in storage_waterfall if not row.is_construction}
+    kept_by_period = {row.period_index: row for row in kept_waterfall if not row.is_construction}
     rows = []
     for i, v in zip(post.period_indices, post.cash_after_senior_before_reserves_keur):
         row = {"period_index": int(i), "cash_after_senior_before_reserves": _num(v)}
@@ -181,6 +182,14 @@ def _cash(model, *, storage_waterfall=()) -> list[dict[str, Any]]:
                 "signed_distribution_release_keur": _num(waterfall.distribution_account_release_keur),
                 "cash_entering_shareholder_waterfall_keur": _num(waterfall.shl_cash_input_keur),
                 "opening_unrestricted_cash_keur": _num(waterfall.unrestricted_cash_opening_keur),
+            }
+        kept = kept_by_period.get(i)
+        if kept is not None and v < -TOL_KEUR:
+            row["kept_cash"] = {
+                "opening": _num(kept.distribution_account_opening_keur),
+                "net_cash": _num(kept.distribution_account_inflow_keur),
+                "released": _num(kept.distribution_account_release_keur),
+                "closing": _num(kept.distribution_account_closing_keur),
             }
         rows.append(row)
     return rows
@@ -261,11 +270,13 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
     financing = g2c.financing_result
     model = financing.project_model_result
     native_storage = bool(getattr(getattr(clean_run.project_inputs, "technical", None), "bess_native_config_json", ""))
+    kept = getattr(g2c, "terminal_cash", None)
     evidence = {
         "schema": EVIDENCE_SCHEMA,
         "sources_uses": _sources_uses(financing),
         "senior_debt": _senior_debt(clean_run, model),
-        "cash": _cash(model, storage_waterfall=g2c.waterfall_periods if native_storage else ()),
+        "cash": _cash(model, storage_waterfall=g2c.waterfall_periods if native_storage else (),
+                      kept_waterfall=g2c.waterfall_periods if kept is not None else ()),
         "balance_sheet": _balance_sheet(clean_run),
         "sponsor": _sponsor(g2c),
     }
@@ -296,6 +307,13 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
                 "post_senior_cash": _num(cash[i]), "post_junior_cash": _num(operating_cash.get(i))}
                 for i, o, it, pr, ds, cl in zip(f.period_indices, f.opening_keur, f.interest_keur,
                     f.principal_keur, f.debt_service_keur, f.closing_keur)],
+        }
+    if kept is not None:
+        evidence["terminal_cash"] = {
+            "method": kept.method_id,
+            "after_operation": [{"date": r.cash_date.isoformat(), "opening": _num(r.opening_keur),
+                                 "payment": _num(r.payment_keur), "closing": _num(r.closing_keur)}
+                                for r in kept.rows_after_operation],
         }
     evidence["digest"] = evidence_digest(evidence)
     return evidence

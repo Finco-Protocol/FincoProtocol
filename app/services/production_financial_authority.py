@@ -271,7 +271,7 @@ def _clone_cached_policy_value(value: tuple) -> tuple:
     return copy.deepcopy(value)
 
 
-def _memoised_policy_run(effective_inputs, policy, compute):
+def _memoised_policy_run(effective_inputs, policy, compute, *, terminal_cash=None):
     """Deterministic in-process memo of the policy-wrapped engine run.
 
     The engine is a pure function of (inputs, policy); the H-1 fixed points make one run
@@ -316,6 +316,8 @@ def _memoised_policy_run(effective_inputs, policy, compute):
     _native_v11 = _native_v11_config()
     if _native_v11.mode != "off":
         material += "|native_v11:" + repr(_native_v11)
+    if terminal_cash is not None:
+        material += "|terminal_cash:" + repr(terminal_cash)
     key = hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     with _POLICY_RUN_CACHE_LOCK:
@@ -579,6 +581,9 @@ def run_clean_production(
     from financial_engine.run_scope import engine_run_scope
 
     policy = DEFAULT_GENERIC_FINANCING_POLICY if financing_policy is None else financing_policy
+    from app.workbook.calculation_methods import terminal_cash_policy
+    terminal_cash = terminal_cash_policy(project_type)      # None while the method is not released
+    methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
         # and structuring fees) and DSRA policy. One production calculation; the
@@ -591,10 +596,11 @@ def run_clean_production(
                 lambda: run_with_generic_financing_policy(
                     effective_inputs,
                     lambda applied: run_project_shareholder_waterfall_model(
-                        applied, source_id="pr8_clean_production_authority"
+                        applied, source_id="pr8_clean_production_authority", **methods
                     ),
                     policy,
                 ),
+                **methods,
             )
     except CleanProductionRunUnavailable:
         raise
@@ -650,6 +656,8 @@ def run_clean_production(
         metadata.update(odr_evidence.to_metadata())
     from app.workbook.quarterly_frequency_config import run_evidence as _calendar_evidence
     metadata.update(_calendar_evidence(effective_inputs))  # empty for every 6/6 Run
+    if terminal_cash is not None:
+        metadata["cash_for_coming_payments_method"] = terminal_cash.method_id
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         LEGACY_DATE_AUTHORITY_VERSION,
