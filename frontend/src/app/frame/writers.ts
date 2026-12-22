@@ -5,7 +5,9 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { StepResult } from "./saveInOrder";
 
 /** `settled`: the saved state was read. "saved" = it holds this draft; "not_saved" = it does not, and the draft is kept. */
-export type CheckResult = { kind: "saved"; hash?: string } | { kind: "not_saved"; message?: string } | { kind: "unknown"; message: string };
+export type CheckResult = { kind: "saved"; hash?: string } | { kind: "not_saved"; message?: string } | { kind: "unknown"; message: string }
+  /** The saved state was read, but there is no longer anything here to compare it with. */
+  | { kind: "settled"; message: string };
 
 export interface SeparateWriter {
   key: string;

@@ -172,6 +172,28 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     indexedIntent[i] && !(Number(stream.indexation_rate)>0) ? [[i+".indexation_rate","Enter an index above zero or choose Fixed."]] : [])) });
   const editorSnapshot = () => JSON.stringify({draft,pctErrors,pctTexts,indexedIntent});
 
+  /** The draft this editor last put into the shared store. */
+  const published = useRef<string | null>(store?.state.editorDrafts.ppa ?? null);
+  // New workspace: this editor stays open while other pages are saved. The contracts did not change then, so the next edit (and an open
+  // one) belongs to the version now shown; a changed contract is handled below (this
+  // runs first, while `previousRaw` is still the contract the draft started from) and stays a conflict.
+  const sourceHash = useRef(save.content_hash);
+  useEffect(() => {
+    if (!framed || sourceHash.current === save.content_hash) return;
+    sourceHash.current = save.content_hash;
+    const live = storeRef.current;
+    if (staleDraft || !savedModel || !draft || !live || !sameJson(previousRaw.current, raw)) return;
+    draftSource.current = currentSource();
+    if (!live.edits.some((e) => e.section === "ppa")) return;
+    const filled = withSourceDefaults(draft);
+    const inputs = ppaStageInputs(savedModel, filled, reviewErrors());
+    const snapshot = editorSnapshot();
+    live.replaceSection("ppa", inputs);
+    published.current = inputs.length ? snapshot : null;
+    live.setDocument("ppa", inputs.length ? buildContractPayload(raw, filled) : null, draftSource.current, snapshot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [framed, save.content_hash]);
+
   // A new persisted payload (after a Save, a scenario switch or a reload) resets
   // the editor to the server-authoritative state.
   const mounted = useRef(false);
@@ -226,7 +248,6 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
 
   // New workspace: Undo, Redo and the list of changes act on the shared store. When its contracts are no longer the ones this editor
   // published, the editor shows what the store holds.
-  const published = useRef<string | null>(store?.state.editorDrafts.ppa ?? null);
   const storedDraft = store?.state.editorDrafts.ppa ?? null;
   useEffect(() => {
     if (!framed || !mounted.current || storedDraft === published.current || creating || staleDraft || !savedModel) return;

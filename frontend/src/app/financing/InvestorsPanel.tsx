@@ -182,6 +182,8 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
   const data = read && read.ok ? read.data : null;
   const isHistorical = Boolean(data && (data.selected_history_id || data.state === "HISTORICAL"));
 
+  const dirtyNow = useRef(false), draftNow = useRef(draft), unseen = useRef(false);
+  dirtyNow.current = !isSame(draft, workingBaseline); draftNow.current = draft;
   // Only non-historical working responses establish the editable baseline; inspecting history never clobbers a dirty draft.
   useEffect(() => {
     if (!data || data.selected_history_id || data.state === "HISTORICAL") return;
@@ -189,7 +191,10 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     setWorkingBaseline(nextBaseline);
     const key = JSON.stringify(nextBaseline);
     if (shown.current !== key) {
+      const first = shown.current === "";
       shown.current = key;
+      // New workspace: typed terms stay. Terms saved by someone else are named before a Save replaces them.
+      if (framed && !first && dirtyNow.current && !isSame(draftNow.current, nextBaseline)) { unseen.current = true; return; }
       setDraft(nextBaseline);
     }
   }, [data]);
@@ -238,6 +243,12 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     };
     const saveUrl = data.save.url;
     const csrfToken = data.save.csrf_token;
+    const otherTerms = `Someone else saved other co-investor terms${data.terms ? ` (${data.terms.agreement_id}, version ${data.terms.version})` : ""}. Yours are kept. Save again to use yours.`;
+    if (framed && action === "save" && unseen.current) {
+      unseen.current = false;
+      setStatus({ tone: "conflict", text: otherTerms });
+      return { kind: "refused", message: otherTerms };
+    }
     if (action === "save") {
       const problems = identityProblems(draft);
       if (problems.length) { setStatus({ tone: "error", text: `${problems.join(" ")} Nothing was changed.` }); return { kind: "refused", message: problems.join(" ") }; }
@@ -268,6 +279,12 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         if (!response.ok) {
           const failure = await response.json().catch(() => null) as { error?: string } | null;
           setStatus({ tone: response.status === 409 ? "conflict" : "error", text: `${friendlyAgreementError(failure?.error)} Nothing was changed.` });
+          if (response.status === 409 && framed) {
+            await load(null);
+            const message = "The project was changed by someone else. Your co-investor terms are kept. Save again.";
+            setStatus({ tone: "conflict", text: message });
+            return { kind: "refused", message };
+          }
           if (response.status === 409) void load(null);
           return { kind: "refused", message: friendlyAgreementError(failure?.error) };
         }
@@ -282,7 +299,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         return { kind: "saved", hash };
       } finally { setInFlight(false); setConfirmRemove(false); }
     }) ?? { kind: "refused", message: "A save of the co-investor terms is already in progress." };
-  }, [data, isHistorical, loadingSelection, draft, project, load, singleFlight, setLocked, onSaved]);
+  }, [data, isHistorical, loadingSelection, draft, project, load, singleFlight, setLocked, onSaved, framed]);
   useSeparateWriter(framed ? {
     key: "sheet-debt-investors", label: "Funding", order: WRITER_ORDER.investors, dirty, hash: data && !loadingSelection ? data.identity.content_hash : null,
     save: () => submit("save"),

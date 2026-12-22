@@ -383,10 +383,23 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     void load(true);
   };
 
+  /** New workspace: the project moved on. The typed percentage goes on from the version now read; a percentage changed by someone else is
+   *  named first. Returns that sentence, or null when nothing about the contingency changed. */
+  const continueContingency = (now: CostLinesPayload, was: ContBase): string | null => {
+    const next = snapshotContBase(now, project, sheet);
+    if (!next) return "The contingency can no longer be changed here.";
+    contBaseRef.current = next; setContBase(next);
+    return next.pct === was.pct && next.source === was.source && next.scenarioId === was.scenarioId ? null
+      : `Someone else changed the contingency. Saved now: ${next.pct === null ? "none" : `${next.pct} %`}. Yours is kept. Save again to use yours.`;
+  };
   const contRefused = (text: string, tone: "error" | "conflict" = "error"): StepResult => { setContStatus({ tone, text }); return { kind: "refused", message: text }; };
   const saveContingency = async (clear: boolean): Promise<StepResult> => await singleFlight(async (): Promise<StepResult> => {
     const c = data?.contingency;
     const cmd = data?.save.contingency;
+    if (framed && contMoved && !contLockedRef.current && data && contBaseRef.current && loadedKey === reloadKey) {
+      const clash = continueContingency(data, contBaseRef.current);
+      if (clash) return contRefused(clash, "conflict");
+    }
     const base = contBaseRef.current;
     const liveState = dirtyTotal.getLiveState();
     const otherPending = liveState.pendingKeys.some((k) => k !== contKey);
@@ -394,7 +407,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     if (hasMixedLines) {
       return contRefused("Save or discard your staged cost-line edits first before changing contingency so stale CAS tokens are never mixed. Nothing was changed.", "conflict");
     }
-    if (!c || !cmd || !isSameScope(base, project, sheet) || readOnlyProject || !c.editable || loadedKey !== reloadKey || inFlight || unknownBatch !== null || contBusy || contLockedRef.current || contMoved || otherPending) {
+    if (!c || !cmd || !isSameScope(base, project, sheet) || readOnlyProject || !c.editable || loadedKey !== reloadKey || inFlight || unknownBatch !== null || contBusy || contLockedRef.current || (contMoved && !framed) || otherPending) {
       return { kind: "refused", message: "The contingency cannot be saved now." };
     }
     const raw = contInput.trim();
@@ -425,10 +438,10 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       if (refreshed !== "ok") refreshed = await load(true);
       setContBusy(false);
       if (refreshed !== "ok") {
-        contAttemptRef.current = null;
+        contAttemptRef.current = framed ? { base, clear, pct: pctToSave, message: "The contingency was saved." } : null;
         contLockedRef.current = true;
         setContLocked(true);
-        setContUnchanged(false);
+        setContUnchanged(framed);
         setContStatus({ tone: "conflict", text: "The contingency Save was committed, but the refreshed state could not be read. Editing stays locked so stale tokens are never reused. Reload to continue. The model was not run." });
         onMutated?.();
         return { kind: "unknown", message: "The contingency was saved, but the new state could not be read." };
@@ -449,6 +462,10 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       const back = await fetchCostLines(project, sheet);
       if (back && (back as { ok?: unknown }).ok === true) {
         setData(back as CostLinesPayload);
+        if (framed && (back as CostLinesPayload).save.content_hash !== base.contentHash) {
+          setContBusy(false);
+          return contRefused(continueContingency(back as CostLinesPayload, base) ?? "The project was changed by someone else. Your contingency is kept. Save again.", "conflict");
+        }
       }
       setContBusy(false);
       return { kind: "refused", message: res.message };
@@ -466,9 +483,19 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
   const framed = useFramed();
   useSeparateWriter(framed ? {
     key: contKey, label: "Costs", order: WRITER_ORDER.contingency, dirty: contDirty,
-    hash: loadedKey === reloadKey && !contMoved ? contBase?.contentHash ?? null : null,
+    hash: loadedKey === reloadKey ? data?.save.content_hash ?? null : null,
     save: () => saveContingency(false),
     check: async (): Promise<CheckResult> => {
+      if (!contAttemptRef.current) {
+        // The sent value was discarded meanwhile: only the saved state is left to show.
+        const now = await fetchCostLines(project, sheet);
+        if (!now || (now as { ok?: unknown }).ok !== true) return { kind: "unknown", message: "The saved contingency could not be read." };
+        contLockedRef.current = false; setContLocked(false); setContStatus(null);
+        await load(false);
+        onMutated?.();
+        const pct = (now as CostLinesPayload).contingency?.pct ?? null;
+        return { kind: "settled", message: `The saved contingency is ${pct === null ? "not set" : `${pct} %`}.` };
+      }
       const seen = await recheckContingency();
       if (seen === "saved") return { kind: "saved", hash: contBaseRef.current?.contentHash };
       if (seen === undefined || seen === "unread") return { kind: "unknown", message: "The saved contingency could not be read." };
@@ -1113,7 +1140,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       {sheet === "capex" && profileEditing && profileDraft && !narrow && <section className="pr2b-footer" aria-label="Shared CAPEX profile draft"><ProfileDraftNotice /><ProfileDraftActions />
         <p>Saved monthly amount cells continue to show the saved document. The editor above contains unsaved percentage inputs; Preview is separate from Saved / Last Run.</p></section>}
       {contingency && (() => {
-        const contWriteDisabled = readOnlyProject || !contingency.editable || !contCmd || refreshing || locked || contBusy || contLocked || contMoved || hasStagedLines;
+        const contWriteDisabled = readOnlyProject || !contingency.editable || !contCmd || refreshing || locked || contBusy || contLocked || (contMoved && !framed) || hasStagedLines;
         return (
           <div className="ci-contingency-bar" data-contingency-editor={sheet} data-contingency-target={contingency.target} data-contingency-source={contingency.source} data-contingency-dirty={contDirty ? "true" : undefined}>
             <span className="ci-contingency-title">
@@ -1144,7 +1171,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                 aria-label={`${contingency.target} contingency percentage`}
                 placeholder={contingency.reference_pct !== null ? String(contingency.reference_pct) : ""}
                 value={contInput}
-                disabled={readOnlyProject || !contingency.editable || !contCmd || contBusy || contLocked || contMoved}
+                disabled={readOnlyProject || !contingency.editable || !contCmd || contBusy || contLocked || (contMoved && !framed)}
                 onChange={(e) => { setContStatus(null); setContInput(e.target.value); }}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!framed) void saveContingency(false); } }}
               />
@@ -1200,7 +1227,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                 {contStatus.text}
               </div>
             )}
-            {(contMoved || contLocked) && (
+            {((contMoved && !framed) || contLocked) && (
               <div className="ci-contingency-reconcile" data-contingency-reconcile={sheet} role="alert">
                 <span>
                   {contMoved && !contAttemptRef.current

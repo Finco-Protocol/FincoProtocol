@@ -686,3 +686,163 @@ def test_search_does_not_list_a_control_of_a_locked_form(opened, live_server):  
     search(page, "annual interest limit")
     page.wait_for_timeout(2500)
     assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Annual interest limit" in t]
+
+
+def elsewhere(context, base, record, at):
+    """The same project in a second window: someone else."""
+    other = context.new_page()
+    other.goto(f"{base}/v2/model-react/{record.project_code}#{at}")
+    other.wait_for_selector("[data-frame-header]")
+    return other
+
+
+def save_hours(page, value):
+    go(page, "production")
+    set_field(page, HOURS, value)
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+
+
+def test_a_contract_is_saved_after_another_page_was(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/revenue")
+    add_contract(page, price="55")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    save_hours(page, "1525")
+    go(page, "revenue")
+    cell(page, 0, "price").fill("60")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    # Someone else saves another page while a contract is open here: the contract goes on.
+    cell(page, 0, "price").fill("65")
+    save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1600")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    page.wait_for_timeout(1500)                                       # the contracts are read again beside the refusal
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    raw = api(context, live_server, f"/v2/model-react/revenue?project={record.project_code}")["contracts"]["raw"]
+    assert json.loads(raw)["streams"][0]["price_eur_mwh"] == 65 and saved_text(context, live_server, record) == "1600"
+
+
+def test_the_same_field_saved_by_someone_else_is_shown_before_it_is_replaced(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/technical")
+    set_field(page, HOURS, "1525")
+    save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1777")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    page.locator("[data-frame-save]").click()                         # at once: the refusal ends only when the difference is known
+    page.wait_for_selector("[data-save-report='faulty'] [data-keep-mine]")
+    assert "1777" in page.locator("[data-save-report='faulty']").inner_text() and field(page, HOURS).input_value() == "1525"
+    assert saved_text(context, live_server, record) == "1777"
+    page.locator("[data-keep-mine]").click()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    assert saved_text(context, live_server, record) == "1525"
+
+
+def contingency(page):
+    go(page, "costs")
+    box = page.locator("[data-contingency-panel] input, [data-contingency-input]").first
+    box.wait_for()
+    return box
+
+
+def test_a_contingency_survives_a_failed_read_and_someone_elses_save(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/capex")
+    box = contingency(page)
+    box.fill("7")
+    save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1600")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert "Save again" in page.locator("[data-save-reason]").inner_text() and box.input_value() == "7"
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    # Stored, but the read after it fails: the check settles it once the network is back.
+    box.fill("8")
+    lost = []
+
+    def after_post(route):
+        if route.request.method == "POST":
+            lost.append(1)
+        route.abort() if lost and route.request.method == "GET" else route.fallback()
+    page.route(re.compile("cost|contingency"), after_post)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]", timeout=30000)
+    page.unroute(re.compile("cost|contingency"))
+    page.locator("[data-check-now]").click()
+    status(page, "Saved. Not run yet")
+    assert box.input_value() == "8" and page.locator("[data-held]").count() == 0
+
+
+def test_a_failed_read_keeps_the_page_and_what_is_not_saved(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/technical")
+    set_field(page, HOURS, "1525")
+    stage_tax_limit(page)
+    posted = []
+    page.on("request", lambda r: posted.append(1) if "/save-all" in r.url else None)
+    page.route("**/v2/model-react/workspace?*", lambda r: r.fulfill(status=502, body="") if posted else r.fallback())
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-read-failed]")
+    page.unroute("**/v2/model-react/workspace?*")
+    page.locator("[data-read-failed] button").click()
+    page.wait_for_selector("[data-read-failed]", state="detached")
+    page.wait_for_function("() => !document.querySelector('[data-held]')", timeout=30000)
+    if page.locator("[data-frame-save]").is_enabled():
+        page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30" and saved_text(context, live_server, record) == "1525"
+
+
+def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/tax")
+    stage_tax_limit(page)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    stage_tax_limit(other)
+    other.get_by_label("Annual EBITDA share (%)").fill("20")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved")
+    page.route(TAX_SAVE, lambda r: r.abort() if r.request.method == "POST" else r.fallback())
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(TAX_SAVE)
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector("[data-frame-note='error']")
+    assert "20 %" in page.locator("[data-frame-note]").inner_text()
+    page.locator("[data-tax-keep]").click()
+    page.wait_for_selector("[data-tax-keep]", state="detached")
+    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+
+
+def test_co_investor_terms_typed_here_survive_terms_saved_by_someone_else(opened, live_server):  # noqa: F811
+    from tests.model_react_rcm_investors_acceptance import add_contribution, add_holder
+
+    def fill(p, name):
+        p.wait_for_selector("[data-investors-panel='true']", state="attached")
+        p.evaluate("() => { for (let e = document.querySelector('[data-investors-panel]'); e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true; "
+                   "document.querySelectorAll('[data-investors-panel] details').forEach((d) => { d.open = true; }); }")
+        p.fill("[data-inv='agreement_id']", name)
+        if p.locator("[data-inv-holder='0']").count() == 0:
+            add_holder(p, 0, "HOLDER-1", "100", "1000")
+            add_contribution(p, 0, "HOLDER-1", "2029-01-31", "1000")
+
+    context, page, record = opened(at="financing")
+    fill(page, "AGR-MINE")
+    other = elsewhere(context, live_server, record, "financing")
+    fill(other, "AGR-OTHER")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    for _ in range(3):                                                  # refused, then the other terms are named, then saved
+        page.locator("[data-frame-save]").click()
+        page.wait_for_function("() => document.querySelector('[data-frame-save]') && !document.querySelector('[data-held]')")
+        if page.locator("[data-frame-header]").get_attribute("data-unsaved") == "0":
+            break
+        page.wait_for_selector("[data-save-report='refused']")
+        assert page.locator("[data-inv='agreement_id']").input_value() == "AGR-MINE"
+        seen = page.locator("[data-save-reason]").inner_text()
+    assert "AGR-OTHER" in seen, seen
+    status(page, "Saved. Not run yet")
+    assert page.locator("[data-inv='agreement_id']").input_value() == "AGR-MINE"

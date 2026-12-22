@@ -90,6 +90,10 @@ function sameDraft(a: Draft, b: Draft): boolean {
     && (!a.enabled || (same(a.ebitda, b.ebitda) && same(a.threshold, b.threshold)));
 }
 
+/** The saved terms in one line, for a choice between two versions. */
+const shownTerms = (d: Draft) => [modes[d.mode] ?? d.mode, d.mode === "custom_deductible_percentage" ? `${d.custom} %` : "",
+  d.enabled ? `annual interest limit ${d.ebitda} % of EBITDA or ${d.threshold} kEUR` : "no annual interest limit"].filter(Boolean).join(", ");
+
 function requiredNumber(raw: string, label: string) {
   const num = Number(raw);
   if (!raw.trim() || !Number.isFinite(num) || num < 0) throw new Error(`${label} is required. Enter zero explicitly.`);
@@ -288,12 +292,14 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
     }
     const same = Boolean(payload) && JSON.stringify(current.effective) === JSON.stringify(payload?.effective);
     if (same) setPayload(current); else setLocked(true);
+    if (!same) theirs.current = shownTerms(draftFrom(current.effective));
     const message = same ? "The project was changed by someone else. Your tax terms are kept. Save again."
-      : "Someone else changed the interest tax terms. Yours are kept. Choose on the Tax page which ones to use.";
+      : `Someone else changed the interest tax terms. Saved now: ${theirs.current}. Yours are kept. Choose on the Tax page which ones to use.`;
     setNotice({ text: message, error: true });
     return { kind: "refused", message };
   }
 
+  const theirs = useRef("");
   async function keepMine() {
     await singleFlight(async () => {
       try {
@@ -366,9 +372,11 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   }
 
   const submitted = useRef<string | null>(null);
+  /** The saved terms the request was based on. */
+  const submittedFrom = useRef<string | null>(null);
   useSeparateWriter(framed ? {
     key: editorKey, label: "Tax", order: WRITER_ORDER.interestTax, dirty, hash: payload?.save.content_hash ?? null,
-    save: () => { submitted.current = JSON.stringify(draft); return submit("save"); },
+    save: () => { submitted.current = JSON.stringify(draft); submittedFrom.current = JSON.stringify(payload?.effective); return submit("save"); },
     check: async () => {
       let current: Payload;
       try { current = await read(); } catch { return { kind: "unknown", message: "The saved tax terms could not be read." }; }
@@ -376,6 +384,13 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
       if (submitted.current !== null && sameDraft(draftFrom(current.effective), JSON.parse(submitted.current) as Draft)) {
         accept(current); rememberOwnSave(current.save.content_hash); setNotice(null); onSaved();
         return { kind: "saved", hash: current.save.content_hash };
+      }
+      if (submittedFrom.current !== null && submittedFrom.current !== JSON.stringify(current.effective)) {
+        theirs.current = shownTerms(draftFrom(current.effective));
+        setLocked(true);
+        const message = `Someone else changed the interest tax terms. Saved now: ${theirs.current}. Choose on the Tax page which ones to use.`;
+        setNotice({ text: message, error: true });
+        return { kind: "not_saved", message };
       }
       setPayload(current); setNotice(null);
       return { kind: "not_saved" };

@@ -27,6 +27,7 @@ import { missingFromSections } from "../frame/count";
 import { useFramed } from "../frame/layout";
 import type { StepResult } from "../frame/saveInOrder";
 import { publishCombinedSave, rememberOwnSave, separateWriter, useHeaderSave, type CheckResult } from "../frame/writers";
+import { sameDecimalText } from "../costLinePayload";
 import type { SaveAllRequest } from "./saveAll";
 
 const toIdentity = (c: WorkspaceExtensionContext): EditIdentity => ({
@@ -176,6 +177,22 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     : changes.blocking
     ?? (balancing.state === "proven" ? BALANCING_CHOOSE_ONE : null);
 
+  const latest = useRef(changes); latest.current = changes;
+  /** After a refusal for an older version: mark every changed field that someone else changed too, so it is never replaced unseen. */
+  const unchecked = useRef(false);
+  const markMoved = useCallback(async () => {
+    unchecked.current = true;
+    const [read] = await Promise.all([fetchInputs(context.projectId), context.onRefetch()]);
+    const now = latest.current;
+    if (!now.identity || !("ok" in read) || read.ok !== true) return;
+    unchecked.current = false;
+    const saved = savedLookupFrom(read);
+    now.rebase(now.identity, Object.fromEntries(now.edits.flatMap((e) => {
+      const value = e.section === "inputs" ? saved?.(e.key) : undefined;
+      return value === undefined ? [] : [[e.id, { value: value.trim().toLowerCase() === e.baseline.trim().toLowerCase() || sameDecimalText(value, e.baseline) ? e.baseline : value }]];
+    })));
+  }, [context]);
+
   /** Applies a definitive or missing answer. The one place that decides what a combined save did. */
   const settle = useCallback((outcome: SaveAllOutcome, ids: string[], id: EditIdentity): StepResult => {
     if (outcome.kind !== "unknown") { session.current.settle(); unanswered.current = null; }
@@ -192,7 +209,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     }
     if (outcome.kind === "stale") {
       setIssue({ kind: "stale", message: `${outcome.message} Your changes are kept; reload the saved version and review them.` });
-      void context.onRefetch();
+      if (!framed) void context.onRefetch();         // the new workspace reads and marks before the Save ends, see `answered`
       return { kind: "refused", message: `${outcome.message} Your changes are kept.` };
     }
     if (outcome.kind === "rejected") {
@@ -206,7 +223,18 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     return { kind: "unknown", message: outcome.message };
   }, [changes, context, framed]);
 
+  /** Ends a save. After a refusal for an older version it ends only when every value changed on both sides is marked. */
+  const answered = useCallback(async (outcome: SaveAllOutcome, ids: string[], id: EditIdentity): Promise<StepResult> => {
+    const result = settle(outcome, ids, id);
+    if (framed && outcome.kind === "stale") await markMoved();
+    return result;
+  }, [settle, framed, markMoved]);
+
   const save = useCallback(async (): Promise<StepResult> => {
+    if (framed && unchecked.current) {
+      await markMoved();
+      return { kind: "refused", message: unchecked.current ? "The saved values could not be read. Your changes are kept." : "The saved values were read again. Look at your changes, then save." };
+    }
     if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) {
       return { kind: "refused", message: blockedReason ?? "The project is being read again. Try again in a moment." };
     }
@@ -229,8 +257,8 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     unanswered.current = { request, url: availability.url, ids, id };
     let outcome: SaveAllOutcome;
     try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
-    return settle(outcome, ids, id);
-  }, [availability, changes, context, blockedReason, dirtyTotal, framed, settle]);
+    return await answered(outcome, ids, id);
+  }, [availability, changes, context, blockedReason, dirtyTotal, framed, answered, markMoved]);
 
   /** After a missing answer: read the saved version. Unchanged = the request did not arrive. Changed = ask the server for the outcome of
    *  the very same request (its id is remembered with the save, so it can never be written twice). */
@@ -243,9 +271,9 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       unanswered.current = null; setIssue(null);
       return { kind: "not_saved" };
     }
-    const result = settle(await postSaveAll(sent.url, sent.request), sent.ids, sent.id);
+    const result = await answered(await postSaveAll(sent.url, sent.request), sent.ids, sent.id);
     return result.kind === "refused" ? { kind: "not_saved", message: result.message } : result;
-  }, [settle]);
+  }, [answered]);
 
   useEffect(() => {
     if (!framed) return undefined;

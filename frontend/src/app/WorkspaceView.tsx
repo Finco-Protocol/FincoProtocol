@@ -204,6 +204,9 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
 
   // Reads of the workspace identity in flight: while any is running the identity the editors hold is the older one.
   const [identityReads, setIdentityReads] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
+  const opened = useRef(false);
+  opened.current = workspace?.project.code === project;
   const loadWorkspace = useCallback(async () => {
     setError(null);
     const epoch = readEpoch.current;
@@ -211,12 +214,14 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     try {
       const result = await fetchWorkspace(project);
       if (epoch !== readEpoch.current) return;
-      if ("ok" in result && result.ok === true) setWorkspace(result);
+      if ("ok" in result && result.ok === true) { setWorkspace(result); setReadFailed(false); }
+      // New workspace: a read that fails for a moment closes nothing; unsaved values stay and the page offers to read again.
+      else if (framed && opened.current && /^(SERVER_UNREACHABLE|HTTP_(429|5\d\d))$/.test((result as { code: string }).code)) setReadFailed(true);
       else setError(result as { code: string; message?: string });
     } finally {
       setIdentityReads((n) => Math.max(0, n - 1));
     }
-  }, [project]);
+  }, [project, framed]);
 
   const loadStatements = useCallback(async () => {
     const epoch = readEpoch.current;
@@ -629,10 +634,12 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     activeScenario: workspace.workbook.scenario_id, activeScenarioName: workspace.workbook.scenario_name,
     lastRunSnapshotId: workspace.identity?.snapshot_id ?? null,
     pendingChanges: extensions?.pendingChanges ?? [], validation: extensions?.validation ?? [],
-    draftState: extensions?.draftState ?? "clean", onCommitted: afterMutation, onRefetch: loadWorkspace, refreshing: identityReads > 0,
+    draftState: extensions?.draftState ?? "clean", onCommitted: afterMutation, onRefetch: framed ? async () => { setDataVersion((v) => v + 1); await loadWorkspace(); } : loadWorkspace, refreshing: identityReads > 0,
   };
 
   const alerts = <>
+        {readFailed && <div role="alert" className="wsf-alert" data-read-failed="true">The saved project could not be read. Your unsaved changes are kept here.{" "}
+          <button type="button" className="fm-btn" onClick={() => { setDataVersion((v) => v + 1); void loadWorkspace(); }}>Read again</button></div>}
         {runRefresh !== "idle" && <div role={runRefresh === "blocked" ? "alert" : "status"} className="rx-card" data-run-refresh={runRefresh}>
           {runRefresh === "reading" ? "Reading the confirmed Run…" : "The Run was committed, but its current views could not be matched. Reload to reconcile before relying on the results. No extra Run was started."}
         </div>}
@@ -902,7 +909,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
         <WorkspaceExtensionBoundary extensions={extensions} context={extensionContext}>
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
-            workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy} reconciliationBlocked={runRefresh !== "idle"}
+            workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy || readFailed} reconciliationBlocked={runRefresh !== "idle"}
             financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>

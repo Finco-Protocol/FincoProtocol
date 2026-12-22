@@ -219,6 +219,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
       setBusy(false);
       if (refreshed !== "ok") {
         setLocked(true); lockedRef.current = true;
+        if (framed) { pendingAttempt.current = { base, submitted, message: "The battery inputs were saved." }; setUnchanged(true); }
         setStatus({ tone: "conflict", text: "The Save was committed, but the refreshed inputs could not be read. Editing is locked so stale tokens are never reused. Reload the page to continue. This does not Run the model." });
         onSaved();
         return { kind: "unknown", message: "The battery inputs were saved, but the new state could not be read." };
@@ -297,6 +298,13 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
       return moved ? { kind: "refused", message: "The battery inputs changed elsewhere. Open the Battery page to compare." } : save();
     },
     check: async (): Promise<CheckResult> => {
+      if (!pendingAttempt.current) {
+        // The sent values were discarded meanwhile: only the saved state is left to show.
+        lockedRef.current = false;
+        if (await load(false) !== "ok") { lockedRef.current = locked; return { kind: "unknown", message: "The saved battery inputs could not be read." }; }
+        setLocked(false); setStatus(null); onSaved();
+        return { kind: "settled", message: "The saved battery inputs are shown." };
+      }
       const seen = await recheck();
       if (seen === "saved") return { kind: "saved", hash: dataRef.current?.save.content_hash };
       if (seen === "unread") return { kind: "unknown", message: "The saved battery inputs could not be read." };

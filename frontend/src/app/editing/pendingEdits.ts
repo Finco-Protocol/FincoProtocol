@@ -239,6 +239,8 @@ function reduce(state: PendingState, action: PendingAction): PendingState {
         } else if (state.documents[edit.section] !== undefined && !sameSource(state.documentSources[edit.section], action.identity)) {
           // A whole-section document serialised from an older version must never be replayed under the new one.
           conflict = { code: "CHANGED_ELSEWHERE", message: "The saved version of this section changed after you started editing. Review the saved contract, then re-enter your changes." };
+        } else if (state.documentHistory && !fresh && conflict?.serverValue !== undefined) {
+          // New workspace: another editor read its own fields again. This one was not among them, so its mark stays.
         } else if (conflict && conflict.code !== "SCOPE_CHANGED" && conflict.code !== "SERVER_REJECTED") {
           conflict = undefined;
         }

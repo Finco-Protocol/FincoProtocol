@@ -115,6 +115,9 @@ export function FrameHeader(props: FrameHeaderProps) {
       const unfinished = Array.from(new Set(left.map((e) => describeDirtyKey(e.key))));
       if (!steps.length) { setNote({ text: `Not saved: ${unfinished.join(", ")}. Finish or cancel it on its page.`, tone: "error" }); return; }
       if (!await until(() => !live.current.refreshing && (changes.total === 0 || combinedSave()?.ready === true), WAIT_MS)) { setNote({ text: "Not saved. The project could not be read again. Try again.", tone: "error" }); return; }
+      // An editor that is still reading the last saved version is given time to finish; its own check decides after that.
+      const first = steps[0].key;
+      await until(() => { const w = separateWriter(first); return w === null || w.hash !== null; }, WAIT_MS);
       const result = await saveInOrder(steps);
       if (result.kind !== "saved") {
         setReport(result);
@@ -128,9 +131,17 @@ export function FrameHeader(props: FrameHeaderProps) {
       setSaving(false);
     }
   };
-  const saveRef = useRef(saveAll);
-  saveRef.current = saveAll;
-  useEffect(() => { publishHeaderSave(() => void saveRef.current(false)); return () => publishHeaderSave(null); }, []);
+  const saveNow = useRef(saveAll);
+  saveNow.current = saveAll;
+  // The page is closed first and the Save starts a moment later: the last keystroke reaches the shared changes through its editor.
+  const [starting, setStarting] = useState(false);
+  const started = useRef(false);
+  const startSave = useCallback((thenRun: boolean) => {
+    if (started.current) return;
+    started.current = true; setStarting(true);
+    window.setTimeout(() => { void saveNow.current(thenRun).finally(() => { started.current = false; setStarting(false); }); }, 30);
+  }, []);
+  useEffect(() => { publishHeaderSave(() => startSave(false)); return () => publishHeaderSave(null); }, [startSave]);
 
   // Save and run: the Run starts once, only after every part is confirmed and the workspace shows exactly that saved version.
   const runRef = useRef(control.run);
@@ -155,12 +166,12 @@ export function FrameHeader(props: FrameHeaderProps) {
       const result = await target.check();
       if (result.kind === "unknown") { setNote({ text: `Not confirmed yet. ${result.message}`, tone: "error" }); return; }
       setUnknown(null); setReport(null);
-      setNote(result.kind === "saved" ? { text: "Checked. The change was saved.", tone: "ok" }
+      setNote(result.kind === "settled" ? { text: `Checked. ${result.message}`, tone: "ok" } : result.kind === "saved" ? { text: "Checked. The change was saved.", tone: "ok" }
         : { text: `Checked. The change was not saved and is kept here. ${result.message ?? ""}`.trim(), tone: "error" });
     } finally { setChecking(false); }
   };
 
-  const holding = saving || unknown !== null || checking;
+  const holding = starting || saving || unknown !== null || checking;
   const { onLock } = props;
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -170,26 +181,35 @@ export function FrameHeader(props: FrameHeaderProps) {
     if (back) window.setTimeout(() => { if (document.contains(back) && (document.activeElement === document.body || document.activeElement === null)) back.focus({ preventScroll: true }); }, 0);
   }, [holding, onLock]);
   const lockedNow = useRef(false);
-  lockedNow.current = saving || control.running || runWhen !== null || unknown !== null || checking;
+  lockedNow.current = starting || saving || control.running || runWhen !== null || unknown !== null || checking;
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || document.querySelector('[aria-modal="true"]')) return;
       const key = event.key.toLowerCase();
-      if (key === "s" && !event.shiftKey) { event.preventDefault(); void saveRef.current(false); return; }
+      if (key === "s" && !event.shiftKey) { event.preventDefault(); startSave(false); return; }
       if (key === "z" && !isTextBox(event.target)) { event.preventDefault(); if (lockedNow.current || inFlight.current) return; if (event.shiftKey) changes.redo(); else changes.undo(); }
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [changes]);
+  }, [changes, startSave]);
 
-  const busy = saving || control.running || runWhen !== null;
+  const busy = starting || saving || control.running || runWhen !== null;
   const locked = busy || unknown !== null || checking;
   const sentence = protectedReference ? "Example project. Read only"
     : unknown ? "We could not confirm the save"
       : report && report.saved.length > 0 ? "Partly saved" : statusSentence({ saving: saving, running: control.running || runWhen !== null, count, freshness: props.freshness });
   const runBlock = unknown ? "Check the last save first." : count > 0 ? "Save your changes first, or use Save and run." : control.blockedReason;
   const firstFault = faulty[0];
+  // Someone else changed the same field: both values are shown and the user chooses. Keeping one's own starts it again from the value now saved.
+  const canKeep = firstFault?.conflict?.code === "CHANGED_ELSEWHERE" && firstFault.conflict.serverValue !== undefined
+    && (firstFault.section === "inputs" || firstFault.section === "financing") && firstFault.rowVersion === undefined;
+  const keepFault = () => {
+    if (!firstFault?.conflict) return;
+    const { section, key, label, unit, value, canonical, meta } = firstFault;
+    changes.stage({ section, key, label, unit, value, canonical, meta, baseline: firstFault.conflict.serverValue ?? "" });
+    setNote(null);
+  };
   const faultPage = firstFault ? pageOfEdit(firstFault, technology) : null;
   const go = (id: PageId) => (event: React.MouseEvent) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -213,11 +233,11 @@ export function FrameHeader(props: FrameHeaderProps) {
               {changes.total > 0 && <button type="button" className="wsf-btn" data-frame-review="true" aria-haspopup="dialog" disabled={locked} onClick={review}>See changes</button>}
               <button type="button" className="wsf-btn" data-frame-undo="true" disabled={!changes.canUndo || locked} onClick={changes.undo}>Undo</button>
               <button type="button" className="wsf-btn" data-frame-redo="true" disabled={!changes.canRedo || locked} onClick={changes.redo}>Redo</button>
-              <button type="button" className="wsf-btn" data-frame-save="true" disabled={locked || count === 0} onClick={() => void saveAll(false)}>Save</button>
+              <button type="button" className="wsf-btn" data-frame-save="true" disabled={locked || count === 0} onClick={() => startSave(false)}>Save</button>
               <button type="button" className="wsf-btn" data-frame-run="true" disabled={locked || Boolean(runBlock)} aria-describedby={runBlock ? "wsf-run-why" : undefined}
                 onClick={() => void control.run()}>Run</button>
               <button type="button" className="wsf-btn wsf-primary" data-frame-save-run="true" disabled={locked || (count === 0 && Boolean(control.blockedReason))}
-                onClick={() => void saveAll(true)}>Save and run</button>
+                onClick={() => startSave(true)}>Save and run</button>
             </>}
             <details className="wsf-more" onKeyDown={(e) => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}>
               <summary className="wsf-btn">More</summary>
@@ -259,6 +279,7 @@ export function FrameHeader(props: FrameHeaderProps) {
         {faulty.length > 0 && faultPage && note?.text === "Not saved." && (
           <div className="wsf-alert" role="alert" data-save-report="faulty">
             <strong>Not saved.</strong> {faulty.length} value{faulty.length === 1 ? "" : "s"} to fix. {firstFault.label}: {firstFault.error ?? firstFault.conflict?.message}{" "}
+            {canKeep && <>Saved now: {firstFault.conflict?.serverValue || "empty"}. <button type="button" className="fm-btn" data-keep-mine="true" onClick={keepFault}>Keep {firstFault.value || "empty"}</button>{" "}</>}
             <a href={`#${pageDestination(faultPage)}`} data-save-link={faultPage}>Open {pageLabel(faultPage)}</a>
           </div>)}
         {note && note.text !== "Not saved." && <p className={note.tone === "ok" ? "wsf-ok" : "wsf-alert"} role={note.tone === "ok" ? "status" : "alert"} data-frame-note={note.tone}>{note.text}</p>}
