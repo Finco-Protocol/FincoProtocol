@@ -438,21 +438,24 @@ def _terminal_cash_payments(project_inputs: ProjectInputs, model_result: Project
         model_result.periods, contract.policy, tax_schedules.annual_results, unpaid, policy)
 
 
-def _require_interest_not_displaced(da_info, gate_info, gross_by_idx, cash_interest_by_idx) -> None:
-    """Keeping cash must not turn payable shareholder loan interest into new loan principal.
+def _require_interest_not_displaced(da_info, gate_info, gross_by_idx, cash_interest_by_idx, keep_by_idx) -> None:
+    """Shareholder loan interest must not become new principal on a date that keeps cash or is paid from kept cash.
 
-    The loan terms do not say what happens to interest left unpaid because cash was kept, so the run stops instead of
-    capitalising it.
+    The loan terms do not say what happens to interest left unpaid because cash is needed for another payment, so the
+    run stops instead of capitalising it. Interest unpaid on any other date is the present method's own result.
     """
-    for idx, info in da_info.items():
-        available, release = info[2], info[3]
+    kept_before = 0.0
+    for idx in sorted(da_info):
+        available, release = da_info[idx][2], da_info[idx][3]
+        uses_kept_cash = kept_before > TERMINAL_CASH_TOLERANCE_KEUR or max(0.0, available) - release > TERMINAL_CASH_TOLERANCE_KEUR
+        kept_before = keep_by_idx.get(idx, 0.0)
         if gate_info[idx][0] in (DistributionGateStatus.LOCKED_DSCR_BELOW_LOCKUP, DistributionGateStatus.LOCKED_COVENANT_GATE):
             continue                                   # the loan test, not the kept cash, holds this period back
-        displaced = min(max(0.0, available), gross_by_idx.get(idx, 0.0)) - cash_interest_by_idx.get(idx, 0.0)
-        if release < available and displaced > TERMINAL_CASH_TOLERANCE_KEUR:
+        unpaid = gross_by_idx.get(idx, 0.0) - cash_interest_by_idx.get(idx, 0.0)
+        if uses_kept_cash and unpaid > TERMINAL_CASH_TOLERANCE_KEUR:
             raise TerminalCashError(
                 "TERMINAL_CASH_SHL_INTEREST_UNPAID",
-                f"keeping cash for coming payments leaves {displaced:.2f} kEUR of shareholder loan interest unpaid in "
+                f"cash needed for dated payments leaves {unpaid:.2f} kEUR of shareholder loan interest unpaid in "
                 f"period {idx}; the loan terms do not allow it to be added to the loan")
 
 
@@ -1573,7 +1576,8 @@ def run_project_shareholder_waterfall_model(
                     ))
 
         if terminal_cash is not None and has_shl:
-            _require_interest_not_displaced(da_info_by_idx, gate_info_by_idx, shl_gross_by_idx, shl_cash_int_by_idx)
+            _require_interest_not_displaced(
+                da_info_by_idx, gate_info_by_idx, shl_gross_by_idx, shl_cash_int_by_idx, keep_by_idx)
 
         # ── Phase 3: Direct SHL schedule reconciliation (S2a invariant guard) ────
         shl_deductible = (

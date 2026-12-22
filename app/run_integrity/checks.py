@@ -302,12 +302,29 @@ def _kept_cash_verdict(kept: Any, movement: Mapping[str, Any], pidx: int, bs_row
     return "SHORT" if kept["closing"] < -TOL_KEUR else "FUNDED"
 
 
-def _later_payments(rows: Any, closing_cash: Any, unfunded_later: dict[str, float] | None) -> float | None:
-    """Worst unfunded amount of the payments after operation; ``-1`` when the rows do not add up, ``None`` when unreadable."""
+def _last_operating_date(evidence: Mapping[str, Any]) -> str:
+    """Last dated operating row of the sponsor cash flows; empty when none is recorded."""
+    rows = _section(evidence, "sponsor", "periods")
+    return max((r["date"] for r in (rows if isinstance(rows, list) else ())
+                if isinstance(r, Mapping) and not r.get("is_construction") and isinstance(r.get("date"), str)), default="")
+
+
+def _later_payments(rows: Any, last_bs: Mapping[str, Any], last_day: str,
+                    unfunded_later: dict[str, float] | None) -> float | None:
+    """Worst unfunded amount of the payments after operation; ``None`` when unreadable.
+
+    ``-1`` when the rows do not add up: they must start from the last balance sheet's cash, be dated after operation,
+    and pay exactly the tax that balance sheet still owes, so a dropped or reduced payment cannot pass.
+    """
     if not isinstance(rows, list) or not all(isinstance(r, Mapping) and _complete(r, "opening", "payment", "closing")
                                             and isinstance(r.get("date"), str) for r in rows):
         return None
-    cash, worst, day = closing_cash, 0.0, ""
+    owed = last_bs.get("net_cit_payable")
+    if not isinstance(owed, (int, float)) or not last_day:
+        return None
+    if abs(sum(r["payment"] for r in rows) - owed) > TOL_KEUR:
+        return -1.0
+    cash, worst, day = last_bs.get("distribution_account"), 0.0, last_day
     for r in rows:
         if (not isinstance(cash, (int, float)) or abs(r["opening"] - cash) > TOL_KEUR or r["payment"] < -TOL_KEUR
                 or abs(r["opening"] - r["payment"] - r["closing"]) > TOL_KEUR or r["date"] <= day):
@@ -424,10 +441,10 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
             continue
         funded_shortfalls.append((pidx, -pre_val))
 
-    later = _section(evidence, "terminal_cash", "after_operation")
-    if later is not None:
+    if _section(evidence, "terminal_cash") is not None or any(c.get("kept_cash") is not None for c in cash):
+        later = _section(evidence, "terminal_cash", "after_operation")
         last_bs = bs_by_period.get(max(bs_by_period, default=-1), {})
-        problem = _later_payments(later, last_bs.get("distribution_account"), unfunded_later)
+        problem = _later_payments(later, last_bs, _last_operating_date(evidence), unfunded_later)
         if problem is None:
             return _unavailable(cid, title, "PAYMENTS_AFTER_OPERATION_MALFORMED")
         contradictory_funding = contradictory_funding or problem < 0.0

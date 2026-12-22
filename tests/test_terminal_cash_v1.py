@@ -17,6 +17,7 @@ from financial_engine.terminal_cash import (
     TerminalCashError, TerminalCashPolicy, after_operation_balances, release_after_keeping, required_cash,
 )
 from finco_core.inputs import SponsorFundingMode
+from finco_core.inputs._models import SHLRepaymentMethod
 from finco_core.sponsor.xirr import robust_xirr
 from tests.terminal_cash_support import operating, oracle, project, run, tax_paid_later, worst_later_total
 
@@ -117,9 +118,18 @@ def test_tax_on_the_last_day_is_paid_from_the_payout_before_it():
     assert after.total_sponsor_xirr < before.total_sponsor_xirr               # money that never existed is not paid out
 
 
+PRESENT_LAST_CASH = [3304.075679, 5685.799222, -909.85843]
+PRESENT_IRRS = (0.184213032433, 0.72895119192)
+PRESENT_DIVIDENDS = 82410.434326
+
+
 def test_without_the_request_the_result_type_and_every_figure_are_the_present_ones():
     result = run(project(), None)
     assert type(result) is CovenantGatedWaterfallResult and not hasattr(result, "terminal_cash")
+    # Figures of the present method on main at the start of this work, for this synthetic project.
+    assert [round(w.distribution_account_available_keur, 6) for w in operating(result)[-3:]] == PRESENT_LAST_CASH
+    assert (round(result.total_sponsor_xirr, 12), round(result.pure_equity_xirr, 12)) == PRESENT_IRRS
+    assert round(sum(w.legal_equity_distribution_keur for w in operating(result)), 6) == PRESENT_DIVIDENDS
 
 
 @pytest.mark.parametrize("change", [
@@ -172,8 +182,13 @@ def test_senior_and_reserve_are_served_first_and_locked_cash_is_kept_once():
 
 # ── shareholder loan and tax ────────────────────────────────────────────────
 
-def test_slower_loan_repayment_settles_with_the_tax_it_changes():
-    p = project(cost=(12, 8500.0), shl_rate=0.10)
+SLOWER_LOAN = {"cost": (12, 8500.0), "shl_rate": 0.10}
+
+
+def test_slower_loan_repayment_settles_with_the_tax_it_changes(monkeypatch):
+    """The joint solution itself. Such a Run is refused afterwards (next tests), so the refusal is held open here."""
+    monkeypatch.setattr(waterfall_model, "_require_interest_not_displaced", lambda *args: None)
+    p = project(**SLOWER_LOAN)
     before, after = run(p, None), run(p)
     _check_against_oracle(after)
     old = [w.shl_closing_balance_keur for w in operating(before)]
@@ -193,9 +208,28 @@ def test_slower_loan_repayment_settles_with_the_tax_it_changes():
     assert new[-1] == pytest.approx(0, abs=TOL)
 
 
-def test_loan_interest_left_unpaid_by_kept_cash_is_refused_not_added_to_the_loan():
+@pytest.mark.parametrize("change", [
+    pytest.param({"cost": (17, 60000.0)}, id="nothing-left-on-a-date-that-keeps-cash"),
+    pytest.param(SLOWER_LOAN, id="kept-cash-pays-only-the-deficit"),
+    pytest.param({"clean_shl_repayment_method": SHLRepaymentMethod.BULLET}, id="loan-still-open-on-the-last-day"),
+])
+def test_loan_interest_left_unpaid_by_kept_cash_is_refused_not_added_to_the_loan(change):
     with pytest.raises(TerminalCashError, match="TERMINAL_CASH_SHL_INTEREST_UNPAID"):
-        run(project(cost=(17, 60000.0)))
+        run(project(**change))
+
+
+def test_a_completed_run_adds_no_loan_interest_to_the_loan_on_a_date_that_uses_kept_cash():
+    result = run(project(cost=(12, 8500.0), shl_rate=0.0))       # no interest: the loan is only repaid later
+    before = run(project(cost=(12, 8500.0), shl_rate=0.0), None)
+    _check_against_oracle(result)
+    assert max(w.shl_closing_balance_keur - b.shl_closing_balance_keur
+               for w, b in zip(operating(result), operating(before))) > 100.0
+    for r in (result, run(project())):
+        kept = 0.0
+        for w, row in zip(operating(r), r.terminal_cash.rows):
+            if kept > TOL or row.kept_keur > TOL:
+                assert w.shl_pik_keur == pytest.approx(0, abs=TOL), w.cashflow_date
+            kept = row.kept_keur
 
 
 @pytest.mark.parametrize("policy", [None, TerminalCashPolicy()], ids=["present", "cash-for-coming-payments"])

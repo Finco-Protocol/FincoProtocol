@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import date
 from io import BytesIO
 
 import pytest
@@ -13,7 +14,9 @@ from app.services import production_financial_authority as pfa
 from app.workbook import calculation_methods as methods
 from financial_engine.native_v10.config import NativeConfig
 from financial_engine.native_v11.config import Stage3Config
-from tests.terminal_cash_support import project
+from financial_engine.shareholder_waterfall import model as waterfall_model
+from financial_engine.terminal_cash import TerminalCashPolicy
+from tests.terminal_cash_support import project, tax_paid_later
 from tests.test_finco39_dated_native_parity import _run_production_arm
 from tests.test_model_financing_f2 import run
 from tests.test_sc34_statements_drilldown import env, history  # noqa: F401
@@ -161,7 +164,7 @@ def test_a_claim_of_kept_cash_that_does_not_add_up_fails(evidence, change, reaso
 
 def _with_later_payment(evidence, closing_cash, payment):
     e = copy.deepcopy(evidence)
-    e["balance_sheet"][-1]["distribution_account"] = closing_cash
+    e["balance_sheet"][-1].update(distribution_account=closing_cash, net_cit_payable=payment)
     kept = _deficit(e)["kept_cash"]
     kept["opening"] += closing_cash
     kept["closing"] = closing_cash
@@ -182,11 +185,42 @@ def test_an_unfunded_payment_after_operation_fails_with_its_date_and_amount(evid
     assert _cash_check(broken).reason_code == "RESERVE_FUNDING_MOVEMENTS_INCONSISTENT"
 
 
+@pytest.fixture(scope="module")
+def later_tax_evidence():
+    """A real Run whose last two tax payments fall after operation (engine contract lagged, dates given)."""
+    dates = TerminalCashPolicy(outside_axis_tax_payment_dates=((2051, date(2053, 1, 31)), (2052, date(2053, 4, 30))))
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
+        m.setattr(methods, "terminal_cash_policy", lambda project_type: dates)
+        with tax_paid_later(m, 3):
+            return build_run_integrity_evidence(pfa.run_clean_production(project(), project_type="wind"))
+
+
+def _last_payment(e):
+    return e["terminal_cash"]["after_operation"][-1]
+
+
+@pytest.mark.parametrize("change,status", [
+    (lambda e: None, "PASS"),
+    (lambda e: e["terminal_cash"].update(after_operation=[]), "FAIL"),
+    (lambda e: _last_payment(e).update(payment=1.0, closing=_last_payment(e)["opening"] - 1.0), "FAIL"),
+    (lambda e: e["terminal_cash"]["after_operation"][0].update(date="1999-01-01"), "FAIL"),
+    (lambda e: e["terminal_cash"].pop("after_operation"), "UNAVAILABLE"),
+], ids=["as-recorded", "all-dropped", "one-reduced", "dated-before-the-end", "section-missing"])
+def test_payments_after_operation_must_pay_exactly_the_tax_still_owed(later_tax_evidence, change, status):
+    e = copy.deepcopy(later_tax_evidence)
+    assert e["balance_sheet"][-1]["net_cit_payable"] > 1000
+    change(e)
+    assert _cash_check(e).status.value == status
+
+
 # ── both engine paths ───────────────────────────────────────────────────────
 
 @pytest.mark.usefixtures("stage3_artifacts")
 @pytest.mark.parametrize("change", [{}, {"cost": (12, 8500.0), "shl_rate": 0.10}], ids=["tax-stub", "loan-and-tax"])
-def test_both_engine_paths_give_the_same_digits(opened, change):
+def test_both_engine_paths_give_the_same_digits(opened, monkeypatch, change):
+    if change:      # the joint solution of loan and tax; the refusal that follows it is tested below and held open here
+        monkeypatch.setattr(waterfall_model, "_require_interest_not_displaced", lambda *args: None)
     p = project(**change)
     python, _, _ = _run_production_arm(p, "wind", NativeConfig(mode="off"), Stage3Config(mode="off"))
     base = build_run_integrity_evidence(python)["digest"]
@@ -198,3 +232,16 @@ def test_both_engine_paths_give_the_same_digits(opened, change):
         assert repr(native.g2c_result.terminal_cash) == repr(python.g2c_result.terminal_cash)
         assert native.g2c_result.waterfall_periods == python.g2c_result.waterfall_periods
         assert build_run_integrity_evidence(native)["digest"] == base
+
+
+@pytest.mark.usefixtures("stage3_artifacts")
+def test_both_engine_paths_refuse_unpaid_loan_interest_with_the_same_amount(opened):
+    p = project(cost=(12, 8500.0), shl_rate=0.10)
+    said = []
+    for v10, v11 in ((NativeConfig(mode="off"), Stage3Config(mode="off")),
+                     (NativeConfig(mode="candidate", stage2_experimental=True), Stage3Config(mode="off")),
+                     (NativeConfig(mode="off"), Stage3Config(mode="candidate"))):
+        with pytest.raises(pfa.CleanProductionRunUnavailable, match="TERMINAL_CASH_SHL_INTEREST_UNPAID") as refused:
+            _run_production_arm(p, "wind", v10, v11)
+        said.append(str(refused.value))
+    assert len(set(said)) == 1
