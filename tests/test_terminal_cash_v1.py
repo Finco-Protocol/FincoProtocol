@@ -222,6 +222,14 @@ def test_loan_interest_left_unpaid_by_kept_cash_is_refused_not_added_to_the_loan
         run(project(**change))
 
 
+def test_an_early_loss_with_no_cash_kept_before_it_is_not_refused():
+    """The date is in deficit and leaves interest unpaid, but nothing was kept for it: the present method's own result."""
+    result = run(project(cost=(2, 9500.0), shl_rate=0.01))
+    _check_against_oracle(result)
+    assert result.terminal_cash.first_shortfall_date is None
+    assert all(row.kept_keur == pytest.approx(0, abs=TOL) for row in result.terminal_cash.rows[:10])
+
+
 def test_a_completed_run_adds_no_loan_interest_to_the_loan_on_a_date_that_uses_kept_cash():
     result = run(project(cost=(12, 8500.0), shl_rate=0.0))       # no interest: the loan is only repaid later
     before = run(project(cost=(12, 8500.0), shl_rate=0.0), None)
