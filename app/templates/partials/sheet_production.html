@@ -51,16 +51,16 @@
     </div>
     <div class="assumption-item">
       <span class="metric-label">Plant Availability</span>
-      <span class="metric-value">{{ "%.0f"|format(project_ctx.plant_availability * 100) }}%</span>
+      <span class="metric-value">{{ "%g"|format((project_ctx.plant_availability * 100)|round(4)) }}%</span>
     </div>
     <div class="assumption-item">
       <span class="metric-label">Grid Availability</span>
-      <span class="metric-value">{{ "%.0f"|format(project_ctx.grid_availability * 100) }}%</span>
+      <span class="metric-value">{{ "%g"|format((project_ctx.grid_availability * 100)|round(4)) }}%</span>
     </div>
     {% if project_ctx.pv_degradation is not none %}
     <div class="assumption-item">
       <span class="metric-label">Degradation</span>
-      <span class="metric-value">{{ "%.1f"|format(project_ctx.pv_degradation * 100) }}%/yr (solar)</span>
+      <span class="metric-value">{{ "%g"|format((project_ctx.pv_degradation * 100)|round(4)) }}%/yr{% if project_ctx.technology != "Wind" %} (solar){% endif %}</span>
     </div>
     {% else %}
     <div class="assumption-item">

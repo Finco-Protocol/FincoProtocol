@@ -43,6 +43,7 @@ from __future__ import annotations
 from typing import Literal
 
 from app.workbook.country_options import COUNTRY_CODES as _COUNTRY_CODES
+from app.workbook.yield_basis import BASES as _YIELD_BASES, FIELD_IDS as _YIELD_FIELD_IDS
 from app.workbook.specs import (
     BindingStatus,
     FieldKind,
@@ -194,6 +195,30 @@ _ps_technical = _section("technical", "Technical Parameters", _PS, order=1, fiel
        description="Explicit saved P90-10y operating hours (must be <= P50). When not explicitly set, 0.9 x P50 fallback applies visibly.",
        excel_generic_wind_reference=None, excel_generic_solar_reference=None,
        export_mapping="P90-10y Hours", order=99),
+
+    _f(f"{_PS}.technical.yield_loss_basis", "Yield already includes", "yield_loss_basis", FieldType.SELECT, _PS, "technical",
+       engine_path_conditional="technical.plant_availability / technical.grid_availability (an embedded factor is 1 in the Run)",
+       options=_YIELD_BASES,
+       description="States which availability losses the entered P50 and P90 hours already contain. An included loss is not applied again. Blank means neither is included.",
+       order=100),
+
+    _f(f"{_PS}.technical.plant_availability_pct", "Plant Availability", "plant_availability_pct", FieldType.PCT, _PS, "technical",
+       engine_path="technical.plant_availability",
+       engine_path_conditional="technical.plant_availability (when the yield basis does not already include it; percent / 100)",
+       unit="%", min_value=0, max_value=100, decimals=2,
+       description="Blank uses the template value. An entered 0 is 0 %, not blank.", order=101),
+
+    _f(f"{_PS}.technical.grid_availability_pct", "Grid Availability", "grid_availability_pct", FieldType.PCT, _PS, "technical",
+       engine_path="technical.grid_availability",
+       engine_path_conditional="technical.grid_availability (when the yield basis does not already include it; percent / 100)",
+       unit="%", min_value=0, max_value=100, decimals=2,
+       description="Blank uses the template value. An entered 0 is 0 %, not blank.", order=102),
+
+    _f(f"{_PS}.technical.annual_degradation_pct", "Annual Degradation", "annual_degradation_pct", FieldType.PCT, _PS, "technical",
+       engine_path="technical.pv_degradation",
+       unit="%", min_value=0, max_value=100, decimals=3,
+       description="Compounding yearly loss, first applied in the second operating year. Blank uses the template value. An entered 0 means no degradation.",
+       order=103),
 
     _f(f"{_PS}.technical.capacity_factor", "Capacity Factor (P50)", "capacity_factor", FieldType.FLOAT, _PS, "technical",
        kind=FieldKind.DERIVED_DISPLAY, persisted=True,
@@ -978,7 +1003,7 @@ DC_RENEWABLE_EXCLUDED_FIELD_IDS: frozenset[str] = frozenset(
 ) | {
     f"{_PS}.technical.p50_hours",
     f"{_PS}.technical.capacity_factor",
-}
+} | _YIELD_FIELD_IDS
 
 # Renewable/PPA controls that must never render as primary EV Charging inputs.
 EV_RENEWABLE_EXCLUDED_FIELD_IDS: frozenset[str] = frozenset(
@@ -988,7 +1013,7 @@ EV_RENEWABLE_EXCLUDED_FIELD_IDS: frozenset[str] = frozenset(
 ) | {
     f"{_PS}.technical.p50_hours",
     f"{_PS}.technical.capacity_factor",
-}
+} | _YIELD_FIELD_IDS
 
 # Capacity label contract: Data Center capacity_mw is IT Load Capacity.
 DC_CAPACITY_LABEL = "IT Capacity (MW)"

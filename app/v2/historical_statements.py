@@ -30,7 +30,8 @@ def _entry_integrity(entry: Any) -> dict:
         return _integrity(None)
     try:
         from app.run_integrity import run_integrity_checks
-        return _integrity(run_integrity_checks(evidence).to_dict())
+        return _integrity(run_integrity_checks(evidence).to_dict(),
+                          thaw_runtime_payload(entry.financial_statements or {}) or {})
     except Exception:  # noqa: BLE001 - presentation fails closed
         return _integrity(None)
 

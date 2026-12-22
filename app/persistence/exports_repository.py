@@ -357,6 +357,10 @@ _INPUT_FIELD_META: list[tuple[str, str, str]] = [
     ("horizon_years", "Project", "Horizon Years"),
     ("capacity_mw", "Technical", "Capacity (MW)"),
     ("p50_hours", "Technical", "P50 Hours"),
+    ("yield_loss_basis", "Technical", "Yield already includes"),
+    ("plant_availability_pct", "Technical", "Plant Availability (%)"),
+    ("grid_availability_pct", "Technical", "Grid Availability (%)"),
+    ("annual_degradation_pct", "Technical", "Annual Degradation (%)"),
     ("total_capex_keur", "CAPEX", "Total CAPEX (kEUR)"),
     ("opex_y1_keur", "OPEX", "OPEX Y1 (kEUR)"),
     ("tariff_eur_mwh", "Revenue", "Tariff (EUR/MWh)"),
@@ -393,8 +397,14 @@ def diff_scenario_inputs(
     base_snap = base.snapshot or {}
     other_snap = other.snapshot or {}
 
+    from app.workbook.yield_basis import SNAPSHOT_KEYS as yield_keys, TECHNOLOGIES as yield_technologies
+    renewable = all(str(snap.get("project_type") or "").strip().lower() in yield_technologies
+                    for snap in (base_snap, other_snap))
+
     rows: list[dict[str, Any]] = []
     for key, section, label in _INPUT_FIELD_META:
+        if key in yield_keys and not renewable:
+            continue        # these inputs exist for Solar and Wind only
         bv = base_snap.get(key, "")
         ov = other_snap.get(key, "")
         changed = str(bv) != str(ov)
@@ -412,8 +422,8 @@ def diff_scenario_inputs(
         rows.append({
             "section": section,
             "field": label,
-            "base_val": bv or "—",
-            "other_val": ov or "—",
+            "base_val": "—" if bv in (None, "") else bv,      # an entered 0 is a value, not missing
+            "other_val": "—" if ov in (None, "") else ov,
             "changed": changed,
             "delta_str": delta_str,
         })

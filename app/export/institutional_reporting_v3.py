@@ -570,7 +570,7 @@ def build_run_evidence_workbook_v3(ev: RunEvidence) -> bytes:
     V2._write_tax(wb, ev)
     V2._write_returns(wb, ev)
     if V2._write_integrity(wb, ev):
-        V2._qualify_statement_sheets(wb, last_run_layout=False)
+        V2._qualify_statement_sheets(wb, last_run_layout=False, shortfall=V2._unfunded_cash_text(ev))
     V2._write_disclosures(wb, ev)
     write_reporting_v3_sheets(wb, ev, v2_names=names)
     return V2.finalize_workbook_bytes(wb, ev.ran_at)

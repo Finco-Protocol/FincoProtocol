@@ -160,6 +160,11 @@ def test_wind_terminal_cash_is_not_hidden_by_nonnegative_balance(env, monkeypatc
             assert {f["reason"] for f in integrity["failures"]} == {
                 "BALANCE_SHEET_IMBALANCE", "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE",
             }
+            first = integrity["first_unfunded_cash"]
+            assert first["period_end"] == "2052-07-13"
+            assert first["amount_keur"] == pytest.approx(555.65, abs=.02)
+        else:
+            assert "first_unfunded_cash" not in integrity  # never shown as zero
 
     xlsx = post_valid_mutation(env.client, "/v2/workbook/export",
                                data={"project": code}, follow_redirects=False)
@@ -180,6 +185,7 @@ def test_wind_terminal_cash_is_not_hidden_by_nonnegative_balance(env, monkeypatc
             assert bool(warning and "Run Integrity FAIL" in warning) is fails
             if fails:
                 assert "lender or investment decision" in warning
+                assert "First unfunded cash: 555.65 kEUR on 2052-07-13" in warning
     finally:
         wb.close()
 
@@ -193,6 +199,7 @@ def test_wind_terminal_cash_is_not_hidden_by_nonnegative_balance(env, monkeypatc
             assert bool(warning and "Run Integrity FAIL" in warning) is fails
             if fails:
                 assert "lender or investment decision" in warning
+                assert "First unfunded cash: 555.65 kEUR on 2052-07-13" in warning
     finally:
         wb.close()
     assert history(rec)[0].financial_statements == sheet

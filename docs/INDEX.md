@@ -34,6 +34,7 @@ Canonical routing index for humans and coding agents. Historical and archival do
 - [Storage rollout gate: source envelope, measured capacity and rollback](operations/STORAGE_D7_ROLLOUT_GATE.md)
 - `docs/FINANCE_INTEGRITY_REBASELINE.md` — Financial integrity domain reference
 - `docs/review/PRODUCT_TRUTH_RELEASE_MATRIX.md` — Product truth and release matrix reference
+- `docs/model_post_544_open_contracts.md` — Unapproved Model contracts awaiting an owner decision
 - `docs/readiness/08_release_readiness_checklist.md` — Release readiness checklist
 - `docs/VERIFICATION.md` — Public verification principles and evidence boundaries (note: CI workflow names in `docs/ci/README.md` are authoritative)
 

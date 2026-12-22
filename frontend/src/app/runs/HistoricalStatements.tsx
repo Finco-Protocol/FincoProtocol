@@ -3,7 +3,7 @@ import "../../styles/rcm-analysis.css";
 import { friendlyMessage } from "../productLanguage";
 import { StorageStatementUseBanner } from "../bess/StorageStatementUse";
 import { StatementIntegrityWarning } from "../StatementIntegrityWarning";
-import type { StorageStatementUse } from "../types";
+import type { UnfundedCash, StorageStatementUse } from "../types";
 
 interface StCell { v: number | null; text: string; unit: string; neg: boolean }
 interface StColumn { index: number; date: string; label: string; year0: boolean }
@@ -15,7 +15,7 @@ interface StPayload {
   statements: {
     history_id: string; identity: { snapshot_id: string; ran_at: string; composite_hash: string; scenario: string; engine_version: string };
     status_dimensions: { input_freshness: string | null; integrity: string; engine_currency?: string; engine_persisted_version?: string | null } | null;
-    integrity: { status: string; failures?: Array<{ title: string }>; storage_statement_use?: StorageStatementUse };
+    integrity: { status: string; failures?: Array<{ title: string }>; storage_statement_use?: StorageStatementUse; first_unfunded_cash?: UnfundedCash };
     drilldown: { context: { banner: string }; statements: StStatement[] };
   };
 }

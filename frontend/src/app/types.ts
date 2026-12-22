@@ -26,8 +26,12 @@ export interface IntegritySummary {
   label: string;
   counts: Record<string, unknown>;
   failures: Array<{ id: string | null; title: string | null; reason: string | null }>;
+  first_unfunded_cash?: UnfundedCash;
   storage_statement_use?: StorageStatementUse;
 }
+
+/** Earliest measured cash deficit of the same Run without an evidenced funding source. */
+export interface UnfundedCash { period_index: number; period_end: string | null; amount_keur: number; periods: number }
 
 export interface StorageStatementUse {
   status: "DIAGNOSTIC_ONLY" | "EVIDENCE_UNAVAILABLE";
@@ -368,6 +372,16 @@ export interface EffectiveProductionBasis {
   grid_availability: number;
   after_availability_mwh: number;
   degradation_annual: number;
+  /** Which availability losses the entered hours already contain, and where each assumption comes from. */
+  loss_basis: string;
+  loss_basis_explicit: boolean;
+  plant_assumption: number;
+  plant_explicit: boolean;
+  plant_embedded: boolean;
+  grid_assumption: number;
+  grid_explicit: boolean;
+  grid_embedded: boolean;
+  degradation_explicit: boolean;
 }
 
 export interface SheetFieldsPayload {
