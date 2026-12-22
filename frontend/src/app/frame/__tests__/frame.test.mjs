@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+// B1a: the pure parts of the new workspace. Real sources, no copies.
+const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
+await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
+  export * as Table from './contractTable'; export * as Search from './search'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
+  bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
+await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
+const { Save, Count, Pages, Paste, Table, Search, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
+test.after(() => rm(output, { recursive: true, force: true }));
+
+const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
+
+test('writers go in order, each after the version the one before produced', async () => {
+  const log = [];
+  const report = await Save.saveInOrder([step('changes', 'Costs', { kind: 'saved', hash: 'h1' }, log), step('tax', 'Tax', { kind: 'saved', hash: 'h2' }, log)]);
+  assert.deepEqual(log, ['changes', 'tax<h1', 'tax']);
+  assert.deepEqual(report, { kind: 'saved', hash: 'h2', saved: ['Costs', 'Tax'] });
+});
+
+test('the first refusal or missing answer stops the list and names both sides', async () => {
+  for (const kind of ['refused', 'unknown']) {
+    const log = [];
+    const report = await Save.saveInOrder([step('changes', 'Costs', { kind: 'saved', hash: 'h1' }, log), step('tax', 'Tax', { kind, message: 'No.' }, log), step('inv', 'Funding', { kind: 'saved' }, log)]);
+    assert.deepEqual([report.kind, report.stoppedAt, report.saved, report.notSaved], [kind, 'tax', ['Costs'], ['Tax', 'Funding']]);
+    assert.ok(!log.includes('inv'));
+    assert.match(Save.reportText(report), /^Partly saved\. Saved: Costs\. Not (saved|confirmed): Tax, Funding\./);
+  }
+  const thrown = await Save.saveInOrder([{ ...step('changes', 'Costs', null, []), save: async () => { throw new Error('network'); } }]);
+  assert.equal(thrown.kind, 'unknown', 'a request that broke is never reported as refused');
+});
+
+test('every change is counted once', () => {
+  const staged = { profile: true, contracts: true };
+  const breakdown = { 'input-grid': 2, 'capex-profile': 1, 'revenue-ppa': 3, 'sheet-debt-investors': 1, 'bess-contract': 1, 'workspace-drafts': 6, run: 1 };
+  assert.equal(Count.changeCount(6, breakdown, staged), 8);
+  assert.equal(Count.changeCount(0, { 'revenue-ppa': 1 }, { profile: false, contracts: false }), 1, 'a first contract table is not in the shared list');
+  assert.equal(Count.missingFromSections(5, { 'input-grid': 2, 'sheet-debt-investors': 1 }), 3);
+});
+
+test('every address belongs to one page of its technology', () => {
+  for (const technology of ['solar', 'wind', 'storage', 'data_center', 'ev_charging']) {
+    const shown = new Set(Pages.pagesFor(technology).map((p) => p.id));
+    for (const at of ['overview', 'inputs', 'inputs/project', 'inputs/technical', 'inputs/revenue', 'inputs/capex', 'inputs/capex/monthly', 'inputs/opex', 'inputs/opex/years', 'inputs/tax',
+      'financing', 'results', 'statements', 'debt-metrics', 'scenarios', 'analysis', 'history', 'diagnostics', 'trust']) assert.ok(shown.has(Pages.pageOf(at, technology)), `${technology} ${at}`);
+  }
+});
+
+const col = (id) => Table.contractColumns.find((c) => c.id === id);
+const read = (id, text, mark = null) => { const r = Paste.readCell(col(id), text, mark); return r.ok ? r.value : r.twoMeanings ? 'TWO' : 'NO'; };
+
+test('cells: numbers, dates and empty cells are read exactly', () => {
+  assert.deepEqual(['1.234,5', '1,234.5', '55,25', '€ 61.5', '0,125', '1 250', '1.234.567', '', '12,5 €/MWh'].map((t) => read('price', t)), ['1234.5', '1234.5', '55.25', '61.5', '0.125', '1250', '1234567', '', '12.5']);
+  assert.deepEqual([read('price', '1.234'), read('price', '1.234', ','), read('price', '1.234', '.'), read('price', '1.234', 'typed'), read('price', '1,234', 'typed')], ['TWO', '1234', '1.234', '1.234', 'TWO']);
+  assert.deepEqual([read('price', '12.5', ','), read('price', '-3'), read('price', 'abc'), read('rise', '101'), read('rise', '2 %')], ['NO', 'NO', 'NO', 'NO', '2']);
+  assert.deepEqual(['31.12.2045', '1. 2. 2030.', '2045-12-31', '31.02.2045', '12/31/2045', '45'].map((t) => read('starts', t)), ['2045-12-31', '2030-02-01', '2045-12-31', 'NO', 'NO', 'NO']);
+  assert.deepEqual([read('type', 'Merchant'), read('type', 'swap')], ['merchant', 'NO']);
+});
+
+test('paste: one wrong cell is counted, unknown or repeated columns stop it', () => {
+  const ok = Paste.checkPaste('Contract\tPrice\nA\t50\nB\t60,5\n', Table.contractColumns, null);
+  assert.deepEqual([ok.fatal, ok.errors, ok.columns, ok.rows.map((r) => r.cells.price.value)], [null, 0, ['name', 'price'], ['50', '60.5']]);
+  assert.equal(Paste.checkPaste('Contract\tPrice\nA\t50\nB\tx', Table.contractColumns, null).errors, 1);
+  assert.match(Paste.checkPaste('Contract\tPrice\tColour\nA\t50\tred', Table.contractColumns, null).fatal, /Unknown column: Colour/);
+  assert.match(Paste.checkPaste('Price\tPrice\n1\t2', Table.contractColumns, null).fatal, /twice/);
+  assert.equal(Paste.checkPaste('1.234', Table.contractColumns, null, 6).needsMark, true);
+  assert.equal(Paste.checkPaste('50\t2\t9', Table.contractColumns, null, 6).errors, 1, 'a value past the last column');
+});
+
+const stream = (over) => ({ id: 'A', type: 'ppa', start_date: '2031-01-01', end_date: '2041-01-01', volume_share: '0.7', annual_amount: '', annual_unit: '', price_eur_mwh: '50',
+  indexation_rate: '0.02', source_ref: 's', capture_rate: '', curve: null, ...over });
+const book = (...streams) => ({ version: 2, technology: 'solar', streams, preservedKeys: streams.map(() => []) });
+
+test('contracts: share and rise are shown in percent and stored as before', () => {
+  const cells = Table.contractCells(book(stream()), 0, () => ({}));
+  assert.deepEqual([cells.amount.value, cells.rise.value, cells.type.fixed], ['70', '2', true]);
+  assert.deepEqual(Table.contractChange(stream(), 'amount', '12.5').patch, { volume_share: '0.125' });
+  assert.deepEqual(Table.contractChange(stream(), 'rise', '0.1').patch, { indexation_rate: '0.001' });
+  assert.ok(Table.contractChange(stream(), 'amount', '101').error);
+  assert.deepEqual(Table.contractChange(stream(), 'quantity', 'gwh').patch, { volume_share: '', annual_amount: '', annual_unit: 'GWh' }, 'a share is never read as an amount');
+  assert.deepEqual(Table.contractChange(stream(), 'price', '').patch, { price_eur_mwh: '' }, 'empty is missing, not zero');
+});
+
+test('contracts: a paste changes by name, adds new names, or changes nothing', () => {
+  const m = book(stream(), stream({ id: 'M', type: 'merchant', volume_share: '', merchantVolume: 'residual' }), stream({ id: 'C', type: 'cfd', reference_stream_id: 'M', indexation_rate: '0' }));
+  const paste = (text, from = null) => Table.contractsFromPaste(m, [0, 1, 2], Paste.checkPaste(text, Table.contractColumns, null, 0), from, { start: '2031-01-01', end: '2061-01-01' });
+  const added = paste('Contract\tShare\tPrice\nA\t60\t51\nNew\t10\t49');
+  assert.deepEqual(added.model.streams.map((s) => [s.id, s.volume_share, s.price_eur_mwh]), [['A', '0.6', '51'], ['M', '', '50'], ['C', '0.7', '50'], ['New', '0.1', '49']]);
+  assert.equal(m.streams[0].price_eur_mwh, '50', 'the book it started from is untouched');
+  assert.match(paste('Contract\tType\nA\tCfD').problem, /cannot be changed/);
+  assert.match(paste('Contract\tPrice\nA\t1\nA\t2').problem, /twice/);
+  assert.match(paste('Contract\tPrice\n\t1').problem, /no contract name/);
+  assert.match(paste('A\nB\nC\nD', 0).problem, /past the end/);
+  assert.equal(Table.renameContract(m, 1, 'Market').streams[2].reference_stream_id, 'Market', 'a hedge follows the new name');
+});
+
+test('search: every word must match, other names work, locked fields are not its business', () => {
+  const entry = (label, where, id) => ({ id, label, where, target: { destination: 'overview', by: { kind: 'field', id } } });
+  const all = [entry('CIT Rate', 'Tax', 'tax.assumptions.cit_rate_pct'), entry('P50 Operating Hours', 'Production', 'p50'), entry('Site Lease', 'Running costs', 'lease'), entry('P50 Operating Hours', 'Production', 'p50')];
+  const names = (q) => Search.findEntries(Search.uniqueEntries(all), q).map((e) => e.label);
+  assert.deepEqual([names('cit'), names('profit tax'), names('opex lease'), names('hours p50'), names('cit lease'), names('  ')], [['CIT Rate'], ['CIT Rate'], ['Site Lease'], ['P50 Operating Hours'], [], []]);
+});
+
+test('undo is one step per cell, and brings the contracts document back', () => {
+  const identity = { projectId: 'p', workbookVersion: 'v', contentHash: 'h', activeScenario: null, lastRunSnapshotId: null };
+  const stage = (s, value) => S.pendingReducer(s, { type: 'stage', coalesce: true, edit: { section: 'inputs', key: 'a', label: 'A', unit: '', baseline: '1', value } });
+  let s = stage(stage(S.initialState(identity), '2'), '23');
+  s = stage(S.pendingReducer(s, { type: 'checkpoint' }), '4');
+  s = S.pendingReducer(s, { type: 'undo' });
+  assert.equal(Object.values(s.edits)[0].value, '23');
+  assert.equal(Object.keys(S.pendingReducer(s, { type: 'undo' }).edits).length, 0);
+});
+
+test('a changed cost note is sent as a note, never as an amount', () => {
+  const identity = { projectId: 'p1', workbookVersion: 'v2', contentHash: 'h1', activeScenario: null, lastRunSnapshotId: null };
+  const s = S.pendingReducer(S.initialState(identity), { type: 'stage', edit: { section: 'capex', key: 'l1#notes', label: 'Cables', unit: '', baseline: '', value: 'Quote 7', rowVersion: 'r1', meta: { label: 'Cables', amount_keur: '120' } } });
+  const built = buildSaveAllRequest(s, identity, 'csrf', 'rq-1');
+  assert.equal(built.ok, true, built.reason);
+  const [line] = built.request.cost_lines;
+  assert.deepEqual([line.label, line.amount_keur, line.notes], ['Cables', '120', 'Quote 7']);
+});

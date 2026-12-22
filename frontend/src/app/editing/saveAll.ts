@@ -47,7 +47,7 @@ export function saveAllAvailability(capability: SaveAllCapability | null | undef
 export interface ScalarCell { field_id: string; value: string }
 /** B1: a whole-document Financing cell carries the stored text it was edited against; the server compares it before any write. */
 export interface DocumentCell extends ScalarCell { base: string }
-export interface CostLineEditWire { kind: "capex" | "opex"; sub_line_id: string; label: string; amount_keur: string; row_version: string; inflation_pct?: string }
+export interface CostLineEditWire { kind: "capex" | "opex"; sub_line_id: string; label: string; amount_keur: string; row_version: string; inflation_pct?: string; notes?: string }
 
 /** Wire body of the single Save All request. */
 export interface SaveAllRequest {
@@ -119,6 +119,8 @@ export function buildSaveAllRequest(
         amount_keur: edit.meta.amount_keur ?? "", row_version: edit.rowVersion,
       };
       if (column === "inflation") line.inflation_pct = submitValue(edit);
+      else if (column === "notes") line.notes = edit.value;            // a note is text; it never becomes the amount
+      else if (column === "label") line.label = edit.value;
       else line.amount_keur = submitValue(edit);
       lines.set(id, line);
     }

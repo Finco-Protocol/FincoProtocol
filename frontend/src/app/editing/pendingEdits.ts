@@ -106,6 +106,8 @@ export type PendingAction =
   | { type: "discardAll" }
   | { type: "undo" }
   | { type: "redo" }
+  /** The next edit starts a new undo step (the user left the cell). */
+  | { type: "checkpoint" }
   /** Re-read the canonical identity/baselines; moved baselines become conflict markers. */
   | { type: "rebase"; identity: EditIdentity; baselines: Record<string, { value: string; rowVersion?: string }> }
   | { type: "markRejected"; conflicts: Record<string, EditConflict> }
@@ -113,6 +115,14 @@ export type PendingAction =
   | { type: "document"; section: EditSection; json: string | null; source?: DocumentSource; editorDraft?: string }
   /** A committed Save: drop exactly the edits that were saved. */
   | { type: "committed"; ids: string[]; identity: EditIdentity };
+
+type StagedDocuments = Pick<PendingState, "documents" | "documentSources" | "editorDrafts">;
+/** The documents that belong to an edit set, so Undo / Redo brings back both. A step without a record leaves the documents as they are. */
+const documentsOf = new WeakMap<object, StagedDocuments>();
+const withDocuments = (state: PendingState): PendingState => {
+  const kept = documentsOf.get(state.edits);
+  return kept ? { ...state, documents: kept.documents, documentSources: kept.documentSources, editorDrafts: kept.editorDrafts } : state;
+};
 
 /** A section document only lives while that section still has edits. */
 function pruneDocuments<T>(documents: Partial<Record<EditSection, T>>, edits: Record<string, PendingEdit>): Partial<Record<EditSection, T>> {
@@ -186,12 +196,14 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
     case "undo": {
       const previous = state.past[state.past.length - 1];
       if (!previous) return state;
-      return { ...state, edits: previous, past: state.past.slice(0, -1), future: [state.edits, ...state.future], lastKey: null };
+      return withDocuments({ ...state, edits: previous, past: state.past.slice(0, -1), future: [state.edits, ...state.future], lastKey: null });
     }
+    case "checkpoint":
+      return state.lastKey === null ? state : { ...state, lastKey: null };
     case "redo": {
       const [next, ...rest] = state.future;
       if (!next) return state;
-      return { ...state, edits: next, past: [...state.past, state.edits], future: rest, lastKey: null };
+      return withDocuments({ ...state, edits: next, past: [...state.past, state.edits], future: rest, lastKey: null });
     }
     case "rebase": {
       const scopeChanged = state.identity !== null
@@ -237,6 +249,7 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
           ? { projectId: state.identity.projectId, activeScenario: state.identity.activeScenario, contentHash: state.identity.contentHash } : undefined);
         if (source) documentSources[action.section] = source; else delete documentSources[action.section];
       }
+      documentsOf.set(state.edits, { documents, documentSources, editorDrafts });
       return { ...state, documents, documentSources, editorDrafts };
     }
     case "committed": {

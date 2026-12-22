@@ -1,3 +1,4 @@
+import { useFramed } from "../frame/layout";
 import { useEffect, useRef } from "react";
 import "../../styles/rcm-financing.css";
 import { FINANCING_GROUP_ID, FinancingEditing } from "./pr3b2/FinancingEditing";
@@ -120,13 +121,15 @@ export function FinancingStudio({ project, scenarioId, reloadKey, onSaved, onOpe
     return () => { window.removeEventListener("popstate", resolve); stop?.(); };
   }, [project]);
 
+  const framed = useFramed();
   return (
     <div data-financing-studio="true" data-financing-page="single" className="fin-page">
-      <header className="fin-head fin-workflow-head">
+      {framed && <h2 className="fm-sr-only">Project financing</h2>}
+      {!framed && <header className="fin-head fin-workflow-head">
         <div><p className="fin-eyebrow">Inputs / Financing</p><h2>Project financing</h2>
           <p className="rx-note">Set the Senior loan and how the sponsor funds the project. Both use the same review and save.</p></div>
         <a href="#debt-metrics" data-fin-open-debt-overview="true">Open Debt overview <span aria-hidden="true">↗</span></a>
-      </header>
+      </header>}
       <FinancingEditing project={project} scenarioId={scenarioId} reloadKey={reloadKey} onSaved={onSaved} />
     </div>
   );

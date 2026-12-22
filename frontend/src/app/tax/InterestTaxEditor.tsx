@@ -3,6 +3,9 @@ import { RunIdentityLabel } from "../runIdentity";
 import {
   useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock,
 } from "../workflow/workflowShared";
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
 const endpoint = "/v2/model-react/tax/interest";
 const modes = {
@@ -78,6 +81,13 @@ function draftFrom(config: Config): Draft {
     ebitda: String(config.atad_ebitda_pct ?? ""),
     threshold: String(config.atad_annual_threshold_keur ?? ""),
   };
+}
+
+/** Same terms, numbers compared as numbers ("30" equals "30.0"); terms that are switched off do not count. */
+function sameDraft(a: Draft, b: Draft): boolean {
+  const same = (x: string, y: string) => x.trim() === y.trim() || (x.trim() !== "" && y.trim() !== "" && Number(x) === Number(y));
+  return a.mode === b.mode && a.enabled === b.enabled && (a.mode !== "custom_deductible_percentage" || same(a.custom, b.custom))
+    && (!a.enabled || (same(a.ebitda, b.ebitda) && same(a.threshold, b.threshold)));
 }
 
 function requiredNumber(raw: string, label: string) {
@@ -187,6 +197,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
   const editorKey = `sheet-tax-interest:${project}:${scenarioId ?? ""}`;
   const [payload, setPayload] = useState<Payload | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const framed = useFramed();
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [locked, setLocked] = useUnresolvedLock(editorKey);
@@ -225,7 +236,10 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
     read(controller.signal).then((next) => {
       if (controller.signal.aborted || ticket !== readTicket.current || mutationInFlight.current) return;
       if (dirty || locked) {
-        setPayload((previous) => previous ? { ...previous, run: next.run } : previous);
+        // A save made on this page moved the version but not these assumptions: the draft continues on the new version.
+        setPayload((previous) => !previous ? previous
+          : !locked && isOwnSave(next.save.content_hash) && JSON.stringify(next.effective) === JSON.stringify(previous.effective) ? next
+            : { ...previous, run: next.run });
       } else {
         setPayload(next);
         setDraft(draftFrom(next.effective));
@@ -263,8 +277,8 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
     });
   }
 
-  async function submit(action: "save" | "clear" | "inherit") {
-    if (!payload?.editable || !draft || locked || saving) return;
+  async function submit(action: "save" | "clear" | "inherit"): Promise<StepResult> {
+    if (!payload?.editable || !draft || locked || saving) return { kind: "refused", message: "The interest tax terms cannot be saved now." };
     let config: Config | null = null;
     if (action === "save") {
       try {
@@ -278,10 +292,10 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
         };
       } catch (error) {
         setNotice({ text: (error as Error).message, error: true });
-        return;
+        return { kind: "refused", message: (error as Error).message };
       }
     }
-    await singleFlight(async () => {
+    return await singleFlight(async (): Promise<StepResult> => {
       mutationInFlight.current = true;
       setSaving(true);
       setNotice(null);
@@ -295,14 +309,17 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
         const result = await response.json();
         if (!response.ok) {
           if (response.status === 409) setLocked(true);
-          setNotice({ text: typeof result.detail === "string" ? result.detail : "The assumptions could not be saved.", error: true });
-          return;
+          const message = typeof result.detail === "string" ? result.detail : "The assumptions could not be saved.";
+          setNotice({ text: message, error: true });
+          return { kind: "refused", message };
         }
         const current = await read();
         if (!active.current || current.save.content_hash !== result.content_hash) throw new Error("Saved state changed");
         accept(current);
+        rememberOwnSave(current.save.content_hash);
         setNotice({ text: "Interest tax assumptions saved. Run the model to update results.", error: false });
         onSaved();
+        return { kind: "saved", hash: current.save.content_hash };
       } catch {
         setLocked(true);
         setNotice({ text: "The save outcome needs review. Read back the saved assumptions before continuing.", error: true });
@@ -310,12 +327,30 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
           const current = await read();
           if (active.current) setPayload(current);
         } catch { /* The lock stays in place until an authoritative read succeeds. */ }
+        return { kind: "unknown", message: "We could not confirm the interest tax terms." };
       } finally {
         mutationInFlight.current = false;
         setSaving(false);
       }
-    });
+    }) ?? { kind: "refused", message: "A save of the interest tax terms is already in progress." };
   }
+
+  const submitted = useRef<string | null>(null);
+  useSeparateWriter(framed ? {
+    key: editorKey, label: "Tax", order: WRITER_ORDER.interestTax, dirty, hash: payload?.save.content_hash ?? null,
+    save: () => { submitted.current = JSON.stringify(draft); return submit("save"); },
+    check: async () => {
+      let current: Payload;
+      try { current = await read(); } catch { return { kind: "unknown", message: "The saved tax terms could not be read." }; }
+      setLocked(false);
+      if (submitted.current !== null && sameDraft(draftFrom(current.effective), JSON.parse(submitted.current) as Draft)) {
+        accept(current); rememberOwnSave(current.save.content_hash); setNotice(null); onSaved();
+        return { kind: "saved", hash: current.save.content_hash };
+      }
+      setPayload(current); setNotice(null);
+      return { kind: "not_saved" };
+    },
+  } : null);
 
   return <section id="wf-inputs-interest-tax" tabIndex={-1} className="rx-card"
     aria-label="Interest tax assumptions" data-interest-tax-editor="true">
@@ -327,7 +362,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
       <p className="rx-note">{payload.scenario_name || "Base Case"} · {payload.scenario_override ? "Scenario override" :
         payload.scenario_edit && payload.configured ? "Inherited from Base Case" : payload.configured ? "Saved assumptions" : "Model settings"}</p>
       {payload.lock_reason && <p>{payload.lock_reason}</p>}
-      <form onSubmit={(event) => { event.preventDefault(); void submit("save"); }}>
+      <form onSubmit={(event) => { event.preventDefault(); if (!framed) void submit("save"); }}>
         <fieldset disabled={!payload.editable || saving || locked} className="rcm-fieldset">
           <legend>Working assumptions</legend>
           <div className="rcm-grid3">
@@ -347,7 +382,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
           </div>
           {draft.enabled && <p className="rx-note">The annual capacity is the higher of the EBITDA-based amount and the annual threshold. Disallowed interest does not carry forward.</p>}
           {payload.editable && <div className="rcm-actions-row">
-            <button type="submit" className="rx-button" disabled={!dirty}>Save interest tax</button>
+            {!framed && <button type="submit" className="rx-button" disabled={!dirty}>Save interest tax</button>}
             {payload.configured && !payload.scenario_edit && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("clear")}>Reset to model settings</button>}
             {payload.scenario_override && <button type="button" className="rx-button rx-button-secondary" onClick={() => void submit("inherit")}>Inherit Base Case</button>}
           </div>}

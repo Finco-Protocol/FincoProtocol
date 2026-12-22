@@ -24,6 +24,8 @@ export interface HostConfig {
   bootstrapUrl: string;
   saveUrl: string;
   legacyUrl?: string;
+  /** Show the new workspace frame (display only). */
+  framed?: boolean;
 }
 
 export function readHostConfig(root: HTMLElement | null): HostConfig | null {
@@ -33,7 +35,8 @@ export function readHostConfig(root: HTMLElement | null): HostConfig | null {
   const saveUrl = (root.dataset.saveUrl || "").trim();
   const legacyUrl = (root.dataset.legacyUrl || "").trim() || undefined;
   if (!bootstrapUrl || !saveUrl) return null;
-  return { project, bootstrapUrl, saveUrl, legacyUrl };
+  const framed = root.dataset.workspaceFrame === "true";
+  return { project, bootstrapUrl, saveUrl, legacyUrl, ...(framed ? { framed } : {}) };
 }
 
 async function parseJson(response: Response): Promise<unknown> {

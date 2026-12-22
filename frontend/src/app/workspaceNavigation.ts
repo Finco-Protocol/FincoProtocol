@@ -1,14 +1,15 @@
 /** One route and navigation vocabulary for the financial workspace. */
 export type WorkspaceSection = "overview" | "inputs" | "statements" | "results" | "analysis"
-  | "financing" | "debt-metrics" | "scenarios" | "diagnostics" | "trust";
+  | "financing" | "debt-metrics" | "scenarios" | "diagnostics" | "trust" | "history";
 export const SECTION_LABELS: Record<WorkspaceSection, string> = {
   overview: "Overview", inputs: "Inputs", statements: "Statements", results: "Results", analysis: "Analysis",
   financing: "Financing", "debt-metrics": "Debt overview", scenarios: "Scenarios", diagnostics: "Model checks", trust: "Trust",
+  history: "History",
 };
 export const WORKSPACE_SECTIONS = (["inputs", "statements", "financing", "results", "scenarios", "analysis", "diagnostics", "trust", "debt-metrics"] as WorkspaceSection[])
   .map((id, index) => ({ id, label: SECTION_LABELS[id], number: String(index + 1).padStart(2, "0") }));
 export function isWorkspaceSection(value: string): value is WorkspaceSection {
-  return Object.prototype.hasOwnProperty.call(SECTION_LABELS, value);
+  return Object.prototype.hasOwnProperty.call(SECTION_LABELS, value) && (framed || value !== "history");
 }
 
 export const INPUT_DESTINATIONS = {
@@ -54,10 +55,16 @@ const ALIASES: Readonly<Record<string, string>> = {
   capex: "inputs/capex", "capex/monthly": "inputs/capex/monthly", opex: "inputs/opex", "opex/years": "inputs/opex/years",
   "inputs/financing": "financing",
 };
+/** Addresses of the new workspace frame (B1a). They exist only while that frame is shown; every address above works in both. */
+const FRAME_ALIASES: Readonly<Record<string, string>> = { "inputs/costs": "inputs/capex", "inputs/battery": "inputs/technical" };
+let framed = false;
+/** Set once from the host page before the workspace is mounted. */
+export function setFrameAddresses(on: boolean) { framed = on; }
 
 /** The canonical form of a hash (without the leading #): `capex` -> `inputs/capex`; anything else is returned unchanged. */
 export function canonicalHash(hash: string): string {
   const raw = hash.replace(/^#/, "");
+  if (framed && Object.prototype.hasOwnProperty.call(FRAME_ALIASES, raw)) return FRAME_ALIASES[raw];
   return Object.prototype.hasOwnProperty.call(ALIASES, raw) ? ALIASES[raw] : raw;
 }
 

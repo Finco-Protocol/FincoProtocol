@@ -1,3 +1,4 @@
+import { RunWord } from "./frame/Words";
 import { useEffect, useState } from "react";
 import { TimeSeriesChart, useModels } from "./FinancialResults";
 import type { EffectiveProductionBasis as ProductionBasis, StatementsPayload } from "./types";
@@ -75,7 +76,7 @@ export function FinancialOverview({ project, payload }: { project: string; paylo
       <strong>INTEGRITY INCOMPLETE — some Run checks could not be evaluated from the saved evidence.</strong>
       <p>Missing evidence is not a pass and not a breach. <a href="#diagnostics">Open Model checks</a></p>
     </div>}
-    {!usable ? <p className="rx-empty" role="status">{payload.state === "NOT_RUN" ? "No committed Run yet. Enter and save inputs, then choose Run model. No financial values are estimated." : payload.message || "Run evidence is unavailable. Refresh to retry."}</p> : <>
+    {!usable ? <p className="rx-empty" role="status">{payload.state === "NOT_RUN" ? <>No committed Run yet. Enter and save inputs, then choose <RunWord />. No financial values are estimated.</> : payload.message || "Run evidence is unavailable. Refresh to retry."}</p> : <>
       <div className="wsv2-overview-grid">
         <section className="rx-card wsv2-assumptions"><h3>Project & contract assumptions</h3>
           {supplement ? <dl>{supplement.assumptions.map((field) => <div key={field.field_id}><dt>{field.label}</dt><dd title={field.value == null ? field.display : String(field.value)}>{field.available ? `${reportUnitText(field.value == null ? field.display : String(field.value), field.unit, precision)}${field.unit && field.unit !== "x" && field.unit !== "%" ? ` ${field.unit}` : ""}` : "Unavailable"}</dd></div>)}</dl>

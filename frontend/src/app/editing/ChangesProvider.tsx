@@ -42,6 +42,8 @@ export interface ChangesApi {
   discardAll: () => void;
   undo: () => void;
   redo: () => void;
+  /** The next edit starts a new undo step. */
+  checkpoint: () => void;
   rebase: (identity: EditIdentity, baselines: Record<string, { value: string; rowVersion?: string }>) => void;
   markRejected: (conflicts: Record<string, EditConflict>) => void;
   /** `source` = the identity the document was serialised against (defaults to the store's current identity). */
@@ -95,6 +97,7 @@ export function ChangesProvider({ identity, children, shell = false }: { identit
     discardAll: () => send({ type: "discardAll" }),
     undo: () => send({ type: "undo" }),
     redo: () => send({ type: "redo" }),
+    checkpoint: () => send({ type: "checkpoint" }),
     rebase: (next, baselines) => send({ type: "rebase", identity: next, baselines }),
     markRejected: (conflicts) => send({ type: "markRejected", conflicts }),
     setDocument: (section, json, source, editorDraft) => send({ type: "document", section, json, source, editorDraft }),

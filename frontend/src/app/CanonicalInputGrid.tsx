@@ -1,3 +1,4 @@
+import { useFramed } from "./frame/layout";
 import { BALANCING_FIELDS, BALANCING_PCT_FIELD, BALANCING_PER_MWH_FIELD, isPositiveDecimal } from "./editing/balancingBasis";
 import { useMemo, useRef, useState } from "react";
 import { labelWithUnit } from "./fieldLabel";
@@ -102,7 +103,8 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
   const storeDrafts = useMemo<Draft>(() => {
     if (!store) return {};
     return Object.fromEntries(store.edits.filter((e) => SCALAR_SECTIONS.includes(e.section) && rowByCodeEarly.has(e.key)).map((e) => [e.key, e.value]));
-  }, [store]);
+  }, [store, rowByCodeEarly]);
+  const framed = useFramed();
   const drafts: Draft = store ? storeDrafts : localDrafts;
   const rowByCode = useMemo(() => new Map(rows.map((r) => [r.field_id || r.code, r])), [rows]);
   const setDrafts = (update: Draft | ((prev: Draft) => Draft)) => {
@@ -287,10 +289,10 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
   return (
     <section className="rx-card" aria-labelledby="rx-grid-heading" data-input-grid="canonical" data-density={density}>
       <h2 id="rx-grid-heading">Assumptions</h2>
-      <p className="rx-save-scope" data-save-scope="grid">
+      {!framed && <p className="rx-save-scope" data-save-scope="grid">
         <strong>Saves:</strong> every edited cell below, together, with <em>Save staged cells</em>. All are saved or none.
         Saving does not run the model.
-      </p>
+      </p>}
       <p className="rx-note" data-grid-meta={payload.grid.content_hash.slice(0, 12)}>
         {editableCount} editable {editableCount === 1 ? "field" : "fields"}
         {payload.grid.modified_since_run_count > 0 && ` · ${payload.grid.modified_since_run_count} changed since the last Run`}
@@ -453,7 +455,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
           {highTariffWarning
             ? `Base Tariff (${rawTariffValue} EUR/MWh) exceeds 1,000 EUR/MWh. Confirm EUR/MWh vs EUR/kWh units.`
             : saveWarnings.map((w) => w.message).join(" ")}
-          {tariffDirty && highTariffWarning && (
+          {!framed && tariffDirty && highTariffWarning && (
             <label style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem" }}>
               <input
                 type="checkbox"
@@ -467,7 +469,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
         </div>
       )}
       <div className="rx-field-row" style={{ marginTop: "0.75rem" }}>
-        <button
+        {!framed && <button
           type="button"
           id="rx-grid-save"
           className="rx-button"
@@ -481,7 +483,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
             : status === "unknown" ? "Reload to reconcile"
               : status === "conflict" ? "Reload required"
                 : `Save ${dirtyCodes.length || ""} staged ${dirtyCodes.length === 1 ? "cell" : "cells"}`}
-        </button>
+        </button>}
         {dirtyCodes.length > 0 && !locked && (
           <button type="button" className="rx-button rx-button-secondary" onClick={discard} data-discard="true">
             Discard staged edits

@@ -47,9 +47,11 @@ const MEANING: Record<string, string> = {
   NOT_RUN: "No committed Run yet.",
 };
 
-export function WorkflowBar({ project, freshness, protectedReference, contentHash, workbookVersion, onRan, onReload, reconciliationBlocked = false, identityRefreshing = false, financingRunBlock, projectName, technology, scenarioName, children }: Props) {
-  const saveAll = useSaveAllBridge();
-  const { total, breakdown, pendingKeys, confirmIfDirty, getLiveState } = useDirtyTotal();
+type RunControlInput = Pick<Props, "project" | "protectedReference" | "contentHash" | "workbookVersion" | "reconciliationBlocked" | "identityRefreshing" | "financingRunBlock" | "onRan">;
+
+/** The one Run authority of the workspace: the gate, the Run intent and its outcome. Whichever header is shown renders it. */
+export function useRunControl({ project, protectedReference, contentHash, workbookVersion, reconciliationBlocked = false, identityRefreshing = false, financingRunBlock, onRan }: RunControlInput) {
+  const { total, pendingKeys, getLiveState } = useDirtyTotal();
   const fetcher = useCallback(() => fetchRuns(project), [project]);
   const read = useCanonicalRead<RunsPayload>(fetcher, [project]);
   const [status, setStatus] = useState<StatusMessage | null>(null);
@@ -138,6 +140,15 @@ export function WorkflowBar({ project, freshness, protectedReference, contentHas
     setRunning(false);
     inFlight.current = false;
   }
+
+  return { contract, running, status, setStatus, failure, setFailure, resuming, blockedReason, lastRun, lastRunWhen, run };
+}
+
+export function WorkflowBar({ project, freshness, protectedReference, contentHash, workbookVersion, onRan, onReload, reconciliationBlocked = false, identityRefreshing = false, financingRunBlock, projectName, technology, scenarioName, children }: Props) {
+  const saveAll = useSaveAllBridge();
+  const { total, breakdown, pendingKeys, confirmIfDirty } = useDirtyTotal();
+  const { contract, running, status, setStatus, failure, setFailure, resuming, blockedReason, lastRun, lastRunWhen, run } = useRunControl({
+    project, protectedReference, contentHash, workbookVersion, reconciliationBlocked, identityRefreshing, financingRunBlock, onRan });
 
   const techLabel = technology ? technology.charAt(0).toUpperCase() + technology.slice(1) : "";
   const savePending = identityRefreshing || saveAll.saving || pendingKeys.some((key) => key !== "run");
