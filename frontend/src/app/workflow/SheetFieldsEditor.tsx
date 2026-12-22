@@ -17,7 +17,7 @@ import { isIsoDate, parseStrictDecimal } from "./ModelWorkflowValidation";
 import { BINDING_PLAIN, STRUCTURED_PLAIN, plainFieldHelp, plainOptionLabel } from "../plainCopy";
 import { requestTimingFocus } from "../timing/timingFocus";
 import { splitLabelUnit } from "../fieldLabel";
-import { EffectiveProductionBasis } from "./EffectiveProductionBasis";
+import { AnnualEnergyConverter, EffectiveProductionBasis } from "./EffectiveProductionBasis";
 import {
   LoadingNote, StatusNote, UnavailableNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight,
   useUnresolvedLock, type StatusMessage,
@@ -234,6 +234,9 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const isDelegatedTimeline = (f: SheetFieldPayload) => sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(f.field_id);
   const editable = (f: SheetFieldPayload) => f.binding_label === "bound" && !protectedRef && !STRUCTURED_PAYLOAD_FIELDS.has(f.field_id) && !isDelegatedTimeline(f);
   const dirtyCount = Object.keys(drafts).length;
+  const fieldById = (id: string) => read.data.fields.find((f) => f.field_id === id);
+  const p50Field = fieldById("project_setup.technical.p50_hours");
+  const capacityField = fieldById("project_setup.technical.capacity_mw");
 
   return (
     <section className="fm-card fm-section wf-section" aria-label={title} data-sheet-editor={sheet}>
@@ -247,6 +250,10 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       <StatusNote status={status} />
       {sheet === "project_setup" && data?.production_basis !== undefined &&
         <EffectiveProductionBasis basis={data.production_basis} refreshing={read.refreshing} />}
+      {sheet === "project_setup" && data?.production_basis !== undefined && p50Field && capacityField && editable(p50Field) &&
+        <AnnualEnergyConverter capacityMw={Number(drafts[capacityField.field_id] ?? capacityField.value ?? NaN)}
+          disabled={locked || inFlight !== null || read.refreshing}
+          onHours={(hours) => setDraft(p50Field, hours, String(p50Field.value ?? ""))} />}
       {sections.map((section) => (
         <div key={section.label} className="wfx-group">
           <p className="wf-group-head">{section.label}</p>

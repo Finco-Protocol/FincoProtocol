@@ -25,7 +25,7 @@
   </div>
   {{ status_dimensions(statements.status_dimensions) }}
   <p class="out-banner out-banner--stale" role="status" data-testid="historical-context-banner">Immutable historical record. Statement values are exactly what this Run committed; nothing is recalculated. {{ statements.drilldown.context.banner }}</p>
-  {% if statements.integrity.status == 'FAIL' %}<p class="out-banner out-banner--fail" role="alert" data-testid="outputs-integrity-fail">Run Integrity FAIL on this Run: {% for f in statements.integrity.failures %}{{ f.title }}{% if not loop.last %}; {% endif %}{% endfor %}. The values below are the Run's evidence and are shown unchanged.</p>{% endif %}
+  {% if statements.integrity.status == 'FAIL' %}<p class="out-banner out-banner--fail" role="alert" data-testid="outputs-integrity-fail">Run Integrity FAIL on this Run: {% for f in statements.integrity.failures %}{{ f.title }}{% if not loop.last %}; {% endif %}{% endfor %}.{% if statements.integrity.first_unfunded_cash %} First unfunded cash: {{ '%.2f' | format(statements.integrity.first_unfunded_cash.amount_keur) }} kEUR on {{ statements.integrity.first_unfunded_cash.period_end or 'an undated period' }}.{% endif %} The values below are the Run's evidence and are shown unchanged.</p>{% endif %}
   {% for drill in statements.drilldown.statements %}
   <section id="hst-out-{{ drill.id }}" class="out-section" aria-labelledby="hst-out-h-{{ drill.id }}" data-testid="out-section-{{ drill.id }}">
     <h3 id="hst-out-h-{{ drill.id }}">{{ drill.title }}</h3>

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { TimeSeriesChart, useModels } from "./FinancialResults";
-import type { StatementsPayload } from "./types";
+import type { EffectiveProductionBasis as ProductionBasis, StatementsPayload } from "./types";
+import { FirstUnfundedCash } from "./StatementIntegrityWarning";
+import { ProductionBasisTable } from "./workflow/EffectiveProductionBasis";
 import type { SourcesUsesView, SuRow } from "./financing/types";
 import { useReportPrecision } from "./ReportPrecision";
 import { reportAmount, reportMetric, reportUnitText } from "./reportFormatting";
@@ -15,6 +17,8 @@ export interface OverviewSupplement {
   content_hash: string | null;
   scenario_id: string | null;
   assumptions: Array<{ field_id: string; label: string; display: string; unit: string; available: boolean; value: number | null }>;
+  /** Production basis of this Run's own input snapshot (Solar and Wind). */
+  production_basis?: ProductionBasis | null;
   sources_uses: { available: boolean; view?: SourcesUsesView; reason?: string };
 }
 
@@ -65,6 +69,7 @@ export function FinancialOverview({ project, payload }: { project: string; paylo
       <p>A completed calculation or CURRENT inputs do not establish financial viability. The financial verdict is unchanged.</p>
       <a href="#diagnostics">Open Model checks and authoritative failure details</a>
       <ul>{payload.integrity?.failures.map((failure, index) => <li key={failure.id || index}>{failure.title || failure.id || "Failed check"}{failure.reason ? `: ${failure.reason}` : ""}</li>)}</ul>
+      <FirstUnfundedCash item={payload.integrity?.first_unfunded_cash} />
     </div>}
     {integrity === "INCOMPLETE" && <div className="rx-status rx-status-conflict" role="status" data-overview-integrity="INCOMPLETE">
       <strong>INTEGRITY INCOMPLETE — some Run checks could not be evaluated from the saved evidence.</strong>
@@ -75,6 +80,8 @@ export function FinancialOverview({ project, payload }: { project: string; paylo
         <section className="rx-card wsv2-assumptions"><h3>Project & contract assumptions</h3>
           {supplement ? <dl>{supplement.assumptions.map((field) => <div key={field.field_id}><dt>{field.label}</dt><dd title={field.value == null ? field.display : String(field.value)}>{field.available ? `${reportUnitText(field.value == null ? field.display : String(field.value), field.unit, precision)}${field.unit && field.unit !== "x" && field.unit !== "%" ? ` ${field.unit}` : ""}` : "Unavailable"}</dd></div>)}</dl>
             : <p className="rx-note" role="status">{read?.snapshot === snapshot ? "Assumptions could not be bound to this Run. Current draft inputs are not substituted." : "Reading saved Run assumptions…"}</p>}
+          {supplement?.production_basis && <details className="rx-advanced" data-run-production-basis="true"><summary>Production basis of this Run</summary>
+            <ProductionBasisTable basis={supplement.production_basis} label="Production basis of this Run" /></details>}
         </section>
         <section className="rx-card wsv2-overview-metrics"><h3>Returns & financing</h3><dl className="wsv2-return-facts">{payload.results.metrics.filter((metric) => /^(Project IRR|Pure Equity IRR|Total Sponsor IRR|Sponsor MOIC)$/i.test(metric.label)).map((metric) =>
             <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.available ? reportMetric(metric.display || "", "kEUR", precision) : "Unavailable"}</dd></div>)}

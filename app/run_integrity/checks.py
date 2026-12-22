@@ -25,6 +25,10 @@ from app.run_integrity.storage_statement_use import (
 )
 
 
+#: Report key: earliest unfunded cash deficit of a Run that fails NO_UNFUNDED_CASH_DEFICIT.
+FIRST_UNFUNDED_CASH = "first_unfunded_cash"
+
+
 def _unavailable(check_id: str, title: str, reason: str, detail: str = "") -> IntegrityCheck:
     return IntegrityCheck(check_id, title, CheckStatus.UNAVAILABLE, reason, detail=detail)
 
@@ -278,7 +282,15 @@ def check_dscr_identity(evidence: Mapping[str, Any]) -> IntegrityCheck:
 
 # ── 6. No unfunded cash deficit ─────────────────────────────────────────────
 
-def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
+def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
+                              unfunded: dict[int, float] | None = None) -> IntegrityCheck:
+    """``unfunded`` optionally receives period index -> unfunded kEUR for each deficit this check measures."""
+    unfunded = {} if unfunded is None else unfunded
+
+    def measured(pidx: Any, amount: float) -> None:
+        if type(pidx) is int and amount > TOL_KEUR:
+            unfunded[pidx] = max(unfunded.get(pidx, 0.0), amount)
+
     cid, title = "NO_UNFUNDED_CASH_DEFICIT", "No negative cash or reserve without a funding source"
     cash = _section(evidence, "cash")
     bs = _section(evidence, "balance_sheet")
@@ -302,6 +314,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
                 return _unavailable(cid, title, "CASH_BALANCE_NON_FINITE")
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 worst_post = max(worst_post, -value)
+                measured(pidx, -value)
                 evaluated += 1
 
     debt_rows = _debt_rows(evidence) or []
@@ -322,6 +335,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
             # A known deficit with no usable same-period post-reserve Balance Sheet has
             # always been a hard failure. Do not downgrade it to missing historic trace.
             worst_unfunded = max(worst_unfunded, -pre_val)
+            measured(pidx, -pre_val)
             continue
         movement = c.get("reserve_funding")
         if (not isinstance(movement, Mapping)
@@ -347,6 +361,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any]) -> IntegrityCheck:
         # Known remaining debt-service or operating shortfall is never erased by a floored BS cash balance.
         if movement["cash_after"] < -TOL_KEUR:
             worst_unfunded = max(worst_unfunded, -movement["cash_after"])
+            measured(pidx, -movement["cash_after"])
             continue
         # A deficit funded by a draw/release only earns the *debt service* label with
         # actual same-period Senior debt service. Older evidence can't infer it from a balance.
@@ -547,6 +562,28 @@ def _identity(check: Callable[[Mapping[str, Any]], IntegrityCheck]) -> tuple[str
     return probe.check_id, probe.title
 
 
+def first_unfunded_cash(evidence: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Earliest period whose measured cash deficit fails the check above; ``None`` when that check does not fail for it.
+
+    A presentation of the recorded evidence. It never chooses a funding source and never changes a cash flow.
+    """
+    periods: dict[int, float] = {}
+    if check_no_unfunded_deficit(evidence, unfunded=periods).reason_code != "NEGATIVE_CASH_WITHOUT_FUNDING_SOURCE" or not periods:
+        return None
+    first = min(periods)
+    return {"period_index": first, "amount_keur": periods[first], "periods": len(periods)}
+
+
+def dated_unfunded_cash(item: Any, financial_statements: Any) -> dict[str, Any] | None:
+    """The same item with the period end the SAME Run's cash statement recorded (``None`` when it recorded none)."""
+    if not isinstance(item, Mapping):
+        return None
+    rows = _section(financial_statements, "pf_cash_waterfall", "periods") if isinstance(financial_statements, Mapping) else None
+    dates = [r.get("date") for r in (rows if isinstance(rows, (list, tuple)) else ())
+             if isinstance(r, Mapping) and r.get("period_index") == item.get("period_index")]
+    return {**item, "period_end": str(dates[0]) if len(dates) == 1 and dates[0] else None}
+
+
 def run_integrity_checks(evidence: Mapping[str, Any] | None) -> RunIntegrityReport:
     """Evaluate every check over committed evidence. Never raises; never re-runs the model."""
     if not isinstance(evidence, Mapping) or not evidence:
@@ -564,4 +601,11 @@ def run_integrity_checks(evidence: Mapping[str, Any] | None) -> RunIntegrityRepo
         except Exception:  # noqa: BLE001 - malformed evidence must not become PASS or crash the surface
             results.append(_unavailable(*_identity(check), "CHECK_EVIDENCE_MALFORMED"))
     use = storage_statement_use(evidence, results)
-    return RunIntegrityReport(tuple(results), evidence.get("digest"), extras={STORAGE_STATEMENT_USE: use} if use else {})
+    extras: dict[str, Any] = {STORAGE_STATEMENT_USE: use} if use else {}
+    try:
+        shortfall = first_unfunded_cash(evidence)
+    except Exception:  # noqa: BLE001 - the check itself already reported the malformed evidence
+        shortfall = None
+    if shortfall:
+        extras[FIRST_UNFUNDED_CASH] = shortfall
+    return RunIntegrityReport(tuple(results), evidence.get("digest"), extras=extras)

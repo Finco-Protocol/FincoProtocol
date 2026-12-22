@@ -39,7 +39,7 @@
   {% if outputs.banner %}<p class="out-banner out-banner--stale" role="status" data-testid="outputs-stale-banner">{{ outputs.banner }}</p>{% endif %}
   {% if outputs.integrity.status == 'FAIL' %}
   <p class="out-banner out-banner--fail" role="alert" data-testid="outputs-integrity-fail">Run Integrity FAIL on this Run:
-    {% for f in outputs.integrity.failures %}{{ f.title }}{% if not loop.last %}; {% endif %}{% endfor %}. The values below are the Run's evidence and are shown unchanged.</p>
+    {% for f in outputs.integrity.failures %}{{ f.title }}{% if not loop.last %}; {% endif %}{% endfor %}.{% if outputs.integrity.first_unfunded_cash %} First unfunded cash: {{ '%.2f' | format(outputs.integrity.first_unfunded_cash.amount_keur) }} kEUR on {{ outputs.integrity.first_unfunded_cash.period_end or 'an undated period' }}.{% endif %} The values below are the Run's evidence and are shown unchanged.</p>
   {% endif %}
   <ul class="out-recon" data-testid="outputs-reconciliation-detail">
     {% for i in outputs.reconciliation.checks %}<li class="out-recon-{{ i.state | lower }}"><strong>{{ i.name }}:</strong> {{ i.label }}</li>{% endfor %}

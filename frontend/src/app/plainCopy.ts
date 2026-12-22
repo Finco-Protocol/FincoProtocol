@@ -19,6 +19,10 @@ const PLAIN_BY_FIELD: Record<string, string> = {
   "project_setup.identity.currency": "Display label only. The model calculates in EUR.",
   "project_setup.identity.scenario": "Label of the scenario this Working Copy is set to. Scenarios are managed in the Scenarios section.",
   "project_setup.technical.capacity_factor": "Calculated by the model from P50 operating hours (P50 hours ÷ 8,760 h/yr).",
+  "project_setup.technical.yield_loss_basis": "Which availability losses your P50 and P90 hours already contain. A loss that is already included is not deducted again.",
+  "project_setup.technical.plant_availability_pct": "Leave blank to use the model's default. Enter 0 only if the plant never runs.",
+  "project_setup.technical.grid_availability_pct": "Leave blank to use the model's default. Enter 0 only if the grid never takes energy.",
+  "project_setup.technical.annual_degradation_pct": "Yearly output loss from the second operating year. Leave blank to use the model's default; enter 0 for no degradation.",
   "debt.valuation.configuration": "Valuation discount policy and Shareholder Loan (SHL) timing basis (FIN-V2-3 structured contract). View and edit in Financing → Investors & sponsor.",
   "debt.senior.gearing_pct": "Senior debt as a share of the funding need.",
   "debt.senior.target_dscr": "Target debt service cover, as a multiple. If the detailed financing schedule sets cover period by period, this control is locked and the schedule controls it.",
@@ -48,6 +52,12 @@ export function plainFieldHelp(fieldId: string, helpText: string | null | undefi
 
 /** Plain labels for the stored option values of registry selects (the stored value is unchanged; only what is read on screen). */
 const PLAIN_OPTION_LABELS: Record<string, Record<string, string>> = {
+  "project_setup.technical.yield_loss_basis": {
+    GROSS_BEFORE_AVAILABILITY: "No availability losses (gross)",
+    NET_OF_PLANT_AVAILABILITY: "Plant availability",
+    NET_OF_GRID_AVAILABILITY: "Grid availability",
+    NET_OF_PLANT_AND_GRID_AVAILABILITY: "Plant and grid availability (net)",
+  },
   "revenue.ppa.indexation_policy": {
     FIRST_FULL_CALENDAR_YEAR_AS_BASE: "First full calendar year is the base year",
     AFTER_FIRST_FULL_OPERATING_YEAR: "Escalate after the first full operating year",

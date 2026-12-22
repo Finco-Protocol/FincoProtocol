@@ -737,10 +737,21 @@ def _write_tax(wb: Workbook, ev: RunEvidence) -> None:
     _setup(sh, {"A": 40, "B": 8, "C": 8, "D": 20, "E": 14}, freeze=f"F{header + 1}")
 
 
-def _qualify_statement_sheets(wb: Workbook, *, last_run_layout: bool) -> None:
+def _unfunded_cash_text(ev: RunEvidence) -> str:
+    from app.run_integrity.checks import dated_unfunded_cash, first_unfunded_cash
+    try:
+        item = dated_unfunded_cash(first_unfunded_cash(ev.integrity_evidence or {}),
+                                   {"pf_cash_waterfall": {"periods": ev.statement_periods("pf_cash_waterfall")}})
+    except Exception:  # noqa: BLE001 - the Run_Integrity sheet already carries the failed or unavailable check
+        return ""
+    return "" if not item else (f"First unfunded cash: {item['amount_keur']:,.2f} kEUR on "
+                                f"{item['period_end'] or 'an undated period'}. ")
+
+
+def _qualify_statement_sheets(wb: Workbook, *, last_run_layout: bool, shortfall: str = "") -> None:
     """Display selected-Run failure without shifting or replacing existing figures."""
     message = ("Run Integrity FAIL. Do not rely on these statements for a lender or investment decision. "
-               "Saved figures unchanged; see Run_Integrity.")
+               f"{shortfall}Saved figures unchanged; see Run_Integrity.")
     for name in (SHEET_PNL, SHEET_CASHFLOW, SHEET_BALANCE, SHEET_TAX, "Tax"):
         if name not in wb.sheetnames:
             continue
@@ -930,7 +941,7 @@ def write_reporting_v2_sheets(wb: Workbook, ev: RunEvidence, *, inputs=None,
     _write_reserves(wb, ev)
     _write_tax(wb, ev)
     if _write_integrity(wb, ev):
-        _qualify_statement_sheets(wb, last_run_layout=True)
+        _qualify_statement_sheets(wb, last_run_layout=True, shortfall=_unfunded_cash_text(ev))
     _write_disclosures(wb, ev)
     return names
 
@@ -964,7 +975,7 @@ def build_run_evidence_workbook(ev: RunEvidence) -> bytes:
     _write_tax(wb, ev)
     _write_returns(wb, ev)
     if _write_integrity(wb, ev):
-        _qualify_statement_sheets(wb, last_run_layout=False)
+        _qualify_statement_sheets(wb, last_run_layout=False, shortfall=_unfunded_cash_text(ev))
     _write_disclosures(wb, ev)
     for sh in wb.worksheets:
         sh.sheet_properties.tabColor = {"Report_Guide": "1F4E79", "Disclosures": "7F7F7F"}.get(sh.title, "2E75B6")

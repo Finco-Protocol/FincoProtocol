@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Optional, Sequence
 
+from app.run_integrity.checks import FIRST_UNFUNDED_CASH, dated_unfunded_cash
 from app.run_integrity.storage_statement_use import STORAGE_STATEMENT_USE
 from app.v2.returns_projection import build_returns_projection
 from app.workbook.runtime_projection import (
@@ -938,7 +939,7 @@ def _returns_section(rr: Any, ws: Any, is_stale: bool) -> dict[str, Any]:
             "sponsor_source": projection.sponsor_source, "distribution_source": projection.distribution_source}
 
 
-def _integrity(report: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+def _integrity(report: Optional[Mapping[str, Any]], financial_statements: Any = None) -> dict[str, Any]:
     if not isinstance(report, Mapping) or not report.get("checks"):
         return {"status": "UNAVAILABLE", "label": "Run Integrity not available", "counts": {}, "failures": []}
     overall = str(report.get("overall") or "")
@@ -951,6 +952,9 @@ def _integrity(report: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     if isinstance(use, Mapping):
         # Compact qualification in Statements and History. Model checks carry the period evidence.
         view[STORAGE_STATEMENT_USE] = {key: use[key] for key in ("status", "reason_codes", "message")}
+    shortfall = dated_unfunded_cash(report.get(FIRST_UNFUNDED_CASH), financial_statements)
+    if shortfall:
+        view[FIRST_UNFUNDED_CASH] = shortfall
     return view
 
 
@@ -996,7 +1000,7 @@ def build_output_workspace(*, runtime_result: Any, workspace: Any, freshness: An
     ie = thaw_runtime_payload(getattr(workspace, "last_integrity_evidence", None) or {}) or {}
     debt = _debt_section(summary, debt_schedule, pf_periods, pnl_periods, sponsor_schedule, integrity_evidence=ie)
     service = debt.get("service_check", {"state": "NOT_APPLICABLE"})
-    integrity = _integrity(integrity_report)
+    integrity = _integrity(integrity_report, fs)
     statement_use = integrity.get(STORAGE_STATEMENT_USE) or {}
     if "BALANCE_SHEET_IMBALANCE" in statement_use.get("reason_codes", ()) and balance["state"] != "BREAK":
         # Rounded display tolerance cannot overrule the committed full-precision Storage failure.
