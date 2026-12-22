@@ -67,3 +67,22 @@ def effective_production_basis(pis: Any) -> dict[str, Any] | None:
         "grid_embedded": basis["grid_embedded"],
         "degradation_explicit": basis["degradation_explicit"],
     }
+
+
+def last_run_production(runtime_summary: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """MWh by calendar year as the last Run recorded them. Empty when the Run has no such record; nothing is calculated again."""
+    from app.workbook.runtime_projection import thaw_runtime_payload
+
+    breakdown = (thaw_runtime_payload(runtime_summary or {}) or {}).get("revenue_breakdown")
+    periods = breakdown.get("periods") if isinstance(breakdown, Mapping) else None
+    years: dict[int, dict[str, Any]] = {}
+    for period in periods or ():
+        if not period.get("is_operation"):
+            continue
+        amount = period.get("generation_mwh")
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount):
+            return []
+        year = int(period["calendar_year"])
+        row = years.setdefault(year, {"year": year, "mwh": 0.0, "complete": bool(period.get("is_complete_calendar_year"))})
+        row["mwh"] += float(amount)
+    return [years[year] for year in sorted(years)]

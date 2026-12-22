@@ -880,9 +880,10 @@ async def react_sheet_fields(request: Request, sheet_id: str, project: str):
                       "message": "The sheet could not be projected. Reload to refresh."}, 503)
     production = {}
     if sheet_id == "project_setup" and str(getattr(record, "project_type", "") or "").strip().lower() in {"solar", "wind"}:
-        from app.v2.effective_production_basis import effective_production_basis
+        from app.v2.effective_production_basis import effective_production_basis, last_run_production
 
         production["production_basis"] = effective_production_basis(pis)
+        production["last_run_production"] = last_run_production(ws.last_runtime_summary)
     return _json({
         "ok": True,
         "react_workspace": {"version": REACT_WORKSPACE_VERSION},
@@ -996,7 +997,44 @@ def _costlines_contingency_info(
         "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
         "scenario_id": str(scenario_id) if scenario_id else None,
         "derived": _capex_contingency_derived(record, ws, pis, scenario_overrides, pct) if sheet == "capex" and not scenario_blocked else None,
+        "page_total": None if scenario_blocked else _cost_page_total(record, ws, pis, scenario_overrides, sheet),
     }
+
+
+def _cost_page_total(record: Any, ws: Any, pis: Any, scenario_overrides: Optional[Mapping[str, Any]], sheet: str) -> Optional[dict[str, Any]]:
+    """One total for the cost page, from the same folded costs a Run takes: every line once, then the percentage line over them.
+
+    CAPEX covers what is entered here (financing and reserve groups are calculated later). OPEX is the first year of operation.
+    ``None`` when it cannot be built; never a partial sum."""
+    try:
+        from app.workbook.service import WorkbookService
+
+        if sheet == "capex":
+            derived = _capex_contingency_derived(record, ws, pis, scenario_overrides, None)
+            if derived is None:
+                return None
+            lines, reserve, pct = derived["basis_keur"], derived["amount_keur"], None
+        else:
+            from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
+            from app.persistence.scenarios_repository import get_scenario
+            from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+            from finco_core.opex.projections import opex_year
+
+            if pis is None:
+                return None
+            inputs = WorkbookService.to_projectinputs(pis)
+            items = apply_user_sub_lines_to_opex(inputs.opex, project_id=record.project_id, scenario_overrides=scenario_overrides)
+            raw = effective_raw(ws.draft_snapshot, get_scenario(ws.active_scenario_id) if ws.active_scenario_id else None)
+            if raw:
+                items = apply_annual_exceptions_to_opex(items, raw, horizon_years=inputs.info.horizon_years)
+            shares = [item.percentage_of_opex for item in items if item.percentage_of_opex > 0]
+            lines = opex_year([item for item in items if not item.percentage_of_opex > 0], 1)
+            reserve, pct = opex_year(items, 1) - lines, sum(shares) * 100.0 if shares else None
+        if not all(math.isfinite(v) for v in (lines, reserve)):
+            return None
+        return {"lines_keur": lines, "reserve_keur": reserve, "reserve_pct": pct, "total_keur": lines + reserve}
+    except Exception:  # noqa: BLE001 - the page then shows no total rather than a guessed one
+        return None
 
 
 def _capex_contingency_derived(

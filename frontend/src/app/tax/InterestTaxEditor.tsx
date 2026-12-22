@@ -358,7 +358,7 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved, rat
         if (!active.current || current.save.content_hash !== result.content_hash) throw new Error("Saved state changed");
         accept(current);
         rememberOwnSave(current.save.content_hash);
-        setNotice({ text: "Interest tax assumptions saved. Run the model to update results.", error: false });
+        setNotice(framed ? null : { text: "Interest tax assumptions saved. Run the model to update results.", error: false });
         onSaved();
         return { kind: "saved", hash: current.save.content_hash };
       } catch {

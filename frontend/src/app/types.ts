@@ -390,6 +390,8 @@ export interface SheetFieldsPayload {
   project: { code: string; protected_reference: boolean };
   fields: SheetFieldPayload[];
   production_basis?: EffectiveProductionBasis | null;
+  /** MWh by calendar year recorded by the last run (solar and wind). */
+  last_run_production?: Array<{ year: number; mwh: number; complete: boolean }>;
   save: {
     url: string;
     method: string;
@@ -482,6 +484,8 @@ export interface CostLineContingencyInfo {
   scenario_error?: string | null;
   scenario_id?: string | null;
   /** Batch E: the derived CAPEX contingency amount from the canonical authority over the SAVED group totals (read-only; null when unavailable, never a guessed 0). */
+  /** The page total from the same folded costs a Run takes: lines once, then the percentage line over them (OPEX: first year). */
+  page_total?: { lines_keur: number; reserve_keur: number; reserve_pct: number | null; total_keur: number } | null;
   derived?: { mode: "percentage" | "reference_amount"; basis_keur: number; amount_keur: number | null; all_in_total_keur: number | null } | null;
 }
 

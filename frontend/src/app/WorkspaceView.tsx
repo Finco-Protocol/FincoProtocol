@@ -1,3 +1,4 @@
+import { PRODUCTION_FIELDS, ProductionPage } from "./frame/ProductionPage";
 import { RunWord } from "./frame/Words";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
@@ -699,7 +700,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                 const page = pageOf(destination, technology);
                 const on = (...pages: PageId[]) => pages.includes(page);
                 const pagePayload: InputsPayload = { ...gridPayload, grid: { ...gridPayload.grid, sections: gridPayload.grid.sections.map((sec) => ({ ...sec,
-                  categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && CURVE_EDITOR_FIELDS.has(row.field_id))
+                  categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && (CURVE_EDITOR_FIELDS.has(row.field_id) || PRODUCTION_FIELDS.has(row.field_id)))
                     && (row.field_id ? pageOfField(row.field_id, technology) : pageOfGridSection(sec.section_id, technology)) === page) })).filter((cat) => cat.rows.length > 0) }))
                   .filter((sec) => sec.categories.length > 0) } };
                 // The Tax page of these projects shows its two rates itself; everywhere else the table does.
@@ -714,9 +715,10 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       coverageBasis={coverageBasis} refreshing={revenueVersion !== dataVersion} onSaved={afterMutation} />}
                     <RevenueCurvesEditor project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaved={afterMutation} />
                   </div>}
-                  <div id="wf-inputs-setup" hidden={!on("project", "production", "battery")} tabIndex={-1}>
+                  {ledgerTechnology && on("production") && <ProductionPage key={project} data={projectFields} disabled={busy} />}
+                  <div id="wf-inputs-setup" hidden={!on("project", "production", "battery") || (ledgerTechnology && on("production"))} tabIndex={-1}>
                     <SheetFieldsEditor project={project} sheet="project_setup" title={pageLabel(page)} reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
-                      showField={pageFilter(on("project", "production", "battery") ? page : "project", technology)} onProjection={setProjectFields} />
+                      showField={pageFilter(on("project", "production", "battery") && !(ledgerTechnology && page === "production") ? page : "project", technology)} onProjection={setProjectFields} />
                     <div className="rx-card" id="wf-inputs-timing" data-timing-section="true" data-search-page="project" hidden={!on("project")}>
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
@@ -726,7 +728,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
                   <div id="wf-inputs-grid" hidden={!grid} tabIndex={-1}>
                     <CanonicalInputGrid payload={grid ? pagePayload : { ...pagePayload, grid: { ...pagePayload.grid, sections: [] } }} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
-                  {on("tax") && !grid && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
+                  {on("tax") && !grid && taxRows.length === 0 && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
                   <details className="rx-card" id="wf-inputs-import" hidden={!on("project")} data-inputs-import="true" open={importOpen}
                     onToggle={(event) => setImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
                     <summary>Import from Excel / CSV</summary>

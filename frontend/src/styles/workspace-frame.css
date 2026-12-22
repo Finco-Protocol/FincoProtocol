@@ -191,3 +191,9 @@ body:has(.wsf) { margin: 0; }
 [data-funding-sources] .wsf-table td { padding-top: 6px; padding-bottom: 6px; white-space: normal; min-width: 90px; }
 .wsf .bess-costs { margin-top: 0; } .wsf .bess-costs h2 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 @media (max-width: 700px) { .wsf-field :is(input, select) { min-height: 44px; } }
+.wsf-years td.num { white-space: nowrap; }
+.wsf-split { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.wsf-split .wsf-table td { font-size: 14px; }
+@media (max-width: 1000px) { .wsf-split { grid-template-columns: minmax(0, 1fr); } }
+.wsf-inputs :is(.ws2-cell, .fm-input, .ws2-grid input, .ws2-grid select, select, input[type="search"]) { font-family: inherit !important; font-size: 14px !important; }
+.wsf-cost-total { margin: 10px 0; max-width: 640px; }

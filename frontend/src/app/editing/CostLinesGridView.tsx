@@ -9,6 +9,7 @@
 //     transaction needs the gated endpoint (see saveAll.ts).  The model is never run.
 // Row notes stay available behind a disclosure; derived/committed status text is gone.
 
+import { CostTotals } from "../frame/CostTotals";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../../styles/ws2-editing.css";
 import { contingencyMatchesAttempt, fetchCostLines, saveCostContingency, saveCostLinesBatch } from "../api";
@@ -931,7 +932,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                title={known ? undefined : line.active ? "Not in the saved projection yet (save the line, then reload)" : "Inactive line"}>{known ? fmtKeur(raw as number) : "—"}</td>;
   };
 
-  const HEAD: Record<Exclude<ColId, `tl:${number}`>, string> = { line: "Line", amount: "Amount (kEUR)", perMw: perMwLabel(unit, perYear), infl: "Inflation (%)", profile: "Payment profile", status: "Status", menu: "", notes: "Notes", sigma: "Σ %" };
+  const HEAD: Record<Exclude<ColId, `tl:${number}`>, string> = { line: "Line", amount: "Amount (kEUR)", perMw: perMwLabel(unit, perYear), infl: framed ? "Rise, % a year" : "Inflation (%)", profile: "Payment profile", status: "Status", menu: "", notes: "Notes", sigma: "Σ %" };
   const headOf = (id: ColId) => id.startsWith("tl:") ? `${sheet === "capex" ? "M" : "Y"}${id.slice(3)}` : HEAD[id as Exclude<ColId, `tl:${number}`>];
   const baseTr = (cat: string, row: CostLineGroupBase) => {
     const id = row.field_id;
@@ -1141,7 +1142,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
             })}
             {!lines.length && !groupOrder.length && <tr><td colSpan={cols.length}><span role="status">{allLines.length ? "No lines match this search or filter." : "No line items were projected for this sheet."}</span></td></tr>}
           </tbody>
-          {allLines.length > 0 && total !== null && (
+          {!framed && allLines.length > 0 && total !== null && (
             <tfoot>
               <tr className="ws2-grid-total"><th scope="row" className={denseWorkbench ? "ci-col-line" : undefined} colSpan={Math.max(amountAt, 1)}>{sheet === "opex" ? "Sum of added line amounts" : "Sum of line amounts"} ({unit}, as shown — not a model result)</th><td data-lines-sum="true" data-exact={total} className={`ci-num${denseWorkbench ? " ci-col-amount" : ""}`}>{fmtKeur(total)}{unitTag}</td>{cols.length - amountAt - 1 > 0 && <td colSpan={cols.length - amountAt - 1} />}</tr>
               {projection && <tr className="ws2-grid-total" data-saved-total-row="true"><th scope="row" className={denseWorkbench ? "ci-col-line" : undefined} colSpan={Math.max(amountAt, 1)}>Saved on the server ({unit}, sum of active saved {sheet === "opex" ? "added lines — excludes the group base amounts" : "lines"} — not a model result)</th><td data-saved-total="true" data-exact={String(projection.saved_total_keur)} className={`ci-num${denseWorkbench ? " ci-col-amount" : ""}`}>{fmtKeur(projection.saved_total_keur)}{unitTag}</td>{cols.length - amountAt - 1 > 0 && <td colSpan={cols.length - amountAt - 1} />}</tr>}
@@ -1157,9 +1158,11 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         return (
           <div className="ci-contingency-bar" data-contingency-editor={sheet} data-contingency-target={contingency.target} data-contingency-source={contingency.source} data-contingency-dirty={contDirty ? "true" : undefined}>
             <span className="ci-contingency-title">
-              <strong>{sheet === "capex" ? "CAPEX contingency" : "OPEX contingency"}</strong>{" "}
+              <strong>{framed ? "Reserve for the unexpected" : sheet === "capex" ? "CAPEX contingency" : "OPEX contingency"}</strong>{" "}
               <span className="rx-note">
-                {contingency.source === "project" && contingency.pct !== null
+                {framed ? (contingency.pct !== null ? `${contingency.pct} % of the lines above${contingency.source === "scenario_override" ? ", set in this scenario" : ""}. It is not counted in itself.`
+                  : contingency.reference_pct !== null ? `Not entered. The run uses ${contingency.reference_pct} % from the template.` : "Not entered. The run uses the amount from the template.") :
+                contingency.source === "project" && contingency.pct !== null
                   ? `Project authority: ${contingency.pct}% (${sheet === "capex" ? "eligible CAPEX categories" : "same-period OPEX"})`
                   : contingency.source === "scenario_override" && contingency.pct !== null
                     ? `Scenario override: ${contingency.pct}% (${sheet === "capex" ? "eligible CAPEX categories" : "same-period OPEX"})`
@@ -1167,7 +1170,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
                       ? `Unset (reference rule: ${contingency.reference_pct}%)`
                       : "Unset (reference amount)"}
               </span>
-              {contingency.derived?.mode === "percentage" && contingency.derived.amount_keur !== null && (
+              {!framed && contingency.derived?.mode === "percentage" && contingency.derived.amount_keur !== null && (
                 <span className="rx-note" data-contingency-derived={sheet} data-derived-amount={String(contingency.derived.amount_keur)}>
                   {" "}= {fmtKeur(contingency.derived.amount_keur)} {unit} on {fmtKeur(contingency.derived.basis_keur)} {unit} of eligible saved CAPEX
                   {contingency.derived.all_in_total_keur !== null ? `; all-in saved CAPEX ${fmtKeur(contingency.derived.all_in_total_keur)} ${unit}` : ""}.
@@ -1269,8 +1272,10 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
           </div>
         );
       })()}
-      <details className="ux-grid-help" open={!denseWorkbench}><summary>Editing, saving and per-MW basis</summary>
-      <p className="rx-save-scope" data-save-scope="cost-lines">
+      {framed && allLines.length > 0 && <CostTotals sheet={sheet} total={contingency?.page_total ?? null} typed={hasStagedLines || contDirty ? total : null}
+        saved={contingency ? null : projection ? String(projection.saved_total_keur) : total} show={(v) => <>{fmtKeur(v)} {unit}</>} />}
+      <details className="ux-grid-help" open={!denseWorkbench && !framed}><summary>{framed ? "Keyboard and amounts per MW" : "Editing, saving and per-MW basis"}</summary>
+      <p hidden={framed} className="rx-save-scope" data-save-scope="cost-lines">
         <strong>Saves:</strong> every edited {title} line below, together — all are saved or none. Saving does not run the model.
         {" "}Edits stay staged while you move between sections and are listed under <em>Changes</em>.
       </p>
@@ -1287,12 +1292,12 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
         {!framed && <button type="button" className="fm-btn fm-btn-primary" data-cost-save="true" disabled={locked || contDirty || contLocked || contBusy || !stagedLines || readOnlyProject || changes.invalidCount > 0} onClick={() => void save()}>
           Save {stagedLines || ""} staged line{stagedLines === 1 ? "" : "s"} atomically
         </button>}
-        <button type="button" className="fm-btn" disabled={locked || !mine.length} onClick={() => changes.revertSection(section)}>Discard staged edits</button>
-        <button type="button" className="fm-btn" disabled={!changes.canUndo} onClick={changes.undo}>Undo</button>
-        <button type="button" className="fm-btn" disabled={!changes.canRedo} onClick={changes.redo}>Redo</button>
+        <button type="button" className="fm-btn" disabled={locked || !mine.length} onClick={() => changes.revertSection(section)}>{framed ? "Undo all changes here" : "Discard staged edits"}</button>
+        {!framed && <><button type="button" className="fm-btn" disabled={!changes.canUndo} onClick={changes.undo}>Undo</button>
+        <button type="button" className="fm-btn" disabled={!changes.canRedo} onClick={changes.redo}>Redo</button></>}
         {unknownBatch !== null && <button type="button" className="fm-btn" disabled={inFlight} data-cost-reconcile="true" onClick={() => void reconcile()}>Check saved state</button>}
       </div>
-      <p className="fm-info-note">If someone else changed one of these lines in the meantime, nothing is saved and you are asked to reload before saving again. Saving never runs the model.</p>
+      {!framed && <p className="fm-info-note">If someone else changed one of these lines in the meantime, nothing is saved and you are asked to reload before saving again. Saving never runs the model.</p>}
       {!framed && sheet === "opex" && baseIds.size > 0 && (
         <p className="rx-note" data-base-save-note="true">
           Group base amounts are saved with the other cells, together with cost lines, by <strong>Save changes</strong> (top bar or here).

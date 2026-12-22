@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -191,3 +192,33 @@ def test_contracts_of_five_five_and_ten_years_cover_every_day_and_an_overlap_is_
     assert gap[f"{y + 4}{rest}"].startswith("100%")
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Results are out of date")
+
+
+def test_the_cost_total_counts_every_line_once_and_the_rise_is_visible(opened, live_server):  # noqa: F811
+    context, page, record = opened()
+    page.set_default_timeout(20000)
+    number = lambda text: float(text.replace(",", "").split()[0])  # noqa: E731
+    exact = lambda name: float(page.locator(f"[data-cost-total='{name}'] [data-exact]").get_attribute("data-exact"))  # noqa: E731
+    for sheet in ("capex", "opex"):
+        page.evaluate("s => { location.hash = `inputs/${s}` }", sheet)
+        page.wait_for_selector(f"[data-cost-grid='{sheet}'] [data-cost-total='all']")
+        page.locator(f"[data-contingency-input='{sheet}']").fill("10")
+        page.wait_for_selector("[data-cost-total='typed']")
+        assert page.locator("[data-cost-total='all']").count() == 0                 # no old total beside a typed change
+        page.locator("[data-frame-save]").click()
+        status(page, "Saved.")
+        page.wait_for_selector("[data-cost-total='all']")
+        info = api(context, live_server, f"/v2/model-react/costlines?sheet={sheet}&project={record.project_code}")
+        groups = [number(t) for t in page.locator("[data-group-saved-total]").all_inner_texts()]
+        lines = sum(float(l["amount_keur"]) for l in info["lines"] if l["active"])
+        assert sum(groups) == pytest.approx(lines, abs=len(groups))                 # groups repeat their lines, so they are not added again
+        assert exact("reserve") == pytest.approx(exact("lines") * 0.10) and exact("all") == pytest.approx(exact("lines") * 1.10)
+        others = sum(float(b["value"] or 0) for b in info["projection"].get("bases", []) if b["used_by_run"])
+        assert exact("lines") == pytest.approx(lines + others)                      # everything in the total can be found on the page
+        if os.environ.get("FINCO_SHOTS"):
+            page.screenshot(path=f"{os.environ['FINCO_SHOTS']}/costs-{sheet}.png", full_page=True)
+    assert page.get_by_role("columnheader", name="Rise, % a year").is_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function("innerWidth === 390")
+    assert page.get_by_role("columnheader", name="Rise, % a year").count() == 1
+    assert axe_violations(page) == []
