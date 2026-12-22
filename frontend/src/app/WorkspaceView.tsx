@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
 import { Shell } from "../finco/_shared/FincoShell";
 import { AnalysisTools } from "./analysis/AnalysisTools";
+import { TornadoPanel } from "./analysis/TornadoPanel";
 import { FinancingStudio } from "./financing/FinancingStudio";
 import { workspaceHeading } from "./adapters";
 import { fetchInputs, fetchStatements, fetchWorkspace } from "./api";
@@ -864,7 +865,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             : <div data-results-view="true" data-results-state={statements.state}>
               {!framed && <><div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
               <VerticalScopeBanner vertical={workspace.vertical} /></>}
-              <FinancialResults payload={statements} page="results" />
+              <FinancialResults payload={statements} page="results" compare={framed && !workspace.project.protected_reference && ["solar", "wind", "data_center"].includes(workspace.vertical?.key ?? "")
+                ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null} />
               {framed && <VerticalScopeBanner vertical={workspace.vertical} />}
               {framed ? <p><a href="#history">All runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />

@@ -87,3 +87,16 @@
 /* OPEX projection studio (RC-UX): numeric columns align right; the two identifying columns stay visible while the years scroll. */
 .rcux-opex-proj .fm-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rcux-opex-proj tbody th { position: sticky; left: 0; background: var(--surface, #fff); text-align: left; min-width: 180px; z-index: 1; }
+
+/* N-03 inputs compared */
+.rcm-tornado { border: 1px solid #d9e1e8; border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+.rcm-tornado h2 { margin: 0 0 6px; font-size: 18px; }
+.rcm-tornado-actions { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.rcm-tornado-actions i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; }
+.rcm-tornado i.is-low { background: #f47230; } .rcm-tornado i.is-high { background: #257de0; }
+.rcm-bars { list-style: none; margin: 0 0 12px; padding: 0; }
+.rcm-bars li { display: grid; grid-template-columns: 180px minmax(120px, 1fr) 300px; gap: 14px; align-items: center; padding: 7px 0; border-bottom: 1px solid #e6ecf1; }
+.rcm-bar { display: grid; gap: 2px; background: linear-gradient(#7d8fa1, #7d8fa1) 50% 0 / 1px 100% no-repeat; }
+.rcm-bar > span { position: relative; height: 10px; } .rcm-bar i { position: absolute; top: 0; bottom: 0; min-width: 1px; border-radius: 2px; }
+.rcm-bar-text { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 14px; font-variant-numeric: tabular-nums; } .rcm-bar-text em { flex-basis: 100%; font-style: normal; color: #566b7e; }
+@media (max-width: 700px) { .rcm-bars li { grid-template-columns: minmax(0, 1fr); gap: 4px; } }

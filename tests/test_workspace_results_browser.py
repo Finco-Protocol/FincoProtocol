@@ -1,13 +1,14 @@
 """B1e: results in the new workspace, in real Chromium on the full app."""
 from __future__ import annotations
 
+import csv
 import os
 
 import pytest
 
 from tests.test_workspace_frame_browser import axe_violations, frame, go, opened, status  # noqa: F401
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
-from tests.model_react_mvp_acceptance import api
+from tests.model_react_mvp_acceptance import api, runs
 
 
 def run_it(page):
@@ -85,3 +86,49 @@ def test_a_failed_check_comes_first_and_an_old_run_shows_no_invented_value(opene
     page.wait_for_selector("[data-results-facts]")
     assert fact(page, "To fund") == fact(page, "Senior loan") == "Not in this run" and fact(page, "Checks") == "Not complete"
     assert page.locator("[data-negative-retained], [data-building-dates], [data-results-failed]").count() == 0
+
+
+def test_one_click_compares_seven_inputs_and_an_old_comparison_says_so(opened, live_server):  # noqa: F811
+    context, page, record = opened()
+    run_it(page)
+    history = runs(context, live_server, record)
+    page.locator("[data-tornado-run]").click()
+    page.wait_for_selector("[data-tornado-result='project_irr']", timeout=90000)
+    assert page.locator("[data-tornado-driver]").count() == 7 and "15 model runs" in page.locator("[data-tornado-footer]").inner_text()
+    assert "same inputs as the last run" in page.locator("[data-tornado-footer]").inner_text()
+    assert page.locator("[data-tornado-base] strong").inner_text() == page.locator(".wsf-returns strong").first.inner_text()
+    assert page.locator("[data-tornado-case='tariff:10']").inner_text().endswith(" pp")
+    first = page.locator("[data-tornado-driver]").first.get_attribute("data-tornado-driver")
+    page.locator("[data-tornado-metric]").select_option("min_dscr")
+    page.wait_for_selector("[data-tornado-result='min_dscr']")
+    assert page.locator("[data-tornado-case='tariff:10']").inner_text().endswith("x") and first
+    page.locator("[data-tornado-metric]").select_option("project_irr")
+    assert axe_violations(page) == []
+    if os.environ.get("FINCO_SHOTS"):
+        page.locator("[data-tornado]").screenshot(path=f"{os.environ['FINCO_SHOTS']}/tornado.png")
+    page.locator("[data-tornado] summary").click()
+    with page.expect_download() as got:
+        page.locator("[data-tornado-csv]").click()
+    table = list(csv.reader(open(got.value.path(), encoding="utf-8")))
+    assert len(table) == 16 and {len(r) for r in table} == {len(table[0])} and table[1][0] == "Base"
+    assert {"Senior loan", "Last repayment", "Loan treatment", "Saved version"} <= set(table[0]) and all(r[table[0].index("Loan treatment")] for r in table[1:])
+    assert runs(context, live_server, record) == history
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    if os.environ.get("FINCO_SHOTS"):
+        page.locator("[data-tornado]").screenshot(path=f"{os.environ['FINCO_SHOTS']}/tornado-phone.png")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    go(page, "production")
+    page.locator("[data-field-id='project_setup.technical.plant_availability_pct']").fill("90")
+    page.locator("[data-frame-save]").click()
+    status(page, "Results are out of date")
+    go(page, "results")
+    page.locator("[data-tornado-run]").wait_for()
+
+    held = []                                                                    # cancel: the button is free again, nothing is shown as a result
+    page.route("**/sensitivity/tornado?*", lambda route: held.append(route))
+    page.locator("[data-tornado-run]").click()
+    page.locator("[data-tornado-cancel]").click()
+    page.wait_for_selector("[data-tornado-error='CANCELLED']")
+    assert page.locator("[data-tornado-run]").is_enabled() and page.locator("[data-tornado-result]").count() == 0

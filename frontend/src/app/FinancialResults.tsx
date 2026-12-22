@@ -1,7 +1,7 @@
 import { ResultsPage } from "./frame/ResultsPage";
 import { useFramed } from "./frame/layout";
 import { CashChart } from "./frame/CashChart";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import "../finco/_group.css";
 import "../styles/finco-live.css";
 import type { CanonicalTable, StatementSheetPayload, StatementsPayload } from "./types";
@@ -555,7 +555,7 @@ export function useModels(payload: StatementsPayload) {
   }, [payload]);
 }
 
-export function FinancialResults({ payload, page }: { payload: StatementsPayload; page: Page }) {
+export function FinancialResults({ payload, page, compare }: { payload: StatementsPayload; page: Page; compare?: ReactNode }) {
   const framed = useFramed();
   const [unit, setUnit] = useState<DisplayUnit>(() => {
     const canonical = formatFromCanonicalUnit(payload.snapshot?.sheets[0]?.unit);
@@ -584,7 +584,7 @@ export function FinancialResults({ payload, page }: { payload: StatementsPayload
   const stale = state === "STALE";
   if (framed && page === "results") return <ResultsPage payload={payload} chart={<CashChart payload={payload} />}
     units={<UnitControls showPrecision={!shared} unit={unit} precision={precision} onUnit={setUnit} onPrecision={setPrecision} />}>
-    <PeriodTable model={models.operating} unit={unit} precision={precision} /><PeriodTable model={models.sponsorTable} unit={unit} precision={precision} />
+    {compare}<PeriodTable model={models.operating} unit={unit} precision={precision} /><PeriodTable model={models.sponsorTable} unit={unit} precision={precision} />
     <details className="wsf-panel" data-results-all="true"><summary>All figures of this run</summary>
       <MetricCards payload={payload} unit={unit} precision={precision} /><LenderMetrics payload={payload} unit={unit} precision={precision} /></details>
   </ResultsPage>;

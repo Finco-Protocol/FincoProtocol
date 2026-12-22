@@ -15,6 +15,7 @@ result is never presented as a Run):
 
 * ``GET /model-react/analysis/sensitivity/catalog`` — drivers, metrics, limits and the availability of the tool for the project.
 * ``GET /model-react/analysis/sensitivity/strip``   — ONE driver at 3–5 levels with every headline KPI per point (5 evaluations).
+* ``GET /model-react/analysis/sensitivity/tornado`` — every driver once down and once up against one shared base (7 drivers = 15 runs).
 * ``GET /model-react/analysis/sensitivity/matrix``  — TWO drivers, 3×3 or 5×5, one metric (the canonical matrix view model).
 
 Because these calls spend executor capacity they require the ``X-Finco-React-Request: 1`` header, which a cross-site page cannot
@@ -110,7 +111,17 @@ async def react_sensitivity_catalog(request: Request, project: str):
 
 
 async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, axis_b, scenario_id: str):
-    """Run the canonical batch.  Returns (state dict) or a ready JSONResponse for a typed refusal."""
+    """One grid of two drivers.  Returns (state dict) or a ready JSONResponse for a typed refusal."""
+    from app.services import sensitivity_matrix as svc
+
+    has_zero = 0 in axis_a and 0 in axis_b
+    return await _execute(record, owner, vertical, scenario_id, len(axis_a) * len(axis_b), not has_zero,
+                          lambda basis: svc.build_all(basis, spec_a, axis_a, spec_b, axis_b),
+                          (axis_a.index(0), axis_b.index(0)) if has_zero else None)
+
+
+async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: int, separate_base: bool, build, zero_cell):
+    """Run ONE admitted batch of points of one saved basis, base included.  Returns (state dict) or a typed refusal."""
     from app.persistence.workspace_repository import get_workspace_state
     from app.runtime.model_execution import BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionTimeout, run_model_process
     from app.runtime.native_activation import activated, native_result
@@ -120,8 +131,7 @@ async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, a
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
     from app.workbook.workbook_identity import WorkbookIdentityError
 
-    cells = len(axis_a) * len(axis_b)
-    evaluations = cells + (0 if (0 in axis_a and 0 in axis_b) else 1)
+    evaluations = cells + (1 if separate_base else 0)
     oversize = sensitivity_grid_size_error(evaluations)
     if oversize or cells > MAX_CELLS:
         return _fail(422, "SENSITIVITY_GRID_TOO_LARGE", oversize or f"{cells} cells exceed {MAX_CELLS}.")
@@ -136,7 +146,7 @@ async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, a
     except (PostRunContextChanged, WorkbookIdentityError, PermissionError):
         return _fail(409, "MATRIX_CONTEXT_CHANGED", "The workspace changed. Reopen Sensitivity and retry.")
     try:
-        work, failures, evidence, base_pi, reuse_zero = svc.build_all(basis, spec_a, axis_a, spec_b, axis_b)
+        work, failures, evidence, base_pi, reuse_zero = build(basis)
     except MatrixRequestError as exc:
         return _fail(422, exc.code, exc.message)
     except Exception as exc:  # noqa: BLE001 - base construction failure fails the whole request, typed
@@ -162,7 +172,7 @@ async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, a
     cell_outputs: dict = {idx: out for (idx, _pi), out in zip(work, outputs)}
     for idx, info in failures.items():
         cell_outputs[idx] = {"error": info["error"]}
-    base_output = outputs[len(work)] if base_pi is not None else cell_outputs.get((axis_a.index(0), axis_b.index(0)))
+    base_output = outputs[len(work)] if base_pi is not None else cell_outputs.get(zero_cell)
     try:    # the Working Copy / scenario must not have changed while the batch ran
         context.validate_current()
     except (PostRunContextChanged, WorkbookIdentityError, PermissionError):
@@ -170,6 +180,7 @@ async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, a
     return {
         "cell_outputs": cell_outputs, "base_output": base_output, "evidence": evidence, "evaluations": len(batch),
         "cells": cells, "seconds": round(elapsed, 2), "reuse_zero": reuse_zero,
+        "composite_hash": str(context.identity.composite_hash),
         "run": {"evaluations": len(batch), "cells": cells, "seconds": round(elapsed, 2), "base_reused_from_zero_cell": reuse_zero,
                 "scenario": basis.scenario_display, "scenario_id": basis.scenario_id or "",
                 "basis_hash": str(context.identity.composite_hash)[:12], "ephemeral": True, "writes_nothing": True,
@@ -243,6 +254,93 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
         "run": state["run"],
         "provenance": "Each row is the original run_project result for the Working Copy draft with only this driver shocked; "
                       "nothing is interpolated and nothing was saved.",
+    })
+
+
+TORNADO_METRICS = ("project_irr", "equity_irr", "sponsor_irr", "min_dscr")
+
+
+@router.get("/model-react/analysis/sensitivity/tornado")
+async def react_sensitivity_tornado(request: Request, project: str, scenario_id: str = ""):
+    """N-03: every driver of this project type, once down and once up, against ONE shared base, in one bounded batch.
+
+    Solar and Wind: 7 drivers, 15 runs with the base.  Each point is built by the same ``build_all`` as the one-driver table with the
+    driver's own default step, so a bar equals the one-driver result for that driver and level.  A driver that cannot be changed on
+    this project keeps its reason; it is never reported as zero impact.
+    """
+    record, owner, vertical, refused = _scope(request, project)
+    if refused is not None:
+        return refused
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services import sensitivity_matrix as svc
+    from app.services.case_debt import basis_of, debt_view
+    from app.v2.output_metric_projection import KPI_CATALOG, _apply_fmt, _safe_float
+    from app.v2.sensitivity_matrix_projection import MatrixRequestError, drivers_for, format_delta, level_label
+
+    specs = drivers_for(vertical)
+    axes = [(spec.default_levels_3[0], spec.default_levels_3[2]) for spec in specs]
+
+    def build(basis):
+        work, failures, evidence, base_pi = [], {}, {}, None
+        for n, (spec, axis) in enumerate(zip(specs, axes)):
+            partner = next(d for key in _NEUTRAL_PARTNER for d in specs if d.key == key and d.key != spec.key)
+            try:
+                points, bad, info, base, _zero = svc.build_all(basis, spec, axis, partner, (0.0,))
+            except MatrixRequestError as exc:         # this driver is owned by another setting of the project
+                failures.update({(n, i): {"error": exc.message} for i in range(len(axis))})
+                continue
+            base_pi = base if base_pi is None else base_pi
+            work += [((n, i), pi) for (i, _j), pi in points]
+            failures.update({(n, i): v for (i, _j), v in bad.items()})
+            evidence.update({(n, i): v for (i, _j), v in info.items()})
+        return work, failures, evidence, base_pi, False
+
+    state = await _execute(record, owner, vertical, scenario_id, sum(map(len, axes)), True, build, None)
+    if isinstance(state, JSONResponse):
+        return state
+    catalog = {entry[0]: entry for entry in KPI_CATALOG}
+
+    def read(output) -> tuple[str, dict[str, Optional[float]], str]:
+        if output is None or "error" in output:
+            return "FAILED", {}, str((output or {}).get("error") or "No evaluation.")
+        return "OK", {k: _safe_float((output.get("kpis") or {}).get(k)) for k in TORNADO_METRICS}, ""
+
+    base_status, base_values, base_reason = read(state["base_output"])
+    drivers = []
+    for n, (spec, axis) in enumerate(zip(specs, axes)):
+        cases = []
+        for i, level in enumerate(axis):
+            status, values, reason = read(state["cell_outputs"].get((n, i)))
+            cells = {}
+            for key in TORNADO_METRICS:
+                raw, base_raw, fmt = values.get(key), base_values.get(key), catalog[key][3]
+                delta = raw - base_raw if raw is not None and base_raw is not None else None
+                cells[key] = {"raw": raw, "display": _apply_fmt(raw, fmt) if raw is not None else "—",
+                              "delta": delta, "delta_display": format_delta(delta, fmt)}
+            shocked = (state["evidence"].get((n, i)) or {}).get("inputs", {}).get("A", {})
+            cases.append({"level": level, "label": level_label(spec, level), "status": status, "reason": reason,
+                          "input": shocked.get("text", ""), "values": cells, "debt": debt_view(state["cell_outputs"].get((n, i)))})
+        drivers.append({"key": spec.key, "label": spec.label, "unit": spec.unit_label, "cases": cases})
+
+    metrics = []
+    for key in TORNADO_METRICS:
+        swing = {d["key"]: max((abs(c["values"][key]["delta"]) for c in d["cases"] if c["values"][key]["delta"] is not None), default=None)
+                 for d in drivers}
+        known = sorted((k for k, v in swing.items() if v is not None), key=lambda k: -swing[k])
+        raw = base_values.get(key)
+        metrics.append({"key": key, "label": catalog[key][1], "unit": "pp" if catalog[key][3] == "pct" else catalog[key][2],
+                        "base": _apply_fmt(raw, catalog[key][3]) if raw is not None else "—", "available": raw is not None,
+                        "order": known + [k for k, v in swing.items() if v is None], "largest": max((swing[k] for k in known), default=None)})
+    ws = get_workspace_state(user_id=owner, project_id=record.project_id)
+    same_as_run = bool(ws is not None and not scenario_id and state["composite_hash"] == (getattr(ws, "last_runtime_composite_hash", "") or None))
+    completed = sum(c["status"] == "OK" for d in drivers for c in d["cases"])
+    return _json({
+        "ok": True, "kind": "tornado", "vertical": _vertical_json(record), "drivers": drivers, "metrics": metrics,
+        "base": {"status": base_status, "reason": base_reason, "same_inputs_as_last_run": same_as_run,
+                 "debt": debt_view(state["base_output"])},
+        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
+        "counts": {"OK": completed, "FAILED": 2 * len(drivers) - completed}, "run": state["run"],
+        "provenance": "Each value is a full model run of the saved inputs with only that one input changed. Nothing was saved.",
     })
 
 

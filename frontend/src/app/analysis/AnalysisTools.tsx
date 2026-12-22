@@ -3,6 +3,7 @@ import "../../styles/rcm-analysis.css";
 import { GoalSeekPanel } from "./GoalSeekPanel";
 import { SensitivityPanel } from "./SensitivityPanel";
 import { RunsWorkspace } from "../runs/RunsWorkspace";
+import { TornadoPanel } from "./TornadoPanel";
 import { WhatIfPanel } from "../whatif/WhatIfPanel";
 
 export type AnalysisTool = "overview" | "sensitivity" | "goal-seek" | "whatif" | "runs";
@@ -50,7 +51,7 @@ export function AnalysisTools({ project, protectedReference, workbookHash, onApp
         {tool === "overview" && overview}
         {tool === "sensitivity" && (protectedReference
           ? <section className="rx-card" data-sensitivity-state="PROTECTED"><h2>Sensitivity analysis</h2><p className="rx-empty" role="status" data-sensitivity-unavailable="true">Templates are read-only. Start a project from this template to run a sensitivity analysis.</p></section>
-          : <SensitivityPanel project={project} workbookHash={workbookHash} />)}
+          : <><TornadoPanel project={project} workbookHash={workbookHash} /><SensitivityPanel project={project} workbookHash={workbookHash} /></>)}
         {tool === "goal-seek" && (protectedReference
           ? <section className="rx-card" data-goal-seek-state="PROTECTED"><h2>Goal Seek — tender pricing</h2><p className="rx-empty" role="status" data-goal-seek-unavailable="true">Templates are read-only. Start a project from this template to solve a tariff.</p></section>
           : <GoalSeekPanel project={project} workbookHash={workbookHash} onApplied={onApplied} />)}
