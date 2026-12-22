@@ -417,7 +417,7 @@ def _write_contents(wb: Workbook, ev: RunEvidence, sheets: Sequence[str]) -> Non
         ("A. Overview", (SHEET_EXECUTIVE, SHEET_LENDER)),
         ("B. Capital and funding", (V2.SHEET_SOURCES_USES, V2.SHEET_CONSTRUCTION, V2.SHEET_PERIODS)),
         ("C. Debt, reserves, tax", (V2.SHEET_DEBT, V2.SHEET_RESERVES, V2.SHEET_TAX)),
-        ("D. Financial statements and returns", (V2.SHEET_PNL, V2.SHEET_CASHFLOW, V2.SHEET_BALANCE, V2.SHEET_RETURNS,
+        ("D. Financial statements and returns", (V2.SHEET_PNL, V2.SHEET_CASHFLOW, V2.SHEET_BALANCE, V2.SHEET_RETURNS, V2.SHEET_RETURN_DATES,
                                                   "Income Statement", "Cash Flow Statement", "Balance Sheet")),
         ("E. Evidence, integrity and limitations", (SHEET_LIMITS, V2.SHEET_INTEGRITY, V2.SHEET_DISCLOSURES, V2.SHEET_REPORT_GUIDE)),
     )
@@ -550,6 +550,8 @@ def build_run_evidence_workbook_v3(ev: RunEvidence) -> bytes:
     names = [V2.SHEET_REPORT_GUIDE, SHEET_CONTENTS, SHEET_EXECUTIVE, SHEET_LENDER, V2.SHEET_PERIODS, V2.SHEET_SOURCES_USES,
              V2.SHEET_CONSTRUCTION, V2.SHEET_DEBT, V2.SHEET_RESERVES, V2.SHEET_PNL, V2.SHEET_CASHFLOW, V2.SHEET_BALANCE,
              V2.SHEET_TAX, V2.SHEET_RETURNS, SHEET_LIMITS, V2.SHEET_INTEGRITY, V2.SHEET_DISCLOSURES]
+    if V2._dated(ev):
+        names.append(V2.SHEET_RETURN_DATES)
     V2._write_report_guide(wb, ev, names, inputs_note=(
         "This workbook was produced from the Run's own persisted evidence only. Input-assumption sheets "
         "(Inputs, CAPEX, OPEX, Revenue assumptions) are intentionally not included: Run History does not "
@@ -572,5 +574,7 @@ def build_run_evidence_workbook_v3(ev: RunEvidence) -> bytes:
     if V2._write_integrity(wb, ev):
         V2._qualify_statement_sheets(wb, last_run_layout=False, shortfall=V2._unfunded_cash_text(ev))
     V2._write_disclosures(wb, ev)
+    if V2._dated(ev):
+        V2._write_return_dates(wb, ev)
     write_reporting_v3_sheets(wb, ev, v2_names=names)
     return V2.finalize_workbook_bytes(wb, ev.ran_at)

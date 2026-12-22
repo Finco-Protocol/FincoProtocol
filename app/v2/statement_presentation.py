@@ -46,7 +46,54 @@ def financial_statement_tables(projection, *, payload=None, runtime_result=None)
     kept = payload.get("terminal_cash")
     if kept:      # only a Run made with the method carries this section
         result.append(terminal_cash_table(kept))
+    dated = payload.get("return_dates")
+    if dated:
+        result.append(return_dates_table(dated))
     return result
+
+
+RETURN_DATE_KINDS = {
+    "BUILDING_COSTS": "Building costs", "DEVELOPER_COSTS": "Developer costs", "OPERATING_CASH": "Operating cash",
+    "PROJECT_TAX": "Project tax", "SHARE_CAPITAL": "Share capital", "SHARE_PREMIUM": "Share premium",
+    "OTHER_COMMITTED_EQUITY": "Other committed equity", "ADDITIONAL_EQUITY": "Additional equity", "DIVIDENDS": "Dividends",
+    "SHAREHOLDER_LOAN_PAID_IN": "Shareholder loan paid in", "SHAREHOLDER_LOAN_INTEREST": "Shareholder loan interest",
+    "SHAREHOLDER_LOAN_REPAYMENT": "Shareholder loan repayment",
+}
+RETURN_DATE_SERIES = (("project", "Project"), ("equity", "Equity"), ("sponsor", "Total sponsor"))
+
+
+def return_dates_note(dated) -> str:
+    """How closely the model knows the dates of the building costs, and where project and equity first differ."""
+    count = len(dated.get("construction") or [])
+    parts = ["Money out is negative. The same payment has the same date in all three IRRs."]
+    if dated.get("construction_dates") == "MONTHLY":
+        parts.append(f"Building costs follow the monthly plan ({count} months).")
+    elif count:
+        number = {1: "one date", 2: "two dates"}.get(count, f"{count} dates")
+        parts.append(f"Building costs are dated on {number}. Add a monthly plan for closer dates.")
+    first = dated.get("first_difference")
+    if first:
+        parts.append(f"Project and equity payments first differ on {first['date']}.")
+    unsure = [label for key, label in RETURN_DATE_SERIES if dated[key].get("more_than_one_solution_possible")]
+    if unsure:
+        parts.append(f"More than one IRR is possible for: {', '.join(unsure)}.")
+    return " ".join(parts)
+
+
+def return_dates_table(dated):
+    """The dated list behind each IRR, exactly as the Run stored it."""
+    days = sorted({r["date"] for key, _ in RETURN_DATE_SERIES for r in dated[key]["rows"]})
+    rows = []
+    for key, label in RETURN_DATE_SERIES:
+        by_day = {r["date"]: r for r in dated[key]["rows"]}
+        lines = [(kind, f"{label}: {RETURN_DATE_KINDS[kind].lower()}") for kind in dated[key]["kinds"]]
+        for field, text in (*lines, ("net_keur", f"{label}: total")):
+            rows.append({"key": f"{key}_{field.lower()}", "label": text, "is_total": field == "net_keur",
+                         "values": [by_day[d][field] if d in by_day else None for d in days]})
+    periods = [{"index": n, "date": d} for n, d in enumerate(days)]
+    table = statement_table(rows, days, "return_dates", "Dates behind the IRRs", return_dates_note(dated), "", periods, "index")
+    table["annual"] = statement_table([], [], "return_dates-annual", "Dates behind the IRRs")
+    return table
 
 
 TERMINAL_CASH_LINES = (

@@ -252,6 +252,20 @@ def build_assumption_differences(entries) -> dict[str, Any]:
                           "inputs were not identical."}
 
 
+#: Calculation methods that a Run records in its statements: (section, plain words).
+_METHOD_SECTIONS = (("terminal_cash", "cash kept for coming payments"), ("return_dates", "dates behind the IRRs"))
+
+
+def build_method_differences(entries) -> dict[str, Any]:
+    """A sentence for each calculation method that only some of the Runs use; empty when they all use the same."""
+    notes = []
+    for section, words in _METHOD_SECTIONS:
+        used = [(_path(e, ("financial_statements", section)) or {}).get("method") for e in entries]
+        if len(set(used)) > 1:
+            notes.append(f"These Runs use different methods for {words}. Part of the difference comes from the method.")
+    return {"method_differences": notes} if notes else {}
+
+
 @router.get("/model-react/compare")
 async def react_compare(request: Request, project: str = ""):
     context, failure = _context(request, project)
@@ -288,6 +302,7 @@ async def react_compare(request: Request, project: str = ""):
             "columns": [{**i, "links": run_links(record.project_code, i["history_id"])} for i in identities],
             "rows": build_kpi_rows(entries, identities) + build_supplementary_rows(entries),
             **build_loans(entries),
+            **build_method_differences(entries),
             "cashflow": build_cashflow(entries),
             "assumptions": build_assumption_differences(entries),
             "semantics": {"read_only": True, "is_a_run": False,

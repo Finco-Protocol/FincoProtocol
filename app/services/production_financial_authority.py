@@ -581,9 +581,10 @@ def run_clean_production(
     from financial_engine.run_scope import engine_run_scope
 
     policy = DEFAULT_GENERIC_FINANCING_POLICY if financing_policy is None else financing_policy
-    from app.workbook.calculation_methods import terminal_cash_policy
+    from app.workbook.calculation_methods import return_dates_policy, terminal_cash_policy
     terminal_cash = terminal_cash_policy(project_type)      # None while the method is not released
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
+    return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
         # and structuring fees) and DSRA policy. One production calculation; the
@@ -602,6 +603,9 @@ def run_clean_production(
                 ),
                 **methods,
             )
+            if return_dates is not None:      # reads the finished result; amounts, debt and owners' returns do not change
+                from financial_engine.dated_returns import with_return_dates
+                g2c = with_return_dates(g2c, project_inputs=effective_inputs, policy=return_dates)
     except CleanProductionRunUnavailable:
         raise
     except Exception as exc:  # fail closed — never fall back to legacy
@@ -658,6 +662,8 @@ def run_clean_production(
     metadata.update(_calendar_evidence(effective_inputs))  # empty for every 6/6 Run
     if terminal_cash is not None:
         metadata["cash_for_coming_payments_method"] = terminal_cash.method_id
+    if return_dates is not None:
+        metadata["return_dates_method"] = return_dates.method_id
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         LEGACY_DATE_AUTHORITY_VERSION,

@@ -906,7 +906,36 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
     kept = getattr(getattr(clean_run, "g2c_result", None), "terminal_cash", None)
     if kept is not None:
         out["terminal_cash"] = _serialize_terminal_cash(kept, fs, _fmt_date, _f)
+    dated = getattr(getattr(getattr(clean_run, "g2c_result", None), "return_summary", None), "dated_returns", None)
+    if dated is not None:
+        out["return_dates"] = _serialize_return_dates(dated, _fmt_date)
     return out
+
+
+def _serialize_return_dates(dated, _fmt_date) -> dict:
+    """The dated list behind each IRR, unrounded, so that a user can repeat the calculation."""
+    def _f(v):
+        return None if v is None else float(v)
+
+    def series(s) -> dict:
+        kinds = list(dict.fromkeys(m.kind for m in s.movements))
+        rows = {day: {"date": _fmt_date(day), "net_keur": _f(net), **{k: 0.0 for k in kinds}} for day, net in s.net}
+        for m in s.movements:
+            rows[m.cashflow_date][m.kind] += float(m.amount_keur)
+        return {"xirr": _f(s.xirr), "xirr_status": s.xirr_status, "more_than_one_solution_possible": s.sign_changes > 1,
+                "kinds": kinds, "rows": list(rows.values())}
+    first = dated.first_difference
+    return {
+        "method": dated.method_id, "construction_dates": dated.construction_dates,
+        "construction": [{"period_start": _fmt_date(r.period_start), "period_end": _fmt_date(r.period_end),
+                          "building_costs_keur": _f(r.building_costs_keur), "developer_costs_keur": _f(r.developer_costs_keur),
+                          "equity_paid_in_keur": _f(r.equity_paid_in_keur),
+                          "shareholder_loan_paid_in_keur": _f(r.shareholder_loan_paid_in_keur)} for r in dated.construction],
+        "project": series(dated.project), "equity": series(dated.equity), "sponsor": series(dated.sponsor),
+        "project_xirr_before": _f(dated.project_xirr_before),
+        "first_difference": None if first is None else {
+            "date": _fmt_date(first[0]), "project_keur": _f(first[1]), "equity_keur": _f(first[2])},
+    }
 
 
 def _serialize_terminal_cash(kept, fs, _fmt_date, _f) -> dict:

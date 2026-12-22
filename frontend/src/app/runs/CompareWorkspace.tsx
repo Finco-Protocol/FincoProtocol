@@ -82,6 +82,7 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
             <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv(exportRows(payload))}>Copy table</button>
             <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("run-comparison.csv", exportRows(payload))}>Download CSV</button>
           </div>
+          {payload.method_differences?.map((text) => <p key={text} className="rx-banner rx-banner-stale" role="status" data-method-difference="true">{text}</p>)}
           <p className="rcm-scroll-hint" aria-hidden="true">Swipe or scroll sideways for more columns →</p>
           <div className="rcm-scroll" tabIndex={0} role="region" aria-label="KPI comparison (scrolls horizontally)">
             <table className="rcm-table" data-compare-table="true">

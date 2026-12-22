@@ -72,6 +72,8 @@ SHEET_PNL = "P&L"
 SHEET_CASHFLOW = "Cash Flow"
 SHEET_BALANCE = "Balance Sheet"
 SHEET_RETURNS = "Returns"
+# Only for a Run made with one set of IRR dates
+SHEET_RETURN_DATES = "IRR_Dates"
 
 COMMON_SHEETS = (SHEET_PERIODS, SHEET_SOURCES_USES, SHEET_CONSTRUCTION, SHEET_DEBT,
                  SHEET_RESERVES, SHEET_TAX, SHEET_INTEGRITY, SHEET_DISCLOSURES)
@@ -379,6 +381,7 @@ _SHEET_PURPOSE = {
     SHEET_CASHFLOW: "Project-finance cash waterfall by period (persisted statements)",
     SHEET_BALANCE: "Balance sheet by period (persisted statements)",
     SHEET_RETURNS: "Project / share-capital / sponsor returns and coverage KPIs",
+    SHEET_RETURN_DATES: "Dated payments behind the three IRRs, ready for Excel's XIRR",
 }
 
 
@@ -932,6 +935,33 @@ def _write_returns(wb: Workbook, ev: RunEvidence) -> None:
     _setup(sh, {"A": 38, "B": 22, "C": 30, "D": 70})
 
 
+def _dated(ev: RunEvidence):
+    return (ev.financial_statements or {}).get("return_dates")
+
+
+def _write_return_dates(wb: Workbook, ev: RunEvidence) -> None:
+    """The dated list behind each IRR, one row per date, so that Excel's XIRR can repeat it."""
+    from datetime import date as _date
+
+    from app.v2.statement_presentation import RETURN_DATE_KINDS, RETURN_DATE_SERIES, return_dates_note
+    dated = _dated(ev)
+    sh = wb.create_sheet(SHEET_RETURN_DATES)
+    cur = _Cursor(sh, ev, "Dates behind the IRRs", return_dates_note(dated))
+    cur.kv([("Method", dated["method"], "financial_statements.return_dates.method", ""),
+            ("Project IRR on the earlier dates", number(dated["project_xirr_before"]),
+             "financial_statements.return_dates.project_xirr_before", "Building costs on the last day of each construction period",
+             PCT_FORMAT)])
+    for key, label in RETURN_DATE_SERIES:
+        s = dated[key]
+        cur.section(f"{label} IRR")
+        cur.kv([(f"{label} IRR", number(s["xirr"]), f"financial_statements.return_dates.{key}.xirr",
+                 f"Status: {s['xirr_status']}. XIRR of the Total column and the Date column gives the same figure", PCT_FORMAT)])
+        cur.table(["Date", "Total (kEUR)", *(f"{RETURN_DATE_KINDS[k]} (kEUR)" for k in s["kinds"])],
+                  [[_date.fromisoformat(r["date"]), r["net_keur"], *(r[k] for k in s["kinds"])] for r in s["rows"]],
+                  formats={n: KEUR_FORMAT for n in range(2, 3 + len(s["kinds"]))})
+    _setup(sh, {"A": 30, "B": 22, "C": 30, "D": 30, "E": 22, "F": 22, "G": 22, "H": 22, "I": 22})
+
+
 # ═══════════════════════════ public API ═══════════════════════════
 
 def write_reporting_v2_sheets(wb: Workbook, ev: RunEvidence, *, inputs=None,
@@ -942,6 +972,8 @@ def write_reporting_v2_sheets(wb: Workbook, ev: RunEvidence, *, inputs=None,
     reviewer reads; statements and returns already exist in that workbook and are not duplicated.
     """
     names = list(sheet_names) if sheet_names is not None else [SHEET_REPORT_GUIDE, *COMMON_SHEETS]
+    if _dated(ev):
+        names.append(SHEET_RETURN_DATES)
     _write_report_guide(wb, ev, names, index=2,
                         inputs_note="Existing sheets (Cover ... Validation Status) follow; they combine this Run's "
                                     "persisted results with the Last Run input snapshot.")
@@ -954,6 +986,8 @@ def write_reporting_v2_sheets(wb: Workbook, ev: RunEvidence, *, inputs=None,
     if _write_integrity(wb, ev):
         _qualify_statement_sheets(wb, last_run_layout=True, shortfall=_unfunded_cash_text(ev))
     _write_disclosures(wb, ev)
+    if _dated(ev):
+        _write_return_dates(wb, ev)
     return names
 
 
@@ -966,6 +1000,8 @@ def build_run_evidence_workbook(ev: RunEvidence) -> bytes:
     wb.remove(wb.active)
     names = [SHEET_REPORT_GUIDE, SHEET_PERIODS, SHEET_SOURCES_USES, SHEET_CONSTRUCTION, SHEET_DEBT, SHEET_RESERVES,
              SHEET_PNL, SHEET_CASHFLOW, SHEET_BALANCE, SHEET_TAX, SHEET_RETURNS, SHEET_INTEGRITY, SHEET_DISCLOSURES]
+    if _dated(ev):
+        names.append(SHEET_RETURN_DATES)
     _write_report_guide(wb, ev, names, inputs_note=(
         "This workbook was produced from the Run's own persisted evidence only. Input-assumption sheets "
         "(Inputs, CAPEX, OPEX, Revenue assumptions) are intentionally not included: Run History does not "
@@ -988,6 +1024,8 @@ def build_run_evidence_workbook(ev: RunEvidence) -> bytes:
     if _write_integrity(wb, ev):
         _qualify_statement_sheets(wb, last_run_layout=False, shortfall=_unfunded_cash_text(ev))
     _write_disclosures(wb, ev)
+    if _dated(ev):
+        _write_return_dates(wb, ev)
     for sh in wb.worksheets:
         sh.sheet_properties.tabColor = {"Report_Guide": "1F4E79", "Disclosures": "7F7F7F"}.get(sh.title, "2E75B6")
     return finalize_workbook_bytes(wb, ev.ran_at)
