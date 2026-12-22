@@ -143,6 +143,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
     for (const field of data?.fields ?? []) {
       if (showField && !showField(field.field_id)) continue;
       if (sheet === "project_setup" && INVESTOR_POLICY_DELEGATED_FIELDS.has(field.field_id)) continue;
+      if (framed && field.field_id === "revenue.multistream.contracts") continue;      // the contracts table is its editor there
       if (coveredByGrid?.get(field.field_id) === true && !(sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(field.field_id))) continue;
       const id = field.section_id ?? "other";
       const entry = map.get(id) ?? { label: field.section_label ?? "Other", fields: [] };
@@ -150,7 +151,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       map.set(id, entry);
     }
     return Array.from(map.values());
-  }, [data, sheet, coveredByGrid, showField]);
+  }, [data, sheet, coveredByGrid, showField, framed]);
 
   const setDraft = (field: SheetFieldPayload, value: string, persisted: string) => {
     const fieldId = field.field_id;

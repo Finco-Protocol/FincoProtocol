@@ -15,6 +15,7 @@ import { changeCount, outsideList } from "./count";
 import { FrameSearch } from "./FrameSearch";
 import { pageDestination, pageLabel, pageOf, pageOfEdit, pagesFor, type PageId } from "./pages";
 import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep } from "./saveInOrder";
+import { isSingleField } from "../editing/SingleFieldWriter";
 import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter } from "./writers";
 
 const WAIT_MS = 15000;
@@ -97,9 +98,10 @@ export function FrameHeader(props: FrameHeaderProps) {
     setReport(null);
     try {
       const steps: SaveStep[] = [];
-      if (changes.total > 0) {
+      const together = changes.edits.filter((e) => !isSingleField(e.key));      // the others have their own step below
+      if (together.length > 0) {
         steps.push({
-          key: "changes", labels: changes.edits.map((e) => pageLabel(pageOfEdit(e, technology))), ready: async () => null,
+          key: "changes", labels: together.map((e) => pageLabel(pageOfEdit(e, technology))), ready: async () => null,
           save: async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." },
         });
       }

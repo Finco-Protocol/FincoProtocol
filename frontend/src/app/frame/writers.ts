@@ -22,7 +22,7 @@ export interface SeparateWriter {
 
 /** Fixed order of the separate writers, after the combined save. */
 export const WRITER_ORDER = {
-  interestTax: 10, merchantCurve: 20, co2Curve: 21, contracts: 25, costProfile: 30, contingency: 35, bessContract: 40, bessCosts: 50, investors: 60,
+  singleFields: 1, interestTax: 10, merchantCurve: 20, co2Curve: 21, contracts: 25, costProfile: 30, contingency: 35, bessContract: 40, bessCosts: 50, investors: 60,
 } as const;
 
 const writers = new Map<string, () => SeparateWriter>();

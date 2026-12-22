@@ -347,6 +347,13 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     }
     setContUnchanged(false);
     setData(back);
+    if (framed) {
+      // The project moved on without this change, so a late copy of the request is refused by its version. The typed value goes on from here.
+      const clash = continueContingency(back, base);
+      contAttemptRef.current = null; contLockedRef.current = false; setContLocked(false);
+      setContStatus({ tone: "conflict", text: clash ?? "The project was changed by someone else. Your contingency is kept. Save again." });
+      return "other";
+    }
     setContStatus({
       tone: "conflict",
       text: `${message} The server now holds different state than this draft started from. Discard to reload the current state (your typed value stays visible for reference).`,
@@ -476,7 +483,9 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     const backRes = await fetchCostLines(project, sheet);
     setContBusy(false);
     const okBack = backRes && (backRes as { ok?: unknown }).ok === true ? (backRes as CostLinesPayload) : null;
-    return classifyContingencyReadback(okBack) === "saved" ? { kind: "saved", hash: contBaseRef.current?.contentHash }
+    const seen = classifyContingencyReadback(okBack);
+    if (framed && seen === "other") return { kind: "refused", message: "The project was changed by someone else. Your contingency is kept. Look at Costs, then save again." };
+    return seen === "saved" ? { kind: "saved", hash: contBaseRef.current?.contentHash }
       : { kind: "unknown", message: "We could not confirm the contingency." };
   }) ?? { kind: "refused", message: "A cost save is already in progress." };
 
@@ -500,7 +509,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
       if (seen === "saved") return { kind: "saved", hash: contBaseRef.current?.contentHash };
       if (seen === undefined || seen === "unread") return { kind: "unknown", message: "The saved contingency could not be read." };
       if (seen === "same") unlockContingencyNow();
-      return { kind: "not_saved", message: seen === "other" ? "The saved costs are different now. Open Costs to compare." : undefined };
+      return { kind: "not_saved", message: seen === "other" ? "The project was changed by someone else. Look at Costs, then save again." : undefined };
     },
   } : null);
 

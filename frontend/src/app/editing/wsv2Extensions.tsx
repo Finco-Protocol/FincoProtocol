@@ -9,7 +9,7 @@
 //    UNKNOWN outcome by re-sending the identical request (idempotent), and never runs the model.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { fetchInputs, fetchWorkspace } from "../api";
+import { fetchInputs, fetchSheetFields, fetchWorkspace } from "../api";
 import type { InputsPayload } from "../types";
 import { publishSaveAll } from "../saveAllBridge";
 import type { WorkspaceExtensionContext, WorkspaceExtensions } from "../workspaceExtensions";
@@ -20,13 +20,14 @@ import {
 } from "./balancingBasis";
 import { ChangesProvider, useChanges } from "./ChangesProvider";
 import { EDIT_SECTIONS, type EditIdentity, type EditSection } from "./pendingEdits";
-import { buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
+import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
 import { createSaveAllSession } from "./saveAllSession";
+import { SINGLE_FIELDS, SingleFieldWriter, isSingleField } from "./SingleFieldWriter";
 import { postSaveAll } from "./saveAllApi";
 import { missingFromSections } from "../frame/count";
 import { useFramed } from "../frame/layout";
 import type { StepResult } from "../frame/saveInOrder";
-import { publishCombinedSave, rememberOwnSave, separateWriter, useHeaderSave, type CheckResult } from "../frame/writers";
+import { publishCombinedSave, rememberOwnSave, separateWriter, useHeaderSave, WRITER_ORDER, type CheckResult } from "../frame/writers";
 import { sameDecimalText } from "../costLinePayload";
 import type { SaveAllRequest } from "./saveAll";
 
@@ -103,6 +104,10 @@ function savedLookupFrom(payload: InputsPayload | null): SavedLookup | null {
   for (const section of payload.grid.sections) for (const category of section.categories) for (const row of category.rows) values.set(row.field_id || row.code, row.value ?? "");
   return (fieldId) => values.get(fieldId);
 }
+
+const FIELD_LISTS = new Set(["project_setup", "debt", "revenue", "tax"]);
+/** One typed value in one field. Whole documents, contracts and cost lines carry their own version, which the server checks. */
+const isScalar = (e: { section: EditSection; key: string }) => (e.section === "inputs" || e.section === "financing") && !DOCUMENT_CELL_KEYS.includes(e.key);
 
 function focusField(fieldId: string, goTo: () => void) {
   const find = () => document.querySelector<HTMLElement>(`[data-field-id="${fieldId}"]`);
@@ -182,13 +187,19 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const unchecked = useRef(false);
   const markMoved = useCallback(async () => {
     unchecked.current = true;
-    const [read] = await Promise.all([fetchInputs(context.projectId), context.onRefetch()]);
+    // Fields outside the assumption grid (financing terms, choices, project name) are read from their own lists, by the first part of the id.
+    const sheets = Array.from(new Set(latest.current.edits.filter(isScalar).map((e) => e.key.split(".")[0]))).filter((s) => FIELD_LISTS.has(s));
+    const [read, lists] = await Promise.all([fetchInputs(context.projectId), Promise.all(sheets.map((s) => fetchSheetFields(context.projectId, s))), context.onRefetch()]);
     const now = latest.current;
     if (!now.identity || !("ok" in read) || read.ok !== true) return;
-    unchecked.current = false;
-    const saved = savedLookupFrom(read);
+    const fields = new Map<string, string>();
+    for (const list of lists) if ("ok" in list && list.ok === true) for (const f of list.fields) fields.set(f.field_id, String(f.value ?? ""));
+    const grid = savedLookupFrom(read);
+    const saved = (key: string) => fields.get(key) ?? grid?.(key);
+    // Every such value must have been read; one that was not keeps the Save closed.
+    unchecked.current = now.edits.some((e) => isScalar(e) && saved(e.key) === undefined);
     now.rebase(now.identity, Object.fromEntries(now.edits.flatMap((e) => {
-      const value = e.section === "inputs" ? saved?.(e.key) : undefined;
+      const value = isScalar(e) ? saved(e.key) : undefined;
       return value === undefined ? [] : [[e.id, { value: value.trim().toLowerCase() === e.baseline.trim().toLowerCase() || sameDecimalText(value, e.baseline) ? e.baseline : value }]];
     })));
   }, [context]);
@@ -249,11 +260,12 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
       return { kind: "refused", message: "The changes belong to a different saved version of the project. Review them." };
     }
-    const built = buildSaveAllRequest(changes.state, id, availability.csrfToken, "pending");
+    const built = buildSaveAllRequest(framed ? { ...changes.state, edits: Object.fromEntries(Object.entries(changes.state.edits).filter(([, e]) => !isSingleField(e.key))) }
+      : changes.state, id, availability.csrfToken, "pending");
     if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return { kind: "refused", message: built.reason }; }
     const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
     inFlight.current = true; setSaving(true); setIssue(null);
-    const ids = changes.edits.map((e) => e.id);
+    const ids = changes.edits.filter((e) => !framed || !isSingleField(e.key)).map((e) => e.id);
     unanswered.current = { request, url: availability.url, ids, id };
     let outcome: SaveAllOutcome;
     try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
@@ -307,6 +319,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const confirmLabel = framed ? "Save" : issue?.kind === "unknown" ? `Retry save (${changes.total})` : `Save ${changes.total} change${changes.total === 1 ? "" : "s"}`;
   return (
     <>
+      {framed && SINGLE_FIELDS.map((fieldId, i) => <SingleFieldWriter key={fieldId} context={context} fieldId={fieldId} order={WRITER_ORDER.singleFields + i} onMoved={markMoved} />)}
       {open && (
         <ReviewChangesModal edits={changes.edits} total={changes.total} canUndo={changes.canUndo} canRedo={changes.canRedo} saving={saving}
           blockedReason={blockedReason} separate={separate} issue={issue} balancing={balancing} resolutions={resolutions} confirmLabel={confirmLabel}

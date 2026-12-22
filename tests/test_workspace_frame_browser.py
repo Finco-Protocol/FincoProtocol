@@ -6,6 +6,7 @@ never run the model or lose a typed value.
 from __future__ import annotations
 
 import json
+import time
 import os
 from pathlib import Path
 import re
@@ -172,6 +173,7 @@ def test_every_input_is_on_exactly_one_page(opened, live_server, kind):  # noqa:
     for page_id in ("project", "production", "revenue", "costs", "funding", "tax"):
         go(page, page_id)
         page.wait_for_load_state("networkidle")
+        page.wait_for_function("() => ![...document.querySelectorAll('[role=status]')].some(e => /^Loading/.test(e.textContent))")
         for fid in page.eval_on_selector_all("[data-field-id]", "els => els.filter(e => e.offsetParent !== null && !e.matches('output')).map(e => e.dataset.fieldId)"):
             seen.setdefault(fid, []).append(page_id)
     assert not {f: p for f, p in seen.items() if len(p) > 1}, "a value has more than one control"
@@ -846,3 +848,125 @@ def test_co_investor_terms_typed_here_survive_terms_saved_by_someone_else(opened
     assert "AGR-OTHER" in seen, seen
     status(page, "Saved. Not run yet")
     assert page.locator("[data-inv='agreement_id']").input_value() == "AGR-MINE"
+
+
+# ── fields the combined save does not take, and values outside the assumption table ──────────
+
+NAME, CAPACITY, GEARING = "project_setup.identity.project_name", "project_setup.technical.capacity_mw", "debt.senior.gearing_pct"
+
+
+def sheet_value(context, base, record, field_id):
+    rows = api(context, base, f"/v2/model-react/fields/{field_id.split('.')[0]}?project={record.project_code}")["fields"]
+    return next(r for r in rows if r["field_id"] == field_id)["value"]
+
+
+@pytest.mark.parametrize("sheet", ["project_setup", "revenue"])
+def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa: F811
+    """Each bound field outside the assumption table, one at a time, with another value of its own kind."""
+    context, page, record = opened(at="inputs/project")
+    code = record.project_code
+    grid = {r["field_id"] for s in api(context, live_server, f"/v2/model-react/inputs?project={code}")["grid"]["sections"] for c in s["categories"] for r in c["rows"]
+            if r.get("editable")}
+    rows = [r for r in api(context, live_server, f"/v2/model-react/fields/{sheet}?project={code}")["fields"] if r["binding_label"] == "bound" and r["field_id"] not in grid]
+    refused, tried = {}, []
+    for page_id in ("project", "production", "revenue"):
+        go(page, page_id)
+        page.wait_for_load_state("networkidle")
+        for row in rows:
+            fid, box = row["field_id"], field(page, row["field_id"])
+            if fid in tried or box.count() == 0 or box.evaluate("e => e.tagName") == "OUTPUT" or not box.is_enabled():
+                continue
+            old = str(row["value"] if row["value"] is not None else "")
+            if box.evaluate("e => e.tagName") == "SELECT":
+                other = [o for o in box.locator("option").evaluate_all("os => os.map(o => o.value)") if o and o != old]
+                if not other:
+                    continue
+                value = other[0]
+                box.select_option(value)
+            else:
+                value = "2031-01-01" if row["field_type"] == "date" else "Another name" if row["field_type"] in ("text", "str", None) else str(float(old or 1) + 1)
+                box.fill(value)
+            tried.append(fid)
+            page.locator("[data-frame-save]").click()
+            page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0' || document.querySelector('[data-save-report]')")
+            if page.locator("[data-save-report]").count():
+                refused[fid] = page.locator("[data-save-report]").inner_text()
+                page.locator("[data-frame-undo]").click()
+                continue
+            status(page, "Saved")
+    assert not refused and tried, refused
+    if sheet == "project_setup":
+        assert {NAME, CAPACITY} <= set(tried)
+
+
+def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    set_field(page, NAME, "Renamed here")
+    set_field(page, CAPACITY, "61")
+    go(page, "production")
+    set_field(page, HOURS, "1533")
+    assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "3"
+    # The first answer about the capacity is lost: what was saved before it stays saved, and Run waits.
+    page.route("**/v2/workbook/update", lambda r: (r.fetch(), r.abort()) if CAPACITY in (r.request.post_data or "") else r.fallback())
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]", timeout=30000)
+    page.unroute("**/v2/workbook/update")
+    assert saved_text(context, live_server, record) == "1533" and sheet_value(context, live_server, record, NAME) == "Renamed here"
+    assert page.locator("[data-frame-save]").is_disabled()
+    page.locator("[data-check-now]").click()
+    status(page, "Saved. Not run yet")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+    assert float(sheet_value(context, live_server, record, CAPACITY)) == 61
+
+
+@pytest.mark.parametrize("read", ["slow", "failed"])
+@pytest.mark.parametrize("field_id,page_id,address,mine,theirs", [
+    (GEARING, "funding", "financing", "61", "52"), (CAPACITY, "project", "inputs/project", "61", "52"), (NAME, "project", "inputs/project", "Mine", "Theirs"),
+], ids=["gearing", "capacity", "name"])
+def test_a_field_outside_the_table_is_never_replaced_unseen(opened, live_server, read, field_id, page_id, address, mine, theirs):  # noqa: F811
+    context, page, record = opened(at=address)
+    set_field(page, field_id, mine)
+    other = elsewhere(context, live_server, record, address)
+    set_field(other, field_id, theirs)
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    other.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+    stored_there = str(sheet_value(context, live_server, record, field_id))
+    lists = f"**/fields/{field_id.split('.')[0]}?*"
+    page.route(lists, lambda r: r.fulfill(status=502, body="") if read == "failed" else (time.sleep(2), r.fallback()))
+    for _ in range(2):
+        page.locator("[data-frame-save]").click()
+        page.wait_for_selector("[data-save-report]", timeout=30000)
+        page.wait_for_function("() => !document.querySelector('[data-frame-save]').disabled", timeout=30000)
+        assert str(sheet_value(context, live_server, record, field_id)) == stored_there
+    page.unroute(lists)
+    for _ in range(2):                                                  # readable again: a Save reads the values, the next one shows both
+        if not page.locator("[data-keep-mine]").count():
+            page.locator("[data-frame-save]").click()
+            page.wait_for_function("() => !document.querySelector('[data-frame-save]').disabled && document.querySelector('[data-save-report]')")
+            assert str(sheet_value(context, live_server, record, field_id)) == stored_there
+    page.wait_for_selector("[data-save-report='faulty'] [data-keep-mine]", timeout=30000)
+    assert theirs in page.locator("[data-save-report='faulty']").inner_text() and field(page, field_id).input_value() == mine
+    page.locator("[data-keep-mine]").click()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    now = str(sheet_value(context, live_server, record, field_id))
+    assert now == mine or float(now) == float(mine)
+
+
+def test_a_contingency_that_did_not_arrive_goes_on_after_someone_elses_save(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/capex")
+    box = contingency(page)
+    box.fill("7")
+    calls = re.compile("contingency")
+    page.route(calls, lambda r: r.abort() if r.request.method == "POST" else r.fallback())
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(calls)
+    save_hours(elsewhere(context, live_server, record, "inputs/technical"), "1600")
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector("[data-frame-note]")
+    assert box.input_value() == "7" and box.is_enabled()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert box.input_value() == "7" and saved_text(context, live_server, record) == "1600"

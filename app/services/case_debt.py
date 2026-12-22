@@ -57,9 +57,14 @@ def _entered_loans_repaid(result: Mapping[str, Any], total_keur: float) -> tuple
         periods, principal, closing = (loan.get(k) or [] for k in ("period_indices", "principal_keur", "closing_keur"))
         paid = [dates.get(p) for p, amount in zip(periods, principal) if (_number(amount) or 0.0) > _TOLERANCE_KEUR]
         last += [str(d) for d in paid[-1:] if d]
+        amounts, commitment = [_number(amount) for amount in principal], _number(loan.get("commitment_keur"))
         end = _number(closing[-1]) if closing and len(closing) == len(periods) == len(principal) else None
-        repaid.append(None if end is None or not paid or paid[-1] is None else end <= _TOLERANCE_KEUR)
-        covered += _number(loan.get("commitment_keur")) or 0.0
+        if end is not None and end > _TOLERANCE_KEUR:
+            repaid.append(False)
+        else:       # zero counts only with a complete schedule: every payment recorded, dated, and together equal to the loan
+            complete = end is not None and end >= -_TOLERANCE_KEUR and None not in amounts and commitment is not None and paid and paid[-1] is not None
+            repaid.append(True if complete and abs(sum(amounts) - commitment) <= 0.01 else None)
+        covered += commitment or 0.0
     day = max(last, default=None) or _last_principal_date(result)
     if False in repaid:
         return False, day

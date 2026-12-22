@@ -93,6 +93,16 @@ def test_entered_loans_are_repaid_only_when_every_balance_ends_at_zero(closing, 
     assert case_debt(no_schedules)["fully_repaid"] is None
 
 
+@pytest.mark.parametrize("change", [{"closing_keur": [30.0, -50.0]}, {"principal_keur": [30.0, None]}, {"principal_keur": [30.0, 20.0]},
+                                    {"commitment_keur": None}], ids=["negative-balance", "missing-payment", "payments-below-loan", "no-loan-amount"])
+def test_a_zero_balance_without_a_complete_schedule_is_not_called_repaid(change):
+    result = _entered([30.0, 0.0])
+    result["financing_evidence"]["facility_schedules"][1].update(change)
+    debt = case_debt(result)
+    assert debt["fully_repaid"] is None and debt["last_repayment_date"] is None
+    assert debt_view({"debt": debt})["last_repayment"].startswith("Repayment not confirmed")
+
+
 def test_a_loan_that_cannot_be_read_never_fails_the_case():
     from app.services.case_debt import with_debt
     broken = {"financing_evidence": {"senior_debt_evidence": {"status": "RECORDED", "sizing": 5}}}
