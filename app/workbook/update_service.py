@@ -644,7 +644,7 @@ class WorkbookUpdateService:
                 f"YIELD_BASIS_UNSUPPORTED_VERTICAL: {validation.spec.label} applies to Solar and Wind only.",
                 FieldErrorClass.INVALID)
         if field_id in _yield_fields:
-            _validate_proposed_yield_basis(ws.draft_snapshot, [(field_id, validation.typed_value)])
+            validate_proposed_yield_basis(_with_updates(ws.draft_snapshot, [(field_id, validation.typed_value)]), (field_id,))
 
         # --- C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically ---
         if field_id == "revenue.multistream.contracts" or field_id.startswith("project_setup.technical."):
@@ -808,7 +808,7 @@ class WorkbookUpdateService:
 
         from app.workbook.yield_basis import FIELD_IDS as _yield_fields
         if seen_ids & _yield_fields:
-            _validate_proposed_yield_basis(ws.draft_snapshot, updates)
+            validate_proposed_yield_basis(_with_updates(ws.draft_snapshot, updates), seen_ids)
 
         if reject_line_owned:
             # Early typed refusal (all blocked fields, before any transaction).  The AUTHORITATIVE enforcement is repeated inside the
@@ -956,18 +956,31 @@ def _validate_proposed_cod_construction_axis(proposed_snapshot: Mapping[str, Any
         )
 
 
-def _validate_proposed_yield_basis(draft_snapshot: Mapping[str, Any] | None, updates) -> None:
-    """Refuse a contradictory yield basis on the complete proposed state, before any write."""
-    from app.workbook.yield_basis import refuse_embedded_zero
+def _with_updates(draft_snapshot: Mapping[str, Any] | None, updates) -> dict:
     proposed = dict(draft_snapshot or {})
     for field_id, value in updates:
         key = WORKBOOK.field(field_id).snapshot_key
         if key:
             proposed[key] = "" if value is None else str(value)
+    return proposed
+
+
+def validate_proposed_yield_basis(proposed_snapshot: Mapping[str, Any], field_ids) -> None:
+    """Refuse a yield basis that includes a 0 % availability, before any write (single, batch and Save All).
+
+    A basis change is checked against both availabilities. Otherwise only an availability changed by this Save is checked,
+    so a stored draft with two contradictory zeros can still be repaired one field at a time.
+    """
+    from app.workbook import yield_basis as yb
+    touched = {WORKBOOK.field(f).snapshot_key for f in field_ids if f in yb.FIELD_IDS}
+    factors = tuple(k for k in (yb.PLANT_KEY, yb.GRID_KEY) if k in touched or yb.BASIS_KEY in touched)
     try:
-        refuse_embedded_zero(proposed)
+        yb.refuse_embedded_zero(proposed_snapshot, factors=factors)
     except ValueError as exc:
-        raise FieldValidationError(str(exc), FieldErrorClass.INVALID) from exc
+        message = str(exc)
+        for key in yb.SNAPSHOT_KEYS:                       # the key leads for draft recovery; a Save shows the message only
+            message = message.removeprefix(f"{key}: ")
+        raise FieldValidationError(message, FieldErrorClass.INVALID) from exc
 
 
 def validate_proposed_p90_p50_snapshot(proposed_snapshot: Mapping[str, Any]) -> None:

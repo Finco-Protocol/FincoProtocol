@@ -1600,6 +1600,12 @@ def v2_apply_batch_draft_update_in_tx(
         from app.workbook.update_service import validate_proposed_p90_p50_snapshot
         validate_proposed_p90_p50_snapshot(candidate.to_snapshot())
 
+    # Also for a draft the adapter cannot read yet: the whole-candidate check below is skipped for it.
+    from app.workbook.yield_basis import FIELD_IDS as _yield_fields
+    if seen_ids & _yield_fields:
+        from app.workbook.update_service import validate_proposed_yield_basis
+        validate_proposed_yield_basis(candidate.to_snapshot(), seen_ids)
+
     # Incomplete models may accept a reviewed subset. If the initial
     # snapshot is adapter-valid, the final candidate MUST remain valid.
     try:

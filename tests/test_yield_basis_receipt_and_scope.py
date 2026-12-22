@@ -185,6 +185,62 @@ def test_zero_in_the_factor_that_is_not_embedded_is_still_applied(env):
     assert basis["plant_embedded"] and not basis["grid_embedded"] and basis["after_availability_mwh"] == 0
 
 
+def _save_all(env, rec, cells):
+    import uuid
+    from types import SimpleNamespace
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.financing_csrf import issue_token
+    from app.workbook.registry import WORKBOOK
+    from app.workbook.workbook_identity import assemble_consistent_for_get
+    request = SimpleNamespace(cookies=dict(env.client.cookies.items()), state=SimpleNamespace())
+    return env.client.post("/v2/workbook/save-all", json={
+        "project": rec.project_code, "csrf_token": issue_token(request, rec.project_code, purpose="model-save-all-v1"),
+        "workbook_version": WORKBOOK.version, "request_id": "req-" + uuid.uuid4().hex[:16],
+        "content_hash": assemble_consistent_for_get("decision-user", rec.project_id, WORKBOOK.version).composite_hash,
+        "scenario_id": get_workspace_state("decision-user", rec.project_id).active_scenario_id,
+        "cells": [{"field_id": k, "value": v} for k, v in cells.items()]})
+
+
+def _draft(rec):
+    from app.persistence.workspace_repository import get_workspace_state
+    return dict(get_workspace_state("decision-user", rec.project_id).draft_snapshot)
+
+
+def _store(rec, **values):
+    """Put values straight into storage: a draft written before the current checks existed."""
+    from app.persistence import db
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?",
+                    (json.dumps({**_draft(rec), **values}), rec.project_id))
+
+
+@pytest.mark.parametrize("stored", [{}, {"total_capex_keur": "-5"}], ids=["readable-draft", "unreadable-draft"])
+def test_save_all_refuses_the_contradiction_and_writes_nothing(env, stored):
+    rec = env.create("solar")
+    _store(rec, **stored)
+    before = _draft(rec)
+    cells = {M.TECH + "yield_loss_basis": NET, M.TECH + "plant_availability_pct": "0"}
+    response = _save_all(env, rec, cells)
+    assert response.status_code == 422 and ZERO in response.text, response.text[:300]
+    assert _draft(rec) == before
+    response = _save_all(env, rec, {**cells, M.TECH + "plant_availability_pct": "98"})
+    assert response.status_code == 200, response.text[:300]
+    assert _draft(rec)["yield_loss_basis"] == NET
+
+
+def test_stored_contradiction_names_both_fields_and_is_repaired_one_at_a_time(env):
+    from app.workbook.draft_recovery import diagnose_draft
+    rec = env.create("solar")
+    _store(rec, yield_loss_basis=NET, plant_availability_pct="0", grid_availability_pct="0")
+    fields = [M.TECH + "plant_availability_pct", M.TECH + "grid_availability_pct"]
+    recovery = diagnose_draft(_draft(rec))
+    assert [(i.field_id, i.repairable, i.stored_value) for i in recovery.issues] == [(f, True, "0") for f in fields]
+    for field, value in zip(fields, ("98", "")):
+        response = _save_all(env, rec, {field: value})
+        assert response.status_code == 200, response.text[:300]
+    assert diagnose_draft(_draft(rec)) is None
+
+
 def test_run_refuses_a_stored_contradiction_and_keeps_history(env):
     """A draft that reached storage by another route is refused by the input adapter, not read as a valid net yield."""
     from app.input_adapter import SnapshotInputError, build_projectinputs_from_snapshot
@@ -222,6 +278,20 @@ def test_wind_context_separates_entered_zero_from_no_assumption(env, entered, ex
     assert 'Plant Availability</span> <span class="metric-value">0%' in shown
     assert ("0% (wind)" if entered == "" else f"{entered}%/yr") in shown
     assert "(solar)" not in shown
+
+
+def test_inputs_view_says_when_a_factor_is_already_in_the_yield():
+    from dataclasses import replace
+    from jinja2 import Environment, FileSystemLoader
+    from app.ui.project_context import _CONTEXTS
+    view = Environment(loader=FileSystemLoader("app/templates")).get_template("partials/inputs_section.html")
+    solar = replace(_CONTEXTS["generic_solar_reference"], plant_availability=1.0, grid_availability=.985,
+                    pv_degradation=0.0, yield_loss_basis="NET_OF_PLANT_AVAILABILITY")
+    html = view.render(project_ctx=solar)
+    assert html.count("data-driver-status=\"In yield\"") == 1 and "98.5%" in html and "0%/yr" in html
+    other = replace(solar, technology="EV Charging", yield_loss_basis=None)
+    html = view.render(project_ctx=other)
+    assert "In yield" not in html and "0%/yr" not in html, "other technologies keep their wording"
 
 
 # ---- 3. outputs of other technologies ----------------------------------------------------------------------------------

@@ -58,13 +58,16 @@ def saved_basis(snapshot: Mapping[str, Any]) -> Optional[str]:
     return text or None
 
 
-def refuse_embedded_zero(snapshot: Mapping[str, Any]) -> None:
-    """Refuse a basis that says the entered yield already contains a 0 % availability (a total loss)."""
+def refuse_embedded_zero(snapshot: Mapping[str, Any], *, factors: tuple[str, ...] = (PLANT_KEY, GRID_KEY)) -> None:
+    """Refuse a basis that says the entered yield already contains a 0 % availability (a total loss).
+
+    The message leads with the snapshot key, so the Working Copy recovery view can offer that field for repair.
+    """
     basis = saved_basis(snapshot)
     for label, key, bases in (("Plant", PLANT_KEY, _PLANT_EMBEDDED), ("Grid", GRID_KEY, _GRID_EMBEDDED)):
-        if basis in bases and percent_fraction(snapshot, key) == 0:
+        if key in factors and basis in bases and percent_fraction(snapshot, key) == 0:
             raise ValueError(
-                f"YIELD_BASIS_ZERO_AVAILABILITY_EMBEDDED: {label} availability is 0 %, so the entered yield cannot already "
+                f"{key}: YIELD_BASIS_ZERO_AVAILABILITY_EMBEDDED: {label} availability is 0 %, so the entered yield cannot already "
                 f"include it. Enter another {label.lower()} availability, clear it, or choose a basis that does not include it.")
 
 
