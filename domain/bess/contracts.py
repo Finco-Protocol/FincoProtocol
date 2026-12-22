@@ -123,6 +123,14 @@ class Augmentation:
     tax_book_policy: str
 
 
+# How the hours of operation belong to the financial periods. The first is the method of every plan saved until now: the
+# last day of operation has no hours. With the second (BESS_CALENDAR_V2) every day counts, from the first to the last.
+SETTLE_BEFORE_PERIOD_END_DAY = "CANONICAL_FINANCIAL_PERIOD_END"
+SETTLE_THROUGH_PERIOD_END_DAY = "FINANCIAL_PERIOD_END_DAY_INCLUDED"
+BESS_CALENDAR_V2 = "BESS_CALENDAR_V2"
+LAST_DAY_PRICES_MISSING = "Add prices for the last day."
+
+
 @dataclass(frozen=True)
 class BessConfiguration:
     battery: Battery
@@ -134,6 +142,11 @@ class BessConfiguration:
     events: tuple[Augmentation, ...]
     source_ref: str
     canonical_json: str
+    settlement_policy: str = SETTLE_BEFORE_PERIOD_END_DAY
+
+    @property
+    def last_day_included(self) -> bool:
+        return self.settlement_policy == SETTLE_THROUGH_PERIOD_END_DAY
 
 
 def _unique(pairs):
@@ -157,10 +170,11 @@ def parse_configuration(raw: str) -> BessConfiguration:
         "dispatch_mode", "dispatch", "outages", "events", "outage_policy", "cohort_policy"}, "configuration")
     policies = {"version": 1, "technology": "STANDALONE_GRID_BESS", "time_convention": "UTC_HOURLY_END_EXCLUSIVE",
         "degradation_convention": "ADDITIVE_CALENDAR_ACT365_AND_CYCLE", "efc_convention": "DC_TWO_WAY_OVER_2_NOMINAL_USABLE",
-        "price_unit": "EUR_PER_MWH", "settlement_policy": "CANONICAL_FINANCIAL_PERIOD_END",
+        "price_unit": "EUR_PER_MWH",
         "information_policy": "USER_DECLARED_EX_ANTE_FIXED_PLAN",
         "outage_policy": "SUSPEND_FIXED_PLAN_VALIDATE_EXPLICIT", "cohort_policy": "AGGREGATE_DC_POOL_NOMINAL_CYCLE_ALLOCATION"}
-    if type(obj["version"]) is not int or any(obj[key] != expected for key, expected in policies.items()):
+    if (type(obj["version"]) is not int or any(obj[key] != expected for key, expected in policies.items())
+            or obj["settlement_policy"] not in (SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY)):
         raise BessInputError("BESS_POLICY: unsupported technology/time/unit/settlement/dispatch policy")
     source = text(obj["source_ref"], "source_ref")
     start, end = stamp(obj["start"]), stamp(obj["end"])
@@ -196,6 +210,9 @@ def parse_configuration(raw: str) -> BessConfiguration:
                 "sell_price_eur_mwh", "import_charge_eur_mwh", "export_charge_eur_mwh", "source_ref"}
     axis_key = "timestamp" if mode is DispatchMode.EXPLICIT_HOURLY else "utc_hour"
     expected_count = hours if mode is DispatchMode.EXPLICIT_HOURLY else 24
+    if (obj["settlement_policy"] == SETTLE_THROUGH_PERIOD_END_DAY and mode is DispatchMode.EXPLICIT_HOURLY
+            and isinstance(rows, list) and expected_count - 24 <= len(rows) < expected_count):
+        raise BessInputError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
     if not isinstance(rows, list) or len(rows) != expected_count:
         raise BessInputError("BESS_DISPATCH: complete contiguous hourly timeline or exactly 24 daily UTC rows required")
     points = []
@@ -239,4 +256,11 @@ def parse_configuration(raw: str) -> BessConfiguration:
         events.append(Augmentation(at, kind, installed, usable, number(row["cost_keur"], "event cost", positive=True),
             whole(row["useful_life_years"], "event useful_life_years", 1, 50), text(row["source_ref"], "event source"), "UNRESOLVED"))
     return BessConfiguration(battery, start, end, mode, tuple(points), tuple(outages), tuple(events), source,
-                             json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False))
+                             json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False), obj["settlement_policy"])
+
+
+def operating_end(last_day, settlement_policy: str) -> datetime:
+    """End (exclusive, UTC) of the hours of operation whose last financial period ends on ``last_day``."""
+    from datetime import time, timedelta, timezone
+    extra = timedelta(days=1) if settlement_policy == SETTLE_THROUGH_PERIOD_END_DAY else timedelta(0)
+    return datetime.combine(last_day, time(), timezone.utc) + extra

@@ -258,9 +258,13 @@ _METHOD_SECTIONS = (("terminal_cash", "cash kept for coming payments"), ("return
 
 def build_method_differences(entries) -> dict[str, Any]:
     """A sentence for each calculation method that only some of the Runs use; empty when they all use the same."""
+    def battery_hours(entry):
+        audit = _path(entry, ("runtime_summary", "bess_operating_audit"))
+        return audit[0].get("battery_hours_method") if isinstance(audit, list) and audit and isinstance(audit[0], dict) else None
+
     notes = []
-    for section, words in _METHOD_SECTIONS:
-        used = [(_path(e, ("financial_statements", section)) or {}).get("method") for e in entries]
+    methods = [(words, [(_path(e, ("financial_statements", section)) or {}).get("method") for e in entries]) for section, words in _METHOD_SECTIONS]
+    for words, used in (*methods, ("battery hours", [battery_hours(e) for e in entries])):
         if len(set(used)) > 1:
             notes.append(f"These Runs use different methods for {words}. Part of the difference comes from the method.")
     return {"method_differences": notes} if notes else {}

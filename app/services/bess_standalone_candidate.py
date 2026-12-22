@@ -204,6 +204,11 @@ def prepare_candidate(project_inputs: ProjectInputs, native_json: str, declarati
     contract = parse_native_contract(native_json)
     declaration = _declaration(declaration_json)
     config, battery = contract.configuration, contract.configuration.battery
+    from app.workbook.bess_config import require_released_hours
+    try:
+        require_released_hours(config)
+    except ValueError as exc:
+        raise BessStandaloneCandidateError(str(exc)) from exc
     native_hash = hashlib.sha256(contract.canonical_json.encode()).hexdigest()
     if declaration["base_inputs_sha256"] != base_hash or declaration["native_inputs_sha256"] != native_hash:
         raise BessStandaloneCandidateError("BESS02_DECLARATION_BINDING_MISMATCH")
@@ -259,10 +264,13 @@ def prepare_candidate(project_inputs: ProjectInputs, native_json: str, declarati
     from financial_engine.adapters.project_inputs import from_project_inputs
     from financial_engine.orchestrator import _build_period_engine
     operating = tuple(p for p in _build_period_engine(from_project_inputs(candidate_inputs)).periods() if p.is_operation)
-    if not operating or config.start.date() != operating[0].start_date or config.end.date() != operating[-1].end_date:
+    from domain.bess.contracts import operating_end
+    from domain.bess.settlement import operating_windows
+    if (not operating or config.start.date() != operating[0].start_date
+            or config.end != operating_end(operating[-1].end_date, config.settlement_policy)):
         raise BessStandaloneCandidateError("BESS_FINANCE_AXIS")
-    axis = tuple((p.index, p.start_date.isoformat(), p.end_date.isoformat(), (p.end_date - p.start_date).days * 24)
-                 for p in operating)
+    axis = tuple((p.index, a.date().isoformat(), b.date().isoformat(), int((b - a).total_seconds() // 3600))
+                 for p, (a, b) in zip(operating, operating_windows(operating, config.settlement_policy)))
     if sum(row[3] for row in axis) != int((config.end - config.start).total_seconds() // 3600):
         raise BessStandaloneCandidateError("BESS_FINANCE_AXIS")
     return StandaloneCandidate(candidate_inputs, native_hash, base_hash,

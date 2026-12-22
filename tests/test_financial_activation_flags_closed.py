@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN = ("app", "domain")
-SWITCH_SUFFIXES = ("ACTIVATION_ENABLED", "CANDIDATE_UI_ENABLED")
+SWITCH_SUFFIXES = ("ACTIVATION_ENABLED", "CANDIDATE_UI_ENABLED", "FOR_NEW_PROJECTS")
 
 # path -> switch name for switches that an owner has released (literal True expected).
 # A RELEASED switch is still a literal: False, a computed value or a deletion is rejected (see the tamper tests below).
@@ -42,6 +42,7 @@ KNOWN_CLOSED = {
     ("app/workbook/calculation_methods.py", "TERMINAL_CASH_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_FOR_NEW_PROJECTS"),
     ("domain/revenue/advanced_products.py", "ACTIVATION_ENABLED"),
 }
 

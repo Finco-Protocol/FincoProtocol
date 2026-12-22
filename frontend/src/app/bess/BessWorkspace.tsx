@@ -55,6 +55,8 @@ function sameStorageInputs(a: BessProjection, b: BessProjection): boolean {
   return isSameIdentity(a, b) && a.identity.contract_sha256 === b.identity.contract_sha256
     && JSON.stringify(a.costs?.document ?? null) === JSON.stringify(b.costs?.document ?? null);
 }
+/** "2034-07-13T23:00:00Z" as "2034-07-13 23:00". */
+const hourText = (value: unknown) => String(value ?? "—").replace("T", " ").replace(/:00Z$/, "");
 const costKey = (p: BessProjection) => `${p.identity.project}|${p.identity.scenario_id}|${p.costs?.construction_periods.length}|${JSON.stringify(p.costs?.document ?? null)}`;
 
 function num(text: string): number | null {
@@ -326,6 +328,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }
 
   const periods = useMemo(() => data?.evidence.periods ?? [], [data]);
+  const lastDayIncluded = periods.some((p) => p.battery_hours_method === "BESS_CALENDAR_V2");
   if (state === "closed") return null;
   if (state === "loading") return <p className="rx-boot-loading" role="status">Loading the Storage inputs…</p>;
   if (state === "error" || !data || !draft) return <div className="rx-banner" role="alert"><p>{message}</p><button type="button" className="fm-btn" data-bess-retry-read="true" onClick={() => { setState("loading"); void load(true); }}>Try again</button></div>;
@@ -442,8 +445,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}
         {contractDiffers && !runStale && <p className="bess-note" data-bess-contract-differs="true">The battery contract recorded by this Run differs from the contract shown. Workbook freshness is {evidence?.freshness}.</p>}
         {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll" role="region" aria-label="Storage dispatch evidence by period" tabIndex={0}>
-          <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
-            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>
+          <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{lastDayIncluded && <><th scope="col">First hour (UTC)</th><th scope="col">Last hour (UTC)</th></>}{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
+            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>{lastDayIncluded && <><td>{hourText(p.first_hour_utc)}</td><td>{hourText(p.last_hour_utc)}</td></>}
               {EVIDENCE_COLUMNS.map(([k]) => <td key={k} title={String(p[k] ?? "")}>{fmt(p[k], k)}</td>)}</tr>)}</tbody></table></div>}
         <p className="bess-note">The STALE badge is the canonical workbook freshness (inputs, costs, financing, scenario and Storage contract); the contract-only comparison is shown separately.</p>
         <p className="bess-note">EBITDA, CFADS, debt service, IRR and checks are in Results / Statements / Debt metrics from the same Run. Gross sales and every purchase/auxiliary/network cost are shown separately; no spread is netted.</p>

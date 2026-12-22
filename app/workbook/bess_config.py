@@ -291,6 +291,51 @@ def canonical_json(raw):
     return parse_native_contract(raw).canonical_json
 
 
+HOURS_METHOD_CLOSED = "BESS_CALENDAR_V2_RELEASE_CLOSED"
+
+
+def require_released_hours(configuration) -> None:
+    """A plan that includes the last day of operation is refused while that method is not released. Saved plans stay readable."""
+    from app.workbook import calculation_methods
+    if configuration.last_day_included and not calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED:
+        raise ValueError(f"{HOURS_METHOD_CLOSED}: battery hours up to the last day are not available yet.")
+
+
+def writable_json(raw):
+    """The canonical text of a plan that may be saved."""
+    contract = parse_native_contract(raw)
+    require_released_hours(contract.configuration)
+    return contract.canonical_json
+
+
+def with_last_day(raw) -> str:
+    """The same plan with the last day of operation included. A 24-hour plan repeats; an hourly plan needs its own prices."""
+    from datetime import timedelta
+    from domain.bess.contracts import LAST_DAY_PRICES_MISSING, SETTLE_THROUGH_PERIOD_END_DAY, DispatchMode
+    contract = parse_native_contract(raw)
+    config = contract.configuration
+    if config.last_day_included:
+        return contract.canonical_json
+    if config.mode is DispatchMode.EXPLICIT_HOURLY:
+        raise ValueError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
+    document = json.loads(contract.canonical_json)
+    document["configuration"]["settlement_policy"] = SETTLE_THROUGH_PERIOD_END_DAY
+    document["configuration"]["end"] = (config.end + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return writable_json(json.dumps(document, allow_nan=False))
+
+
+def require_complete_hours(configuration, first_day, last_day) -> None:
+    """The plan covers the hours from the first to the last financial period, by its own method."""
+    from domain.bess.contracts import LAST_DAY_PRICES_MISSING, DispatchMode, operating_end
+    end = operating_end(last_day, configuration.settlement_policy)
+    if configuration.start.date() == first_day and configuration.end == end:
+        return
+    if (configuration.last_day_included and configuration.mode is DispatchMode.EXPLICIT_HOURLY
+            and configuration.start.date() == first_day and configuration.end.date() == last_day):
+        raise ValueError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
+    raise ValueError("BESS_FINANCE_AXIS: configuration must cover complete canonical horizon")
+
+
 def admitted(snapshot):
     if not ACTIVATION_ENABLED or not (snapshot or {}).get(SNAPSHOT_KEY):
         return False
@@ -325,6 +370,7 @@ def apply_config(project, raw, mode=SENIOR_DEBT):
         raise ValueError("BESS_FINANCING_MODE_INVALID")
     contract = parse_native_contract(raw)
     config = contract.configuration
+    require_released_hours(config)
     if not project.technical.bess_enabled or project.technical.operating_hours_p50 or project.technical.operating_hours_p90_10y:
         raise ValueError("BESS_STANDALONE_SCOPE_REQUIRED")
     if config.events:
@@ -368,8 +414,7 @@ def apply_config(project, raw, mode=SENIOR_DEBT):
     from financial_engine.adapters.project_inputs import from_project_inputs
     from financial_engine.orchestrator import _build_period_engine
     periods = tuple(p for p in _build_period_engine(from_project_inputs(project)).periods() if p.is_operation)
-    if config.start.date() != periods[0].start_date or config.end.date() != periods[-1].end_date:
-        raise ValueError("BESS_FINANCE_AXIS: configuration must cover complete canonical horizon")
+    require_complete_hours(config, periods[0].start_date, periods[-1].end_date)
     return project
 
 
@@ -455,7 +500,15 @@ def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLAT
         "tax_params": {f.name: getattr(tax, f.name) for f in dataclasses.fields(tax)
                        if isinstance(getattr(tax, f.name), (bool, int, float, str, type(None)))},
         "tax_template": TAX_TEMPLATE_DISCLOSURE,
-    } | _cost_authority_values(cost_mode)
+    } | _hours_method_values(contract) | _cost_authority_values(cost_mode)
+
+
+def _hours_method_values(contract) -> dict:
+    """The method that includes the last day is part of what the user confirms; the earlier method adds nothing."""
+    from domain.bess.contracts import BESS_CALENDAR_V2, SETTLE_THROUGH_PERIOD_END_DAY
+    configuration = contract.get("configuration") if isinstance(contract, dict) else None
+    policy = configuration.get("settlement_policy") if isinstance(configuration, dict) else None
+    return {"battery_hours_method": BESS_CALENDAR_V2} if policy == SETTLE_THROUGH_PERIOD_END_DAY else {}
 
 
 def _cost_authority_values(cost_mode: str | None) -> dict:

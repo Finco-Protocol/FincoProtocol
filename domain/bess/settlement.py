@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, DecimalException, getcontext, localcontext
 
-from domain.bess.contracts import BessConfiguration, BessInputError
+from domain.bess.contracts import (
+    SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, BessConfiguration, BessInputError, operating_end,
+)
 from domain.bess.dispatch import BatteryResult, stream_hours
 
 
@@ -26,7 +28,24 @@ class FinancialPeriodProposal:
     maximum_energy_residual_mwh: Decimal
 
 
-def aggregate_to_financial_periods(result: BatteryResult, periods) -> tuple[FinancialPeriodProposal, ...]:
+def _window(period, previous, settlement_policy):
+    """[first hour, end) of one operating period, UTC. The axis gives a period the start date of the one before it ended on.
+
+    With the last day included a period keeps its own end day, so the next one starts on the day after.
+    """
+    start, end = datetime.combine(period.start_date, time(), timezone.utc), operating_end(period.end_date, settlement_policy)
+    if previous is not None and settlement_policy == SETTLE_THROUGH_PERIOD_END_DAY:
+        start += timedelta(days=1)
+    return start, end
+
+
+def operating_windows(operating, settlement_policy) -> tuple:
+    """[first hour, end) of every operating period, in order."""
+    return tuple(_window(p, q, settlement_policy) for p, q in zip(operating, (None, *operating)))
+
+
+def aggregate_to_financial_periods(result: BatteryResult, periods, *,
+                                   settlement_policy: str = SETTLE_BEFORE_PERIOD_END_DAY) -> tuple[FinancialPeriodProposal, ...]:
     """Require the FULL authoritative operating axis, not integer year indices.
 
     Explicit settlement policy is canonical financial period end. These are
@@ -34,10 +53,10 @@ def aggregate_to_financial_periods(result: BatteryResult, periods) -> tuple[Fina
     """
     with localcontext() as context:
         context.prec = 40
-        return _aggregate(result, periods)
+        return _aggregate(result, periods, settlement_policy)
 
 
-def _aggregate(result, periods):
+def _aggregate(result, periods, settlement_policy=SETTLE_BEFORE_PERIOD_END_DAY):
     from finco_core.engine.period_engine import validate_canonical_period_axis
     periods = tuple(periods)
     try:
@@ -48,14 +67,15 @@ def _aggregate(result, periods):
     if not operating or len({p.index for p in operating}) != len(operating):
         raise BessInputError("BESS_FINANCE_AXIS: unique canonical operating periods required")
     utc = lambda day: datetime.combine(day, time(), timezone.utc)
-    if result.hours[0].start != utc(operating[0].start_date) or result.hours[-1].end != utc(operating[-1].end_date):
+    if result.hours[0].start != utc(operating[0].start_date) or result.hours[-1].end != operating_end(operating[-1].end_date, settlement_policy):
         raise BessInputError("BESS_FINANCE_AXIS: complete dispatch must exactly cover canonical operating horizon")
     position, previous_end, proposals = 0, None, []
     names = ("grid_import_mwh", "grid_export_mwh", "gross_sale_revenue_keur", "charging_purchase_cost_keur",
              "auxiliary_purchase_cost_keur", "grid_import_charge_keur", "grid_export_charge_keur",
              "net_merchant_contribution_keur", "lifecycle_capex_keur")
+    previous = None
     for period in operating:
-        a, b = utc(period.start_date), utc(period.end_date)
+        a, b = _window(period, previous, settlement_policy)
         if a >= b or (previous_end is not None and a != previous_end):
             raise BessInputError("BESS_FINANCE_AXIS: positive contiguous canonical intervals required")
         first = position
@@ -70,7 +90,7 @@ def _aggregate(result, periods):
         values = [sum((getattr(row, field) for row in selected), Decimal(0)) for field in names]
         proposals.append(FinancialPeriodProposal(period.index, period.end_date.isoformat(), len(selected), period.days_in_period, *values,
             max(abs(row.energy_conservation_residual_mwh) for row in selected)))
-        previous_end = b
+        previous_end, previous = b, period
     if position != len(result.hours):
         raise BessInputError("BESS_FINANCE_AXIS: unassigned merchant intervals")
     for field, total in (("grid_import_mwh", result.purchased_import_mwh), ("grid_export_mwh", result.delivered_export_mwh),
@@ -165,11 +185,12 @@ def _plan(config, periods, plan):
         raise BessInputError("BESS_FINANCE_AXIS: unique canonical operating periods required")
     utc = lambda day: datetime.combine(day, time(), timezone.utc)
     last_end = config.start + timedelta(hours=count)
-    if config.start != utc(operating[0].start_date) or last_end != utc(operating[-1].end_date):
+    if config.start != utc(operating[0].start_date) or last_end != operating_end(operating[-1].end_date, config.settlement_policy):
         raise BessInputError("BESS_FINANCE_AXIS: complete dispatch must exactly cover canonical operating horizon")
     position, at, previous_end = 0, config.start, None
+    previous = None
     for period in operating:
-        a, b = utc(period.start_date), utc(period.end_date)
+        a, b = _window(period, previous, config.settlement_policy)
         if a >= b or (previous_end is not None and a != previous_end):
             raise BessInputError("BESS_FINANCE_AXIS: positive contiguous canonical intervals required")
         first, first_at = position, at
@@ -182,7 +203,7 @@ def _plan(config, periods, plan):
         if selected != int((b - a).total_seconds() / 3600) or first_at != a or at != b:
             raise BessInputError("BESS_FINANCE_AXIS: missing dispatch hours")
         plan.append((period.index, period.end_date.isoformat(), selected, period.days_in_period))
-        previous_end = b
+        previous_end, previous = b, period
     if position != count:
         raise BessInputError("BESS_FINANCE_AXIS: unassigned merchant intervals")
 
