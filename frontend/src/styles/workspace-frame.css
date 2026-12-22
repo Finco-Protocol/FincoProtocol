@@ -22,6 +22,7 @@
 .wsf-more > summary::-webkit-details-marker { display: none; }
 .wsf-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: min(300px, calc(100vw - 24px)); display: grid; gap: 4px; padding: 12px; background: #fff; color: #14273b;
   border: 1px solid #d3dce5; border-radius: 8px; box-shadow: 0 8px 24px rgb(20 39 59 / 22%); }
+.wsf-notes .rx-note { font-size: 14px; }
 .wsf-menu a, .wsf-menu > button { display: flex; align-items: center; min-height: 40px; padding: 6px 8px; color: #14273b; background: none; border: 0; font: inherit; text-align: left; text-decoration: none; border-radius: 5px; cursor: pointer; }
 .wsf-menu a:hover, .wsf-menu > button:hover { background: #eef3f8; }
 .wsf-menu .fm-theme-select, .wsf-menu .wsv2-precision { color: #14273b; margin: 0; padding: 6px 8px; }
@@ -108,7 +109,8 @@
   .wsf-status { width: 100%; }
   .wsf-btn { min-height: 44px; }
   .wsf-notes { padding: 0 12px; }
-  .wsf-menu { right: auto; left: 0; }
+  .wsf-more { position: static; }
+  .wsf-menu { right: 12px; left: 12px; width: auto; }
   .wsf-parts a { min-height: 44px; display: flex; align-items: center; }
   .wsf-pages li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .wsf-pages a { min-height: 32px; }
@@ -183,5 +185,9 @@ body:has(.wsf) { margin: 0; }
 .wsf-tick input { width: 18px; height: 18px; }
 .wsf-support { font-size: 13px; margin-top: 4px; } .wsf-support p { overflow-wrap: anywhere; margin: 4px 0; } .wsf-support summary { cursor: pointer; }
 .wsf-ready { border-color: var(--w-navy); } .wsf-ready:focus { outline: none; }
+.wsf-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.wsf-table .is-total > * { font-weight: 650; background: var(--w-soft); }
+.wsf-table .is-off > * { color: var(--w-muted); }
+[data-funding-sources] .wsf-table td { padding-top: 6px; padding-bottom: 6px; white-space: normal; min-width: 90px; }
 .wsf .bess-costs { margin-top: 0; } .wsf .bess-costs h2 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 @media (max-width: 700px) { .wsf-field :is(input, select) { min-height: 44px; } }

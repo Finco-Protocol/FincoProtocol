@@ -53,6 +53,10 @@ const BATTERY: Array<[RegExp, string]> = [
   [/BESS_/, "The battery values cannot be used as they are. Check the Battery page."],
 ];
 const OTHER: Array<[RegExp, string]> = [
+  [/EQUITY_SHL_EXCESS_FUNDING|G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES/, "The fixed amounts on the Funding page are more than the project needs. Lower them and leave the rest to the shareholder loan or the share capital."],
+  [/EQUITY_SHL_BASE_TOKEN|EQUITY_SHL_CONFLICT/, "The money from the owners was changed elsewhere. Reload the page and enter your change again."],
+  [/EQUITY_SHL_UNSUPPORTED_VERTICAL/, "A shareholder loan is available for solar and wind projects only."],
+  [/SHL_(MATURITY|REPAYMENT|BULLET|TIMING)/, "The repayment dates of the shareholder loan do not fit the project. Choose dates within the years of operation on the Funding page."],
   [/ZERO_SENIOR_GEARING_NOT_SUPPORTED/, "Solar and wind projects need a senior loan. Enter a loan share above 0 % on the Funding page."],
   [/ADMISSION_REFUSED|MODEL_BUSY|ENGINE_BUSY/, "The model is busy. Try again."],
   [/ENGINE_TIMEOUT/, "The run took too long and was stopped. Try again."],

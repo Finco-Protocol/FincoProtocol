@@ -34,6 +34,10 @@ export interface EquityShlConfigDoc {
   other_equity_before_shl_keur: number;
   sponsor_funding_timing_policy: SponsorFundingTimingPolicy;
   shl: EquityShlShlDoc | null;
+  /** Only without a shareholder loan: its terms, kept for later (never used by a Run). */
+  kept_shl?: EquityShlShlDoc;
+  /** Only without a shareholder loan: nobody pays the rest, so a gap refuses the Run. */
+  remainder_payer?: "NOBODY";
 }
 
 export interface EquityShlOperatingPeriod {
@@ -72,6 +76,7 @@ export interface EquityShlLastRunSummary {
   pure_equity_keur?: number | null;
   share_capital_keur?: number | null;
   share_premium_keur?: number | null;
+  other_equity_keur?: number | null;
   additional_equity_keur?: number | null;
   derived_shl_cash_keur?: number | null;
   shl_construction_pik_keur?: number | null;

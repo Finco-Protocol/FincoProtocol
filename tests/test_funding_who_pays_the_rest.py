@@ -1,0 +1,112 @@
+"""B1c: who pays the rest of the building costs. Synthetic solar projects through the real Save and Run routes.
+
+* removing the shareholder loan keeps its terms, and they never touch a Run;
+* "nobody" shows the exact missing amount (the same calculation as a Run) and refuses the Run until somebody pays;
+* documents without the two new keys keep their stored bytes.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.workbook.equity_shl_config import GAP_CODE, canonical_json, funding_gap, parse_config
+from tests.test_finco58_http_save_run_export import _eq_shl_cfg, _get_eq_shl, _post_eq_shl, _project, _run_model, env  # noqa: F401
+
+
+SMALL = {"mode": "EQUITY_ONLY", "sc": 600.0, "sp": 400.0, "oe": 100.0}
+
+
+def _nobody() -> dict:
+    return {**_eq_shl_cfg(**SMALL), "remainder_payer": "NOBODY"}
+
+
+def _history(record):
+    from app.persistence.run_history_repository import get_run_history
+    return get_run_history(record.user_id, record.project_id)
+
+
+def test_old_documents_keep_their_bytes_and_new_keys_have_one_place():
+    for doc in (_eq_shl_cfg(coupon=7.25), _eq_shl_cfg(mode="EQUITY_ONLY")):
+        text = canonical_json(json.dumps(doc))
+        assert "kept_shl" not in text and "remainder_payer" not in text
+    terms = parse_config(json.dumps(_eq_shl_cfg(coupon=7.25)))["shl"]
+    kept = {**_eq_shl_cfg(mode="EQUITY_ONLY"), "kept_shl": terms}
+    assert parse_config(json.dumps(kept))["kept_shl"] == terms
+    for bad, code in (
+        ({**_eq_shl_cfg(), "kept_shl": terms}, "EQUITY_SHL_KEYS_INVALID"),
+        ({**_eq_shl_cfg(), "remainder_payer": "NOBODY"}, "EQUITY_SHL_KEYS_INVALID"),
+        ({**kept, "remainder_payer": "SOMEBODY"}, "EQUITY_SHL_REMAINDER_PAYER_INVALID"),
+        ({**kept, "kept_shl": {**terms, "annual_coupon_pct": -1}}, "EQUITY_SHL_INVALID_NUMBER"),
+        ({**kept, "kept_shl": None}, "EQUITY_SHL_TERMS_REQUIRED"),
+        ({**kept, "something": 1}, "EQUITY_SHL_KEYS_INVALID"),
+    ):
+        with pytest.raises(ValueError, match=code):
+            parse_config(json.dumps(bad))
+
+
+def test_a_removed_shareholder_loan_keeps_its_terms_and_changes_no_result(env):
+    record = _project("solar")
+    terms = _eq_shl_cfg(coupon=7.25, pik=True)
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": terms})[0].status_code == 200
+    saved = _get_eq_shl(env, record.project_code)["equity_shl"]["config"]
+    plain = _eq_shl_cfg(mode="EQUITY_ONLY")
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": {**plain, "kept_shl": saved["shl"]}})[0].status_code == 200
+    now = _get_eq_shl(env, record.project_code)["equity_shl"]
+    assert now["config"]["shl"] is None and now["config"]["kept_shl"] == saved["shl"]
+
+    from app.input_adapter import SnapshotInputError  # noqa: F401
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.workbook.input_set import ProjectInputSet
+    draft = dict(get_workspace_state(record.user_id, record.project_id).draft_snapshot)
+    with_kept = ProjectInputSet.from_snapshot(draft).to_projectinputs()
+    without = ProjectInputSet.from_snapshot({**draft, "equity_shl_config_json": canonical_json(json.dumps(plain))}).to_projectinputs()
+    assert with_kept == without
+
+    # back again: the very same document as before
+    back = {**plain, "sponsor_funding_mode": "SHARE_CAPITAL_THEN_SHL", "shl": now["config"]["kept_shl"]}
+    for key in ("share_capital_keur", "share_premium_keur", "other_equity_before_shl_keur", "sponsor_funding_timing_policy"):
+        back[key] = saved[key]
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": back})[0].status_code == 200
+    assert _get_eq_shl(env, record.project_code)["equity_shl"]["config"] == saved
+
+
+def test_nobody_pays_shows_the_gap_and_refuses_the_run_until_somebody_pays(env):
+    record = _project("solar")
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _eq_shl_cfg(**SMALL)})[0].status_code == 200
+    assert _run_model(env, record.project_code)[0] < 400
+    runs = _history(record)
+    assert len(runs) == 1
+    rest = _get_eq_shl(env, record.project_code)["equity_shl"]["last_run"]["additional_equity_keur"]
+    assert rest > 0
+
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _nobody()})[0].status_code == 200
+    status, gap = _run_model(env, record.project_code)
+    assert status == 409 and gap["error_code"] == GAP_CODE and gap["section"] == "financing"
+    assert gap["gap_keur"] == pytest.approx(rest, abs=1e-6)                      # exactly what capital paid in the Run
+    assert f"{rest:,.1f} k€ is missing" in gap["message"]
+    assert [run.history_id for run in _history(record)] == [runs[0].history_id]
+
+    # capital pays the rest again: the same project runs again
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _eq_shl_cfg(**SMALL)})[0].status_code == 200
+    assert _run_model(env, record.project_code)[0] < 400 and len(_history(record)) == 2
+
+    doc = _nobody()                                                              # more fixed money than the project needs
+    doc["share_capital_keur"] += rest + 5000.0
+    refused = _post_eq_shl(env, record.project_code, {"action": "save", "config": doc})[0]
+    assert refused.status_code == 422 and "EQUITY_SHL_EXCESS_FUNDING" in refused.text
+    assert len(_history(record)) == 2
+
+
+def test_nothing_missing_is_not_a_gap(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from app.services import production_financial_authority as authority
+    for missing, refused in ((0.0, False), (5e-7, False), (0.01, True)):
+        monkeypatch.setattr(authority, "run_clean_production", lambda *a, _m=missing, **k: Obj(
+            g2c_result=Obj(financing_result=Obj(additional_equity_keur=_m))))
+        assert (funding_gap(canonical_json(json.dumps(_nobody())), object(), "Solar") is not None) is refused
+
+
+def test_a_choice_nobody_made_is_never_read_as_nobody_and_calculates_nothing():
+    for raw in (None, "", canonical_json(json.dumps(_eq_shl_cfg(mode="EQUITY_ONLY"))), "{broken"):
+        assert funding_gap(raw, object(), "Solar") is None

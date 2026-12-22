@@ -3461,6 +3461,20 @@ async def v2_workbook_run(
             return JSONResponse(_zs_refusal, status_code=409, headers={"Cache-Control": "no-store"})
         return _htmx_error(_zs_refusal["message"], ws) if is_htmx else _non_htmx_error(_zs_refusal["message"])
 
+    # The owner chose that nobody pays the rest: the residual of these exact inputs is a gap and the Run is refused before any
+    # reservation or write. Any other choice costs nothing here (no calculation).
+    from app.workbook.equity_shl_config import SNAPSHOT_KEY as _eq_key, funding_gap as _funding_gap
+    from starlette.concurrency import run_in_threadpool as _in_thread
+    _eq_overrides = _scenario_overrides_for_fold or {}
+    _eq_raw = _eq_overrides[_eq_key] if _eq_key in _eq_overrides else pis_draft.snapshot_origin.get(_eq_key)
+    _gap = await _in_thread(_funding_gap, _eq_raw, override, runtime_project_key)
+    if _gap is not None:
+        if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _gap["code"], "gap_keur": _gap["gap_keur"],
+                                 "message": _gap["message"], "section": "financing"},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+        return _htmx_error(_gap["message"], ws) if is_htmx else _non_htmx_error(_gap["message"])
+
     # FINCO53C (Storage candidate, release closed): the Run uses exactly the hard CAPEX, fixed OPEX, variable O&M and CIT/tax
     # inputs the user confirmed for THIS scope (base case or the active scenario). The digest is computed from the SAME
     # `override` the engine receives; a missing/stale confirmation is a typed refusal before any reservation, engine call or

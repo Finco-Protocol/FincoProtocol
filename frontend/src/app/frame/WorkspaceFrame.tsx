@@ -288,7 +288,7 @@ export function FrameHeader(props: FrameHeaderProps) {
             <a href={`#${pageDestination(faultPage)}`} data-save-link={faultPage}>Open {pageLabel(faultPage)}</a>
           </div>)}
         {note && note.text !== "Not saved." && <p className={note.tone === "ok" ? "wsf-ok" : "wsf-alert"} role={note.tone === "ok" ? "status" : "alert"} data-frame-note={note.tone}><PlainText message={note.text} /></p>}
-        {!control.failure?.bessConfirmation && <StatusNote status={control.status} />}
+        {!control.failure && <StatusNote status={control.status} />}
         {control.failure?.bessConfirmation && technology.toLowerCase() === "storage" ? <BatteryCheck
           key={`${project}|${control.failure.bessConfirmation.scope}|${control.failure.bessConfirmation.digest}|${control.failure.bessConfirmation.content_hash}`}
           project={project} offer={control.failure.bessConfirmation} blocked={count > 0 || busy} onCancel={() => control.setFailure(null)}

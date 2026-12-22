@@ -174,6 +174,8 @@ def test_funding_with_capital_only_is_one_save_and_cover_does_not_apply(battery)
     assert float(snapshot["interest_rate_pct"]) == 5.5                       # the loan terms stay for later
     page.wait_for_load_state("networkidle")
     expect(page.locator("[data-battery-funding='ALL_EQUITY']")).to_be_visible()
+    expect(page.locator("[data-funding-cover='n/a']")).to_contain_text("n/a")            # cover without a loan is not applicable, never 0
+    assert "Pays the rest" in page.locator("[data-funding-source='capital']").inner_text() and page.locator("[data-who-pays]").count() == 0
     page.locator("[data-battery-funding-choice='SENIOR_DEBT']").check()
     page.locator("[data-frame-save]").click()
     page.wait_for_selector("[data-save-report='faulty']")

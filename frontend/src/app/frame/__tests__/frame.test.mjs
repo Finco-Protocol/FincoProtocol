@@ -9,11 +9,12 @@ import { build } from 'esbuild';
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
 await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
-  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as Pays from './WhoPays'; export * as Doc from '../financing/equityShlDoc'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
 await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
-const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, Bat, Plain, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
+const M = await import(pathToFileURL(join(output, 'frame.mjs')));
+const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, Bat, Plain, S, buildSaveAllRequest } = M;
 test.after(() => rm(output, { recursive: true, force: true }));
 
 const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
@@ -249,4 +250,37 @@ test('percentages keep every digit and missing is never zero', () => {
   assert.equal(Bat.percentOf('0.00001'), '0.001'); assert.equal(Bat.fractionOf('0.001'), '0.00001');
   assert.equal(Bat.fractionOf('87,6543'), '0.876543'); assert.equal(Bat.fractionOf(''), ''); assert.equal(Bat.percentOf(''), '');
   assert.equal(Bat.product('1', '0.88'), '0.88'); assert.equal(Bat.product('0.9', '0.9'), '0.81'); assert.equal(Bat.hoursOf('40', '0'), null);
+});
+
+const LOAN = { annual_coupon_pct: 7.25, day_count_convention: 'ACT_365_FIXED', construction_pik_enabled: true, construction_interest_method: 'COMPOUND_PERIODIC',
+  repayment_method: 'BULLET', priority: 'SUBORDINATED_AFTER_SENIOR', timing_basis: 'ABSOLUTE_INDEX', principal_eligibility_start_period: 30, maturity_period_index: 30 };
+const OWNERS = (extra = {}) => ({ config: { schema_version: 'EQUITY_SHL_CONFIG_V1', amount_unit: 'kEUR', rate_unit: 'human_percent_v1', sponsor_funding_mode: 'SHARE_CAPITAL_THEN_SHL',
+  share_capital_keur: 1200, share_premium_keur: 0, other_equity_before_shl_keur: 0, sponsor_funding_timing_policy: 'ALL_AT_FC', shl: LOAN, ...extra } });
+
+test('a shareholder loan that is not used keeps every term and comes back the same', () => {
+  const { Doc, Pays } = M;
+  const saved = Doc.draftFromProjection(OWNERS());
+  for (const payer of ['CAPITAL', 'NOBODY']) {
+    const next = { ...saved, ...Pays.choosePayer(payer, saved, saved) };
+    assert.equal(Pays.payerOf(next), payer);
+    const { doc } = Doc.buildConfigDoc(next);
+    assert.equal(doc.shl, null); assert.deepEqual(doc.kept_shl, LOAN); assert.equal(doc.remainder_payer, payer === 'NOBODY' ? 'NOBODY' : undefined);
+    const again = Doc.draftFromProjection({ config: doc });
+    assert.deepEqual(Doc.buildConfigDoc({ ...again, ...Pays.choosePayer('LOAN', again, again) }).doc, OWNERS().config);
+    const edits = Doc.equityStageInputs(saved, next, { discard: Doc.shlDiscardSummary(OWNERS()), confirmed: false, action: 'save' });
+    assert.ok(edits.length && edits.every((e) => !e.error && e.key !== Doc.CONFIRM_KEY));               // nothing is lost, so nothing to confirm
+    const back = Doc.draftFromEdits(saved, edits.map((e) => ({ ...e, id: e.key })));
+    assert.deepEqual(back.draft, next);
+  }
+});
+
+test('terms that were never entered are not invented and not kept', () => {
+  const { Doc, Pays } = M;
+  const saved = Doc.draftFromProjection(OWNERS({ sponsor_funding_mode: 'EQUITY_ONLY', shl: null }));
+  const next = { ...saved, ...Pays.choosePayer('NOBODY', saved, saved) };
+  const { doc } = Doc.buildConfigDoc(next);
+  assert.equal('kept_shl' in doc, false); assert.equal(doc.remainder_payer, 'NOBODY');
+  assert.equal(Doc.buildConfigDoc({ ...next, ...Pays.choosePayer('LOAN', next, saved) }).ok, false);        // interest must be entered
+  const typed = Doc.draftFromProjection(OWNERS()); typed.annualCouponPct = '';
+  assert.equal(Doc.buildConfigDoc({ ...typed, ...Pays.choosePayer('CAPITAL', typed, Doc.draftFromProjection(OWNERS())) }).doc.kept_shl.annual_coupon_pct, 7.25);
 });
