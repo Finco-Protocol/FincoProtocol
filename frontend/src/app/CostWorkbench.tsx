@@ -4,6 +4,7 @@
 // base amounts (canonical cells, staged in the same store, saved by Save All), the CAPEX spending-profile editor (its own document and Save),
 // the read-only OPEX year projection and the generic Excel / CSV import. No Run, no engine, no new route.
 import { useState } from "react";
+import { useFramed } from "./frame/layout";
 import { CapexStudio } from "./capex/CapexStudio";
 import { CostLinesGridView } from "./editing/CostLinesGridView";
 import { ImportWorkspace } from "./importer/ImportWorkspace";
@@ -17,17 +18,18 @@ export function CostWorkbench({ project, sheet, view, protectedReference, reload
   query: string; scenarioName: string; onMutated: () => void; onNavigate: (destination: WorkspaceDestination) => void;
 }) {
   const [importOpen, setImportOpen] = useState(false);
+  const framed = useFramed();
   const title = sheet === "capex" ? "CAPEX" : "OPEX";
   return (
     <section id="wf-inputs-costs" tabIndex={-1} className="cw" data-cost-workbench={sheet} data-cost-view={view} aria-label={`${title} workbench`}>
       <div className="cw-head">
-        <a className="rx-legacy-link" href="#inputs" data-cw-back="true" onClick={(e) => { e.preventDefault(); onNavigate("inputs"); }}>← Back to Inputs</a>
-        <nav className="cw-tabs" aria-label={`${title} views`}>
+        {!framed && <a className="rx-legacy-link" href="#inputs" data-cw-back="true" onClick={(e) => { e.preventDefault(); onNavigate("inputs"); }}>← Back to Inputs</a>}
+        {!framed && <nav className="cw-tabs" aria-label={`${title} views`}>
           {COST_VIEWS[sheet].map((v) => (
             <a key={v.id} href={`#${v.hash}`} className={view === v.id ? "active" : ""} aria-current={view === v.id ? "page" : undefined} data-cost-view-link={v.id}
                onClick={(e) => { e.preventDefault(); onNavigate(v.hash as WorkspaceDestination); }}>{v.label}</a>
           ))}
-        </nav>
+        </nav>}
         {!protectedReference && (
           <button type="button" className="fm-btn" aria-expanded={importOpen} data-cw-import="true" onClick={() => setImportOpen((v) => !v)}>
             {importOpen ? "Close import" : "Import from Excel / CSV…"}

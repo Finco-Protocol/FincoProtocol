@@ -1,3 +1,4 @@
+import { SaveWord } from "../frame/Words";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import "../../styles/rcm-financing.css";
 import { useOptionalChanges } from "../editing/ChangesProvider";
@@ -132,7 +133,7 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
     <section className="rx-card rcm-fin" data-bankability-editor="true" aria-labelledby="rcm-bank-title"
       data-state={staged?.conflict ? 'stale' : problems.length ? 'error' : staged ? 'dirty' : 'clean'}>
       <h3 id="rcm-bank-title" className="rcm-h3">Bankability configuration <span className="rcm-badge" data-bank-dirty={!!staged}>{staged ? "UNSAVED CHANGES" : "SAVED"}</span></h3>
-      <p className="rx-note">Working inputs, project-owned across scenarios. Changes are staged and written by the one <strong>Save changes</strong>; the Last Run stays unchanged until you Run. The server validates every value.</p>
+      <p className="rx-note">Working inputs, project-owned across scenarios. Changes are staged and written by the one <strong><SaveWord /></strong>; the Last Run stays unchanged until you Run. The server validates every value.</p>
       {!editable && <p className="rx-status rx-status-conflict" role="status" data-bank-readonly="true">Read-only: templates cannot be edited. Start a project from this template to change financing terms.</p>}
       {staged?.conflict && <p className="rx-status rx-status-conflict" role="alert" data-bank-conflict="true">{staged.conflict.message} Your staged configuration is kept; review it, then undo it in the review or re-enter it.</p>}
       {resetStaged && <p className="rx-status rx-status-conflict" role="status" data-bank-reset-staged="true">Reset of the whole configuration is staged. Save changes to apply it, or undo it in the review.</p>}

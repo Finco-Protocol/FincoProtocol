@@ -7,6 +7,7 @@
 // against a fresh canonical projection; an unverifiable outcome is UNKNOWN and
 // is never retried.
 
+import { SCENARIO_LOAN_NOTE } from "../analysis/LoanInCases";
 import { useCallback, useMemo, useState } from "react";
 import { fetchScenarios } from "../api";
 import { fetchInsightsHistory } from "../insights";
@@ -346,8 +347,9 @@ function OverrideBoundary({ supported }: { supported?: Array<{ field_id: string;
         {supported.length
           ? <>A scenario can override {supported.length === 1 ? "this assumption" : `these ${supported.length} assumptions`}: {supported.map((f) => labelWithUnit(f.label, f.unit)).join(", ")}.</>
           : "A scenario cannot currently override any assumption."}
-        {" "}Other scalar terms, including standard Senior sizing terms, are inherited from the project and cannot be changed in this override editor. Dedicated editors can have their own supported scenario terms.
+        {" "}Other terms, including standard Senior sizing terms, are inherited from the project and cannot be changed in this override editor. Dedicated editors can have their own supported scenario terms.
         {" "}A scenario created by <em>What-if</em> carries its one reviewed assumption change (counted under Overrides); that change is made in What-if, not edited here.
+        {" "}<span data-debt-basis="SCENARIO">{SCENARIO_LOAN_NOTE}</span>
       </p>
     </div>
   );

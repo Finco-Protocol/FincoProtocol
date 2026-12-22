@@ -1,0 +1,2 @@
+{# N-01: how the senior loan was treated in the cases shown; said by the cases' own runs (app/services/case_debt.py). #}
+{% if debt_basis is defined and debt_basis %}<p class="d-context" data-debt-basis="{{ debt_basis.key }}"><strong>{{ debt_basis.label }}.</strong> {{ debt_basis.text }}</p>{% endif %}

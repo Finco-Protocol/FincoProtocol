@@ -31,7 +31,7 @@ export interface IntegritySummary {
 }
 
 /** Earliest measured cash deficit of the same Run without an evidenced funding source. */
-export interface UnfundedCash { period_index: number; period_end: string | null; amount_keur: number; periods: number }
+export interface UnfundedCash { period_index: number | null; period_end: string | null; amount_keur: number; periods: number }
 
 export interface StorageStatementUse {
   status: "DIAGNOSTIC_ONLY" | "EVIDENCE_UNAVAILABLE";
@@ -84,7 +84,7 @@ export interface VerticalScope {
   public_name: string;
   registry_status: string;
   runnable: boolean;
-  pilot_tier: "PILOT_CANDIDATE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
+  pilot_tier: "PILOT_CANDIDATE" | "LIVE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
   limitations: string[];
   status_note: string;
 }

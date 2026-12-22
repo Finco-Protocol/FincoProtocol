@@ -28,6 +28,7 @@ from fastapi import APIRouter, Request
 
 from app.v2.react_goal_seek import (
     PURPOSE, _budgets, _candidate, _construct, _current_tariff, _fail, _identity, _json, _RUNTIME_KEYS, _scope, _vertical_json,
+    goal_seek_debt,
 )
 from app.workbook.financing_csrf import issue_token
 
@@ -192,7 +193,7 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
             "lower_bound": result.lower_bound, "upper_bound": result.upper_bound,
             "bracket_lower": result.bracket_lower, "bracket_upper": result.bracket_upper,
         },
-        "budgets": _budgets(), "apply": None,
+        "budgets": _budgets(), "apply": None, "debt": goal_seek_debt(result, evaluator),
         "provenance": "Every candidate is the original model run on the saved project with only the tariff replaced; "
                       "nothing was saved and no Run was recorded.",
     }

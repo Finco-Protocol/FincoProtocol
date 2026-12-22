@@ -98,13 +98,10 @@ def test_wizard_creates_isolated_storage_project_and_full_lifecycle(released):
 
     options = env.client.get(f"{BASE}/options").json()
     storage = next(t for t in options["technologies"] if t["key"] == "storage")
-    assert storage["creatable"] is True and storage["preview_acknowledgement_required"] is True
+    assert storage["creatable"] is True and storage["preview_acknowledgement_required"] is False and storage["pilot_tier"] == "LIVE"
     assert storage["capacity_label"] == "Discharge power (MW)"
     body = {"request_id": options["request_id"], "csrf_token": options["csrf_token"], "name": "Battery One",
             "technology": "storage", "country": "XC", "capacity_mw": 10.0, "acknowledge_preview": True}
-    # Acknowledgement is mandatory (limited release).
-    refused = env.client.post(f"{BASE}/create", json={**body, "acknowledge_preview": False})
-    assert refused.status_code == 409 and refused.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
     created = env.client.post(f"{BASE}/create", json=body)
     assert created.status_code == 200, created.text
     code = created.json()["project"]["code"]

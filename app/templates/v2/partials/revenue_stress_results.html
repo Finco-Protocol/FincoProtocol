@@ -14,8 +14,11 @@
       <td>{% if m.base is none %}UNAVAILABLE{% else %}{{ "%.6g"|format(m.base) }}{% endif %}</td>
       <td>{% if m.stress is none %}UNAVAILABLE{% else %}{{ "%.6g"|format(m.stress) }}{% endif %}</td>
       <td>{% if m.delta is none %}UNAVAILABLE{% else %}{{ "%.6g"|format(m.delta) }}{% endif %}</td>
-    </tr>{% endfor %}</tbody>
+    </tr>{% endfor %}
+    {% if stress.debt %}<tr data-case-loan><td>Senior loan</td><td>{{ stress.debt.base.loan }}</td><td>{{ stress.debt.stress.loan }}</td><td>—</td></tr>
+    <tr data-case-last-repayment><td>Last repayment</td><td>{{ stress.debt.base.last_repayment }}</td><td>{{ stress.debt.stress.last_repayment }}</td><td>—</td></tr>{% endif %}</tbody>
   </table></div>
+  {% set debt_basis = stress.debt_basis %}{% include "partials/_loan_basis.html" %}
   <p class="d-context"><strong>Bank-specific case: {{ stress.bank_case_status }}</strong>.
     {{ stress.bank_case_reason }} These are hypothetical full canonical runs, not a lender-approved pricing case.</p>
   {% endif %}

@@ -19,7 +19,7 @@
        data-bootstrap-url="/v2/model-react/bootstrap"
        data-save-url="/v2/workbook/grid/save"
        data-validate-url="/v2/workbook/grid/validate"
-       data-asset-version="{{ asset_version }}">
+       data-asset-version="{{ asset_version }}"{% if workspace_frame %} data-workspace-frame="true"{% endif %}>
     <noscript>
       <p role="alert" class="rx-fallback-note">JavaScript is required to run FINCO Model.</p>
     </noscript>

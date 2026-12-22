@@ -5948,6 +5948,7 @@ async def v2_scenario_sensitivity_run(
     _size_error = _grid_error(len(_pending))
     if _size_error:
         return HTMLResponse(content=f"<p>{_size_error}</p>", status_code=422)
+    from app.services.case_debt import basis_of, debt_view
     if _pending:
         try:
             _outputs = native_result(await _run_proc(activated(_run_points), runtime_key, [r["_pi"] for r in _pending]))
@@ -5962,6 +5963,7 @@ async def v2_scenario_sensitivity_run(
             _outputs = [{"error": "Calculation could not be completed."}] * len(_pending)
         for _r, _out in zip(_pending, _outputs):
             _r.pop("_pi", None)
+            _r["debt"] = debt_view(_out)
             if "error" in _out:
                 _r.update(status="FAILED", error=_out["error"], kpis={})
                 continue
@@ -6005,6 +6007,7 @@ async def v2_scenario_sensitivity_run(
     }
     from app.v2.decision_workspace import sensitivity_presentation
     ctx["sensitivity_view"] = sensitivity_presentation(results, driver, spec["label"])
+    ctx["debt_basis"] = basis_of(_outputs) if _pending else None
     ctx["sensitivity_input"] = {"field": field_id, "value": base_val, "mode": spec["mode"]}
     return HTMLResponse(content=_templates.get_template("partials/sheet_sensitivity_results.html").render(ctx))
 
@@ -6344,8 +6347,12 @@ async def v2_workbook_goal_seek_run(
             target_value=str(target_pct),
         )
 
+    from app.v2.react_goal_seek import goal_seek_debt
+    debt = goal_seek_debt(result, evaluator) if hasattr(evaluator, "output_at") else None
     return _render_goal_seek_results({
         "result": result,
+        "debt": debt,
+        "debt_basis": debt["basis"] if debt else None,
         "apply": apply_ctx,
         "request": request,
     })

@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import { useOptionalChanges } from "../editing/ChangesProvider";
+import { useFramed } from "../frame/layout";
 import { editsOfSheet, sectionOfField } from "../editing/fieldSection";
 import type { EditSection } from "../editing/pendingEdits";
 import type { SheetFieldPayload, SheetFieldsPayload } from "../types";
@@ -47,6 +48,10 @@ const TIMELINE_DELEGATED_FIELDS = new Set(["project_setup.technical.cod_date", "
 const INVESTOR_POLICY_DELEGATED_FIELDS = new Set(["debt.valuation.configuration"]);
 const STRUCTURED_REASON = STRUCTURED_PLAIN;
 
+/** The revenue sheet stages only in the new workspace frame, where this is asked only when it does. */
+const stagedOf = <T extends { key: string }>(edits: readonly T[], sheet: Props["sheet"]): T[] =>
+  sheet === "revenue" ? edits.filter((e) => e.key.startsWith("revenue.")) : editsOfSheet(edits, sheet);
+
 export function validateSheetField(field: SheetFieldPayload, value: string): string | null {
   const text = value.trim();
   if (text === "") return field.required ? "A value is required." : null;
@@ -75,20 +80,24 @@ interface Props {
   reloadKey?: number;
   /** Canonical assumption grid rows on the same page (field id -> grid row editable). A field the grid already shows is not rendered a second time here, unless only this editor can edit it (typed dates/selects, identity, capacity). */
   coveredByGrid?: ReadonlyMap<string, boolean>;
+  /** New workspace: the fields of the page that is shown (stable identity expected). */
+  showField?: (fieldId: string) => boolean;
   /** Optional read-only consumer of the same settled canonical projection. */
   onProjection?: (data: SheetFieldsPayload | null) => void;
 }
 
-export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0, coveredByGrid, onProjection }: Props) {
+export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 0, coveredByGrid, showField, onProjection }: Props) {
   const fetcher = useCallback(() => fetchSheetFields(project, sheet), [project, sheet]);
   const read = useCanonicalRead<SheetFieldsPayload>(fetcher, [project, sheet], [reloadKey]);
   const store = useOptionalChanges();
-  const section = SHEET_SECTION[sheet];
+  const framed = useFramed();
+  // In the new workspace the revenue choices are staged like every other field, so the one Save writes them.
+  const section = SHEET_SECTION[sheet] ?? (framed && sheet === "revenue" ? "inputs" as const : undefined);
   const staged = store && section ? store : null;
   const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({});
   const storeDrafts = useMemo<Record<string, string>>(() => {
     if (!staged || !section) return {};
-    return Object.fromEntries(editsOfSheet(staged.edits, sheet).map((e) => [e.key, e.value]));
+    return Object.fromEntries(stagedOf(staged.edits, sheet).map((e) => [e.key, e.value]));
   }, [staged, section, sheet]);
   const drafts = staged ? storeDrafts : localDrafts;
   const setDrafts = (update: (prev: Record<string, string>) => Record<string, string>) => setLocalDrafts(update);
@@ -111,7 +120,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
     if (!data) return;
     if (staged && section) {
       // Staged edits live in the shared store: a moved baseline is FLAGGED there (conflict), never silently dropped or rebased.
-      const mine = editsOfSheet(staged.edits, sheet);
+      const mine = stagedOf(staged.edits, sheet);
       if (mine.length && staged.identity) {
         staged.rebase(staged.identity, Object.fromEntries(mine.map((e) => {
           const field = data.fields.find((f) => f.field_id === e.key);
@@ -132,7 +141,9 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const sections = useMemo(() => {
     const map = new Map<string, { label: string; fields: SheetFieldPayload[] }>();
     for (const field of data?.fields ?? []) {
+      if (showField && !showField(field.field_id)) continue;
       if (sheet === "project_setup" && INVESTOR_POLICY_DELEGATED_FIELDS.has(field.field_id)) continue;
+      if (framed && field.field_id === "revenue.multistream.contracts") continue;      // the contracts table is its editor there
       if (coveredByGrid?.get(field.field_id) === true && !(sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(field.field_id))) continue;
       const id = field.section_id ?? "other";
       const entry = map.get(id) ?? { label: field.section_label ?? "Other", fields: [] };
@@ -140,12 +151,14 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
       map.set(id, entry);
     }
     return Array.from(map.values());
-  }, [data, sheet, coveredByGrid]);
+  }, [data, sheet, coveredByGrid, showField, framed]);
 
   const setDraft = (field: SheetFieldPayload, value: string, persisted: string) => {
     const fieldId = field.field_id;
     if (staged && section) {
-      staged.stage({ section: sectionOfField(fieldId), key: fieldId, label: field.label, unit: field.unit ?? "", baseline: persisted, value }, { coalesce: true });
+      const problem = framed ? validateSheetField(field, value) : null;
+      staged.stage({ section: sectionOfField(fieldId), key: fieldId, label: field.label, unit: field.unit ?? "", baseline: persisted, value,
+        ...(problem ? { error: problem } : {}) }, { coalesce: true });
       setErrors((prev) => { const next = { ...prev }; delete next[fieldId]; return next; });
       setStatus(null);
       return;
@@ -233,6 +246,8 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
   const protectedRef = read.data.project.protected_reference;
   const isDelegatedTimeline = (f: SheetFieldPayload) => sheet === "project_setup" && TIMELINE_DELEGATED_FIELDS.has(f.field_id);
   const editable = (f: SheetFieldPayload) => f.binding_label === "bound" && !protectedRef && !STRUCTURED_PAYLOAD_FIELDS.has(f.field_id) && !isDelegatedTimeline(f);
+  if (showField && sections.length === 0) return null;
+  const showBasis = !showField || showField("project_setup.technical.p50_hours");
   const dirtyCount = Object.keys(drafts).length;
   const fieldById = (id: string) => read.data.fields.find((f) => f.field_id === id);
   const p50Field = fieldById("project_setup.technical.p50_hours");
@@ -242,15 +257,15 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
     <section className="fm-card fm-section wf-section" aria-label={title} data-sheet-editor={sheet}>
       <div className="fm-card-title">
         <h2>{title}</h2>
-        <span className="rx-save-scope" data-save-scope={sheet}><strong>Saves:</strong> one field at a time</span>
+        {!framed && <span className="rx-save-scope" data-save-scope={sheet}><strong>Saves:</strong> one field at a time</span>}
         {dirtyCount > 0 && <span className="wf-dirty" data-unsaved={dirtyCount}>{dirtyCount} unsaved</span>}
       </div>
       {protectedRef && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Start a project from this template to edit.</span></div>}
       {locked && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last save outcome is unknown. Reload the workspace before saving again.</span></div>}
       <StatusNote status={status} />
-      {sheet === "project_setup" && data?.production_basis !== undefined &&
+      {showBasis && sheet === "project_setup" && data?.production_basis !== undefined &&
         <EffectiveProductionBasis basis={data.production_basis} refreshing={read.refreshing} />}
-      {sheet === "project_setup" && data?.production_basis !== undefined && p50Field && capacityField && editable(p50Field) &&
+      {showBasis && sheet === "project_setup" && data?.production_basis !== undefined && p50Field && capacityField && editable(p50Field) &&
         <AnnualEnergyConverter capacityMw={Number(drafts[capacityField.field_id] ?? capacityField.value ?? NaN)}
           disabled={locked || inFlight !== null || read.refreshing}
           staged={drafts[p50Field.field_id] !== undefined && drafts[p50Field.field_id] !== String(p50Field.value ?? "")}
@@ -270,7 +285,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
               const dirty = drafts[field.field_id] !== undefined;
               const help = plainFieldHelp(field.field_id, field.help_text);
               const shown = splitLabelUnit(field.label, field.unit ?? undefined);
-              const error = errors[field.field_id];
+              const error = errors[field.field_id] ?? (framed && staged ? staged.get(sectionOfField(field.field_id), field.field_id)?.error : undefined);
               const reason = delegated ? "" : canEdit ? "" : STRUCTURED_PAYLOAD_FIELDS.has(field.field_id) ? STRUCTURED_REASON : BINDING_REASON[field.binding_label] ?? help.hint ?? "";
               const detail = [canEdit ? help.hint : "", help.technical].filter(Boolean).join(" ");
               const errorId = `${id}-error`;
@@ -295,7 +310,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                                inputMode={numeric ? "decimal" : undefined}
                                value={current} disabled={locked || inFlight !== null}
                                onChange={(e) => setDraft(field, e.target.value, persisted)}
-                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveField(field); } }} />
+                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!framed) void saveField(field); } }} />
                       )
                     ) : (
                       <output {...p} data-field-id={field.field_id} data-locked-value={field.field_id} className="fm-field-value">{field.display_value ?? field.value ?? "—"}</output>
@@ -312,10 +327,10 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
                     {delegated && field.field_id !== TIMING_LINK_FIELD && <span className="wfx-note">Set in Construction timing</span>}
                     {canEdit && dirty && (
                       <span className="wfx-actions">
-                        <button type="button" className="fm-btn fm-btn-primary" disabled={locked || inFlight !== null}
+                        {!framed && <button type="button" className="fm-btn fm-btn-primary" disabled={locked || inFlight !== null}
                                 aria-label={`Save ${field.label}`} onClick={() => void saveField(field)}>
                           {inFlight === field.field_id ? "Saving…" : "Save"}
-                        </button>
+                        </button>}
                         <button type="button" className="fm-btn" disabled={inFlight !== null} aria-label={`Cancel edit of ${field.label}`}
                                 onClick={() => setDraft(field, persisted, persisted)}>Cancel</button>
                       </span>
@@ -331,7 +346,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
           </table>
         </div>
       ))}
-      <p className="fm-info-note" data-save-scope-note={sheet}>Single-field save (never runs the model). Calculated, fixed, and delegated timing fields are read-only here.</p>
+      {!framed && <p className="fm-info-note" data-save-scope-note={sheet}>Single-field save (never runs the model). Calculated, fixed, and delegated timing fields are read-only here.</p>}
     </section>
   );
 }

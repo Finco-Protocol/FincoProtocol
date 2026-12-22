@@ -26,12 +26,13 @@ def sensitivity_grid_size_error(evaluations: int) -> str | None:
 def run_sensitivity_points(project_type: str, project_inputs: Sequence[Any]) -> list[dict]:
     """Run each ProjectInputs through the production engine, in order. Never raises per point."""
     from app.api.project_runner import run_project
+    from app.services.case_debt import with_debt
 
     outputs: list[dict] = []
     for pi in project_inputs:
         try:
             result = run_project(project_type, "Base", project_inputs_override=pi)
-            point = {"kpis": dict(result.get("kpis", {}))}
+            point = with_debt({"kpis": dict(result.get("kpis", {}))}, result)
             regime = result.get("financing_evidence", {}).get("financial_core_v1", {}).get("goal_seek_regime")
             if regime is not None:
                 point["regime"] = regime

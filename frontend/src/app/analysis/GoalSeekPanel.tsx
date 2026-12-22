@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
 import { applyGoalSeek, fetchGoalSeekCatalog, fetchGoalSeekTargets, solveGoalSeek, type ApplyOutcome } from "./analysisApi";
+import { DebtBasisNote } from "./LoanInCases";
 import { TierNote } from "./shared";
 import type { AdapterFailure, GoalSeekApplied, GoalSeekCatalog, GoalSeekPreview, TypedGoalSeekTarget } from "./types";
 
@@ -135,9 +136,13 @@ export function GoalSeekPanel({ project, workbookHash, onApplied }: { project: s
             {result.delta_display && <div><dt>Movement</dt><dd data-gs-delta="true">{result.delta_display}{result.variance_display ? ` · ${result.variance_display}` : ""}</dd></div>}
             {result.achieved_display && <div><dt>Achieved {result.target_metric_label}</dt><dd data-gs-achieved="true">{result.achieved_display}</dd></div>}
             {result.error_display && <div><dt>Target error</dt><dd data-gs-error-pp="true">{result.error_display}</dd></div>}
+            {([["At the starting price", preview.debt.started], ["At the solved price", preview.debt.solved]] as const).map(([when, d]) => d && d.status !== "NO_CASE" && (
+              <div key={when} data-gs-loan={d.status}><dt>Senior loan · {when.toLowerCase()}</dt>
+                <dd>{d.status !== "DEBT" ? d.loan : <>{d.loan} · last repayment {d.last_repayment} · Min DSCR {d.min_dscr ?? "not available"}</>}</dd></div>))}
             <div><dt>Iterations · model runs</dt><dd data-gs-effort="true">{result.iterations} · {result.model_evaluations}</dd></div>
             <div><dt>Explored range</dt><dd>{result.lower_bound.toFixed(2)} – {result.upper_bound.toFixed(2)} {result.variable.unit}</dd></div>
           </dl>
+          <DebtBasisNote basis={preview.debt.basis} />
           <p className="rx-note">{preview.provenance}</p>
 
           {preview.apply && (

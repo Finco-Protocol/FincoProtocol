@@ -138,7 +138,8 @@ def _construction_investment_rows(
 def _unlevered_cash_tax_by_period(
     project_inputs: "ProjectInputs",
     financing: "ProjectFinancingResult",
-) -> tuple[dict[int, float], float]:
+    terminal_cash_policy: object | None = None,
+) -> tuple[dict[int, float], float, tuple]:
     from financial_engine.adapters.tax_inputs import (
         FinancingInterestContext,
         build_tax_contract_from_project_inputs,
@@ -180,12 +181,21 @@ def _unlevered_cash_tax_by_period(
         for period in model.periods
     )
     tax_result = calculate_tax(unlevered_periods, tax_contract)
+    terminal_unpaid = float(tax_result.terminal_unpaid_tax_keur)
+    dated: tuple = ()
+    if terminal_cash_policy is not None:
+        from financial_engine.terminal_cash import outside_axis_tax_payments
+
+        dated = outside_axis_tax_payments(
+            unlevered_periods, tax_contract.policy, tax_result.annual_results, terminal_unpaid, terminal_cash_policy)
+        terminal_unpaid = 0.0          # every amount now has its own payment date
     return (
         {
             period.period_index: float(period.cash_tax_keur)
             for period in tax_result.period_results
         },
-        float(tax_result.terminal_unpaid_tax_keur),
+        terminal_unpaid,
+        dated,
     )
 
 
@@ -229,6 +239,7 @@ def _project_return_failure(
 def _project_return(
     project_inputs: "ProjectInputs",
     financing: "ProjectFinancingResult",
+    terminal_cash_policy: object | None = None,
 ) -> ProjectReturnResult:
     model = financing.project_model_result
     uses = financing.project_uses
@@ -249,8 +260,8 @@ def _project_return(
             hard_capex_timing_authority=None,
         )
 
-    cash_tax, terminal_unpaid_tax = _unlevered_cash_tax_by_period(
-        project_inputs, financing
+    cash_tax, terminal_unpaid_tax, tax_after_operation = _unlevered_cash_tax_by_period(
+        project_inputs, financing, terminal_cash_policy
     )
     by_date: dict[date, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
 
@@ -272,6 +283,9 @@ def _project_return(
         values = by_date[period.period_end]
         values[1] += float(period.ebitda_keur)
         values[2] += cash_tax.get(period.period_index, 0.0)
+
+    for payment in tax_after_operation:
+        by_date[payment.payment_date][2] += payment.amount_keur
 
     rows: list[ProjectReturnCashFlow] = []
     for cash_date in sorted(by_date):
@@ -475,6 +489,7 @@ def _terminal_state(
     *,
     shl_repayment_mode: str | None,
     shl_maturity_period_index: int | None,
+    terminal_cash_result: object | None = None,
 ) -> TerminalFinancialState:
     model = financing.project_model_result
     shl_contract = financing.shareholder_loan_model_input
@@ -482,6 +497,8 @@ def _terminal_state(
     terminal_row = operating_periods[-1] if operating_periods else None
 
     da_terminal = float(terminal_row.distribution_account_closing_keur) if terminal_row else 0.0
+    if terminal_cash_result is not None:
+        da_terminal = terminal_cash_result.closing_cash_keur      # after the payments that follow operation
     da_status = (
         CashAccountTerminalStatus.STRANDED_CASH if da_terminal > _TOL
         else CashAccountTerminalStatus.CASH_SHORTFALL if da_terminal < -_TOL
@@ -554,10 +571,12 @@ def build_decision_complete_return_summary(
     shl_repayment_mode: str | None,
     shl_maturity_period_index: int | None,
     shl_schedule_reconciliation: dict[str, object] | None = None,
+    terminal_cash_policy: object | None = None,
+    terminal_cash_result: object | None = None,
 ) -> DecisionCompleteReturnSummary:
     """Build one immutable downstream summary from already-authoritative values."""
     _summary = DecisionCompleteReturnSummary(
-        project=_project_return(project_inputs, financing),
+        project=_project_return(project_inputs, financing, terminal_cash_policy),
         legal_equity=ReturnMetricSummary(
             xirr=pure_equity_xirr,
             xirr_status=pure_equity_xirr_status,
@@ -584,6 +603,7 @@ def build_decision_complete_return_summary(
             waterfall_periods,
             shl_repayment_mode=shl_repayment_mode,
             shl_maturity_period_index=shl_maturity_period_index,
+            terminal_cash_result=terminal_cash_result,
         ),
         deductible_shl_covenant_feedback_status=(
             deductible_shl_covenant_feedback_status

@@ -52,6 +52,12 @@ TREES: dict[str, tuple] = {
            _P("shl_balance_keur"), _P("senior_balance_keur"), _P("net_cit_payable_keur")),
         _P("balance_check_keur"),
     ),
+    # Only a Run made with the coming-payments method carries this statement.
+    "terminal_cash": (
+        _P("opening_cash_keur"), _P("cash_needed_keur"), _P("cash_kept_keur"), _P("cash_released_keur"),
+        _P("payment_keur"), _P("closing_cash_keur"),
+        _P("group:After operation", _P("total_cash_keur"), _P("net_cit_payable_keur"), _P("balance_check_keur")),
+    ),
 }
 
 # row key -> destination tab.  Absent => no one-to-one input: read-only Run provenance is offered instead.

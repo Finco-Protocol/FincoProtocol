@@ -5,6 +5,9 @@ import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, 
 import { BessStructureEditor } from "./BessStructureEditor";
 import { BessCostEditor } from "./BessCostEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { type CheckResult, isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 import "./bess.css";
 
 const BATTERY_FIELDS: Array<[string, string, string]> = [
@@ -46,6 +49,13 @@ function toDraft(contract: BessContract): Draft {
 function isSameIdentity(a: BessProjection, b: BessProjection): boolean {
   return a.identity.project === b.identity.project && a.identity.scenario_id === b.identity.scenario_id;
 }
+
+/** Battery contract, scenario and cost lines are the ones the open draft started from. */
+function sameStorageInputs(a: BessProjection, b: BessProjection): boolean {
+  return isSameIdentity(a, b) && a.identity.contract_sha256 === b.identity.contract_sha256
+    && JSON.stringify(a.costs?.document ?? null) === JSON.stringify(b.costs?.document ?? null);
+}
+const costKey = (p: BessProjection) => `${p.identity.project}|${p.identity.scenario_id}|${p.costs?.construction_periods.length}|${JSON.stringify(p.costs?.document ?? null)}`;
 
 function num(text: string): number | null {
   const t = text.trim();
@@ -118,7 +128,10 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [ack, setAck] = useState(false);
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
   const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
-  const dirtyRef = useRef(false); dirtyRef.current = dirty || costDirty;
+  const framed = useFramed();
+  // New workspace: reviewed starting values are a change to save, although no value was typed.
+  const unsaved = dirty || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
+  const dirtyRef = useRef(false); dirtyRef.current = unsaved || costDirty;
   const lockedRef = useRef(false); lockedRef.current = locked;
   const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
   const sequence = useRef(0);
@@ -137,6 +150,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }, [project]);
 
   const adopt = useCallback((next: BessProjection) => {
+    dataRef.current = next;
     setData(next); setLatest(next); setDraft(toDraft(next.contract)); setDirty(false); setAck(false); setState("ok"); onAvailable?.(true);
   }, [onAvailable]);
 
@@ -144,7 +158,12 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     const result = await read();
     if (!result) return "superseded";
     if (result.kind === "ok") {
-      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) { setLatest(result.data); setState("ok"); return "ok"; }
+      if (!force && (dirtyRef.current || lockedRef.current) && dataRef.current) {
+        // A save made on this page that left the battery contract and cost lines alone: the open draft continues on the new version.
+        if (!lockedRef.current && isOwnSave(result.data.save.content_hash) && sameStorageInputs(result.data, dataRef.current)) {
+          dataRef.current = result.data; setData(result.data);
+        }
+        setLatest(result.data); setState("ok"); return "ok"; }
       adopt(result.data);
       return "ok";
     }
@@ -161,7 +180,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }, [project]);
   useEffect(() => { void load(false); }, [load, reloadKey]);
   useEffect(() => () => { sequence.current += 1; controller.current?.abort(); }, []);
-  useReportDirty("bess-contract", dirty ? 1 : 0);
+  useReportDirty("bess-contract", unsaved ? 1 : 0);
   useReportPending("bess-contract", busy || locked);
   const registerDiscard = useRegisterDiscard();
   useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
@@ -179,32 +198,37 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const otherScenarioRun = evidence ? evidence.present && !evidence.same_scenario_as_editor : false;
   const contractDiffers = evidence ? evidence.present && !evidence.input_contract_matches_saved : false;
 
-  async function save() {
-    await singleFlight(runSave);
+  const notNow: StepResult = { kind: "refused", message: "The battery inputs cannot be saved now." };
+  async function save(): Promise<StepResult> {
+    return await singleFlight(runSave) ?? notNow;
   }
 
-  async function runSave() {
-    if (!data || !draft || busy || locked || moved) return;
+  async function runSave(): Promise<StepResult> {
+    if (!data || !draft || busy || locked || moved) return notNow;
     let built: ReturnType<typeof fromDraft>;
-    try { built = fromDraft(data.contract, draft); } catch (e) { setStatus({ tone: "error", text: (e as Error).message }); return; }
-    if ("error" in built) { setStatus({ tone: "error", text: built.error }); return; }
+    try { built = fromDraft(data.contract, draft); } catch (e) { built = { error: (e as Error).message }; }
+    if ("error" in built) { setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
     const submitted = built.contract;
     const base = data;
     setBusy(true); setStatus(null);
     const result = await saveBess(base.save, project, submitted);
     if (result.kind === "saved") {
+      dirtyRef.current = false;
       let refreshed = await load(true);
       if (refreshed !== "ok") refreshed = await load(true);          // one retry: a superseded or failed refresh must not leave stale tokens unexplained
       setBusy(false);
       if (refreshed !== "ok") {
         setLocked(true); lockedRef.current = true;
+        if (framed) { pendingAttempt.current = { base, submitted, message: "The battery inputs were saved." }; setUnchanged(true); }
         setStatus({ tone: "conflict", text: "The Save was committed, but the refreshed inputs could not be read. Editing is locked so stale tokens are never reused. Reload the page to continue. This does not Run the model." });
         onSaved();
-        return;
+        return { kind: "unknown", message: "The battery inputs were saved, but the new state could not be read." };
       }
+      const hash = dataRef.current?.save.content_hash;
+      rememberOwnSave(hash);
       setStatus({ tone: "ok", text: base.evidence.present ? "Saved. This does not Run the model; the last Run is now out of date until you Run again." : "Saved. This does not Run the model; no Run exists yet." });
       onSaved();
-      return;
+      return { kind: "saved", hash };
     }
     if (result.kind === "refused") {
       setStatus({ tone: "error", text: result.message });
@@ -212,54 +236,82 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
       const back = await read();
       if (back && back.kind === "ok") setLatest(back.data);
       setBusy(false);
-      return;
+      return { kind: "refused", message: result.message };
     }
     // UNKNOWN: lock editing, keep the attempted values, and reconcile against an authoritative readback.
     setLocked(true); lockedRef.current = true;
     pendingAttempt.current = { base, submitted, message: result.message };
     const back = await read();
     setBusy(false);
-    classify(back);
+    return classify(back) === "saved" ? { kind: "saved", hash: dataRef.current?.save.content_hash }
+      : { kind: "unknown", message: "We could not confirm the battery inputs." };
   }
 
   // Classify an authoritative readback against the unresolved attempt. A readback that still shows the OLD state can never prove
   // the request is not in flight (a slow proxy or a queued write can land later), so it keeps the lock: the user rechecks, or
   // explicitly unlocks to retry (the composite CAS then refuses a stale retry if the first request does land).
-  function classify(back: Awaited<ReturnType<typeof read>>) {
+  function classify(back: Awaited<ReturnType<typeof read>>): "saved" | "same" | "unread" | "other" {
     const attempt = pendingAttempt.current;
-    if (!attempt) return;
+    if (!attempt) return "other";
     const { base, submitted, message: failure } = attempt;
     if (back && back.kind === "ok" && isSameIdentity(back.data, base)) {
       if (sameContract(back.data.contract, submitted) && back.data.identity.contract_sha256 !== base.identity.contract_sha256) {
         pendingAttempt.current = null; setUnchanged(false);
-        setLocked(false); lockedRef.current = false; adopt(back.data); onSaved();
+        setLocked(false); lockedRef.current = false; adopt(back.data); rememberOwnSave(back.data.save.content_hash); onSaved();
         setStatus({ tone: "ok", text: "The Save had been committed: verified by reading the contract back from the server. This does not Run the model." });
-        return;
+        return "saved";
       }
       if (back.data.identity.composite_hash === base.identity.composite_hash && back.data.identity.contract_sha256 === base.identity.contract_sha256) {
         setLatest(back.data); setUnchanged(true);
         setStatus({ tone: "conflict", text: "No change has been observed on the server yet, but the earlier Save may still complete (a slow or interrupted request cannot be ruled out). Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept." });
-        return;
+        return "same";
       }
     }
     if (!back || back.kind !== "ok") {
       // Nothing could be read (outage, or this read was superseded): the outcome is still unknown, so recheck and unlock stay available.
       setUnchanged(true);
       setStatus({ tone: "conflict", text: `${failure} The server could not be read to verify the outcome, so the earlier Save may or may not have been committed. Editing stays locked. Check again, or unlock to retry: a retry is refused by the server if the first request lands first. Your values are kept.` });
-      return;
+      return "unread";
     }
     setUnchanged(false);
     setLatest(back.data);
     setStatus({ tone: "conflict", text: `${failure} The server now holds different state than this draft started from, so it cannot be verified automatically. Discard your edits to reload the current inputs, or keep them for reference.` });
+    return "other";
   }
 
   async function recheck() {
-    if (busy) return;
+    if (busy) return "unread" as const;
     setBusy(true);
     const back = await read();
     setBusy(false);
-    classify(back);
+    return classify(back);
   }
+
+  useSeparateWriter(framed && data ? {
+    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved, hash: latest?.save.content_hash ?? null,
+    save: async () => {
+      if (data.starting_values && !ack) {
+        const text = "Confirm on the Battery page that you reviewed the starting values, then save.";
+        setStatus({ tone: "error", text });
+        return { kind: "refused", message: text };
+      }
+      return moved ? { kind: "refused", message: "The battery inputs changed elsewhere. Open the Battery page to compare." } : save();
+    },
+    check: async (): Promise<CheckResult> => {
+      if (!pendingAttempt.current) {
+        // The sent values were discarded meanwhile: only the saved state is left to show.
+        lockedRef.current = false;
+        if (await load(false) !== "ok") { lockedRef.current = locked; return { kind: "unknown", message: "The saved battery inputs could not be read." }; }
+        setLocked(false); setStatus(null); onSaved();
+        return { kind: "settled", message: "The saved battery inputs are shown." };
+      }
+      const seen = await recheck();
+      if (seen === "saved") return { kind: "saved", hash: dataRef.current?.save.content_hash };
+      if (seen === "unread") return { kind: "unknown", message: "The saved battery inputs could not be read." };
+      if (seen === "same") unlockForRetry();
+      return { kind: "not_saved", message: seen === "other" ? "The battery inputs on the server are different. Open the Battery page to compare." : undefined };
+    },
+  } : null);
 
   function unlockForRetry() {
     pendingAttempt.current = null; setUnchanged(false); setLocked(false); lockedRef.current = false;
@@ -334,17 +386,26 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
       </fieldset>
 
       <div className="bess-actions">
-        <button type="button" className="fm-btn fm-btn-primary" onClick={() => void save()} disabled={readOnly || busy || locked || moved || (!dirty && !data.starting_values) || (data.starting_values && !ack)} data-bess-save="true">{busy ? "Saving…" : "Save Storage inputs"}</button>
+        {!framed && <button type="button" className="fm-btn fm-btn-primary" onClick={() => void save()} disabled={readOnly || busy || locked || moved || (!dirty && !data.starting_values) || (data.starting_values && !ack)} data-bess-save="true">{busy ? "Saving…" : "Save Storage inputs"}</button>}
         {data.starting_values && !readOnly && <label className="bess-note"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I reviewed every price, power and efficiency above; they are my inputs, not market data.</label>}
         {dirty && <span className="bess-note" role="status">Unsaved changes</span>}
         {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
       </div>
 
       {data.costs && (
-        <BessCostEditor key={`${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
-          variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={dirty || locked || moved}
+        <BessCostEditor key={framed ? costKey(data) : `${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
+          variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={(dirty && !framed) || locked || moved}
           onDirtyChange={setCostDirty}
-          onSaved={(text) => { setCostDirty(false); setStatus({ tone: "ok", text }); onSaved(); void load(true); }} />
+          token={latest?.save.content_hash ?? null}
+          onSaved={async (text) => {
+            setCostDirty(false); setStatus({ tone: "ok", text });
+            if (!framed) { onSaved(); void load(true); return undefined; }
+            // Clean here: the battery draft was saved before the cost lines, or was never open.
+            if (dirtyRef.current && unsaved) await load(false); else await load(true);
+            const hash = dataRef.current?.save.content_hash;
+            rememberOwnSave(hash); onSaved();
+            return hash;
+          }} />
       )}
       {data.run_inputs && (
         <section className="bess-run-inputs" aria-label="Storage financing structure and tax used by Run" data-bess-run-inputs="true"

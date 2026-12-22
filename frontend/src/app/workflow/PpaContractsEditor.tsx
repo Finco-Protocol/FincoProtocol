@@ -8,7 +8,13 @@
 // byte-for-byte and shown read-only.  The editor never prices, indexes or
 // rounds: the canonical writer validates and its verdict is displayed verbatim.
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { EditTable, type CellChange, type TableRow } from "../frame/EditTable";
+import { useFramed } from "../frame/layout";
+import type { PasteCheck } from "../frame/paste";
+import type { StepResult } from "../frame/saveInOrder";
+import { SAVE_TRIED, rememberOwnSave, useSeparateWriter, WRITER_ORDER, type CheckResult } from "../frame/writers";
+import { contractCells, contractChange, contractColumns, contractsFromPaste, renameContract, type RenameMemory } from "../frame/contractTable";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { saveRevenueContracts } from "../api";
 import { PercentInput } from "../editing/PercentInput";
 import { useOptionalChanges } from "../editing/ChangesProvider";
@@ -116,6 +122,8 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
 
   // WS-2: staged contract edits live in the shell's pending-change store, so they survive moving between sections.
   const store = useOptionalChanges();
+  const renames = useRef<RenameMemory>(new Map());
+  const framed = useFramed();
   const storeRef = useRef(store);
   storeRef.current = store;
   // The identity this editor's draft was authored against: the staged document keeps its own binding across remounts.
@@ -164,6 +172,28 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     indexedIntent[i] && !(Number(stream.indexation_rate)>0) ? [[i+".indexation_rate","Enter an index above zero or choose Fixed."]] : [])) });
   const editorSnapshot = () => JSON.stringify({draft,pctErrors,pctTexts,indexedIntent});
 
+  /** The draft this editor last put into the shared store. */
+  const published = useRef<string | null>(store?.state.editorDrafts.ppa ?? null);
+  // New workspace: this editor stays open while other pages are saved. The contracts did not change then, so the next edit (and an open
+  // one) belongs to the version now shown; a changed contract is handled below (this
+  // runs first, while `previousRaw` is still the contract the draft started from) and stays a conflict.
+  const sourceHash = useRef(save.content_hash);
+  useEffect(() => {
+    if (!framed || sourceHash.current === save.content_hash) return;
+    sourceHash.current = save.content_hash;
+    const live = storeRef.current;
+    if (staleDraft || !savedModel || !draft || !live || !sameJson(previousRaw.current, raw)) return;
+    draftSource.current = currentSource();
+    if (!live.edits.some((e) => e.section === "ppa")) return;
+    const filled = withSourceDefaults(draft);
+    const inputs = ppaStageInputs(savedModel, filled, reviewErrors());
+    const snapshot = editorSnapshot();
+    live.replaceSection("ppa", inputs);
+    published.current = inputs.length ? snapshot : null;
+    live.setDocument("ppa", inputs.length ? buildContractPayload(raw, filled) : null, draftSource.current, snapshot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [framed, save.content_hash]);
+
   // A new persisted payload (after a Save, a scenario switch or a reload) resets
   // the editor to the server-authoritative state.
   const mounted = useRef(false);
@@ -184,7 +214,9 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
         setStaleDraft(false);
         const inputs = ppaStageInputs(savedModel, withSourceDefaults(draft), reviewErrors());
         live.replaceSection("ppa", inputs);
-        live.setDocument("ppa", inputs.length ? buildContractPayload(raw, withSourceDefaults(draft)) : null, draftSource.current, editorSnapshot());
+        const snapshot = editorSnapshot();
+        published.current = inputs.length ? snapshot : null;
+        live.setDocument("ppa", inputs.length ? buildContractPayload(raw, withSourceDefaults(draft)) : null, draftSource.current, snapshot);
         return;
       }
       // The saved contract moved while edits were staged: keep the draft, flag the edits (never a silent rebase), and never save it over the new contract.
@@ -206,6 +238,27 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [raw]);
 
+  // The header's Save was refused because a value is missing or wrong: show every one of them.
+  useEffect(() => {
+    if (!framed) return undefined;
+    const show = () => setShowErrors(true);
+    window.addEventListener(SAVE_TRIED, show);
+    return () => window.removeEventListener(SAVE_TRIED, show);
+  }, [framed]);
+
+  // New workspace: Undo, Redo and the list of changes act on the shared store. When its contracts are no longer the ones this editor
+  // published, the editor shows what the store holds.
+  const storedDraft = store?.state.editorDrafts.ppa ?? null;
+  useEffect(() => {
+    if (!framed || !mounted.current || storedDraft === published.current || creating || staleDraft || !savedModel) return;
+    if (storeRef.current?.identity?.contentHash !== save.content_hash) return;     // just saved: the read of the new version follows
+    published.current = storedDraft;
+    let back: EditorSnapshot = { draft: cloneModel(savedModel), pctErrors: {}, pctTexts: {}, indexedIntent: {} };
+    if (storedDraft !== null) { try { back = JSON.parse(storedDraft) as EditorSnapshot; } catch { return; } }
+    setDraft(back.draft); setPctErrors(back.pctErrors); setPctTexts(back.pctTexts); setIndexedIntent(back.indexedIntent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedDraft]);
+
   // Mirror the draft into the pending-change store: the field list for review and the exact contract document for Save All.
   useEffect(() => {
     const live = storeRef.current;
@@ -213,7 +266,9 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     const filled = withSourceDefaults(draft);
     const inputs = ppaStageInputs(savedModel, filled, reviewErrors());
     live.replaceSection("ppa", inputs);
-    live.setDocument("ppa", inputs.length ? buildContractPayload(raw, filled) : null, draftSource.current, editorSnapshot());
+    const snapshot = editorSnapshot();
+    published.current = inputs.length ? snapshot : null;
+    live.setDocument("ppa", inputs.length ? buildContractPayload(raw, filled) : null, draftSource.current, snapshot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, pctErrors, pctTexts, indexedIntent]);
 
@@ -263,23 +318,26 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     setStatus(null);
   };
 
-  const submit = (model: ContractModel, originalRaw: string) => singleFlight(() => runSubmit(model, originalRaw));
+  const notNow: StepResult = { kind: "refused", message: "The contracts are being read again. Try again in a moment." };
+  const submit = async (model: ContractModel, originalRaw: string): Promise<StepResult> => await singleFlight(() => runSubmit(model, originalRaw)) ?? notNow;
+  const submitted = useRef<string | null>(null);
 
-  const runSubmit = async (model: ContractModel, originalRaw: string) => {
-    if (lockedByUnknown || refreshing || staleDraft || waitingForReadback) return;      // never submit an identity older than the project, nor a draft authored against an older contract; the typed draft stays untouched
+  const runSubmit = async (model: ContractModel, originalRaw: string): Promise<StepResult> => {
+    if (lockedByUnknown || refreshing || staleDraft || waitingForReadback) return notNow;      // never submit an identity older than the project, nor a draft authored against an older contract; the typed draft stays untouched
     setShowErrors(true);
     // A NEW contract left without a source reference records that it was entered here (never an invented external citation).
     const filled = withSourceDefaults(model);
     const problems = { ...validateContractModel(filled), ...intentErrors(filled), ...Object.fromEntries(Object.entries(pctErrors).map(([k, v]) => [`streams.${k}`, v])) };
     if (Object.keys(problems).length) {
       setStatus({ tone: "error", text: (problems.coverage ? problems.coverage + " " : "") + `Fix ${Object.keys(problems).length} highlighted field(s) before saving. Nothing was saved.` });
-      return;
+      return { kind: "refused", message: problems.coverage ?? `${Object.keys(problems).length} contract value(s) to fix.` };
     }
     const payload = buildContractPayload(originalRaw, filled);
     if (payload === null) {
       setStatus({ tone: "error", text: "The saved contract data could not be read; reload and try again." });
-      return;
+      return { kind: "refused", message: "The saved contracts could not be read." };
     }
+    submitted.current = payload;
     setInFlight(true);
     setStatus(null);
     const result = await saveRevenueContracts({
@@ -290,30 +348,52 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
       setLockedByUnknown(true);
       setStatus({ tone: "conflict", text: result.message });
       setInFlight(false);
-      return;
+      return { kind: "unknown", message: result.message };
     }
     if (!result.ok) {
       // A refusal changed nothing; the typed draft stays on screen.
       setStatus({ tone: "error", text: result.message });
       setInFlight(false);
-      return;
+      return { kind: "refused", message: result.message };
     }
     // A clean redirect alone is not proof: reconcile against the fresh projection.
     const fresh = await readFreshRevenue(project);
     const freshRaw = fresh?.ok === true && typeof fresh.contracts?.raw === "string" ? fresh.contracts.raw : null;
     setInFlight(false);
     if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash) { setAwaitingFromHash(save.content_hash); storeRef.current?.revertSection("ppa"); }   // saved by this editor's own writer: the staged copy is no longer pending
+    const newHash = fresh?.save?.content_hash;
+    if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash) rememberOwnSave(newHash);
     if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash && sameJson(freshRaw, payload)) {
       setStatus({ tone: "ok", text: "Contracts saved atomically and verified in the fresh projection. The project is now newer than the Last Run (results outdated); the model was not run." });
       onSaved?.();
+      return { kind: "saved", hash: newHash };
     } else if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash) {
       setStatus({ tone: "conflict", text: "Contracts were saved, but the saved data differs from what was submitted (the server normalised it). Review the reloaded values before continuing; the model was not run." });
       onSaved?.();
+      return { kind: "saved", hash: newHash };
     } else {
       setLockedByUnknown(true);
       setStatus({ tone: "conflict", text: "The save outcome is UNKNOWN: the server answered but the saved project could not confirm it. Reload to reconcile - your edits are preserved and nothing was re-submitted." });
+      return { kind: "unknown", message: "The saved contracts could not be read back." };
     }
   };
+
+  // Saved contracts travel with the shared changes. A first contract table is a new document with its own writer.
+  const firstBook = JSON.stringify({ version: 2, technology, indexation_basis: "OPERATING_YEAR", streams: [] });
+  const checkFirst = async (): Promise<CheckResult> => {
+    const fresh = await readFreshRevenue(project);
+    if (fresh?.ok !== true || !fresh.save) return { kind: "unknown", message: "The saved contracts could not be read." };
+    setLockedByUnknown(false); setStatus(null);
+    if (submitted.current !== null && typeof fresh.contracts?.raw === "string" && sameJson(fresh.contracts.raw, submitted.current)) {
+      rememberOwnSave(fresh.save.content_hash); onSaved?.();
+      return { kind: "saved", hash: fresh.save.content_hash };
+    }
+    return { kind: "not_saved" };
+  };
+  useSeparateWriter(framed && !hasContract && !protectedReference ? {
+    key: "revenue-ppa", label: "Revenue", order: WRITER_ORDER.contracts, dirty: creating && draft !== null, hash: refreshing ? null : save.content_hash,
+    save: () => draft ? submit(draft, firstBook) : Promise.resolve(notNow), check: checkFirst,
+  } : null);
 
   // ── no contract book yet ──
   if (!hasContract) {
@@ -325,27 +405,28 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     });
     return (
       <section className="fm-card fm-section wf-section" aria-label="Revenue and PPA contracts" data-ppa-editor="empty">
-        <div className="fm-card-title"><h3>Revenue &amp; PPA contracts</h3><span>{scope}</span></div>
-        <div className="fm-banner" role="note">
+        <div className="fm-card-title">{framed ? <h2>Contracts</h2> : <h3>Revenue &amp; PPA contracts</h3>}<span>{scope}</span></div>
+        {framed && canCreate ? !creating && <p className="wsf-empty">No contracts yet. The project uses one price until you add one.</p>
+        : <div className="fm-banner" role="note">
           <span className="fm-demo-label">NO CONTRACT BOOK</span>
           <span className="fm-banner-copy">{technology === "solar" || technology === "wind" ?
             "Without an explicit contract book, this project uses its single-price PPA inputs. Creating a book replaces that pricing on the next Run." :
             technology === "storage" || technology === "bess" ? "The Solar/Wind contract writer does not apply to Storage. Discharge receipts alone are not the net margin; charging energy and operating costs must be considered separately." :
             "Guided energy contracts do not apply to this technology."}</span>
-        </div>
+        </div>}
         {canCreate && !creating && (
           <button type="button" className="fm-btn fm-btn-primary" onClick={() => { setDraft(seed("ppa")); setCreating(true); setShowErrors(false); }}>
-            Define a PPA contract
+            {framed ? "Add contract" : "Define a PPA contract"}
           </button>
         )}
         {canCreate && !creating && <button type="button" className="fm-btn" data-define-merchant="true"
-          onClick={() => {setDraft(seed("merchant")); setCreating(true); setShowErrors(false);}}>Define a Merchant sale</button>}
+          onClick={() => {setDraft(seed("merchant")); setCreating(true); setShowErrors(false);}}>{framed ? "Add market sale" : "Define a Merchant sale"}</button>}
         {!canCreate && <p className="fm-info-note">{protectedReference
           ? "Templates are read-only. Start a project from this template to define contracts."
           : "Guided contract creation is available for Solar and Wind projects."}</p>}
         {creating && draft && renderEditor(draft, true)}
         {commissioning}
-        <p className="fm-info-note" data-ppa-release-limits="true">
+        <p className="fm-info-note" data-ppa-release-limits="true" hidden={framed}>
           Solar and Wind support physical PPAs, explicit Merchant sales and two-way CfDs backed by a Merchant reference. Period revenue appears in Statements after a Run; this editor does not price the draft.
         </p>
       </section>
@@ -355,7 +436,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
   if (parsed && !parsed.ok) {
     return (
       <section className="fm-card fm-section wf-section" aria-label="Revenue and PPA contracts" data-ppa-editor="readonly">
-        <div className="fm-card-title"><h3>Revenue &amp; PPA contracts</h3><span>{scope}</span></div>
+        <div className="fm-card-title">{framed ? <h2>Contracts</h2> : <h3>Revenue &amp; PPA contracts</h3>}<span>{scope}</span></div>
         <div className="fm-banner" role="note">
           <span className="fm-demo-label">READ ONLY</span>
           <span className="fm-banner-copy">{parsed.message} Nothing was changed; correct the stored contract data before editing.</span>
@@ -383,61 +464,24 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
       const omit=(prev:Record<string,string>)=>{const next={...prev}; delete next[i+"."+field]; return next;};
       setPctErrors(omit); setPctTexts(omit);
     };
-    const baseRaw = isCreate ? JSON.stringify({ version: 2, technology, indexation_basis: "OPERATING_YEAR", streams: [] }) : raw;
-    return (
-      <>
-        <StatusNote status={status} />
-        {protectedReference && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Start a project from this template to edit contracts.</span></div>}
-        {lockedByUnknown && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last save outcome is unknown. Reload the workspace before editing again.</span></div>}
-        <details className="wf-ppa-unavailable" data-ppa-unavailable="true">
-          <summary>PPA types not active yet</summary>
-          <ul>{PPA_TYPE_UNAVAILABLE.map((u) => <li key={u.label}><strong>{u.label}</strong>: {u.reason}</li>)}</ul>
-        </details>
-        <div className="wf-ppa-toolbar">
-          <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || model.streams.length >= 24} data-ppa-add="true"
-                  onClick={() => add("ppa")}>
-            + Add PPA
-          </button>
-          <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24} data-add-merchant="true" onClick={()=>add("merchant")}>+ Add Merchant</button>
-          <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24 || model.streams.some(isAnnual) || !model.streams.some(s=>s.type==="merchant")} data-add-cfd="true" onClick={()=>add("cfd")}>+ Add two-way CfD</button>
-          {model.streams.some(isAnnual) ? <small>Fixed annual quantities do not support CfD overlays.</small> : !model.streams.some(s=>s.type==="merchant") && <small>Add a physical Merchant sale before a CfD.</small>}
-        </div>
-        <RevenueCoveragePanel streams={model.streams} horizon={operatingWindow} projectCod={projectCod}
-          grossAnnualBasis={refreshing || staleDraft ? null : coverageBasis?.grossAnnualMWh ?? null} physicalReview={proof} />
-        {order.map((i) => {
-          const s = model.streams[i];
-          const preserved = model.preservedKeys[i] ?? [];
-          const klass = contractClass(s, preserved);
-          const pid = `ppa-${i}`;
-          const typeState = ppaTypeState(s, preserved, model.version, indexedIntent[i] === true, curveUnsupported);
-          const choose = (choice: PpaTypeValue) => {
-            const patch = applyPpaType(s, preserved, model.version, choice, curveUnsupported);
-            if (patch === null) return;
-            if (choice==="fixed" || choice==="scheduled") clearPercent(i,"indexation_rate");
-            setIndexedIntent((prev) => ({ ...prev, [i]: choice === "indexed" }));
-            update(i, patch);
-          };
-          const isCollapsed = collapsed[i] === true;
-          return (
-            <Fragment key={s.uiKey ?? s.id}>
-            {i === firstOther && <p className="wf-group-head" data-ppa-other-streams="true">Market sales and financial overlays</p>}
-            <div className="wf-stream" data-ppa-stream={s.id} data-contract-class={klass}>
-              <div className="wf-stream-head">
-                <strong>{s.id || "New contract"} <span className="wf-class" data-contract-class-label={klass}>{klass}</span>
-                  {s.isNew && <span className="wf-class" data-ppa-new="true"> New</span>}</strong>
-                <span className="wf-stream-actions">
-                  <button type="button" className="fm-btn" aria-expanded={!isCollapsed} aria-label={`${isCollapsed ? "Expand" : "Collapse"} contract ${s.id || i + 1}`}
-                          onClick={() => setCollapsed((prev) => ({ ...prev, [i]: !isCollapsed }))}>{isCollapsed ? "Expand" : "Collapse"}</button>
-                  {duplicatePpa(model.streams, s, preserved) && (
-                    <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24} aria-label={`Duplicate contract ${s.id || i + 1}`} data-ppa-duplicate="true"
-                            onClick={() => { const copy = duplicatePpa(model.streams, s, preserved); if (copy) setDraft((prev) => prev ? { ...prev, streams: [...prev.streams, copy], preservedKeys: [...prev.preservedKeys, []] } : prev); }}>Duplicate</button>
-                  )}
-                  <button type="button" className="fm-btn" disabled={readOnly || model.streams.length <= 1}
-                          aria-label={`Remove contract ${s.id || i + 1}`} onClick={() => setRemoveIndex(i)}>Remove</button>
-                </span>
-              </div>
-              <p className="wf-stream-summary" data-ppa-summary="true">{streamSummary(s, klass)}</p>
-              <div className="wf-stream-body" hidden={isCollapsed}>
+    const baseRaw = isCreate ? firstBook : raw;
+    const chooseType = (i: number) => (choice: PpaTypeValue) => {
+      const s = model.streams[i];
+      const patch = applyPpaType(s, model.preservedKeys[i] ?? [], model.version, choice, curveUnsupported);
+      if (patch === null) return;
+      if (choice==="fixed" || choice==="scheduled") clearPercent(i,"indexation_rate");
+      setIndexedIntent((prev) => ({ ...prev, [i]: choice === "indexed" }));
+      update(i, patch);
+    };
+    /** The terms of one contract. In the new workspace the table holds the main ones, so they are not repeated here. */
+    const contractBody = (i: number) => {
+      const s = model.streams[i];
+      const preserved = model.preservedKeys[i] ?? [];
+      const pid = `ppa-${i}`;
+      const typeState = ppaTypeState(s, preserved, model.version, indexedIntent[i] === true, curveUnsupported);
+      const choose = chooseType(i);
+      return (
+        <>
               {typeState.value !== null && (
                 <div className="wf-ppa-type" data-ppa-type-block="true">
                   <Field id={`${pid}-type`} label="PPA type" error={undefined}>
@@ -456,7 +500,10 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
                   )}
                 </div>
               )}
+              {framed && !isAnnual(s) && (["start_date", "end_date"] as const).map((field) => <DateHelp key={field} readOnly={readOnly}
+                guidance={dateGuidance(field, s.start_date, s.end_date, calendar)} onUse={(d) => update(i, { [field]: d })} />)}
               <div className="wf-grid ws2-ppa-basic">
+                {!framed && <>
                 <Field id={`${pid}-start`} label="Start date" unit="YYYY-MM-DD" error={err(i, "start_date")}>
                   {(p) => <><input {...p} className="fm-input" inputMode="numeric" placeholder="YYYY-MM-DD" value={s.start_date} disabled={readOnly} onChange={(e) => update(i, { start_date: e.target.value })} />
                     <DateHelp guidance={isAnnual(s) ? null : dateGuidance("start_date", s.start_date, s.end_date, calendar)} readOnly={readOnly} onUse={(d) => update(i, { start_date: d })} /></>}
@@ -481,9 +528,11 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
                 {s.type==="merchant" && <Field id={`${pid}-allocation`} label="Merchant allocation" error={undefined}>
                   {p=><select {...p} className="fm-input" disabled={readOnly} value={s.merchantVolume ?? (s.volume_share===""?"residual":"share")} onChange={e=>{clearPercent(i,"volume_share");update(i,{merchantVolume:e.target.value==="residual"?"residual":"share",volume_share:""});}}>
                     <option value="share">Explicit share of generation</option><option value="residual">Remaining physical generation only</option></select>}</Field>}
+                </>}
                 {s.type==="cfd" && <Field id={`${pid}-reference`} label="Physical Merchant reference" error={err(i,"reference_stream_id")} hint="Financial settlement only. This hedge does not sell more electricity.">
                   {p=><select {...p} className="fm-input" value={s.reference_stream_id ?? ""} disabled={readOnly || (!s.isNew && preserved.includes("reference_stream_id"))} onChange={e=>update(i,{reference_stream_id:e.target.value})}>
                     <option value="">Choose Merchant sale</option>{model.streams.filter(r=>r.type==="merchant").map((r,j)=><option key={j} value={r.id}>{r.id}</option>)}</select>}</Field>}
+                {!framed && <>
                 {isAnnual(s) ? (
                   <>
                     <Field id={`${pid}-qty`} label="Annual quantity" unit="per contract year, exact decimal" error={err(i, "annual_amount")}>
@@ -511,6 +560,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
                   {(p) => <PercentInput id={p.id} canonical={s.indexation_rate} invalidText={pctTexts[i+".indexation_rate"]} disabled={readOnly || s.curve !== null || s.type==="cfd"}
                                         describedBy={p["aria-describedby"]} invalid={p["aria-invalid"]} onChange={setPct(i, "indexation_rate")} />}
                 </Field>
+                </>}
                 {s.type === "merchant" && (
                   <Field id={`${pid}-capture`} label="Capture rate" unit="0–1, blank uses 1" error={err(i, "capture_rate")}>
                     {(p) => <input {...p} className="fm-input" inputMode="decimal" value={s.capture_rate} disabled={readOnly} onChange={(e) => update(i, { capture_rate: e.target.value })} />}
@@ -522,11 +572,11 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
                     "Operating-year indexation is relative to the project, not the first year of this PPA. A later PPA can therefore open above its base tariff."}</p>}
               {s.type==="cfd" && <p className="wf-hint">Two-way settlement against the referenced market price: a price above the strike can create a payment, not a second power sale.</p>}
               <details className="ws2-ppa-advanced" data-ppa-advanced="true">
-                <summary>Advanced: contract identity and source reference</summary>
+                <summary>{framed ? "Source" : "Advanced: contract identity and source reference"}</summary>
                 <div className="wf-grid">
-                  <Field id={`${pid}-id`} label="Contract identity" error={err(i, "id")} hint={s.isNew ? "Generated automatically; change it only if you need a specific reference." : "The identity is a fixed reference; change it only if nothing else depends on it."}>
+                  {!framed && <Field id={`${pid}-id`} label="Contract identity" error={err(i, "id")} hint={s.isNew ? "Generated automatically; change it only if you need a specific reference." : "The identity is a fixed reference; change it only if nothing else depends on it."}>
                     {(p) => <input {...p} className="fm-input" value={s.id} disabled={readOnly} onChange={(e) => update(i, { id: e.target.value })} />}
-                  </Field>
+                  </Field>}
                   <Field id={`${pid}-ref`} label="Source reference" error={err(i, "source_ref")} hint="Optional for a new contract.">
                     {(p) => <input {...p} className="fm-input" value={s.source_ref} disabled={readOnly} onChange={(e) => update(i, { source_ref: e.target.value })} />}
                   </Field>
@@ -544,6 +594,56 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
                   Switch to a scheduled price curve
                 </button>
               )}
+        </>
+      );
+    };
+    return (
+      <>
+        <StatusNote status={status} />
+        {protectedReference && <div className="fm-banner" role="note"><span className="fm-demo-label">READ-ONLY TEMPLATE</span><span className="fm-banner-copy">Read-only. Start a project from this template to edit contracts.</span></div>}
+        {lockedByUnknown && <div className="fm-banner" role="alert"><span className="fm-demo-label">RECONCILE</span><span className="fm-banner-copy">The last save outcome is unknown. Reload the workspace before editing again.</span></div>}
+        <details className="wf-ppa-unavailable" data-ppa-unavailable="true" hidden={framed}>
+          <summary>PPA types not active yet</summary>
+          <ul>{PPA_TYPE_UNAVAILABLE.map((u) => <li key={u.label}><strong>{u.label}</strong>: {u.reason}</li>)}</ul>
+        </details>
+        {!framed && <div className="wf-ppa-toolbar">
+          <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || model.streams.length >= 24} data-ppa-add="true"
+                  onClick={() => add("ppa")}>
+            + Add PPA
+          </button>
+          <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24} data-add-merchant="true" onClick={()=>add("merchant")}>+ Add Merchant</button>
+          <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24 || model.streams.some(isAnnual) || !model.streams.some(s=>s.type==="merchant")} data-add-cfd="true" onClick={()=>add("cfd")}>+ Add two-way CfD</button>
+          {model.streams.some(isAnnual) ? <small>Fixed annual quantities do not support CfD overlays.</small> : !model.streams.some(s=>s.type==="merchant") && <small>Add a physical Merchant sale before a CfD.</small>}
+        </div>}
+        {framed && renderTable(model, order, add, contractBody, err)}
+        <RevenueCoveragePanel streams={model.streams} horizon={operatingWindow} projectCod={projectCod}
+          grossAnnualBasis={refreshing || staleDraft ? null : coverageBasis?.grossAnnualMWh ?? null} physicalReview={proof} />
+        {!framed && order.map((i) => {
+          const s = model.streams[i];
+          const preserved = model.preservedKeys[i] ?? [];
+          const klass = contractClass(s, preserved);
+          const isCollapsed = collapsed[i] === true;
+          return (
+            <Fragment key={s.uiKey ?? s.id}>
+            {i === firstOther && <p className="wf-group-head" data-ppa-other-streams="true">Market sales and financial overlays</p>}
+            <div className="wf-stream" data-ppa-stream={s.id} data-contract-class={klass}>
+              <div className="wf-stream-head">
+                <strong>{s.id || "New contract"} <span className="wf-class" data-contract-class-label={klass}>{klass}</span>
+                  {s.isNew && <span className="wf-class" data-ppa-new="true"> New</span>}</strong>
+                <span className="wf-stream-actions">
+                  <button type="button" className="fm-btn" aria-expanded={!isCollapsed} aria-label={`${isCollapsed ? "Expand" : "Collapse"} contract ${s.id || i + 1}`}
+                          onClick={() => setCollapsed((prev) => ({ ...prev, [i]: !isCollapsed }))}>{isCollapsed ? "Expand" : "Collapse"}</button>
+                  {duplicatePpa(model.streams, s, preserved) && (
+                    <button type="button" className="fm-btn" disabled={readOnly || model.streams.length >= 24} aria-label={`Duplicate contract ${s.id || i + 1}`} data-ppa-duplicate="true"
+                            onClick={() => { const copy = duplicatePpa(model.streams, s, preserved); if (copy) setDraft((prev) => prev ? { ...prev, streams: [...prev.streams, copy], preservedKeys: [...prev.preservedKeys, []] } : prev); }}>Duplicate</button>
+                  )}
+                  <button type="button" className="fm-btn" disabled={readOnly || model.streams.length <= 1}
+                          aria-label={`Remove contract ${s.id || i + 1}`} onClick={() => setRemoveIndex(i)}>Remove</button>
+                </span>
+              </div>
+              <p className="wf-stream-summary" data-ppa-summary="true">{streamSummary(s, klass)}</p>
+              <div className="wf-stream-body" hidden={isCollapsed}>
+              {contractBody(i)}
               </div>
             </div>
             </Fragment>
@@ -553,14 +653,14 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
           <R04CapReview contractsJson={physicalReviewJson} result={physicalReview.result} pending={physicalReview.pending} />
         )}
         <div className="fm-toolbar wf-toolbar" style={{ flexWrap: "wrap" }}>
-          <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || refreshing || (!isCreate && editCount === 0)}
+          {!framed && <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || refreshing || (!isCreate && editCount === 0)}
                   data-ppa-save="true" onClick={() => void submit(model, baseRaw)}>
             Save contracts{editCount ? ` (${editCount} edit${editCount === 1 ? "" : "s"})` : ""}
-          </button>
-          <button type="button" className="fm-btn" disabled={inFlight || (!isCreate && editCount === 0)}
+          </button>}
+          {(!framed || isCreate) && <button type="button" className="fm-btn" disabled={inFlight || (!isCreate && editCount === 0)}
                   onClick={() => { if (isCreate) { setCreating(false); setDraft(null); } else if (savedModel) setDraft(cloneModel(savedModel)); setPctErrors({}); setPctTexts({}); setShowErrors(false); setStatus(null); setIndexedIntent({}); }}>
-            Cancel edits
-          </button>
+            {framed ? "Cancel the new contracts" : "Cancel edits"}
+          </button>}
           {(refreshing || waitingForReadback) && <small role="status" data-ppa-refreshing="true">Refreshing the latest project data; Save is available as soon as it is current. Your entries are kept.</small>}
         </div>
         {removeIndex !== null && (
@@ -581,7 +681,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
               setRemoveIndex(null);
             }} />
         )}
-        <div className="wf-ppa-notes" data-ppa-notes="true">
+        {!framed && <div className="wf-ppa-notes" data-ppa-notes="true">
           <button type="button" className="fm-btn" aria-expanded={showNotes} onClick={() => setShowNotes((v) => !v)}>{showNotes ? "Hide notes" : "Show notes"}</button>
           {showNotes && (
             <>
@@ -594,9 +694,93 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
               </p>
             </>
           )}
-        </div>
+        </div>}
       </>
     );
+  }
+
+  /** New workspace: the contracts as one table; the other terms of a contract open beside it. */
+  function renderTable(model: ContractModel, order: number[], add: (kind: "ppa" | "merchant" | "cfd") => void, body: (i: number) => ReactNode,
+                       err: (i: number, field: string) => string | undefined) {
+    const keyOf = (i: number) => model.streams[i].uiKey ?? model.streams[i].id;
+    const at = new Map(model.streams.map((_, i) => [keyOf(i), i]));
+    const annual = model.streams.some(isAnnual);
+    // A value that can never be saved is shown at once; an empty new row only after a Save was tried.
+    const rows: TableRow[] = order.map((i) => {
+      const s = model.streams[i];
+      return { id: keyOf(i), name: s.id, isNew: s.isNew, cells: contractCells(model, i, (field) => {
+        const key = `${i}.${field}`;
+        const typed = pctErrors[key];
+        if (typed) return { error: typed, text: pctTexts[key] };
+        const text = String(s[field as keyof StreamDraft] ?? "").trim();
+        return { error: err(i, field) ?? (text !== "" ? errors[`streams.${key}`] : undefined) };
+      }) };
+    });
+    const omit = (prev: Record<string, string>, keys: string[]) => Object.fromEntries(Object.entries(prev).filter(([k]) => !keys.includes(k)));
+    const change = (list: CellChange[]) => {
+      setStatus(null);
+      const good: string[] = [], bad: Array<[string, string, string]> = [];
+      let next = model;
+      for (const c of list) {
+        const i = at.get(c.rowId);
+        if (i === undefined) continue;
+        const { patch, field, error } = contractChange(next.streams[i], c.columnId, c.error ? "" : c.value, c.typed);
+        const key = `${i}.${field}`;
+        const wrong = c.error ?? error;
+        if (wrong) bad.push([key, wrong, c.typed ?? c.value]); else good.push(key);
+        if (c.columnId === "quantity") good.push(`${i}.volume_share`, `${i}.annual_amount`);
+        next = c.columnId === "name" ? renameContract(next, i, c.error ? next.streams[i].id : c.value, renames.current)
+          : { ...next, streams: next.streams.map((s, k) => (k === i ? { ...s, ...patch } : s)) };
+      }
+      setPctErrors((prev) => ({ ...omit(prev, good), ...Object.fromEntries(bad.map(([k, e]) => [k, e])) }));
+      setPctTexts((prev) => ({ ...omit(prev, good), ...Object.fromEntries(bad.map(([k, , t]) => [k, t])) }));
+      setDraft(next);
+    };
+    const onPaste = (check: PasteCheck, from: number | null): string | null => {
+      const result = contractsFromPaste(model, order, check, from, operatingWindow);
+      if ("problem" in result) return result.problem;
+      setStatus(null);
+      setPctErrors((prev) => omit(prev, result.touched)); setPctTexts((prev) => omit(prev, result.touched));
+      setDraft(result.model);
+      return null;
+    };
+    const remove = (ids: string[]) => {
+      const gone = new Set(ids.map((id) => at.get(id)));
+      const moved = new Map<number, number>();
+      model.streams.forEach((_, i) => { if (!gone.has(i)) moved.set(i, moved.size); });
+      const shift = <T,>(state: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(state).flatMap(([key, value]) => {
+        const [row, ...field] = key.split(".");
+        const to = moved.get(Number(row));
+        return to === undefined ? [] : [[[String(to), ...field].join("."), value]];
+      }));
+      setPctErrors(shift); setPctTexts(shift); setIndexedIntent(shift);
+      setDraft({ ...model, streams: model.streams.filter((_, i) => !gone.has(i)), preservedKeys: model.preservedKeys.filter((_, i) => !gone.has(i)) });
+    };
+    const copy = (ids: string[]): string | null => {
+      let next = model;
+      for (const id of ids) {
+        const i = at.get(id);
+        if (i === undefined) continue;
+        const twin = duplicatePpa(next.streams, next.streams[i], next.preservedKeys[i] ?? []);
+        if (!twin) return `${next.streams[i].id} has terms that cannot be copied. Nothing was copied.`;
+        next = { ...next, streams: [...next.streams, twin], preservedKeys: [...next.preservedKeys, []] };
+      }
+      if (next.streams.length > 24) return "A project can have at most 24 contracts.";
+      store?.checkpoint(); setDraft(next); store?.checkpoint();
+      return null;
+    };
+    const full = model.streams.length >= 24;
+    const step = (kind: "ppa" | "merchant" | "cfd") => () => { store?.checkpoint(); add(kind); };
+    return <EditTable label="Contracts" noun="contract" columns={contractColumns} rows={rows} readOnly={protectedReference}
+      locked={inFlight || lockedByUnknown || staleDraft || waitingForReadback || refreshing} onChange={change} onPaste={onPaste} onLeave={() => store?.checkpoint()}
+      onUndo={() => store?.undo()} onRedo={() => store?.redo()} onDelete={remove} onCopy={copy}
+      canDelete={(ids) => ids.length >= model.streams.length ? "The last contract cannot be deleted. A project needs at least one." : null}
+      details={(id) => { const i = at.get(id); return i === undefined ? null : <div className="wsf-terms" data-ppa-stream={model.streams[i].id}>{body(i)}</div>; }}
+      add={<>
+        <button type="button" className="fm-btn fm-btn-primary" disabled={readOnly || refreshing || full} data-ppa-add="true" onClick={step("ppa")}>Add contract</button>
+        <button type="button" className="fm-btn" disabled={readOnly || refreshing || full} data-add-merchant="true" onClick={step("merchant")}>Add market sale</button>
+        <button type="button" className="fm-btn" disabled={readOnly || refreshing || full || annual || !model.streams.some((s) => s.type === "merchant")} data-add-cfd="true"
+          title={annual ? "Not with a fixed yearly quantity." : "Needs a market sale."} onClick={step("cfd")}>Add two-way CfD</button></>} />;
   }
 
   function renderCurve(i: number, s: StreamDraft) {
@@ -639,7 +823,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
 
   return (
     <section className="fm-card fm-section wf-section" aria-label="Revenue and PPA contract editor" data-ppa-editor="guided">
-      <div className="fm-card-title"><h3>Revenue &amp; PPA contracts</h3>
+      <div className="fm-card-title">{framed ? <h2>Contracts</h2> : <h3>Revenue &amp; PPA contracts</h3>}
         <span>{scope}{contracts.overridden ? " · scenario-overridden" : ""} · {technology || "technology unknown"}</span></div>
       {staleDraft && (
         <div className="fm-info-note" role="alert" data-ppa-stale="true">

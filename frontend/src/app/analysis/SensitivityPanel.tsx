@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
 import { fetchSensitivityCatalog, runMatrix, runStrip } from "./analysisApi";
+import { DebtBasisNote, MatrixLoanTable, TREATMENT_COLUMNS, treatmentCells } from "./LoanInCases";
 import { TierNote, downloadCsv, copyTsv } from "./shared";
 import type { AdapterFailure, DriverInfo, MatrixResult, SensitivityCatalog, StripResult } from "./types";
 
@@ -201,20 +202,25 @@ function RunFooter({ run, provenance }: { run: StripResult["run"]; provenance: s
 }
 
 function StripTable({ result }: { result: StripResult }) {
-  const header = ["Case", `${result.driver.label} (${result.driver.unit})`, "Driver input", ...result.columns.map((c) => `${c.label}${c.unit ? ` (${c.unit})` : ""}`)];
-  const rows = result.rows.map((r) => [r.label, r.status, r.input.text || (r.is_base ? "base" : "—"), ...result.columns.map((c) => r.values[c.key]?.display ?? "—")]);
+  const header = ["Case", "Status", `Driver input: ${result.driver.label} (${result.driver.unit})`, "Senior loan", "Last repayment",
+    ...result.columns.map((c) => `${c.label}${c.unit ? ` (${c.unit})` : ""}`), ...TREATMENT_COLUMNS];
+  const rows = result.rows.map((r) => [r.label, r.status, r.input.text || (r.is_base ? "base" : "—"), r.debt.loan, r.debt.last_repayment, ...result.columns.map((c) => r.values[c.key]?.display ?? "—"), ...treatmentCells(r.debt)]);
+  // The header is the first line and every case is one row; how the loan was treated is in the last two columns of its row.
+  const exported = [header, ...rows];
   return (
     <div data-strip-result="true">
       <h3 className="rcm-h3">{result.driver.label} — {result.levels.length} evaluated levels</h3>
+      <DebtBasisNote basis={result.debt_basis} />
       <div className="rcm-table-actions">
-        <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv([header, ...rows])}>Copy table</button>
-        <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("sensitivity-strip.csv", [header, ...rows])}>Download CSV</button>
+        <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv(exported)}>Copy table</button>
+        <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("sensitivity-strip.csv", exported)}>Download CSV</button>
       </div>
       <p className="rcm-scroll-hint" aria-hidden="true">Swipe or scroll sideways for more columns →</p>
       <div className="rcm-scroll" tabIndex={0} role="region" aria-label="Sensitivity results table (scrolls horizontally)">
         <table className="rcm-table" data-strip-table="true">
           <thead>
             <tr><th scope="col" className="rcm-sticky">Case</th><th scope="col" className="rcm-left">Driver input</th>
+              <th scope="col">Senior loan</th><th scope="col">Last repayment</th>
               {result.columns.map((c) => <th scope="col" key={c.key}>{c.label}<span className="rcm-unit">{c.unit}</span></th>)}</tr>
           </thead>
           <tbody>
@@ -223,11 +229,12 @@ function StripTable({ result }: { result: StripResult }) {
                 <th scope="row" className="rcm-sticky">{r.label}{r.is_base && <span className="rcm-tag">BASE</span>}{r.status !== "OK" && <span className="rcm-tag rcm-tag-bad">{r.status}</span>}</th>
                 <td className="rcm-input-cell">{r.input.text || (r.is_base ? "unchanged" : "—")}</td>
                 {r.status !== "OK"
-                  ? <td colSpan={result.columns.length} className="rcm-na">{r.reason || "No result"}</td>
-                  : result.columns.map((c) => {
+                  ? <td colSpan={result.columns.length + 2} className="rcm-na">{r.reason || "No result"}</td>
+                  : <><td className="rcm-num" data-case-loan={r.debt.status}>{r.debt.loan}</td><td className="rcm-num" data-case-last-repayment="true">{r.debt.last_repayment}</td>
+                  {result.columns.map((c) => {
                     const v = r.values[c.key];
                     return <td key={c.key} className="rcm-num" data-kpi={c.key}>{v?.display ?? "—"}{!r.is_base && v?.delta !== null && v?.delta !== undefined && <span className="rcm-delta">Δ {v.delta_display}</span>}</td>;
-                  })}
+                  })}</>}
               </tr>
             ))}
           </tbody>
@@ -242,13 +249,15 @@ function MatrixTable({ result }: { result: MatrixResult }) {
   const m = result.matrix;
   const header = [`${m.driver_b.label} ↓ / ${m.driver_a.label} →`, ...m.driver_a.levels.map((l) => l.label)];
   const rows = m.rows.map((row, j) => [m.driver_b.levels[j].label, ...row.map((c) => (c.status === "OK" ? c.display : c.status))]);
+  const exported = [header, ...rows];
   return (
     <div data-matrix-result="true">
       <h3 className="rcm-h3">{m.metric.label}: {m.driver_a.label} × {m.driver_b.label}</h3>
       <p className="rx-note" data-matrix-base="true">Base ({m.metric.label}): <strong>{m.base.display}</strong>{m.base.status !== "OK" ? " — unavailable" : ""}</p>
+      <DebtBasisNote basis={result.debt_basis} />
       <div className="rcm-table-actions">
-        <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv([header, ...rows])}>Copy table</button>
-        <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("sensitivity-matrix.csv", [header, ...rows])}>Download CSV</button>
+        <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv(exported)}>Copy table</button>
+        <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("sensitivity-matrix.csv", exported)}>Download CSV</button>
       </div>
       <p className="rcm-scroll-hint" aria-hidden="true">Swipe or scroll sideways for more columns →</p>
       <div className="rcm-scroll" tabIndex={0} role="region" aria-label="Sensitivity matrix (scrolls horizontally)">
@@ -275,6 +284,7 @@ function MatrixTable({ result }: { result: MatrixResult }) {
           </tbody>
         </table>
       </div>
+      <MatrixLoanTable matrix={m} />
       {m.threshold && <p className="rx-note" data-matrix-threshold="true">Threshold {m.threshold.comparator} {m.threshold.display}: {m.threshold.origin}</p>}
       {m.brackets.map((b, i) => <p key={i} className="rx-note" data-matrix-bracket="true">{b.note} ({b.from.join(" / ")} ↔ {b.to.join(" / ")})</p>)}
       <RunFooter run={result.run} provenance={result.provenance} />

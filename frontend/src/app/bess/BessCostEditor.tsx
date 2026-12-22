@@ -6,6 +6,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 import { saveCosts, verifyCosts, type BessCosts, type CostDocument, type CostLines, type CostPreview, type CostSave } from "./bessApi";
 
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { useSeparateWriter, WRITER_ORDER } from "../frame/writers";
+
 type CapexDraft = { id: string; label: string; amount: string; treatment: string; assetClass: string; life: string; profile: string[]; note: string };
 type OpexDraft = { id: string; label: string; amount: string; index: string; note: string };
 type Draft = { mode: "TOTAL_ONLY" | "ITEMIZED"; capex: CapexDraft[]; opex: OpexDraft[] };
@@ -71,8 +75,10 @@ function LinesSummary({ lines, caption }: { lines: CostLines | null; caption: st
   );
 }
 
-export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, onSaved, onDirtyChange }: {
-  project: string; costs: BessCosts; variableOm: number; readOnly: boolean; blocked: boolean; onSaved: (text: string) => void;
+export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, token = null, onSaved, onDirtyChange }: {
+  project: string; costs: BessCosts; variableOm: number; readOnly: boolean; blocked: boolean; token?: string | null;
+  /** Resolves with the new saved version when the caller reads it. */
+  onSaved: (text: string) => Promise<string | undefined>;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const periods = costs.construction_periods.length;
@@ -95,48 +101,63 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   const disabled = readOnly || blocked || busy || locked || !costs.save || !costs.readable;
   const edit = (apply: (d: Draft) => Draft) => { if (disabled) return; setDraft(apply); setDirty(true); setNote(null); setPendingAck(null); setReviewed(false); };
 
-  function settle(result: CostSave, doc: CostDocument) {
-    if (!live.current) return;
+  async function settle(result: CostSave, doc: CostDocument): Promise<StepResult> {
+    if (!live.current) return { kind: "unknown", message: "The cost lines were left before the answer came." };
     if (result.kind === "saved") {
       setLocked(false); attempted.current = null; setPendingAck(null); setDirty(false);
-      onSaved(result.unchanged ? "These cost lines were already saved (verified on the server). Nothing changed; not run."
+      const hash = await onSaved(result.unchanged ? "These cost lines were already saved (verified on the server). Nothing changed; not run."
         : "Cost lines saved and verified on the server (not run). Press Run: the confirmation will show these exact lines.");
+      return { kind: "saved", hash };
     } else if (result.kind === "ack") {
       setPendingAck({ preview: result.preview, acknowledge: result.acknowledge, doc }); setReviewed(false);
       setNote({ tone: "conflict", text: "This changes the cost authority. Review the conversion below and acknowledge it; nothing was saved yet." });
+      return { kind: "refused", message: "Review and confirm the change of the cost basis on the Costs part of the Battery page." };
     } else if (result.kind === "refused") {
       setLocked(false); attempted.current = null; setNote({ tone: "error", text: result.message });
+      return { kind: "refused", message: result.message };
     } else {
       setLocked(true); setNote({ tone: "conflict", text: result.message });
+      return { kind: "unknown", message: "We could not confirm the battery cost lines." };
     }
   }
 
-  async function submit(acknowledge?: string) {
-    if (readOnly || blocked || locked || !costs.save || !costs.readable) return;
+  const notNow: StepResult = { kind: "refused", message: "The battery cost lines cannot be saved now." };
+  async function submit(acknowledge?: string): Promise<StepResult> {
+    if (readOnly || blocked || locked || !costs.save || !costs.readable) return notNow;
     let doc: CostDocument;
     try { doc = acknowledge && pendingAck ? pendingAck.doc : fromDraft(draft); }
-    catch (e) { setNote({ tone: "error", text: (e as Error).message }); return; }
+    catch (e) { setNote({ tone: "error", text: (e as Error).message }); return { kind: "refused", message: (e as Error).message }; }
     const save = costs.save;
-    if (!save) return;
-    await singleFlight(async () => {
+    if (!save) return notNow;
+    return await singleFlight(async () => {
       setBusy(true); setNote(null);
       attempted.current = doc;
       const result = await saveCosts(project, save, doc, acknowledge);
       if (live.current) setBusy(false);
-      settle(result, doc);
-    });
+      return settle(result, doc);
+    }) ?? notNow;
   }
 
-  async function reconcile() {
+  async function reconcile(): Promise<StepResult> {
     const doc = attempted.current;
-    if (!doc) { setLocked(false); setNote({ tone: "error", text: "The earlier Save is no longer known here. Reload to see the saved cost lines." }); return; }
-    await singleFlight(async () => {
+    if (!doc) { setLocked(false); setNote({ tone: "error", text: "The earlier Save is no longer known here. Reload to see the saved cost lines." }); return notNow; }
+    return await singleFlight(async () => {
       setBusy(true);
       const result = await verifyCosts(project, doc);
       if (live.current) setBusy(false);
-      settle(result, doc);
-    });
+      return settle(result, doc);
+    }) ?? notNow;
   }
+
+  const framed = useFramed();
+  useSeparateWriter(framed ? {
+    key: "bess-costs", label: "Battery costs", order: WRITER_ORDER.bessCosts, dirty, hash: token,
+    save: () => submit(),
+    check: async () => {
+      const seen = await reconcile();
+      return seen.kind === "refused" ? { kind: "not_saved", message: seen.message } : seen;
+    },
+  } : null);
 
   const itemized = draft.mode === "ITEMIZED";
   const effective = costs.effective;
@@ -235,8 +256,8 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
       </div>}
 
       <div className="bess-actions">
-        <button type="button" className="fm-btn fm-btn-primary" disabled={disabled || !dirty || !!pendingAck} onClick={() => void submit()} data-bess-cost-save="true">
-          {busy ? "Saving…" : "Save cost lines"}</button>
+        {!framed && <button type="button" className="fm-btn fm-btn-primary" disabled={disabled || !dirty || !!pendingAck} onClick={() => void submit()} data-bess-cost-save="true">
+          {busy ? "Saving…" : "Save cost lines"}</button>}
         {locked && <>{" "}<button type="button" className="fm-btn" disabled={busy} onClick={() => void reconcile()} data-bess-cost-verify="true">Check saved state</button></>}
         {blocked && !readOnly && <span className="bess-note">Save or discard the battery input changes above first.</span>}
         {dirty && <span className="bess-note" role="status">Unsaved cost changes</span>}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SCENARIO_LOAN_NOTE } from "../analysis/LoanInCases";
 import "../../styles/rcm-analysis.css";
 import { fetchScenarios } from "../api";
 import { FriendlyError } from "../productLanguage";
@@ -81,6 +82,7 @@ export function WhatIfPanel({ project, onCreated }: { project: string; onCreated
         <li><strong>Create the scenario</strong> — saved as “not run”; your Base Case and every earlier Run stay exactly as they are.</li>
         <li><strong>Run it</strong> in Scenarios, then <strong>compare</strong> in Run history.</li>
       </ol>
+      <p className="rx-note" data-debt-basis="SCENARIO">{SCENARIO_LOAN_NOTE}</p>
       {options.run_state === "NOT_RUN" && <p className="rx-empty" role="status" data-whatif-unavailable="not-run">Run the model first: a What-if starts from the findings of a saved Run.</p>}
       {options.run_state !== "NOT_RUN" && eligible.length === 0 && (
         <p className="rx-empty" role="status" data-whatif-unavailable="none">What-if is not available for this project{options.candidates[0]?.reason ? "" : " type"} yet. It supports Solar and Wind projects with a single senior loan.</p>

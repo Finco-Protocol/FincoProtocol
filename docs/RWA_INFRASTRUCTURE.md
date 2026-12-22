@@ -340,7 +340,7 @@ Together, the long-term objective is an analytical stack that connects **real as
 Current implementation should be described conservatively:
 
 - Solar and Wind (renewables), Data Center (A3.1), and EV Charging (A3.2) are the currently supported LIVE asset modules;
-- Storage is available as a reference model (viewable) but working-copy runtime is not released (PREVIEW);
+- Storage is LIVE for standalone grid-merchant batteries only: no public API, and its reference model can be viewed but not cloned;
 - further infrastructure verticals (transport, real estate, hospitality, water, broader digital, logistics, telecom, industrial) remain roadmap targets;
 - Protocol verification is currently off-chain;
 - no live blockchain anchoring is claimed;

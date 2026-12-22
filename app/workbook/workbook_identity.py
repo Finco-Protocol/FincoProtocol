@@ -285,6 +285,10 @@ def _compute_composite_hash(
                 "opex_pct": _ca.get("opex_pct"),
             }
         }
+    from app.workbook.calculation_methods import identity_methods
+    methods = identity_methods(scalar_snapshot)
+    if methods:      # absent while every calculation method is the present one
+        payload["calculation_methods"] = methods
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=True)
     return hashlib.sha256(raw.encode()).hexdigest()
 

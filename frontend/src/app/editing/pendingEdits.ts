@@ -80,12 +80,17 @@ export interface PendingState {
   documentSources: Partial<Record<EditSection, DocumentSource>>;
   /** In-memory editor state paired with this exact document; never included in the Save All request. */
   editorDrafts: Partial<Record<EditSection, string>>;
+  /** New workspace: Undo and Redo bring back the documents that belong to a step. Without it the documents stay as they are. */
+  documentHistory?: true;
 }
 
 export const HISTORY_LIMIT = 100;
 
 export const initialState = (identity: EditIdentity | null = null): PendingState =>
   ({ identity, edits: {}, past: [], future: [], counter: 0, lastKey: null, documents: {}, documentSources: {}, editorDrafts: {} });
+/** The state of the new workspace: Undo and Redo also bring back the documents. */
+export const initialStateWithDocuments = (identity: EditIdentity | null = null): PendingState =>
+  ({ ...initialState(identity), documentHistory: true });
 
 export const editId = (section: EditSection, key: string) => `${section}:${key}`;
 
@@ -106,6 +111,8 @@ export type PendingAction =
   | { type: "discardAll" }
   | { type: "undo" }
   | { type: "redo" }
+  /** The next edit starts a new undo step (the user left the cell). */
+  | { type: "checkpoint" }
   /** Re-read the canonical identity/baselines; moved baselines become conflict markers. */
   | { type: "rebase"; identity: EditIdentity; baselines: Record<string, { value: string; rowVersion?: string }> }
   | { type: "markRejected"; conflicts: Record<string, EditConflict> }
@@ -113,6 +120,16 @@ export type PendingAction =
   | { type: "document"; section: EditSection; json: string | null; source?: DocumentSource; editorDraft?: string }
   /** A committed Save: drop exactly the edits that were saved. */
   | { type: "committed"; ids: string[]; identity: EditIdentity };
+
+type StagedDocuments = Pick<PendingState, "documents" | "documentSources" | "editorDrafts">;
+/** The documents that belong to an edit set, so Undo / Redo brings back both. Every edit set has a record; a document that an editor
+ *  publishes right after its edits replaces the one of that set. */
+const documentsOf = new WeakMap<object, StagedDocuments>();
+const withDocuments = (state: PendingState): PendingState => {
+  if (!state.documentHistory) return state;
+  const kept = documentsOf.get(state.edits) ?? { documents: {}, documentSources: {}, editorDrafts: {} };
+  return { ...state, documents: kept.documents, documentSources: kept.documentSources, editorDrafts: kept.editorDrafts };
+};
 
 /** A section document only lives while that section still has edits. */
 function pruneDocuments<T>(documents: Partial<Record<EditSection, T>>, edits: Record<string, PendingEdit>): Partial<Record<EditSection, T>> {
@@ -142,6 +159,14 @@ function applyStage(edits: Record<string, PendingEdit>, input: StageInput, count
 }
 
 export function pendingReducer(state: PendingState, action: PendingAction): PendingState {
+  const next = reduce(state, action);
+  if (next.documentHistory && (action.type === "document" || !documentsOf.has(next.edits))) {
+    documentsOf.set(next.edits, { documents: next.documents, documentSources: next.documentSources, editorDrafts: next.editorDrafts });
+  }
+  return next;
+}
+
+function reduce(state: PendingState, action: PendingAction): PendingState {
   switch (action.type) {
     case "stage": {
       const id = editId(action.edit.section, action.edit.key);
@@ -186,12 +211,14 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
     case "undo": {
       const previous = state.past[state.past.length - 1];
       if (!previous) return state;
-      return { ...state, edits: previous, past: state.past.slice(0, -1), future: [state.edits, ...state.future], lastKey: null };
+      return withDocuments({ ...state, edits: previous, past: state.past.slice(0, -1), future: [state.edits, ...state.future], lastKey: null });
     }
+    case "checkpoint":
+      return state.lastKey === null ? state : { ...state, lastKey: null };
     case "redo": {
       const [next, ...rest] = state.future;
       if (!next) return state;
-      return { ...state, edits: next, past: [...state.past, state.edits], future: rest, lastKey: null };
+      return withDocuments({ ...state, edits: next, past: [...state.past, state.edits], future: rest, lastKey: null });
     }
     case "rebase": {
       const scopeChanged = state.identity !== null
@@ -212,6 +239,8 @@ export function pendingReducer(state: PendingState, action: PendingAction): Pend
         } else if (state.documents[edit.section] !== undefined && !sameSource(state.documentSources[edit.section], action.identity)) {
           // A whole-section document serialised from an older version must never be replayed under the new one.
           conflict = { code: "CHANGED_ELSEWHERE", message: "The saved version of this section changed after you started editing. Review the saved contract, then re-enter your changes." };
+        } else if (state.documentHistory && !fresh && conflict?.serverValue !== undefined) {
+          // New workspace: another editor read its own fields again. This one was not among them, so its mark stays.
         } else if (conflict && conflict.code !== "SCOPE_CHANGED" && conflict.code !== "SERVER_REJECTED") {
           conflict = undefined;
         }

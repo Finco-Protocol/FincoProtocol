@@ -1,5 +1,7 @@
 // RC-UX B2/B3 transport contract for GET /v2/model-react/compare.  Every figure is a server-formatted or server-supplied value;
 // nothing in the browser derives a financial number.
+import type { CaseDebt, DebtBasis } from "../analysis/types";
+
 export interface CompareColumn {
   history_id: string; snapshot_id: string; scenario_id: string | null; scenario: string; ran_at: string;
   composite_hash: string; engine_version: string | null; workbook_version?: string | null; state: string;
@@ -23,7 +25,9 @@ export interface AssumptionDifferences {
 export interface ComparePayload {
   ok: true; schema: string; project: { code: string; project_id: string; name: string };
   working_copy: { freshness: string; composite_hash: string | null }; reference_history_id: string;
-  columns: CompareColumn[]; rows: CompareRow[];
+  columns: CompareColumn[]; rows: CompareRow[]; debt_basis: DebtBasis;
+  /** The senior loan of each Run, in column order. */
+  loans: CaseDebt[];
   cashflow: { axis: string; series: CashflowSeries[]; note: string };
   assumptions: AssumptionDifferences;
   semantics: { read_only: boolean; is_a_run: boolean; basis: string };

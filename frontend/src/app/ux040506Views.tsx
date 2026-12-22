@@ -1,3 +1,5 @@
+import { useFramed } from "./frame/layout";
+import { RunWord } from "./frame/Words";
 import { HistoricalFinancingTax } from "./tax/InterestTaxEditor";
 // UX-04/05/06 canonical surface views (CAPEX/OPEX batch editor, Run history, Diagnostics, Trust).
 // The Financing/Revenue editors and the Run action moved to ./workflow in WF-React-2.  Presentation only: every value shown
@@ -227,6 +229,7 @@ export function CostLinesView({ project, reloadKey = 0, onMutated, requestedShee
 // ───────────────────────────── UX-05: Run + history ─────────────────────────────
 
 export function RunsView({ project, showFinancingTax = false }: { project: string; showFinancingTax?: boolean }) {
+  const framed = useFramed();
   const [selected, setSelected] = useState<{ project: string; run: string } | null>(null);
   const fetcher = useCallback(() => fetchRuns(project), [project]);
   const state = useCanonical(fetcher, [project]);
@@ -237,8 +240,8 @@ export function RunsView({ project, showFinancingTax = false }: { project: strin
   return (
     <section className="fm-card fm-section" aria-label="Run history">
       <div className="fm-card-title"><h2>Run history</h2><span>immutable committed evidence</span></div>
-      <p id="run-contract-note" className="fm-info-note">Runs are started with the Run model button in the bar at the top. Saving never starts a Run. If another change was saved since you loaded the page, the Run is refused until you reload, so old inputs are never run silently.</p>
-      <div className="fm-table-wrap">
+      <p id="run-contract-note" className="fm-info-note">Runs are started with the <RunWord /> button in the bar at the top. Saving never starts a Run. If another change was saved since you loaded the page, the Run is refused until you reload, so old inputs are never run silently.</p>
+      <div className="fm-table-wrap" {...(framed ? { role: "region", tabIndex: 0, "aria-label": "Table, scrollable" } : {})}>
         <table className="fm-table">
           <thead><tr><th>Run</th><th>Scenario</th><th>Origin</th><th>Model version</th><th>Saved version</th>{showFinancingTax && <th>Financing evidence</th>}</tr></thead>
           <tbody>
@@ -278,12 +281,13 @@ function readable(value: unknown): string {
 }
 
 function IntegrityEvidence({ integrity }: { integrity: PersistedIntegrity | null }) {
+  const framed = useFramed();
   return <section className="fm-card fm-section" aria-label="Current Run integrity">
-    <div className="fm-card-title"><h3>Current Run integrity</h3><span>{integrity?.overall ?? "UNAVAILABLE"}</span></div>
+    <div className="fm-card-title">{framed ? <h2>Current Run integrity</h2> : <h3>Current Run integrity</h3>}<span>{integrity?.overall ?? "UNAVAILABLE"}</span></div>
     <p className="fm-info-note">Internal consistency of the committed Run only. This is separate from input freshness, reference regression, certificate signing and FINCO Verify.</p>
     <p className="fm-info-note">Run: <RunIdentityLabel snapshotId={asText(integrity?.run_identity?.snapshot_id)} /></p>
     <p className="fm-info-note">Checks: {readable(integrity?.counts)}</p>
-    {integrity?.checks?.length ? <div className="fm-table-wrap"><table className="fm-table">
+    {integrity?.checks?.length ? <div className="fm-table-wrap" {...(framed ? { role: "region", tabIndex: 0, "aria-label": "Table, scrollable" } : {})}><table className="fm-table">
       <thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
       <tbody>{integrity.checks.map((check, index) => <tr key={String(check.check_id ?? index)}>
         <td>{readable(check.title ?? check.check_id)}</td><td>{readable(check.status)}</td>
@@ -294,6 +298,7 @@ function IntegrityEvidence({ integrity }: { integrity: PersistedIntegrity | null
 }
 
 export function DiagnosticsView({ project }: { project: string }) {
+  const framed = useFramed();
   const fetcher = useCallback(() => fetchDiagnostics(project), [project]);
   const state = useCanonical(fetcher, [project]);
   if (state.state === "loading") return <LoadingNote />;
@@ -311,7 +316,7 @@ export function DiagnosticsView({ project }: { project: string }) {
       <StorageStatementUseBanner use={data.integrity?.storage_statement_use} />
       <StorageCashDiagnostics use={data.integrity?.storage_statement_use} />
       <p className="fm-info-note"><strong>Run state: {String(insight.run_state ?? data.run_state)}</strong> · {plain(String(insight.context_note ?? ""))}</p>
-      <div className="fm-table-wrap">
+      <div className="fm-table-wrap" {...(framed ? { role: "region", tabIndex: 0, "aria-label": "Table, scrollable" } : {})}>
         <table className="fm-table">
           <thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
           <tbody>

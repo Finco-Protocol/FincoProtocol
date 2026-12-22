@@ -903,7 +903,40 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
     bridge = _serialize_construction_bridge(clean_run, _fmt_date, _f) if clean_run is not None else None
     if bridge is not None:
         out["construction_bridge"] = bridge
+    kept = getattr(getattr(clean_run, "g2c_result", None), "terminal_cash", None)
+    if kept is not None:
+        out["terminal_cash"] = _serialize_terminal_cash(kept, fs, _fmt_date, _f)
     return out
+
+
+def _serialize_terminal_cash(kept, fs, _fmt_date, _f) -> dict:
+    """Cash kept for coming payments, one row per date, with the balance sheet of every date after operation."""
+    from financial_engine.terminal_cash import after_operation_balances
+
+    last = fs.balance_sheet_periods[-1]
+    cash = sum(float(getattr(last, name, None) or 0.0) for name in (
+        "unrestricted_cash_keur", "dsra_balance_keur", "distribution_account_balance_keur"))
+    balances = {b.balance_date: b for b in after_operation_balances(
+        kept, closing_cash_keur=cash, closing_tax_payable_keur=float(last.net_cit_payable_keur or 0.0),
+        closing_balance_check_keur=float(last.balance_check_keur or 0.0))} if kept.rows_after_operation else {}
+    first_after = max((r.period_index for r in kept.rows if not r.after_operation), default=0) + 1
+    periods = []
+    for number, row in enumerate(kept.rows_after_operation):
+        balance = balances[row.cash_date]
+        periods.append((first_after + number, row, {
+            "total_cash_keur": _f(balance.cash_keur), "net_cit_payable_keur": _f(balance.tax_payable_keur),
+            "balance_check_keur": _f(balance.balance_check_keur)}))
+    return {
+        "method": kept.method_id,
+        "first_shortfall_date": _fmt_date(kept.first_shortfall_date),
+        "first_shortfall_keur": None if kept.first_shortfall_keur is None else _f(kept.first_shortfall_keur),
+        "periods": [{
+            "period_index": index, "date": _fmt_date(row.cash_date), "after_operation": row.after_operation,
+            "opening_cash_keur": _f(row.opening_keur), "cash_needed_keur": _f(row.required_keur),
+            "cash_kept_keur": _f(row.kept_keur), "cash_released_keur": _f(row.released_keur),
+            "payment_keur": _f(row.payment_keur), "closing_cash_keur": _f(row.closing_keur), **extra,
+        } for index, row, extra in [*((r.period_index, r, {}) for r in kept.rows if not r.after_operation), *periods]],
+    }
 
 
 def _status_name(status) -> str | None:

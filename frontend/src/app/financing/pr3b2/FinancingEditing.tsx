@@ -1,3 +1,5 @@
+import { RunWord, SaveWord } from "../../frame/Words";
+import { useFramed } from "../../frame/layout";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchSheetFields, fetchWorkspace } from "../../api";
 import { useOptionalChanges } from "../../editing/ChangesProvider";
@@ -54,6 +56,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const store = useOptionalChanges();
   const dirtyTotal = useDirtyTotal().total;
   const [read, setRead] = useState<SavedRead | null>(null);
+  const framed = useFramed();
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
   const [sponsorReload, setSponsorReload] = useState(0);
@@ -215,7 +218,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     <div className="fin-workflow-status" data-financing-save-hint="true">
       <p role="status"><strong>{financingEdits.length ? `${financingEdits.length} staged for review`
         : studio.freshness === "STALE" ? "Saved inputs · Run to update results" : "Saved inputs"}</strong>
-        <span>Use <strong>Save changes</strong> in the top bar to review and save both cards together. <strong>Run model</strong> is separate.</span></p>
+        <span>Use <strong><SaveWord /></strong> in the top bar to review and save both cards together. <strong><RunWord /></strong> is separate.</span></p>
       <button type="button" className="fm-btn" data-fin-reload-saved="true" disabled={loading}
         title="Read the latest saved terms without discarding staged edits." onClick={reloadSavedValues}>Reload saved values</button>
       {notice && <p className="fin-workflow-read-error" role="alert">{notice}</p>}
@@ -236,14 +239,14 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
         {activePair && <p className="rcm-callout" data-multisenior-active-notice="true">
           <strong>Two saved Senior facilities are active.</strong> Their terms own rates, fees, repayment and maturity. An unchanged commitment is not proof of an unchanged service schedule.</p>}
       </section>
-      <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label="Sponsor funding">
+      <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label={framed ? "Sponsor" : "Sponsor funding"}>
         <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey} termsReloadKey={reloadKey + sponsorReload} onSaved={onSaved}
           onFundingMode={reportSponsor} />
       </section>
     </div>
     <details className="fin-advanced pr3b2" data-financing-advanced="true">
       <summary>Advanced lender settings and facility availability</summary>
-      <p className="pr3b2-note">Existing saved settings remain in force when this section is closed. Editable lender settings use the same Save changes.</p>
+      <p className="pr3b2-note">Existing saved settings remain in force when this section is closed. Editable lender settings use the same <SaveWord />.</p>
       {renderBlocks(advancedScalars, true)}
       {!activePair && <details className="pr3b2-bank" data-fin-target="bankability" data-fin-advanced="true">
         <summary>Advanced lender terms <small>· sizing method, lender case, rates, fees and reserves</small></summary>

@@ -143,6 +143,8 @@ def test_financing_workspace_has_the_six_sections_with_authority_and_closed_stru
     context, page, record, errors = fin_session("rcm-fin-struct")
     open_tab(page, live_server, record.project_code, "overview")
     # FINCO61: no tab strip anywhere; the read-only overview is a Debt overview section.
+    # The closed term sheet card is the last part to load: "none" is counted when the page is complete, not before.
+    page.wait_for_selector("[data-financing-read-layer='true']", state="attached", timeout=30000)
     assert page.locator("[role='tablist'][aria-label='Financing sections'], [data-financing-tab-button]").count() == 0
     assert page.locator("[data-financing-editing='true']").count() == 0
     assert page.locator("[data-senior-pricing='FLAT']").count() == 1 and page.locator("[data-senior-dscr='FLAT_SCALAR']").count() == 1

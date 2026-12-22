@@ -9,20 +9,27 @@
 //    UNKNOWN outcome by re-sending the identical request (idempotent), and never runs the model.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { fetchInputs, fetchWorkspace } from "../api";
+import { fetchInputs, fetchSheetFields, fetchWorkspace } from "../api";
 import type { InputsPayload } from "../types";
 import { publishSaveAll } from "../saveAllBridge";
 import type { WorkspaceExtensionContext, WorkspaceExtensions } from "../workspaceExtensions";
-import { describeDirtyKey, useDirtyTotal, useRegisterDiscard, useReportPending } from "../workflow/workflowShared";
+import { describeDirtyKey, useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending } from "../workflow/workflowShared";
 import { ReviewChangesModal, type ReviewIssue, type SeparateEditor } from "./ReviewChangesModal";
 import {
   BALANCING_CHOOSE_ONE, BALANCING_PCT_FIELD, balancingResolutions, isDualBasisMessage, readBalancing, type BalancingResolution, type SavedLookup,
 } from "./balancingBasis";
 import { ChangesProvider, useChanges } from "./ChangesProvider";
-import type { EditIdentity, EditSection } from "./pendingEdits";
-import { buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
+import { EDIT_SECTIONS, type EditIdentity, type EditSection } from "./pendingEdits";
+import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
 import { createSaveAllSession } from "./saveAllSession";
+import { SINGLE_FIELDS, SingleFieldWriter, isSingleField } from "./SingleFieldWriter";
 import { postSaveAll } from "./saveAllApi";
+import { missingFromSections } from "../frame/count";
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { publishCombinedSave, rememberOwnSave, separateWriter, useHeaderSave, WRITER_ORDER, type CheckResult } from "../frame/writers";
+import { sameDecimalText } from "../costLinePayload";
+import type { SaveAllRequest } from "./saveAll";
 
 const toIdentity = (c: WorkspaceExtensionContext): EditIdentity => ({
   projectId: c.projectId, workbookVersion: c.workbookVersion, contentHash: c.contentHash,
@@ -41,10 +48,15 @@ const sectionsOfDirtyKey = (key: string): EditSection[] =>
       : key === "cost-lines-capex" ? ["capex"]
         : key === "cost-lines-opex" ? ["opex"]
           : key === "opex-base" ? ["inputs"]          // the six OPEX base amounts are canonical cells staged in the "inputs" section
+          : key === "workspace-drafts" ? [...EDIT_SECTIONS]   // new workspace: staged changes of an editor that is not on screen
             : [];
 
 function DirtyBridge() {
   const changes = useChanges();
+  const framed = useFramed();
+  const { breakdown } = useDirtyTotal();
+  // New workspace: moving between pages keeps staged changes, so the Run gate and the leave guard count the ones no open editor reports.
+  useReportDirty("workspace-drafts", framed ? missingFromSections(changes.total, breakdown) : 0);
   const registerDiscard = useRegisterDiscard();
   const revert = useRef(changes.revertSection);
   revert.current = changes.revertSection;
@@ -93,6 +105,10 @@ function savedLookupFrom(payload: InputsPayload | null): SavedLookup | null {
   return (fieldId) => values.get(fieldId);
 }
 
+const FIELD_LISTS = new Set(["project_setup", "debt", "revenue", "tax"]);
+/** One typed value in one field. Whole documents, contracts and cost lines carry their own version, which the server checks. */
+const isScalar = (e: { section: EditSection; key: string }) => (e.section === "inputs" || e.section === "financing") && !DOCUMENT_CELL_KEYS.includes(e.key);
+
 function focusField(fieldId: string, goTo: () => void) {
   const find = () => document.querySelector<HTMLElement>(`[data-field-id="${fieldId}"]`);
   const hit = find();
@@ -110,6 +126,10 @@ function focusField(fieldId: string, goTo: () => void) {
 function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const changes = useChanges();
   const dirtyTotal = useDirtyTotal();
+  const framed = useFramed();
+  const headerSave = useHeaderSave();
+  /** The last request without a usable answer; `Check now` settles exactly this one. */
+  const unanswered = useRef<{ request: SaveAllRequest; url: string; ids: string[]; id: EditIdentity } | null>(null);
   const capability = useSaveAllCapability(context.projectId, context.contentHash);
   const session = useRef(createSaveAllSession());
   const [saving, setSaving] = useState(false);
@@ -137,7 +157,12 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const openReview = useCallback(() => { setIssue(null); setOpen(true); }, []);
   const close = useCallback(() => { if (!inFlight.current) setOpen(false); }, []);
 
-  const separate = useMemo(() => separateEditors(dirtyTotal.breakdown, dirtyTotal.pendingKeys), [dirtyTotal.breakdown, dirtyTotal.pendingKeys]);
+  const separate = useMemo(() => {
+    const listed = separateEditors(dirtyTotal.breakdown, dirtyTotal.pendingKeys);
+    // New workspace: the one Save writes these too, right after the changes above.
+    return framed ? listed.filter((e) => e.key !== "sheet-revenue" && e.key !== "workspace-drafts").map((e) => ({ ...e, blocking: false,
+      hint: separateWriter(e.key) || e.key === "revenue-curves" ? "Saved by the same Save, after the changes above." : "Finish or cancel this on its page. Save does not include it." })) : listed;
+  }, [dirtyTotal.breakdown, dirtyTotal.pendingKeys, framed]);
   const balancing = useMemo(() => readBalancing(changes.edits, savedLookupFrom(savedInputs), serverDual), [changes.edits, savedInputs, serverDual]);
   // A server refusal about the balancing basis is only "current" while one of its two inputs is still in the staged set or still conflicting.
   useEffect(() => { if (serverDual && balancing.state === "server" && !balancing.pct.staged && !balancing.perMwh.staged) setServerDual(false); }, [serverDual, balancing]);
@@ -157,47 +182,116 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     : changes.blocking
     ?? (balancing.state === "proven" ? BALANCING_CHOOSE_ONE : null);
 
-  const save = useCallback(async () => {
-    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) return;
-    // Live guard (same turn as a keystroke in a separately-saved editor, before React re-rendered the disabled button).
-    const live = dirtyTotal.getLiveState();
-    if (separateEditors(live.breakdown, live.pendingKeys).some((e) => e.blocking)) {
-      setIssue({ kind: "rejected", message: "A separately saved editor has unsaved or unresolved changes. Save or discard it first." });
-      return;
-    }
-    const id = changes.identity;
-    if (id.projectId !== context.projectId || id.contentHash !== context.contentHash || id.activeScenario !== context.activeScenario) {
-      setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
-      return;
-    }
-    const built = buildSaveAllRequest(changes.state, id, availability.csrfToken, "pending");
-    if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return; }
-    const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
-    inFlight.current = true; setSaving(true); setIssue(null);
-    const ids = changes.edits.map((e) => e.id);
-    let outcome: SaveAllOutcome;
-    try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
+  const latest = useRef(changes); latest.current = changes;
+  /** After a refusal for an older version: mark every changed field that someone else changed too, so it is never replaced unseen. */
+  const unchecked = useRef(false);
+  const markMoved = useCallback(async () => {
+    unchecked.current = true;
+    // Fields outside the assumption grid (financing terms, choices, project name) are read from their own lists, by the first part of the id.
+    const sheets = Array.from(new Set(latest.current.edits.filter(isScalar).map((e) => e.key.split(".")[0]))).filter((s) => FIELD_LISTS.has(s));
+    const [read, lists] = await Promise.all([fetchInputs(context.projectId), Promise.all(sheets.map((s) => fetchSheetFields(context.projectId, s))), context.onRefetch()]);
+    const now = latest.current;
+    if (!now.identity || !("ok" in read) || read.ok !== true) return;
+    const fields = new Map<string, string>();
+    for (const list of lists) if ("ok" in list && list.ok === true) for (const f of list.fields) fields.set(f.field_id, String(f.value ?? ""));
+    const grid = savedLookupFrom(read);
+    const saved = (key: string) => fields.get(key) ?? grid?.(key);
+    // Every such value must have been read; one that was not keeps the Save closed.
+    unchecked.current = now.edits.some((e) => isScalar(e) && saved(e.key) === undefined);
+    now.rebase(now.identity, Object.fromEntries(now.edits.flatMap((e) => {
+      const value = isScalar(e) ? saved(e.key) : undefined;
+      return value === undefined ? [] : [[e.id, { value: value.trim().toLowerCase() === e.baseline.trim().toLowerCase() || sameDecimalText(value, e.baseline) ? e.baseline : value }]];
+    })));
+  }, [context]);
+
+  /** Applies a definitive or missing answer. The one place that decides what a combined save did. */
+  const settle = useCallback((outcome: SaveAllOutcome, ids: string[], id: EditIdentity): StepResult => {
+    if (outcome.kind !== "unknown") { session.current.settle(); unanswered.current = null; }
     if (outcome.kind === "saved") {
-      session.current.settle();
-      changes.committed(ids, { ...id, contentHash: outcome.contentHash || id.contentHash });
+      const hash = outcome.contentHash || id.contentHash;
+      rememberOwnSave(hash);
+      changes.committed(ids, { ...id, contentHash: hash });
       setServerDual(false);
+      setIssue(null);
       setOpen(false);
-      setToast("Saved. Run model to update results.");
+      if (!framed) setToast("Saved. Run model to update results.");
       context.onCommitted();
-    } else if (outcome.kind === "stale") {
-      session.current.settle();
+      return { kind: "saved", hash };
+    }
+    if (outcome.kind === "stale") {
       setIssue({ kind: "stale", message: `${outcome.message} Your changes are kept; reload the saved version and review them.` });
-      void context.onRefetch();
-    } else if (outcome.kind === "rejected") {
-      session.current.settle();
+      if (!framed) void context.onRefetch();         // the new workspace reads and marks before the Save ends, see `answered`
+      return { kind: "refused", message: `${outcome.message} Your changes are kept.` };
+    }
+    if (outcome.kind === "rejected") {
       changes.markRejected(Object.fromEntries(Object.entries(outcome.conflicts).map(([rowId, c]) => [rowId, { code: "SERVER_REJECTED" as const, message: c.message }])));
       const dual = isDualBasisMessage(outcome.message) || isDualBasisMessage(outcome.code);
       setServerDual(dual);
       setIssue({ kind: dual ? "balancing" : "rejected", message: outcome.message, code: outcome.code });
-    } else {
-      setIssue({ kind: "unknown", message: outcome.message });     // the attempt is kept: confirming again re-sends the identical request
+      return { kind: "refused", message: outcome.message };
     }
-  }, [availability, changes, context, blockedReason, dirtyTotal]);
+    setIssue({ kind: "unknown", message: outcome.message });     // the attempt is kept: confirming again re-sends the identical request
+    return { kind: "unknown", message: outcome.message };
+  }, [changes, context, framed]);
+
+  /** Ends a save. After a refusal for an older version it ends only when every value changed on both sides is marked. */
+  const answered = useCallback(async (outcome: SaveAllOutcome, ids: string[], id: EditIdentity): Promise<StepResult> => {
+    const result = settle(outcome, ids, id);
+    if (framed && outcome.kind === "stale") await markMoved();
+    return result;
+  }, [settle, framed, markMoved]);
+
+  const save = useCallback(async (): Promise<StepResult> => {
+    if (framed && unchecked.current) {
+      await markMoved();
+      return { kind: "refused", message: unchecked.current ? "The saved values could not be read. Your changes are kept." : "The saved values were read again. Look at your changes, then save." };
+    }
+    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) {
+      return { kind: "refused", message: blockedReason ?? "The project is being read again. Try again in a moment." };
+    }
+    // Live guard (same turn as a keystroke in a separately-saved editor, before React re-rendered the disabled button).
+    const live = dirtyTotal.getLiveState();
+    if (!framed && separateEditors(live.breakdown, live.pendingKeys).some((e) => e.blocking)) {
+      setIssue({ kind: "rejected", message: "A separately saved editor has unsaved or unresolved changes. Save or discard it first." });
+      return { kind: "refused", message: "A separately saved editor has unsaved or unresolved changes." };
+    }
+    const id = changes.identity;
+    if (id.projectId !== context.projectId || id.contentHash !== context.contentHash || id.activeScenario !== context.activeScenario) {
+      setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
+      return { kind: "refused", message: "The changes belong to a different saved version of the project. Review them." };
+    }
+    const built = buildSaveAllRequest(framed ? { ...changes.state, edits: Object.fromEntries(Object.entries(changes.state.edits).filter(([, e]) => !isSingleField(e.key))) }
+      : changes.state, id, availability.csrfToken, "pending");
+    if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return { kind: "refused", message: built.reason }; }
+    const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
+    inFlight.current = true; setSaving(true); setIssue(null);
+    const ids = changes.edits.filter((e) => !framed || !isSingleField(e.key)).map((e) => e.id);
+    unanswered.current = { request, url: availability.url, ids, id };
+    let outcome: SaveAllOutcome;
+    try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
+    return await answered(outcome, ids, id);
+  }, [availability, changes, context, blockedReason, dirtyTotal, framed, answered, markMoved]);
+
+  /** After a missing answer: read the saved version. Unchanged = the request did not arrive. Changed = ask the server for the outcome of
+   *  the very same request (its id is remembered with the save, so it can never be written twice). */
+  const check = useCallback(async (): Promise<CheckResult> => {
+    const sent = unanswered.current;
+    if (!sent) return { kind: "not_saved" };
+    const read = await fetchWorkspace(sent.id.projectId);
+    if (!("ok" in read) || read.ok !== true) return { kind: "unknown", message: "The saved project could not be read." };
+    if (read.workbook.composite_hash === sent.id.contentHash) {
+      unanswered.current = null; setIssue(null);
+      return { kind: "not_saved" };
+    }
+    const result = await answered(await postSaveAll(sent.url, sent.request), sent.ids, sent.id);
+    return result.kind === "refused" ? { kind: "not_saved", message: result.message } : result;
+  }, [answered]);
+
+  useEffect(() => {
+    if (!framed) return undefined;
+    publishCombinedSave({ ready: capability !== null, blocked: changes.total === 0 ? null : blockedReason, save, check, review: openReview });
+    return () => publishCombinedSave(null);
+  }, [framed, capability, changes.total, blockedReason, save, check, openReview]);
 
   const resolve = useCallback((r: BalancingResolution) => {
     const staged = changes.edits.find((e) => e.key === r.zeroField);
@@ -222,13 +316,14 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   // Nothing left to review (for example after Undo / Discard of the last edit): the review closes.
   useEffect(() => { if (open && changes.total === 0 && separate.length === 0 && !issue && !saving) setOpen(false); }, [open, changes.total, separate.length, issue, saving]);
 
-  const confirmLabel = issue?.kind === "unknown" ? `Retry save (${changes.total})` : `Save ${changes.total} change${changes.total === 1 ? "" : "s"}`;
+  const confirmLabel = framed ? "Save" : issue?.kind === "unknown" ? `Retry save (${changes.total})` : `Save ${changes.total} change${changes.total === 1 ? "" : "s"}`;
   return (
     <>
+      {framed && SINGLE_FIELDS.map((fieldId, i) => <SingleFieldWriter key={fieldId} context={context} fieldId={fieldId} order={WRITER_ORDER.singleFields + i} onMoved={markMoved} />)}
       {open && (
         <ReviewChangesModal edits={changes.edits} total={changes.total} canUndo={changes.canUndo} canRedo={changes.canRedo} saving={saving}
           blockedReason={blockedReason} separate={separate} issue={issue} balancing={balancing} resolutions={resolutions} confirmLabel={confirmLabel}
-          onConfirm={() => void save()} onCancel={close} onRevert={changes.revert} onRevertSection={changes.revertSection}
+          onConfirm={() => { if (framed && headerSave) { setOpen(false); headerSave(); } else void save(); }} onCancel={close} onRevert={changes.revert} onRevertSection={changes.revertSection}
           onUndo={changes.undo} onRedo={changes.redo} onDiscardAll={() => { changes.discardAll(); setIssue(null); setServerDual(false); }}
           onResolve={resolve} onFocusField={goToField} />
       )}

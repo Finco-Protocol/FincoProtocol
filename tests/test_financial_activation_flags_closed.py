@@ -39,6 +39,9 @@ KNOWN_CLOSED = {
     ("app/v2/bess_candidate_router.py", "CANDIDATE_UI_ENABLED"),
     ("app/workbook/quarterly_frequency_config.py", "ACTIVATION_ENABLED"),
     ("app/workbook/junior_debt_config.py", "ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "TERMINAL_CASH_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_ACTIVATION_ENABLED"),
     ("domain/revenue/advanced_products.py", "ACTIVATION_ENABLED"),
 }
 

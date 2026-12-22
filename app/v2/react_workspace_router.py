@@ -146,10 +146,19 @@ async def react_workspace_library(request: Request, search: str = "", page: int 
 # ───────────────────────────── presentation helpers ─────────────────────────────
 
 # Pilot tier is the Financial Owner's stated release posture (Overnight B brief): Solar and Wind are the
-# institutional pilot candidates; Data Center and EV Charging are previews; Storage (BESS) stays closed.
-# It is presentation copy only: capability, runnable and limitations come from the canonical registry.
+# institutional pilot candidates; Data Center and EV Charging are previews; Storage is LIVE for its present scope
+# (standalone grid-merchant battery, owner decision 2026-12-22). It is presentation copy only: a tier opens no feature.
+# Capability, runnable and limitations come from the canonical registry.
 _PILOT_TIER = {"solar": "PILOT_CANDIDATE", "wind": "PILOT_CANDIDATE",
-               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "PREVIEW"}
+               "data_center": "PREVIEW", "ev_charging": "PREVIEW", "storage": "LIVE"}
+
+# Tiers whose projects are created without the preview acknowledgement. Every other tier, known or not, still needs it.
+_NO_ACKNOWLEDGEMENT_TIERS = frozenset({"PILOT_CANDIDATE", "LIVE"})
+
+
+def needs_preview_acknowledgement(tier: Any) -> bool:
+    """Whether creating a project of this release tier needs the explicit preview acknowledgement (fail-closed)."""
+    return tier not in _NO_ACKNOWLEDGEMENT_TIERS
 
 
 def _vertical_scope(record) -> dict[str, Any]:

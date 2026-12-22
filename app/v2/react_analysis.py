@@ -187,6 +187,7 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
     if refused is not None:
         return refused
     from app.services import sensitivity_matrix as svc  # noqa: F401  (imported here so a failure is typed below)
+    from app.services.case_debt import basis_of, debt_view
     from app.v2.output_metric_projection import KPI_CATALOG, _apply_fmt, _safe_float
     from app.v2.sensitivity_matrix_projection import (
         DRIVERS, MatrixRequestError, drivers_for, format_delta, level_label, parse_levels,
@@ -230,11 +231,12 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
         rows.append({"index": i, "level": level, "label": level_label(spec, level), "is_base": level == 0, "status": status,
                      "reason": reason, "input": {"text": evidence.get("text", ""), "original": evidence.get("original"),
                                                  "shocked": evidence.get("shocked"), "unit": spec.unit_label},
-                     "values": cells})
+                     "values": cells, "debt": debt_view(state["cell_outputs"].get((i, 0)))})
     return _json({
         "ok": True, "kind": "strip", "vertical": _vertical_json(record),
         "driver": _driver_json(spec), "levels": [{"value": v, "label": level_label(spec, v)} for v in axis],
         "columns": columns, "rows": rows,
+        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
         "base": {"status": base_status, "reason": base_reason,
                  "values": {k: {"raw": v, "display": _apply_fmt(v, catalog[k][3]) if v is not None else "—"} for k, v in base_values.items()}},
         "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("OK", "FAILED", "UNAVAILABLE")},
@@ -270,8 +272,14 @@ async def react_sensitivity_matrix(request: Request, project: str, driver_a: str
     view = build_matrix(spec_a=spec_a, spec_b=spec_b, levels_a=axis_a, levels_b=axis_b, metric_key=metric,
                         cell_outputs=state["cell_outputs"], base_output=state["base_output"], threshold=limit,
                         shock_info=state["evidence"])
+    from app.services.case_debt import basis_of
+    from app.v2.output_metric_projection import case_loan
+
+    for cell in view["cells"]:          # the loan and the DSCR of the same run the cell's metric comes from
+        cell["debt"] = case_loan(state["cell_outputs"].get((cell["i"], cell["j"])))
     run = dict(state["run"], completed=view["counts"]["OK"], failed=view["counts"]["FAILED"], unavailable=view["counts"]["UNAVAILABLE"])
     return _json({"ok": True, "kind": "matrix", "vertical": _vertical_json(record), "matrix": _jsonable(view), "run": run,
+                  "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
                   "provenance": "Each cell is the original run_project result with BOTH shocks applied to the inputs; "
                                 "single-driver deltas are never added and nothing was saved."})
 

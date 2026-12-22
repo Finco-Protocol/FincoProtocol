@@ -19,6 +19,7 @@
               data-testid="matrix-cell" data-a="{{ c.i }}" data-b="{{ c.j }}" data-status="{{ c.status }}" data-threshold="{{ c.threshold_status }}"
               tabindex="0" title="A: {{ c.inputs.A.text if c.inputs and c.inputs.A else c.label_a }} | B: {{ c.inputs.B.text if c.inputs and c.inputs.B else c.label_b }}">
             <span class="v2-matrix-value">{{ c.display if c.status == 'OK' else c.status }}</span>
+            {% if c.debt and c.debt.status == 'DEBT' %}<small class="d-muted" data-loan-cell>Loan {{ c.debt.loan }}, last repayment {{ c.debt.last_repayment }}, Min DSCR {{ c.debt.min_dscr or 'not available' }}</small>{% elif c.debt %}<small class="d-muted" data-loan-cell>{{ c.debt.loan }}</small>{% endif %}
             {% if c.status == 'OK' %}<span class="d-muted">{{ c.delta_display }}{% if c.delta_pct %} · {{ c.delta_pct }}{% endif %}</span>{% endif %}
             {% if c.threshold_status in ('PASS','FAIL') %}<span class="v2-matrix-flag">{{ '✓ PASS' if c.threshold_status == 'PASS' else '✗ FAIL' }}</span>{% endif %}
             {% if c.status != 'OK' and c.reason %}<span class="d-muted" data-testid="matrix-cell-reason">{{ c.reason }}</span>{% endif %}
@@ -27,6 +28,7 @@
       {% endfor %}
       </tbody>
     </table>
+    {% include "partials/_loan_basis.html" %}
   </div>
   <p class="d-context" data-testid="matrix-run-summary">
     {{ matrix.run.evaluations }} canonical evaluation(s) in one admitted batch · {{ matrix.run.completed }} of {{ matrix.run.cells }} cells completed ·
