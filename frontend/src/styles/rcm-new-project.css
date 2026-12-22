@@ -51,7 +51,7 @@ a.rx-button { display: inline-flex; align-items: center; text-decoration: none; 
 .rcm-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rcm-card-body { font-size: 12px; color: var(--muted, #526374); }
 .rcm-tier { padding: 1px 6px; border: 1px solid var(--line, #dce3e9); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
-.rcm-tier-pilot_candidate { color: var(--green, #477661); border-color: var(--green, #477661); background: var(--green-soft, #eaf2ed); }
+.rcm-tier-pilot_candidate, .rcm-tier-live { color: var(--green, #477661); border-color: var(--green, #477661); background: var(--green-soft, #eaf2ed); }
 .rcm-tier-preview { color: var(--amber, #76511b); border-color: var(--amber, #76511b); background: var(--amber-soft, #f6f0e4); }
 .rcm-tier-release_closed { color: var(--muted, #526374); }
 .rcm-preview-box {

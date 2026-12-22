@@ -9,6 +9,10 @@ const TIER_TEXT: Record<VerticalScope["pilot_tier"], { badge: string; lead: (nam
     badge: "PILOT CANDIDATE",
     lead: (name) => `${name} is one of the two institutional pilot candidate verticals.`,
   },
+  LIVE: {
+    badge: "LIVE",
+    lead: (name) => `${name} is live for the scope described here.`,
+  },
   PREVIEW: {
     badge: "PREVIEW VERTICAL",
     lead: (name) => `${name} is a preview. It runs on the shared model engine through a vertical adapter, and its validation coverage is narrower than Solar and Wind. Treat results as exploratory, not as a validated full-vertical financial model.`,

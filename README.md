@@ -27,7 +27,7 @@ The current modelling verticals are:
 - Solar and Wind — mature production modelling workflows;
 - Data Center — implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check;
 - EV Charging — implemented modelling workflow (A3.2, canonical reference and working-copy runtime supported);
-- Storage — limited/reference scope (reference viewable; working-copy runtime not released).
+- Storage — live for standalone grid-merchant batteries only (no public API; the reference cannot be cloned).
 
 Solar and Wind are the most mature modules.
 
@@ -84,7 +84,7 @@ Planned infrastructure verticals include:
 - **Telecom infrastructure** — towers, networks, and connectivity assets;
 - **Industrial infrastructure** — long-life industrial and process facilities.
 
-These verticals are roadmap targets, not claims that all asset-specific modules are already implemented. Solar and Wind are mature production modelling workflows; Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check; EV Charging is an implemented modelling workflow (A3.2 complete, canonical reference and working-copy runtime supported); Storage remains limited/reference scope (reference viewable; working-copy runtime not released).
+These verticals are roadmap targets, not claims that all asset-specific modules are already implemented. Solar and Wind are mature production modelling workflows; Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check; EV Charging is an implemented modelling workflow (A3.2 complete, canonical reference and working-copy runtime supported); Storage is live for standalone grid-merchant batteries only (no public API; the reference cannot be cloned).
 
 See [docs/RWA_INFRASTRUCTURE.md](docs/RWA_INFRASTRUCTURE.md) for the RWA infrastructure thesis, current engine capabilities, and planned module expansion.
 
@@ -228,7 +228,7 @@ This repository contains only synthetic reference data:
 | --- | --- | --- |
 | Generic Solar Reference | Generic Market A (`XA`) | renewable RWA modelling demonstration |
 | Generic Wind Reference | Generic Market B (`XB`) | renewable RWA modelling demonstration |
-| Generic Storage Reference | Generic Market C (`XC`) | storage / BESS reference capability (view-only; runtime not released) |
+| Generic Storage Reference | Generic Market C (`XC`) | standalone grid-merchant battery modelling demonstration (view-only reference; start a new Storage project to model your own) |
 | Generic Data Center Reference | Generic Market D (`XD`) | data-center RWA modelling demonstration |
 | Generic EV Charging Hub Reference | Generic Market E (`XE`) | EV charging RWA modelling demonstration |
 
@@ -264,7 +264,7 @@ FINCO Model is the current RWA infrastructure modelling surface. FINCO Radar R-L
 
 - deterministic engine outputs are not investment, tax, legal, or credit advice;
 - synthetic reference markets are illustrative and are not jurisdictional tax templates;
-- Solar and Wind are mature production modelling workflows; Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check; EV Charging is an implemented modelling workflow (A3.2 complete); Storage remains limited/reference scope (reference viewable; working-copy runtime not released); further asset-class modules are roadmap items until implemented and validated;
+- Solar and Wind are mature production modelling workflows; Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check; EV Charging is an implemented modelling workflow (A3.2 complete); Storage is live for standalone grid-merchant batteries only (no public API; the reference cannot be cloned); further asset-class modules are roadmap items until implemented and validated;
 - FINCO Model does not require wallet signing, custody, swaps, approvals, or private keys;
 - Radar and Protocol verification remain architecturally separate from the RWA infrastructure modelling engine;
 - a deterministic evidence digest is not proof that external market data is true and is not an on-chain notarization by itself;
@@ -284,7 +284,7 @@ The research roadmap includes financial digital twins, cross-market price truth,
 
 Sanitized corporate codebase under active development and prepared for controlled public release.
 
-**Model:** Solar and Wind are mature production modelling workflows. Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check. EV Charging is an implemented modelling workflow (A3.2 complete, canonical reference and working-copy runtime supported). Storage remains limited/reference scope (reference viewable; working-copy runtime not released).
+**Model:** Solar and Wind are mature production modelling workflows. Data Center is an implemented modelling workflow whose canonical reference passed the A3.1 vertical regression check. EV Charging is an implemented modelling workflow (A3.2 complete, canonical reference and working-copy runtime supported). Storage is live for standalone grid-merchant batteries only (no public API; the reference cannot be cloned).
 
 **Radar / R-LIVE:** R-LIVE V2 is live — registry-driven 13-asset reviewed surface (AAPL, NVDA, AMZN, GOOGL, TSLA, AVGO, NFLX, AMD, DELL, SNAP, INTC, MSFT, META) on Robinhood Chain using a 300-second TWAP with explicit fail-closed freshness policies (block, registry and pool-activity age limits), USDG/USD Chainlink conversion, collection-time history, 1h/24h ranges, STALE last-available UX, and 6 public read-only API routes. Global Radar lands on R-LIVE. Wide admission scan environment-blocked (SCAN_COMPLETE = NO); 13 assets are source-proven.
 

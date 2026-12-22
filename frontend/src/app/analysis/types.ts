@@ -1,7 +1,7 @@
 // Wire types of the RC-M Analysis adapters (app/v2/react_analysis.py, app/v2/react_goal_seek.py).
 // Every value is produced by the canonical sensitivity / goal-seek authorities on the server; the browser calculates nothing.
 
-export type PilotTier = "PILOT_CANDIDATE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
+export type PilotTier = "PILOT_CANDIDATE" | "LIVE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
 export interface VerticalInfo { key: string; public_name: string; pilot_tier: PilotTier; limitations: string[] }
 
 export interface LevelOption { value: number; label: string }

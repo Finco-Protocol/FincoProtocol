@@ -130,8 +130,8 @@ def _record(**kwargs):
     (_record(project_type="Wind", template_source="generic_wind_reference"), "wind", "PILOT_CANDIDATE", True),
     (_record(project_type="Data Center", template_source="generic_data_center_reference"), "data_center", "PREVIEW", True),
     (_record(project_type="EV Charging", template_source="generic_ev_charging_reference"), "ev_charging", "PREVIEW", True),
-    # FINCO53G: Storage is a LIVE limited release (PREVIEW tier); the closed posture is rehearsed in the next test.
-    (_record(project_type="Storage", template_source="generic_storage_reference"), "storage", "PREVIEW", True),
+    # FINCO53G: Storage is a LIVE limited release; the closed posture is rehearsed in the next test.
+    (_record(project_type="Storage", template_source="generic_storage_reference"), "storage", "LIVE", True),
 ])
 def test_vertical_scope_is_read_from_the_capability_registry(record, key, tier, runnable):
     from app.product_capability import capability_by_key

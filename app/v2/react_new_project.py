@@ -199,7 +199,7 @@ class CreateBody(BaseModel):
     technology: str
     country: str
     capacity_mw: float
-    acknowledge_preview: bool = False
+    acknowledge_preview: bool = False                # older browsers still send it; ignored for tiers that need no acknowledgement
 
 
 # ───────────────────────────── canonical readers ─────────────────────────────
@@ -331,6 +331,7 @@ async def react_new_project_options(request: Request):
         return refused
     import uuid
 
+    from app.v2.react_workspace_router import needs_preview_acknowledgement
     from app.workbook.country_options import COUNTRY_OPTIONS
 
     technologies = []
@@ -338,7 +339,7 @@ async def react_new_project_options(request: Request):
         cap = _capability(key)
         creatable, reason = _creatable(key)
         entry: dict[str, Any] = {**cap, "creatable": creatable, "reason": reason,
-                                 "preview_acknowledgement_required": creatable and cap["pilot_tier"] != "PILOT_CANDIDATE"}
+                                 "preview_acknowledgement_required": creatable and needs_preview_acknowledgement(cap["pilot_tier"])}
         if creatable:
             pi = _reference(key)
             entry.update({"template_source": _TECHNOLOGIES[key][0], "default_country": _TECHNOLOGIES[key][1],
@@ -428,6 +429,8 @@ def _demo_budget_exhausted(user_id: str) -> int:
 
 @router.post("/model-react/new-project/create")
 async def react_new_project_create(request: Request):
+    from app.v2.react_workspace_router import needs_preview_acknowledgement
+
     user, refused = _gate(request)
     if refused is not None:
         return refused
@@ -448,7 +451,7 @@ async def react_new_project_create(request: Request):
     if errors:
         return _json({"ok": False, "code": "VALIDATION_FAILED", "errors": errors}, 422)
     cap = _capability(normalised["technology"])
-    if cap["pilot_tier"] != "PILOT_CANDIDATE" and not body.acknowledge_preview:
+    if needs_preview_acknowledgement(cap["pilot_tier"]) and not body.acknowledge_preview:
         return _json({"ok": False, "code": "PREVIEW_ACKNOWLEDGEMENT_REQUIRED",
                       "message": "This technology is a PREVIEW with narrower validation. Acknowledge the limitations to continue."}, 409)
 

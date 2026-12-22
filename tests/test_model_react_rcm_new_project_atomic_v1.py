@@ -279,8 +279,8 @@ def test_the_demo_budget_reads_durable_project_rows(env, monkeypatch):
 
 
 def test_release_closed_and_unknown_technologies_commit_nothing(env, monkeypatch):
-    opts = env.options()                               # FINCO53G released: storage without acknowledgement commits nothing
-    refused = _post(env, opts, technology="storage")
+    opts = env.options()                               # a preview technology without the acknowledgement commits nothing
+    refused = _post(env, opts, technology="data_center")
     assert refused.status_code == 409 and refused.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
     assert find_project_by_create_request(OWNER, opts["request_id"]) is None
     from tests.bess_rollback import close_storage

@@ -84,7 +84,7 @@ export interface VerticalScope {
   public_name: string;
   registry_status: string;
   runnable: boolean;
-  pilot_tier: "PILOT_CANDIDATE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
+  pilot_tier: "PILOT_CANDIDATE" | "LIVE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
   limitations: string[];
   status_note: string;
 }
