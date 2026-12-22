@@ -934,6 +934,14 @@ def _write_capex_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     )
 
 
+def _availability_note(context, factor: str) -> str:
+    """The factor the Run multiplies by; says when the entered yield already contains the loss."""
+    basis = context.yield_loss_basis or ""
+    if basis.startswith("NET_OF_") and factor in basis:
+        return "Already included in the entered yield; applied as 1 so the loss is not counted twice."
+    return "Applied to the entered yield."
+
+
 def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     _write_metadata_block(sheet, bundle, "runtime + template assumptions")
     revenue = bundle.project_inputs.revenue
@@ -962,8 +970,9 @@ def _write_revenue_sheet(sheet, bundle: WorkbookExportBundle) -> None:
     else:
         rows = [
             ("P50 operating hours", bundle.context.operating_hours_p50, "template assumption", "Read-only project context.", K_EUR_FORMAT),
-            ("Plant availability", bundle.context.plant_availability, "template assumption", "Read-only project context.", RATIO_FORMAT),
-            ("Grid availability", bundle.context.grid_availability, "template assumption", "Read-only project context.", RATIO_FORMAT),
+            ("Plant availability", bundle.context.plant_availability, "input assumption", _availability_note(bundle.context, "PLANT"), RATIO_FORMAT),
+            ("Grid availability", bundle.context.grid_availability, "input assumption", _availability_note(bundle.context, "GRID"), RATIO_FORMAT),
+            ("Annual degradation", bundle.project_inputs.technical.pv_degradation, "input assumption", "Compounding, first applied in the second operating year.", RATIO_FORMAT),
             ("PPA tariff EUR/MWh", bundle.context.ppa_tariff_eur_mwh, "template assumption", "Read-only project context.", K_EUR_FORMAT),
             ("PPA term years", bundle.context.ppa_term_years, "template assumption", "Read-only project context.", K_EUR_FORMAT),
             ("PPA index", bundle.context.ppa_index_pct, "template assumption", "Read-only project context.", RATIO_FORMAT),

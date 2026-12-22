@@ -25,6 +25,9 @@ def test_p50_display_uses_typed_factors_even_with_selected_p90():
     assert observed == pytest.approx({
         "capacity_mw": 50, "p50_hours": 1500, "gross_mwh": 75000, "plant_availability": .99,
         "grid_availability": .99, "after_availability_mwh": 73507.5, "degradation_annual": .004,
+        "loss_basis": "GROSS_BEFORE_AVAILABILITY", "loss_basis_explicit": False,
+        "plant_assumption": .99, "plant_explicit": False, "plant_embedded": False,
+        "grid_assumption": .99, "grid_explicit": False, "grid_embedded": False, "degradation_explicit": False,
     })
     # Explicit zero is a model setting, not an unavailable value or restored default.
     at_zero = _basis(replace(settings, plant_availability=0))

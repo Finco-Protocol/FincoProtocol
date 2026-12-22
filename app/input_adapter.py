@@ -1482,6 +1482,12 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
                 raise SnapshotInputError("BESS_DUPLICATE_REVENUE_AUTHORITY: renewable fields are not battery assumptions")
             adapter_snapshot.pop(key, None)
     result = _resolve_user_inputs(base_inputs=_base, **_snapshot_to_dict(adapter_snapshot))
+    # Yield basis, availability and degradation: applied before any config below that validates against generation.
+    from app.workbook.yield_basis import apply_to_inputs as apply_yield_basis
+    try:
+        result = apply_yield_basis(result, snapshot, project_type=project_type)
+    except ValueError as exc:
+        raise SnapshotInputError(str(exc)) from exc
     # OD-TIME-01/v1 explicit versioned date authority (Solar/Wind only; fail-closed on unsupported tech/version).
     # FINCO45B: applied BEFORE every config below that builds a period engine to validate itself (revenue contracts,
     # bankability, quarterly). Applied last, those validators checked a dated project's contracts against the LEGACY

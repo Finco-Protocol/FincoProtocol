@@ -381,6 +381,7 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
     """
     from app.workbook.specs import BindingStatus
     from app.v2.register_path_map import register_path_for_field
+    from app.workbook.yield_basis import FIELD_IDS as YIELD_BASIS_FIELD_IDS, HUMAN_PERCENT_FIELD_IDS
     from app.workbook.registry import (
         DATA_CENTER_FIELD_IDS,
         DC_CAPACITY_LABEL,
@@ -424,7 +425,7 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                 # Storage has no P50 production hours, so the P90-10y production hours derived from them have no meaning
                 # either: the input adapter ignores a saved P90 for native Storage, Save refuses a P90 without a positive
                 # P50, and bess_config.apply_config refuses any non-zero P90 (BESS_STANDALONE_SCOPE_REQUIRED) as a backstop.
-                "project_setup.technical.p90_10y_hours",
+                "project_setup.technical.p90_10y_hours", *YIELD_BASIS_FIELD_IDS,
                 # F-19: a P50-hours capacity factor has no meaning for Storage (no P50 hours input exists there).
                 _CAPACITY_FACTOR_FIELD_ID)):
                 continue
@@ -484,6 +485,9 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                     display_value = f"{float(value):.12g}%"
                 else:
                     display_value = value
+            elif fspec.field_id in HUMAN_PERCENT_FIELD_IDS and value is not None:
+                # Always human percent: 0.4 is 0.4 %, never inferred from magnitude as 40 %.
+                display_value = f"{float(value):.12g}%"
             elif field_type == "pct" and value is not None and not fspec.options:
                 # Other percentage fields retain their existing presentation.
                 try:

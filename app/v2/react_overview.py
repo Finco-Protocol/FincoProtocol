@@ -39,6 +39,7 @@ async def react_overview(request: Request, project: str):
         context.require_binding(context.workspace, context.project_record, context.runtime_result)
         runtime = context.runtime_result
         assumptions = []
+        production_basis = None
         if runtime is not None:
             saved = ProjectInputSet.from_snapshot(thaw_runtime_payload(context.workspace.last_runtime_snapshot))
             # Coercion failures must not quietly render a partial approved input set.
@@ -59,11 +60,15 @@ async def react_overview(request: Request, project: str):
                                     "display": display_value(value), "unit": spec.unit or "",
                                     "value": value if isinstance(value, (int, float)) and not isinstance(value, bool) else None,
                                     "available": value is not None and value != ""})
+            if _vertical_scope(record)["key"] in ("solar", "wind"):
+                from app.v2.effective_production_basis import effective_production_basis
+                production_basis = effective_production_basis(saved)
         payload = {"ok": True, "project": {"code": record.project_code},
                    "snapshot_id": runtime.snapshot_id if runtime is not None else None,
                    "content_hash": context.workspace.last_runtime_composite_hash,
                    "scenario_id": context.workspace.last_runtime_scenario_id,
                    "assumptions": assumptions,
+                   "production_basis": production_basis,
                    "sources_uses": _sources_uses(context, owner, record)}
         context.validate_current()
         return _json(_jsonable(payload))

@@ -111,6 +111,8 @@ class ProjectContext:
     ppa_index_pct: float
     co2_enabled: bool
     co2_price_eur_mwh: float | None
+    # Explicit saved basis of the entered yield (Solar/Wind); None = not entered, availability applied to gross hours.
+    yield_loss_basis: str | None = None
     revenue_items: tuple[dict[str, Any], ...] = field(default_factory=lambda: ())
     opex_items: tuple[dict[str, Any], ...] = field(default_factory=lambda: ())
     opex_detail_items: tuple[dict[str, Any], ...] = field(default_factory=lambda: ())  # hierarchical for detail OPEX tab
@@ -1492,8 +1494,21 @@ def build_project_context_for_record(
                 b08 if c.get("code") == "B.08" else c for c in base.opex_detail_items
             )
 
+    # Solar/Wind production factors come from the inputs the Run used, not from the project template.
+    production_factors: dict[str, Any] = {}
+    effective_technical = getattr(effective_project_inputs, "technical", None)
+    if effective_technical is not None and technology in ("Solar PV", "Wind"):
+        production_factors = {
+            "plant_availability": effective_technical.plant_availability,
+            "grid_availability": effective_technical.grid_availability,
+            "pv_degradation": (effective_technical.pv_degradation
+                               if technology != "Wind" or effective_technical.pv_degradation else None),
+            "yield_loss_basis": str(snapshot.get("yield_loss_basis") or "").strip() or None,
+        }
+
     return replace(
         base,
+        **production_factors,
         code=project_code.upper(),
         name=(snapshot.get("project_name") or project_name),
         company="User-created project record",

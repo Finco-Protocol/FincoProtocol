@@ -148,6 +148,9 @@ def _assert_batch_field_applicable(field_id: str, *, project_type: str, template
 
     template = (template_source or "").strip().lower()
     dc = is_data_center_project_type(project_type) or template == "generic_data_center_reference"
+    from app.workbook.yield_basis import FIELD_IDS as yield_fields
+    if field_id in yield_fields and (project_type or "").strip().lower() not in ("solar", "wind"):
+        raise BatchApplyError("BATCH_FIELD_NOT_APPLICABLE", field_id)
     ev = (project_type or "").strip().lower() in ("ev charging", "ev_charging") or template == "generic_ev_charging_reference"
     if dc and (field_id in DC_RENEWABLE_EXCLUDED_FIELD_IDS or field_id == DC_DERIVED_OPEX_FIELD_ID):
         raise BatchApplyError("BATCH_FIELD_NOT_APPLICABLE", field_id)
@@ -634,12 +637,20 @@ class WorkbookUpdateService:
             snap[validation.spec.snapshot_key] = str(validation.typed_value)
             validate_proposed_p90_p50_snapshot(snap)
 
+        # Yield basis and its factors exist for Solar and Wind only; a value saved elsewhere would refuse every later Run.
+        from app.workbook.yield_basis import FIELD_IDS as _yield_fields, TECHNOLOGIES as _yield_technologies
+        if field_id in _yield_fields and (project_record.project_type or "").strip().lower() not in _yield_technologies:
+            raise FieldValidationError(
+                f"YIELD_BASIS_UNSUPPORTED_VERTICAL: {validation.spec.label} applies to Solar and Wind only.",
+                FieldErrorClass.INVALID)
+
         # --- C1-Q-02 & OD-R04-02: validate proposed PPA book & global P50 cap atomically ---
         if field_id == "revenue.multistream.contracts" or field_id.startswith("project_setup.technical."):
             snap = dict(ws.draft_snapshot or {})
             snap[validation.spec.snapshot_key] = (
                 validation.typed_value.isoformat()
                 if hasattr(validation.typed_value, "isoformat")
+                else "" if validation.typed_value is None      # a cleared optional field, never the text "None"
                 else str(validation.typed_value)
             )
             if (snap.get("rev_multistream_config_json") or "").strip():
