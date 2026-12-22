@@ -44,10 +44,19 @@ from financial_engine.shl.maturity_authority import ShlMaturityContext, current_
 from financial_engine.shareholder_waterfall.contracts import (
     CovenantGatedWaterfallPeriod,
     CovenantGatedWaterfallResult,
+    TerminalCashWaterfallResult,
     DistributionGateStatus,
     ReserveSupportGateStatus,
     ShlScheduleReconciliation,
 )
+from financial_engine.terminal_cash import (
+    TerminalCashError,
+    TerminalCashPolicy,
+    build_terminal_cash_result,
+    outside_axis_tax_payments,
+    release_after_keeping,
+)
+from financial_engine.terminal_cash.model import TOLERANCE_KEUR as TERMINAL_CASH_TOLERANCE_KEUR, required_by_period
 from financial_engine.sponsor_returns.contracts import ReturnMetricStatus
 from financial_engine.sponsor_returns.model import compute_gated_sponsor_return_metrics
 from financial_engine.project_returns.model import (
@@ -397,11 +406,62 @@ def _validated_dsra_periods_by_index(
     return indexed
 
 
+def _require_terminal_cash_scope(project_inputs: ProjectInputs, policy: object) -> None:
+    """The method covers wind and solar; anything it was not designed for is refused before calculation."""
+    if not isinstance(policy, TerminalCashPolicy):
+        raise TypeError("terminal_cash must be TerminalCashPolicy")
+    if getattr(project_inputs.technical, "bess_native_config_json", "") or getattr(
+            project_inputs.technical, "bess_enabled", False):
+        raise TerminalCashError("TERMINAL_CASH_STORAGE_NOT_SUPPORTED", "the method covers wind and solar only")
+    accounting = getattr(project_inputs, "distribution_accounting_policy", None)
+    if accounting is not None and getattr(accounting, "enabled", False):
+        raise TerminalCashError(
+            "TERMINAL_CASH_DIVIDEND_LIMIT_NOT_SUPPORTED",
+            "cash held by an accounting dividend limit is not yet combined with cash kept for coming payments")
+    if current_attempt() is not None:
+        raise TerminalCashError(
+            "TERMINAL_CASH_MATURITY_CANDIDATE_NOT_SUPPORTED",
+            "the closed final-state maturity candidate does not settle kept cash")
+
+
+def _terminal_cash_payments(project_inputs: ProjectInputs, model_result: ProjectModelResult, policy) -> tuple:
+    """Dated tax after operation of the current state. No contract is built when nothing is unpaid."""
+    tax_schedules = model_result.tax_and_cfads
+    unpaid = 0.0 if tax_schedules is None else float(tax_schedules.terminal_unpaid_tax_keur)
+    if unpaid == 0.0:
+        return ()
+    from financial_engine.adapters.tax_inputs import build_tax_contract_from_project_inputs
+
+    contract = build_tax_contract_from_project_inputs(
+        project_inputs, complete_financing_interest_will_be_injected=True)
+    return outside_axis_tax_payments(
+        model_result.periods, contract.policy, tax_schedules.annual_results, unpaid, policy)
+
+
+def _require_interest_not_displaced(da_info, gate_info, gross_by_idx, cash_interest_by_idx) -> None:
+    """Keeping cash must not turn payable shareholder loan interest into new loan principal.
+
+    The loan terms do not say what happens to interest left unpaid because cash was kept, so the run stops instead of
+    capitalising it.
+    """
+    for idx, info in da_info.items():
+        available, release = info[2], info[3]
+        if gate_info[idx][0] in (DistributionGateStatus.LOCKED_DSCR_BELOW_LOCKUP, DistributionGateStatus.LOCKED_COVENANT_GATE):
+            continue                                   # the loan test, not the kept cash, holds this period back
+        displaced = min(max(0.0, available), gross_by_idx.get(idx, 0.0)) - cash_interest_by_idx.get(idx, 0.0)
+        if release < available and displaced > TERMINAL_CASH_TOLERANCE_KEUR:
+            raise TerminalCashError(
+                "TERMINAL_CASH_SHL_INTEREST_UNPAID",
+                f"keeping cash for coming payments leaves {displaced:.2f} kEUR of shareholder loan interest unpaid in "
+                f"period {idx}; the loan terms do not allow it to be added to the loan")
+
+
 def run_project_shareholder_waterfall_model(
     project_inputs: ProjectInputs,
     *,
     source_id: str = "",
     baseline_commit_sha: str = "",
+    terminal_cash: "TerminalCashPolicy | None" = None,
 ) -> CovenantGatedWaterfallResult:
     """Compute G2C covenant-gated shareholder waterfall from G2A financing results.
 
@@ -411,7 +471,13 @@ def run_project_shareholder_waterfall_model(
     Policy-defined ordering: gate is UPSTREAM of SHL service.
     DA roll-forward per CF108/CF109/CF110 source formulas.
     BULLET fail-closed: equity=0, metrics=None after underfunded maturity balloon.
+
+    ``terminal_cash`` (default ``None`` = unchanged method): keep the least cash needed for later dated payments, after
+    Senior and the required DSRA and before shareholder loan service and dividends. The Senior schedule is not touched:
+    the changed shareholder loan and its tax effect settle in the same fixed point that already serves lock-ups.
     """
+    if terminal_cash is not None:
+        _require_terminal_cash_scope(project_inputs, terminal_cash)
     # G2C_JUNIOR_DEBT_WATERFALL_NOT_IMPLEMENTED: junior debt service (G95) is modeled
     # as CF95=0 in G2C. If junior debt is configured, the waterfall is unsupported.
     _junior_keur = getattr(project_inputs.financing, "junior_or_other_project_funding_keur", 0.0) or 0.0
@@ -645,6 +711,8 @@ def run_project_shareholder_waterfall_model(
         from financial_engine.shareholder_waterfall.contracts import JuniorWaterfallPeriod
         junior_active = isinstance(financing, JuniorFinancingResult)
         waterfall_period_type = JuniorWaterfallPeriod if junior_active else CovenantGatedWaterfallPeriod
+        if terminal_cash is not None and junior_active:
+            raise TerminalCashError("TERMINAL_CASH_JUNIOR_NOT_SUPPORTED", "the method does not cover junior debt yet")
 
         def junior_row_fields(index, post_senior, *, is_construction=False):
             if not junior_active:
@@ -810,6 +878,23 @@ def run_project_shareholder_waterfall_model(
                 dsra_target_met_by_idx[i] = True
                 # cash_after_dsra_by_idx filled during the gate loop below for NONE/DSRF
 
+        def _coming_payments():
+            """(K by operating period, dated tax after operation) for the current tax, Senior and reserve state."""
+            if terminal_cash is None:
+                return {}, ()
+            payments = _terminal_cash_payments(project_inputs, model_result, terminal_cash)
+            net = {}
+            for p in model_result.periods:
+                if not p.is_operation:
+                    continue
+                i = p.period_index
+                cash = cash_after_dsra_by_idx.get(i, signed_post_senior_by_idx[i])
+                net[i] = cash - dsrf_fee_by_idx.get(i, 0.0)
+            return required_by_period(net, payments), payments
+
+        def _release(idx: int, available: float) -> float:
+            return available if terminal_cash is None else release_after_keeping(available, keep_by_idx[idx])
+
         # J-DSRA: NOT_APPLICABLE for no-junior-debt projects.
         # Gate component E = False (both ending and target = 0).
         j_dsra_target_keur = 0.0
@@ -828,6 +913,7 @@ def run_project_shareholder_waterfall_model(
         gate_info_by_idx: dict[int, tuple] = {}
         da_info_by_idx: dict[int, tuple] = {}  # idx → (opening, inflow, available, release, closing, booleans...)
         gated_cash_all_periods: list[float] = []
+        keep_by_idx, payments_after_operation = _coming_payments()
 
         da_closing_prev: float = 0.0  # DA closing of prior period (F110 in first op period = 0)
 
@@ -903,10 +989,10 @@ def run_project_shareholder_waterfall_model(
                 )
             elif dscr_val is None or not has_senior_ds:
                 # No DSCR available: gate open (no debt to covenant)
-                da_release = da_available  # signed CF109 output
+                da_release = _release(idx, da_available)  # signed CF109 output
                 gate_status = DistributionGateStatus.DSCR_UNAVAILABLE_GATE_OPEN
             else:
-                da_release = da_available  # signed CF109 output
+                da_release = _release(idx, da_available)  # signed CF109 output
                 gate_status = DistributionGateStatus.OPEN
 
             # CF110 = CF108 - CF109: DA closing balance
@@ -918,7 +1004,7 @@ def run_project_shareholder_waterfall_model(
             fcf_for_distribution = da_release  # signed CF109 output when open; 0 when locked
             # covenant_locked: per-period legacy view (positive locked cash this period)
             covenant_locked = max(0.0, da_available) if gate_locked else 0.0
-            cash_shortfall = max(0.0, -(signed_post_senior - dsrf_fee))
+            cash_shortfall = max(0.0, -(signed_post_senior - dsrf_fee if terminal_cash is None else da_available))
 
             gate_info_by_idx[idx] = (gate_status, fcf_for_distribution, covenant_locked, dsrf_fee, signed_post_senior, cash_shortfall, reserve_adjusted_cash)
             da_info_by_idx[idx] = (
@@ -1053,7 +1139,11 @@ def run_project_shareholder_waterfall_model(
                             != ShlInterestDeductibilityMode.FULLY_NON_DEDUCTIBLE
                         ),
                     )
-                    if _initial_reconcile.status == "DIVERGED":
+                    # Kept cash settles to its own tighter tolerance, so a small change is not left unsolved.
+                    if _initial_reconcile.status == "DIVERGED" or (
+                        any(k > 0.0 for k in keep_by_idx.values())
+                        and _initial_reconcile.max_abs_diff_keur > TERMINAL_CASH_TOLERANCE_KEUR
+                    ):
                         from financial_engine.adapters.tax_inputs import build_tax_contract_from_project_inputs
                         from financial_engine.cfads import calculate_canonical_cfads
                         from financial_engine.dsra.contracts import CashDsraInput
@@ -1264,6 +1354,10 @@ def run_project_shareholder_waterfall_model(
                             gate_info_by_idx.clear()
                             da_info_by_idx.clear()
                             gated_cash_all_periods = []
+                            _s2b_prev_keep = keep_by_idx
+                            keep_by_idx, payments_after_operation = _coming_payments()
+                            _s2b_last_keep_delta = max(
+                                (abs(keep_by_idx[i] - _s2b_prev_keep.get(i, 0.0)) for i in keep_by_idx), default=0.0)
                             da_closing_prev = 0.0
                             for period in model_result.periods:
                                 idx = period.period_index
@@ -1313,15 +1407,15 @@ def run_project_shareholder_waterfall_model(
                                         else DistributionGateStatus.LOCKED_COVENANT_GATE
                                     )
                                 elif dscr_val is None or not has_senior_ds:
-                                    da_release = da_available
+                                    da_release = _release(idx, da_available)
                                     gate_status = DistributionGateStatus.DSCR_UNAVAILABLE_GATE_OPEN
                                 else:
-                                    da_release = da_available
+                                    da_release = _release(idx, da_available)
                                     gate_status = DistributionGateStatus.OPEN
                                 da_closing = da_available - da_release
                                 fcf_for_distribution = da_release
                                 covenant_locked = max(0.0, da_available) if gate_locked else 0.0
-                                cash_shortfall = max(0.0, -(signed_post_senior - dsrf_fee))
+                                cash_shortfall = max(0.0, -(signed_post_senior - dsrf_fee if terminal_cash is None else da_available))
                                 gate_info_by_idx[idx] = (
                                     gate_status,
                                     fcf_for_distribution,
@@ -1406,9 +1500,16 @@ def run_project_shareholder_waterfall_model(
                                 and _field_converged_local(_s2b_last_ret_delta, 0.0, _s2b_abs_tol, _s2b_rel_tol)
                                 and _s2b_last_rat_delta <= _s2b_rel_tol
                                 and _s2b_last_gate_mm == 0
+                                and _s2b_last_keep_delta <= TERMINAL_CASH_TOLERANCE_KEUR
                             ):
                                 break
                         else:
+                            if terminal_cash is not None:
+                                raise TerminalCashError(
+                                    "TERMINAL_CASH_NOT_SETTLED",
+                                    f"tax, shareholder loan and kept cash did not settle in {_s2b_max_iter} steps; "
+                                    f"kept cash still moves by {_s2b_last_keep_delta:.9f} kEUR and the loan balance by "
+                                    f"{_s2b_last_cl_delta:.9f} kEUR")
                             raise ValueError(
                                 "S2B_GATED_SHL_TAX_FIXED_POINT_NOT_CONVERGED: "
                                 f"max_closing_delta_keur={_s2b_last_cl_delta:.12f}; "
@@ -1471,6 +1572,9 @@ def run_project_shareholder_waterfall_model(
                         expected_indices=expected_shl_axis,
                     ))
 
+        if terminal_cash is not None and has_shl:
+            _require_interest_not_displaced(da_info_by_idx, gate_info_by_idx, shl_gross_by_idx, shl_cash_int_by_idx)
+
         # ── Phase 3: Direct SHL schedule reconciliation (S2a invariant guard) ────
         shl_deductible = (
             getattr(tax, "shl_interest_deductibility", ShlInterestDeductibilityMode.FULLY_DEDUCTIBLE)
@@ -1489,6 +1593,12 @@ def run_project_shareholder_waterfall_model(
             "MISSING_EVIDENCE",
             "INVALID_EVIDENCE",
         )
+
+        if terminal_cash is not None and deductible_feedback_active and any(k > 0.0 for k in keep_by_idx.values()):
+            raise TerminalCashError(
+                "TERMINAL_CASH_LOAN_NOT_SETTLED",
+                "the shareholder loan after keeping cash differs from the loan used for tax: "
+                f"{shl_schedule_reconciliation.max_abs_diff_keur} kEUR")
 
         # ── Phase 4: Assemble per-period records ──────────────────────────────────
         waterfall_periods: list[CovenantGatedWaterfallPeriod] = []
@@ -1974,6 +2084,15 @@ def run_project_shareholder_waterfall_model(
     elif _fi_schedule is not None:
         financing = dataclasses.replace(financing, cash_reserve_interest_schedules=_fi_schedule)
 
+    terminal_cash_result = None
+    if terminal_cash is not None:
+        terminal_cash_result = build_terminal_cash_result(
+            policy=terminal_cash,
+            operating_rows=[p for p in waterfall_periods if not p.is_construction],
+            required=keep_by_idx,
+            payments=payments_after_operation,
+        )
+
     # ── Aggregate totals ──────────────────────────────────────────────────────
     total_sc = sum(p.share_capital_contribution_keur for p in waterfall_periods)
     total_sp = sum(p.share_premium_contribution_keur for p in waterfall_periods)
@@ -2077,6 +2196,8 @@ def run_project_shareholder_waterfall_model(
         ),
         shl_maturity_period_index=shl_maturity_idx,
         shl_schedule_reconciliation=shl_schedule_reconciliation.to_dict(),
+        **({} if terminal_cash_result is None else
+           {"terminal_cash_policy": terminal_cash, "terminal_cash_result": terminal_cash_result}),
     )
     valuation_summary = build_decision_complete_valuation_summary(
         project_inputs=project_inputs,
@@ -2085,7 +2206,8 @@ def run_project_shareholder_waterfall_model(
         senior_terminal=return_summary.terminal.senior,
     )
 
-    _result = CovenantGatedWaterfallResult(
+    _result = (CovenantGatedWaterfallResult if terminal_cash_result is None else TerminalCashWaterfallResult)(
+        **({} if terminal_cash_result is None else {"terminal_cash": terminal_cash_result}),
         financing_result=financing,
         distribution_lockup_dscr=distribution_lockup_dscr,
         waterfall_periods=tuple(waterfall_periods),
