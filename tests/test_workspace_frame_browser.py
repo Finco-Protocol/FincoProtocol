@@ -919,12 +919,51 @@ def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server
     assert float(sheet_value(context, live_server, record, CAPACITY)) == 61
 
 
+def rename_there(context, base, record, value):
+    other = elsewhere(context, base, record, "inputs/project")
+    set_field(other, NAME, value)
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    other.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+
+
+def test_a_name_made_of_digits_is_not_read_as_a_number(opened, live_server):  # noqa: F811
+    """"001" and "1" are two names. A lost answer is confirmed only by the name that was sent."""
+    context, page, record = opened(at="inputs/project")
+    set_field(page, NAME, "  001 ")
+    page.route("**/v2/workbook/update", lambda r: r.abort())              # never arrives
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]", timeout=30000)
+    page.unroute("**/v2/workbook/update")
+    rename_there(context, live_server, record, "1")
+    page.locator("[data-check-now]").click()
+    page.wait_for_function("() => !document.querySelector('[data-check-now]')")
+    assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "1" and field(page, NAME).input_value() == "  001 "
+    assert sheet_value(context, live_server, record, NAME) == "1"
+    for _ in range(3):
+        if page.locator("[data-keep-mine]").count():
+            page.locator("[data-keep-mine]").click()
+        page.locator("[data-frame-save]").click()
+        page.wait_for_function("() => !document.querySelector('[data-frame-save]').disabled || document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+        page.wait_for_load_state("networkidle")
+        if page.locator("[data-frame-header]").get_attribute("data-unsaved") == "0":
+            break
+    assert sheet_value(context, live_server, record, NAME) == "001"       # stored without the spaces at both ends, and read as saved
+    set_field(page, NAME, "1")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert sheet_value(context, live_server, record, NAME) == "1"
+
+
 @pytest.mark.parametrize("read", ["slow", "failed"])
 @pytest.mark.parametrize("field_id,page_id,address,mine,theirs", [
     (GEARING, "funding", "financing", "61", "52"), (CAPACITY, "project", "inputs/project", "61", "52"), (NAME, "project", "inputs/project", "Mine", "Theirs"),
-], ids=["gearing", "capacity", "name"])
+    (NAME, "project", "inputs/project", "Mine", "ORIGINAL IN CAPITALS"),
+], ids=["gearing", "capacity", "name", "name-in-capitals"])
 def test_a_field_outside_the_table_is_never_replaced_unseen(opened, live_server, read, field_id, page_id, address, mine, theirs):  # noqa: F811
     context, page, record = opened(at=address)
+    if theirs == "ORIGINAL IN CAPITALS":                                  # another name, though only the letters' size differs
+        theirs = str(sheet_value(context, live_server, record, field_id)).upper()
     set_field(page, field_id, mine)
     other = elsewhere(context, live_server, record, address)
     set_field(other, field_id, theirs)

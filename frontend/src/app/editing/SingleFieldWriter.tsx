@@ -17,7 +17,13 @@ const SHEET = "project_setup";
 export const SINGLE_FIELDS = ["project_setup.identity.project_name", "project_setup.technical.capacity_mw"] as const;
 export const isSingleField = (key: string): boolean => (SINGLE_FIELDS as readonly string[]).includes(key);
 
-const sameText = (a: string, b: string) => a.trim() === b.trim() || sameDecimalText(a, b);
+/** The spaces the server drops from both ends of a text before it stores it (Python's str.strip, which keeps U+FEFF). */
+const SERVER_SPACE = "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+const ENDS = new RegExp(`^${SERVER_SPACE}|${SERVER_SPACE}$`, "g");
+export const storedText = (value: string): string => value.replace(ENDS, "");
+/** Is the stored value the one that was sent? A capacity may be written another way (12.50 and 12.5); a name may not ("001" is not "1"). */
+export const sameStored = (fieldId: string, a: string, b: string): boolean =>
+  storedText(a) === storedText(b) || (fieldId === "project_setup.technical.capacity_mw" && sameDecimalText(a, b));
 
 export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
   context: WorkspaceExtensionContext; fieldId: string; order: number;
@@ -53,7 +59,7 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
     if (mine === undefined || value === undefined) return { kind: "refused", message: "There is nothing to save." };
     const before = await read();
     if (!before) return { kind: "refused", message: "The saved values could not be read. Your change is kept." };
-    if (before.data.save.content_hash !== now.context.contentHash || !sameText(before.value, mine.baseline)) {
+    if (before.data.save.content_hash !== now.context.contentHash || !sameStored(fieldId, before.value, mine.baseline)) {
       await onMoved();
       return { kind: "refused", message: "The project was changed by someone else. Your change is kept. Look at it, then save again." };
     }
@@ -62,7 +68,7 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
     const result = await saveWorkbookField({
       updateUrl: before.data.save.url, project, fieldId, value, sheetId: SHEET,
       workbookVersion: before.data.save.workbook_version, contentHash: before.data.save.content_hash, csrfToken: before.data.save.csrf_token,
-      verifyCommitted: async () => { after = await read(); return after !== null && sameText(after.value, value); },
+      verifyCommitted: async () => { after = await read(); return after !== null && sameStored(fieldId, after.value, value); },
     });
     if ("kind" in result) return { kind: "unknown", message: "The server did not confirm the change." };
     if (!result.ok) {
@@ -81,7 +87,7 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
     if (!attempt) return { kind: "not_saved" };
     const back = await read();
     if (!back) return { kind: "unknown", message: "The saved values could not be read." };
-    if (sameText(back.value, attempt.value)) return { kind: "saved", hash: confirmed(back.data.save.content_hash) };
+    if (sameStored(fieldId, back.value, attempt.value)) return { kind: "saved", hash: confirmed(back.data.save.content_hash) };
     sent.current = null;
     if (back.data.save.content_hash !== attempt.hash) await onMoved();
     return { kind: "not_saved" };

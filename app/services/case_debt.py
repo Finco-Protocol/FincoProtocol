@@ -26,6 +26,7 @@ BASIS_TEXT: dict[str, tuple[str, str]] = {
 }
 _RESIZED_MODES = frozenset({"flat_dscr_sculpted", "gearing_cap"})
 _TOLERANCE_KEUR = 1e-4
+_BALANCE_TOLERANCE_KEUR = 0.01
 _REPAID = frozenset({"EXTINGUISHED_BEFORE_CONTRACTUAL_MATURITY", "EXTINGUISHED_AT_CONTRACTUAL_MATURITY"})
 _log = logging.getLogger(__name__)
 
@@ -37,38 +38,67 @@ def _number(value: Any) -> Optional[float]:
     return number if number == number and abs(number) != float("inf") else None
 
 
+def _iso_day(value: Any) -> Optional[date]:
+    try:
+        return date.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
 def _last_principal_date(result: Mapping[str, Any]) -> Optional[str]:
     """End date of the last period in which the run's own debt schedule repays senior principal."""
     rows = (result.get("debt_schedule") or {}).get("periods") or []
-    dates = [str(r["date"]) for r in rows if (_number(r.get("senior_principal_keur")) or 0.0) > _TOLERANCE_KEUR and r.get("date")]
+    dates = [str(r["date"]) for r in rows if (_number(r.get("senior_principal_keur")) or 0.0) > _TOLERANCE_KEUR and _iso_day(r.get("date"))]
     return max(dates, default=None)
+
+
+def _period_dates(result: Mapping[str, Any]) -> dict[Any, Optional[date]]:
+    """Date of each model period; ``None`` when it is missing, not a date, or recorded twice with different dates."""
+    dates: dict[Any, Optional[date]] = {}
+    for row in (result.get("debt_schedule") or {}).get("periods") or []:
+        period, day = row.get("period"), _iso_day(row.get("date"))
+        dates[period] = day if period not in dates or dates[period] == day else None
+    return dates
+
+
+def _loan_repaid(loan: Mapping[str, Any], dates: Mapping[Any, Optional[date]]) -> tuple[Optional[bool], Optional[date]]:
+    """(repaid, last known principal date) of one entered loan. Repaid needs a complete schedule that agrees with itself."""
+    periods, principal, closing = (list(loan.get(k) or []) for k in ("period_indices", "principal_keur", "closing_keur"))
+    amounts, balances = [_number(a) for a in principal], [_number(b) for b in closing]
+    days = [dates.get(p) for p, amount in zip(periods, amounts) if (amount or 0.0) > _TOLERANCE_KEUR]
+    last = max((d for d in days if d is not None), default=None)
+    aligned = bool(periods) and len(periods) == len(amounts) == len(balances)
+    if aligned and balances[-1] is not None and balances[-1] > _TOLERANCE_KEUR:
+        return False, last
+    commitment = _number(loan.get("commitment_keur"))
+    if not aligned or commitment is None or None in amounts or None in balances or not days or None in days:
+        return None, last
+    in_order = (all(type(p) is int for p in periods) and all(a < b for a, b in zip(periods, periods[1:]))
+                and all(a < b for a, b in zip(days, days[1:])))
+    # each balance is the one before it less the principal, down to zero, and the principal adds up to the loan
+    adds_up = all(abs(before - paid - after) <= _BALANCE_TOLERANCE_KEUR
+                  for before, paid, after in zip(balances, amounts[1:], balances[1:]))
+    possible = all(a >= -_TOLERANCE_KEUR for a in amounts) and all(b >= -_TOLERANCE_KEUR for b in balances)
+    whole = abs(sum(amounts) - commitment) <= _BALANCE_TOLERANCE_KEUR
+    return True if in_order and adds_up and possible and whole else None, last
 
 
 def _entered_loans_repaid(result: Mapping[str, Any], total_keur: float) -> tuple[Optional[bool], Optional[str]]:
     """(repaid, last principal date) of the entered loans, from each loan's own schedule.
 
-    A last payment is not proof that a loan is repaid: that needs its closing balance. ``None`` when a balance is not recorded or
-    the schedules do not cover the whole loan amount.
+    A last payment is not proof that a loan is repaid. ``None`` when a date, a payment or a balance is missing or does not agree with
+    the others, or when the schedules do not cover the whole loan amount.
     """
-    dates = {r.get("period"): r.get("date") for r in (result.get("debt_schedule") or {}).get("periods") or []}
+    dates = _period_dates(result)
     loans = (result.get("financing_evidence") or {}).get("facility_schedules") or []
-    last, repaid, covered = [], [], 0.0
-    for loan in loans:
-        periods, principal, closing = (loan.get(k) or [] for k in ("period_indices", "principal_keur", "closing_keur"))
-        paid = [dates.get(p) for p, amount in zip(periods, principal) if (_number(amount) or 0.0) > _TOLERANCE_KEUR]
-        last += [str(d) for d in paid[-1:] if d]
-        amounts, commitment = [_number(amount) for amount in principal], _number(loan.get("commitment_keur"))
-        end = _number(closing[-1]) if closing and len(closing) == len(periods) == len(principal) else None
-        if end is not None and end > _TOLERANCE_KEUR:
-            repaid.append(False)
-        else:       # zero counts only with a complete schedule: every payment recorded, dated, and together equal to the loan
-            complete = end is not None and end >= -_TOLERANCE_KEUR and None not in amounts and commitment is not None and paid and paid[-1] is not None
-            repaid.append(True if complete and abs(sum(amounts) - commitment) <= 0.01 else None)
-        covered += commitment or 0.0
-    day = max(last, default=None) or _last_principal_date(result)
+    read = [_loan_repaid(loan, dates) for loan in loans]
+    repaid = [r for r, _ in read]
+    last = max((d for _, d in read if d is not None), default=None)
+    day = last.isoformat() if last is not None else _last_principal_date(result)
     if False in repaid:
         return False, day
-    return True if repaid and None not in repaid and abs(covered - total_keur) <= 0.01 else None, day
+    covered = sum(_number(loan.get("commitment_keur")) or 0.0 for loan in loans)
+    return True if repaid and None not in repaid and abs(covered - total_keur) <= _BALANCE_TOLERANCE_KEUR else None, day
 
 
 def case_debt(result: Mapping[str, Any]) -> dict[str, Any]:

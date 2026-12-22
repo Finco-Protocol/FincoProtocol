@@ -22,7 +22,7 @@ import { ChangesProvider, useChanges } from "./ChangesProvider";
 import { EDIT_SECTIONS, type EditIdentity, type EditSection } from "./pendingEdits";
 import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
 import { createSaveAllSession } from "./saveAllSession";
-import { SINGLE_FIELDS, SingleFieldWriter, isSingleField } from "./SingleFieldWriter";
+import { SINGLE_FIELDS, SingleFieldWriter, isSingleField, sameStored } from "./SingleFieldWriter";
 import { postSaveAll } from "./saveAllApi";
 import { missingFromSections } from "../frame/count";
 import { useFramed } from "../frame/layout";
@@ -105,6 +105,9 @@ function savedLookupFrom(payload: InputsPayload | null): SavedLookup | null {
   return (fieldId) => values.get(fieldId);
 }
 
+/** Does the saved value still say what this edit started from? Numbers and choices may be written another way; the project name may not. */
+const unmoved = (key: string, saved: string, baseline: string) => isSingleField(key) ? sameStored(key, saved, baseline)
+  : saved.trim().toLowerCase() === baseline.trim().toLowerCase() || sameDecimalText(saved, baseline);
 const FIELD_LISTS = new Set(["project_setup", "debt", "revenue", "tax"]);
 /** One typed value in one field. Whole documents, contracts and cost lines carry their own version, which the server checks. */
 const isScalar = (e: { section: EditSection; key: string }) => (e.section === "inputs" || e.section === "financing") && !DOCUMENT_CELL_KEYS.includes(e.key);
@@ -200,7 +203,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     unchecked.current = now.edits.some((e) => isScalar(e) && saved(e.key) === undefined);
     now.rebase(now.identity, Object.fromEntries(now.edits.flatMap((e) => {
       const value = isScalar(e) ? saved(e.key) : undefined;
-      return value === undefined ? [] : [[e.id, { value: value.trim().toLowerCase() === e.baseline.trim().toLowerCase() || sameDecimalText(value, e.baseline) ? e.baseline : value }]];
+      return value === undefined ? [] : [[e.id, { value: unmoved(e.key, value, e.baseline) ? e.baseline : value }]];
     })));
   }, [context]);
 

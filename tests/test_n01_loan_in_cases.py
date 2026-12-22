@@ -103,6 +103,31 @@ def test_a_zero_balance_without_a_complete_schedule_is_not_called_repaid(change)
     assert debt_view({"debt": debt})["last_repayment"].startswith("Repayment not confirmed")
 
 
+def _two_payments(result):
+    return result["financing_evidence"]["facility_schedules"][1], result["debt_schedule"]["periods"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda loan, days: days[0].update(date=None), lambda loan, days: days[0].pop("date"),
+    lambda loan, days: days[0].update(date="2031-06-31"), lambda loan, days: days[0].update(date="2032-06-30"),
+    lambda loan, days: days.append({"period": 3, "date": "2031-05-31"}),
+    lambda loan, days: loan.update(period_indices=[3, 3]), lambda loan, days: loan.update(period_indices=[4, 3]),
+    lambda loan, days: loan.update(period_indices=[2, 4]), lambda loan, days: loan.update(period_indices=[4]),
+    lambda loan, days: loan.update(principal_keur=[90.0, -30.0], closing_keur=[-30.0, 0.0]),
+    lambda loan, days: loan.update(principal_keur=[float("nan"), 30.0]), lambda loan, days: loan.update(closing_keur=[45.0, 0.0]),
+    lambda loan, days: loan.update(closing_keur=[None, 0.0]),
+], ids=["no-date", "date-left-out", "not-a-date", "dates-out-of-order", "two-dates-for-a-period", "period-twice", "periods-out-of-order",
+        "period-without-a-date", "fewer-periods", "negative-payment", "not-a-number", "balance-does-not-follow", "balance-missing"])
+def test_an_earlier_payment_that_cannot_be_trusted_leaves_the_repayment_unconfirmed(change):
+    """The last payment is dated and the last balance is zero in every case; the fault is before it."""
+    result = _entered([30.0, 0.0])
+    assert case_debt(result)["fully_repaid"] is True
+    change(*_two_payments(result))
+    debt = case_debt(result)
+    assert debt["fully_repaid"] is None and debt["last_repayment_date"] is None
+    assert not debt_view({"debt": debt})["last_repayment"].startswith("31 Dec")
+
+
 def test_a_loan_that_cannot_be_read_never_fails_the_case():
     from app.services.case_debt import with_debt
     broken = {"financing_evidence": {"senior_debt_evidence": {"status": "RECORDED", "sizing": 5}}}
