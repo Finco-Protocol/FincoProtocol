@@ -16,7 +16,7 @@ from financial_engine.shareholder_waterfall.contracts import CovenantGatedWaterf
 from financial_engine.terminal_cash import (
     TerminalCashError, TerminalCashPolicy, after_operation_balances, release_after_keeping, required_cash,
 )
-from finco_core.inputs import SponsorFundingMode
+from finco_core.inputs import DebtServiceReserveSupportMode, SponsorFundingMode
 from finco_core.inputs._models import SHLRepaymentMethod
 from finco_core.sponsor.xirr import robust_xirr
 from tests.terminal_cash_support import operating, oracle, project, run, tax_paid_later, worst_later_total
@@ -183,6 +183,8 @@ def test_senior_and_reserve_are_served_first_and_locked_cash_is_kept_once():
 # ── shareholder loan and tax ────────────────────────────────────────────────
 
 SLOWER_LOAN = {"cost": (12, 8500.0), "shl_rate": 0.10}
+# The bank facility pays Senior, so the date's own deficit is what fails the loan test there.
+LOCKED_BY_THE_DEFICIT = {"dsra_support_mode": DebtServiceReserveSupportMode.DSRF, "dsrf_commitment_keur": 4000.0}
 
 
 def test_slower_loan_repayment_settles_with_the_tax_it_changes(monkeypatch):
@@ -212,6 +214,8 @@ def test_slower_loan_repayment_settles_with_the_tax_it_changes(monkeypatch):
     pytest.param({"cost": (17, 60000.0)}, id="nothing-left-on-a-date-that-keeps-cash"),
     pytest.param(SLOWER_LOAN, id="kept-cash-pays-only-the-deficit"),
     pytest.param({"clean_shl_repayment_method": SHLRepaymentMethod.BULLET}, id="loan-still-open-on-the-last-day"),
+    pytest.param(LOCKED_BY_THE_DEFICIT | {"cost": (8, 8300.0), "shl_rate": 0.02}, id="deficit-also-fails-the-loan-test"),
+    pytest.param(LOCKED_BY_THE_DEFICIT | {"cost": (8, 8400.0), "shl_rate": 0.10}, id="deficit-also-fails-the-loan-test-10-percent"),
 ])
 def test_loan_interest_left_unpaid_by_kept_cash_is_refused_not_added_to_the_loan(change):
     with pytest.raises(TerminalCashError, match="TERMINAL_CASH_SHL_INTEREST_UNPAID"):
@@ -224,10 +228,13 @@ def test_a_completed_run_adds_no_loan_interest_to_the_loan_on_a_date_that_uses_k
     _check_against_oracle(result)
     assert max(w.shl_closing_balance_keur - b.shl_closing_balance_keur
                for w, b in zip(operating(result), operating(before))) > 100.0
-    for r in (result, run(project())):
+    locked = run(project(cost=(17, 30000.0), lockup_dscr=1.5))      # interest unpaid under a real lock-up stays as it is
+    assert locked.periods_locked_by_dscr > 0
+    for r in (result, run(project()), locked):
         kept = 0.0
         for w, row in zip(operating(r), r.terminal_cash.rows):
-            if kept > TOL or row.kept_keur > TOL:
+            held_back = w.distribution_gate_status is not DistributionGateStatus.OPEN and w.distribution_account_inflow_keur >= 0
+            if (kept > TOL or row.kept_keur > TOL) and not held_back:
                 assert w.shl_pik_keur == pytest.approx(0, abs=TOL), w.cashflow_date
             kept = row.kept_keur
 

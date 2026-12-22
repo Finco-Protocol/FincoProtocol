@@ -309,6 +309,7 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
                     f.principal_keur, f.debt_service_keur, f.closing_keur)],
         }
     if kept is not None:
+        evidence["cash_for_coming_payments_method"] = kept.method_id      # says the section below must be there
         evidence["terminal_cash"] = {
             "method": kept.method_id,
             "after_operation": [{"date": r.cash_date.isoformat(), "opening": _num(r.opening_keur),

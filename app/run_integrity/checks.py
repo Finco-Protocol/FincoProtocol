@@ -441,7 +441,7 @@ def check_no_unfunded_deficit(evidence: Mapping[str, Any], *,
             continue
         funded_shortfalls.append((pidx, -pre_val))
 
-    if _section(evidence, "terminal_cash") is not None or any(c.get("kept_cash") is not None for c in cash):
+    if evidence.get("cash_for_coming_payments_method") or _section(evidence, "terminal_cash") is not None or any(c.get("kept_cash") is not None for c in cash):
         later = _section(evidence, "terminal_cash", "after_operation")
         last_bs = bs_by_period.get(max(bs_by_period, default=-1), {})
         problem = _later_payments(later, last_bs, _last_operating_date(evidence), unfunded_later)

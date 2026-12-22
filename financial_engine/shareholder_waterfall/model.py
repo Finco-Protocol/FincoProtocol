@@ -442,14 +442,16 @@ def _require_interest_not_displaced(da_info, gate_info, gross_by_idx, cash_inter
     """Shareholder loan interest must not become new principal on a date that keeps cash or is paid from kept cash.
 
     The loan terms do not say what happens to interest left unpaid because cash is needed for another payment, so the
-    run stops instead of capitalising it. Interest unpaid on any other date is the present method's own result.
+    run stops instead of capitalising it. Interest unpaid on any other date is the present method's own result. A failed
+    loan test explains unpaid interest only while the date pays for itself: a date in deficit is paid from kept cash.
     """
     kept_before = 0.0
     for idx in sorted(da_info):
-        available, release = da_info[idx][2], da_info[idx][3]
+        net, available, release = da_info[idx][1:4]
         uses_kept_cash = kept_before > TERMINAL_CASH_TOLERANCE_KEUR or max(0.0, available) - release > TERMINAL_CASH_TOLERANCE_KEUR
         kept_before = keep_by_idx.get(idx, 0.0)
-        if gate_info[idx][0] in (DistributionGateStatus.LOCKED_DSCR_BELOW_LOCKUP, DistributionGateStatus.LOCKED_COVENANT_GATE):
+        if net >= -TERMINAL_CASH_TOLERANCE_KEUR and gate_info[idx][0] in (
+                DistributionGateStatus.LOCKED_DSCR_BELOW_LOCKUP, DistributionGateStatus.LOCKED_COVENANT_GATE):
             continue                                   # the loan test, not the kept cash, holds this period back
         unpaid = gross_by_idx.get(idx, 0.0) - cash_interest_by_idx.get(idx, 0.0)
         if uses_kept_cash and unpaid > TERMINAL_CASH_TOLERANCE_KEUR:

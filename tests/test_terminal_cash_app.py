@@ -206,7 +206,8 @@ def _last_payment(e):
     (lambda e: _last_payment(e).update(payment=1.0, closing=_last_payment(e)["opening"] - 1.0), "FAIL"),
     (lambda e: e["terminal_cash"]["after_operation"][0].update(date="1999-01-01"), "FAIL"),
     (lambda e: e["terminal_cash"].pop("after_operation"), "UNAVAILABLE"),
-], ids=["as-recorded", "all-dropped", "one-reduced", "dated-before-the-end", "section-missing"])
+    (lambda e: e.pop("terminal_cash"), "UNAVAILABLE"),
+], ids=["as-recorded", "all-dropped", "one-reduced", "dated-before-the-end", "payments-missing", "section-missing"])
 def test_payments_after_operation_must_pay_exactly_the_tax_still_owed(later_tax_evidence, change, status):
     e = copy.deepcopy(later_tax_evidence)
     assert e["balance_sheet"][-1]["net_cit_payable"] > 1000
