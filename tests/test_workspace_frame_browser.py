@@ -88,11 +88,11 @@ def content_hash(context, base, record):
 
 def stage_tax_limit(page):
     go(page, "tax")
-    box = page.get_by_label(re.compile("Annual interest limit"))
+    box = page.locator("[data-tax-interest='limit']")
     box.wait_for()
     box.click()
-    page.get_by_label("Annual EBITDA share (%)").fill("30")
-    page.get_by_label("Annual threshold (kEUR)").fill("3000")
+    page.locator("[data-tax-interest='ebitda']").fill("30")
+    page.locator("[data-tax-interest='threshold']").fill("3000")
 
 
 def add_contract(page, name="ppa", share="100", price="55"):
@@ -303,7 +303,7 @@ def test_a_second_writer_that_fails_is_reported_as_partly_saved(opened, live_ser
     assert report.get_attribute("data-saved") == "Production" and report.get_attribute("data-not-saved") == "Tax"
     status(page, "Partly saved")
     assert saved_text(context, live_server, record) == "1525"
-    assert page.get_by_label(re.compile("Annual interest limit")).is_checked()
+    assert page.locator("[data-tax-interest='limit']").is_checked()
     assert page.locator("[data-frame-header]").get_attribute("data-unsaved") != "0"
     assert runs(context, live_server, record) == []
     page.unroute(TAX_SAVE)
@@ -661,7 +661,7 @@ def test_tax_terms_continue_after_someone_else_saved_something_else(opened, live
     assert "Save again" in page.locator("[data-save-reason]").inner_text()
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30"
     assert saved_text(context, live_server, record) == "1525"
 
 
@@ -685,9 +685,9 @@ def test_search_does_not_list_a_control_of_a_locked_form(opened, live_server):  
         route.fulfill(response=reply, body=json.dumps({**reply.json(), "editable": False}))
     _, page, _ = opened()
     page.route("**/v2/model-react/tax/interest?*", lock)
-    search(page, "annual interest limit")
+    search(page, "limit the interest")
     page.wait_for_timeout(2500)
-    assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Annual interest limit" in t]
+    assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Limit the interest" in t]
 
 
 def elsewhere(context, base, record, at):
@@ -794,7 +794,7 @@ def test_a_failed_read_keeps_the_page_and_what_is_not_saved(opened, live_server)
     if page.locator("[data-frame-save]").is_enabled():
         page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30" and saved_text(context, live_server, record) == "1525"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30" and saved_text(context, live_server, record) == "1525"
 
 
 def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_server):  # noqa: F811
@@ -802,7 +802,7 @@ def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_serve
     stage_tax_limit(page)
     other = elsewhere(context, live_server, record, "inputs/tax")
     stage_tax_limit(other)
-    other.get_by_label("Annual EBITDA share (%)").fill("20")
+    other.locator("[data-tax-interest='ebitda']").fill("20")
     other.locator("[data-frame-save]").click()
     status(other, "Saved")
     page.route(TAX_SAVE, lambda r: r.abort() if r.request.method == "POST" else r.fallback())
@@ -814,7 +814,7 @@ def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_serve
     assert "20 %" in page.locator("[data-frame-note]").inner_text()
     page.locator("[data-tax-keep]").click()
     page.wait_for_selector("[data-tax-keep]", state="detached")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30"
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
 

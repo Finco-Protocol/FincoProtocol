@@ -702,7 +702,9 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                   categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && CURVE_EDITOR_FIELDS.has(row.field_id))
                     && (row.field_id ? pageOfField(row.field_id, technology) : pageOfGridSection(sec.section_id, technology)) === page) })).filter((cat) => cat.rows.length > 0) }))
                   .filter((sec) => sec.categories.length > 0) } };
-                const grid = pagePayload.grid.sections.length > 0;
+                // The Tax page of these projects shows its two rates itself; everywhere else the table does.
+                const taxRows = pagePayload.grid.sections.flatMap((sec) => sec.categories.flatMap((cat) => cat.rows)).filter((row) => row.field_id.startsWith("tax."));
+                const grid = pagePayload.grid.sections.length > 0 && !(ledgerTechnology && page === "tax");
                 return <div className="wsf-inputs" data-inputs-page={page}>
                   {bench && <div hidden={!onBench || (isStorageProject && bessActive)} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
                     <CostWorkbench project={project} sheet={bench.sheet} view={bench.view} protectedReference={protectedReference}
@@ -718,12 +720,12 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                     <div className="rx-card" id="wf-inputs-timing" data-timing-section="true" data-search-page="project" hidden={!on("project")}>
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
-                  {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} /></div>}
+                  {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} rateRows={taxRows} /></div>}
                   {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
                     <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
                   <div id="wf-inputs-grid" hidden={!grid} tabIndex={-1}>
-                    <CanonicalInputGrid payload={pagePayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
+                    <CanonicalInputGrid payload={grid ? pagePayload : { ...pagePayload, grid: { ...pagePayload.grid, sections: [] } }} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
                   {on("tax") && !grid && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
                   <details className="rx-card" id="wf-inputs-import" hidden={!on("project")} data-inputs-import="true" open={importOpen}
                     onToggle={(event) => setImportOpen((event.currentTarget as HTMLDetailsElement).open)}>

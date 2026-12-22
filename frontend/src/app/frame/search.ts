@@ -25,6 +25,7 @@ const SAME: ReadonlyArray<readonly string[]> = [
   ["gearing", "leverage", "debt share"], ["degradation", "ageing"], ["availability", "losses"], ["co2", "certificates", "guarantees of origin", "carbon"],
   ["senior", "bank loan", "debt", "loan"], ["indexation", "escalation", "rise", "inflation"], ["capacity", "power", "mw"], ["hours", "yield", "production", "p50"],
   ["horizon", "project life", "years"], ["tenor", "loan term", "maturity"], ["battery", "bess", "storage"],
+  ["limit the interest", "annual interest limit", "atad", "deductible"],
 ].map((group) => group.map(plain));
 
 const has = (text: string, word: string) => ` ${text} `.includes(` ${word} `);

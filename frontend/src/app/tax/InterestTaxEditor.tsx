@@ -4,6 +4,8 @@ import {
   useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock,
 } from "../workflow/workflowShared";
 import { useFramed } from "../frame/layout";
+import { ProfitToTax, TaxRates, type TaxRateRow, type UsedRates } from "../frame/TaxPage";
+import { PlainText } from "../frame/PlainText";
 import type { StepResult } from "../frame/saveInOrder";
 import { isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
@@ -62,6 +64,7 @@ type Payload = {
   configured: boolean;
   lock_reason: string | null;
   effective: Config;
+  rates?: UsedRates;
   save: { csrf_token: string; workbook_version: string; content_hash: string; base_token: string };
   run: (EvidenceResponse & { stale: boolean }) | null;
 };
@@ -195,7 +198,9 @@ export function HistoricalFinancingTax({ project, run }: { project: string; run:
   </details>;
 }
 
-export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
+export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved, rateRows = [] }: {
+  /** New workspace: the profit tax rate and the years of losses, edited through the shared pending changes. */
+  rateRows?: TaxRateRow[];
   project: string; scenarioId: string | null; reloadKey: number; onSaved: () => void;
 }) {
   const editorKey = `sheet-tax-interest:${project}:${scenarioId ?? ""}`;
@@ -396,6 +401,43 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved }: {
       return { kind: "not_saved" };
     },
   } : null);
+
+  if (framed) {
+    const off = !payload?.editable || saving || locked;
+    const share = "How much of the shareholder loan interest lowers the tax?";
+    return <div id="wf-inputs-interest-tax" tabIndex={-1} data-interest-tax-editor="true">
+      <section className="wsf-panel" aria-label="What the next run uses">
+        <h2>What the next run uses</h2>
+        {payload?.scenario_edit && <p>Tax of scenario <strong>{payload.scenario_name}</strong>{payload.scenario_override ? "" : ". The interest rules are the same as base until you change them"}.</p>}
+        {notice && <p className={notice.error ? "wsf-alert" : "wsf-ok"} role={notice.error ? "alert" : "status"}><PlainText message={notice.text} /></p>}
+        {locked && <p className="wsf-actions"><button type="button" className="fm-btn" disabled={saving} onClick={() => void reconcile()}>Use the saved terms</button>
+          <button type="button" className="fm-btn" disabled={saving} data-tax-keep="true" onClick={() => void keepMine()}>Keep my terms</button></p>}
+        <div className="wsf-fields"><TaxRates rows={rateRows} used={payload?.rates} disabled={!payload || (!payload.editable && !payload.lock_reason)} /></div>
+        {payload && draft ? <>
+          {payload.lock_reason && <p role="note"><PlainText message={payload.lock_reason} /></p>}
+          <div className="wsf-fields">
+            <label className="wsf-field"><span>{share}</span><select value={draft.mode} disabled={off} data-tax-interest="mode" onChange={(e) => setDraft({ ...draft, mode: e.target.value as Mode })}>
+              <option value="fully_deductible">All of it</option><option value="fully_non_deductible">None of it</option>
+              <option value="custom_deductible_percentage">A share of it</option><option value="subject_to_limitations">What the yearly limit allows</option></select></label>
+            {draft.mode === "custom_deductible_percentage" && <label className="wsf-field"><span>That share <small>%</small></span>
+              <input type="text" inputMode="decimal" disabled={off} value={draft.custom} data-tax-interest="share" onChange={(e) => setDraft({ ...draft, custom: e.target.value })} /></label>}
+          </div>
+          <label className="wsf-tick"><input type="checkbox" checked={draft.enabled} disabled={off} data-tax-interest="limit" onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Limit the interest that lowers the tax each year</label>
+          {draft.enabled && <><div className="wsf-fields">
+            <label className="wsf-field"><span>Share of income less running costs <small>%</small></span><input type="text" inputMode="decimal" disabled={off} value={draft.ebitda} data-tax-interest="ebitda" onChange={(e) => setDraft({ ...draft, ebitda: e.target.value })} /></label>
+            <label className="wsf-field"><span>Always allowed each year <small>k€</small></span><input type="text" inputMode="decimal" disabled={off} value={draft.threshold} data-tax-interest="threshold" onChange={(e) => setDraft({ ...draft, threshold: e.target.value })} /></label>
+          </div><p>The higher of the two amounts applies. Interest above it does not move to later years.</p></>}
+          {payload.editable && <div className="wsf-actions">
+            {payload.configured && !payload.scenario_edit && <button type="button" className="fm-btn" disabled={off} onClick={() => void submit("clear")}>Use the template&apos;s interest rules</button>}
+            {payload.scenario_override && <button type="button" className="fm-btn" disabled={off} onClick={() => void submit("inherit")}>Same as base</button>}
+          </div>}
+        </> : !notice && <p role="status">Loading the tax terms.</p>}
+        <p data-tax-country="none">Rules of a country are not built in. A tax adviser has to confirm the rate and the limits.</p>
+      </section>
+      {payload && <ProfitToTax years={payload.run ? payload.run.evidence?.interest.tax_years ?? [] : undefined} stale={Boolean(payload.run?.stale)} />}
+      {payload?.run && <details className="wsf-panel"><summary>More from the last run: value added tax and legal reserve</summary><FinancingTaxEvidence evidence={payload.run.evidence} /></details>}
+    </div>;
+  }
 
   return <section id="wf-inputs-interest-tax" tabIndex={-1} className="rx-card"
     aria-label="Interest tax assumptions" data-interest-tax-editor="true">
