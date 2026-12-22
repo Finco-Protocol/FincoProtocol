@@ -1,3 +1,6 @@
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, reportEvidence } from "../reportFormatting";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -102,6 +105,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     save: SheetFieldsPayload["save"] | null;
     protectedRef: boolean;
   }>({ state: "loading", raw: "", save: null, protectedRef: true });
+  const framed = useFramed();
   const singleFlight = useSingleFlight();
   const shown = useRef("");
   const requestSeq = useRef(0);
@@ -224,8 +228,9 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     setSelectedHistoryId(targetHistoryId);
   };
 
-  const submit = useCallback(async (action: "save" | "remove") => {
-    if (!data || isHistorical || !data.save || loadingSelection) return;
+  const submitted = useRef<{ agreementId: string; version: number } | null>(null);
+  const submit = useCallback(async (action: "save" | "remove"): Promise<StepResult> => {
+    if (!data || isHistorical || !data.save || loadingSelection) return { kind: "refused", message: "The co-investor terms cannot be saved while a past Run is shown." };
     const saveMeta = {
       agreementId: data.save.saved_agreement_id,
       nextVersion: data.save.next_version,
@@ -235,12 +240,13 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     const csrfToken = data.save.csrf_token;
     if (action === "save") {
       const problems = identityProblems(draft);
-      if (problems.length) { setStatus({ tone: "error", text: `${problems.join(" ")} Nothing was changed.` }); return; }
+      if (problems.length) { setStatus({ tone: "error", text: `${problems.join(" ")} Nothing was changed.` }); return { kind: "refused", message: problems.join(" ") }; }
     }
-    await singleFlight(async () => {
+    return await singleFlight(async (): Promise<StepResult> => {
       setInFlight(true); setStatus(null);
       try {
         const expectedVersion = resolveNextVersion(draft.agreementId, saveMeta);
+        submitted.current = { agreementId: draft.agreementId, version: expectedVersion };
         const body = new URLSearchParams({
           project, csrf_token: csrfToken, content_hash: data.identity.content_hash,
           agreement: action === "save" ? serializeAgreement(draft, saveMeta) : "",
@@ -252,28 +258,46 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         } catch {
           setLocked(true);
           setStatus({ tone: "conflict", text: "Result UNKNOWN — the connection failed before a definitive response. Reload the workspace to see whether the agreement was saved; do not submit again blindly." });
-          return;
+          return { kind: "unknown", message: "The server did not answer." };
         }
         if (response.status >= 500) {
           setLocked(true);
           setStatus({ tone: "conflict", text: "Result UNKNOWN — the server failed while saving. Reload the workspace to reconcile before saving again." });
-          return;
+          return { kind: "unknown", message: "The server failed while saving." };
         }
         if (!response.ok) {
           const failure = await response.json().catch(() => null) as { error?: string } | null;
           setStatus({ tone: response.status === 409 ? "conflict" : "error", text: `${friendlyAgreementError(failure?.error)} Nothing was changed.` });
           if (response.status === 409) void load(null);
-          return;
+          return { kind: "refused", message: friendlyAgreementError(failure?.error) };
         }
         const fresh = await load(null);
         const confirmed = fresh.ok && (action === "remove" ? fresh.data.terms === null
           : fresh.data.terms !== null && fresh.data.terms.agreement_id === draft.agreementId && fresh.data.terms.version === expectedVersion);
-        if (!confirmed) { setLocked(true); setStatus({ tone: "conflict", text: "Result UNKNOWN — the server accepted the request but the fresh read could not confirm it. Reload to reconcile." }); return; }
+        if (!confirmed) { setLocked(true); setStatus({ tone: "conflict", text: "Result UNKNOWN — the server accepted the request but the fresh read could not confirm it. Reload to reconcile." }); return { kind: "unknown", message: "The saved agreement could not be confirmed." }; }
         setStatus({ tone: "ok", text: action === "save" ? "Agreement saved and read back. It is NOT in any Run yet — press Run to produce investor evidence." : "Working agreement removed." });
+        const hash = fresh.ok ? fresh.data.identity.content_hash : undefined;
+        rememberOwnSave(hash);
         onSaved();
+        return { kind: "saved", hash };
       } finally { setInFlight(false); setConfirmRemove(false); }
-    });
+    }) ?? { kind: "refused", message: "A save of the co-investor terms is already in progress." };
   }, [data, isHistorical, loadingSelection, draft, project, load, singleFlight, setLocked, onSaved]);
+  useSeparateWriter(framed ? {
+    key: "sheet-debt-investors", label: "Funding", order: WRITER_ORDER.investors, dirty, hash: data && !loadingSelection ? data.identity.content_hash : null,
+    save: () => submit("save"),
+    check: async () => {
+      const fresh = await load(null);
+      if (!fresh.ok) return { kind: "unknown", message: "The saved agreement could not be read." };
+      setLocked(false); setStatus(null);
+      const sent = submitted.current;
+      if (sent && fresh.data.terms?.agreement_id === sent.agreementId && fresh.data.terms.version === sent.version) {
+        rememberOwnSave(fresh.data.identity.content_hash); onSaved();
+        return { kind: "saved", hash: fresh.data.identity.content_hash };
+      }
+      return { kind: "not_saved" };
+    },
+  } : null);
 
   if (!read) return <section className="rx-card"><p className="rx-boot-loading" role="status">Loading the investor agreement…</p></section>;
   if (!read.ok || !data) return <section className="rx-card" data-investors-state="error"><h3 className="rcm-h3">Investors &amp; sponsor</h3><p className="rx-empty" role="alert">{(read as { message?: string }).message || "The investor view is unavailable right now. Nothing was changed."}</p></section>;
@@ -403,7 +427,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
           {data.draft_warning.advisory_message}
         </p>
       )}
-          <p className="rx-note" data-investors-separate-save="true">The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
+          <p className="rx-note" data-investors-separate-save="true" hidden={framed}>The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
           <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
           <fieldset className="rcm-fieldset" disabled={disabled}>
             <legend>Agreement &amp; holders</legend>
@@ -458,7 +482,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
           </fieldset>
 
           <div className="rcm-actions-row">
-            <button type="button" className="rx-button" data-inv-save="true" disabled={disabled || !dirty} aria-busy={inFlight} onClick={() => void submit("save")}>{inFlight ? "Saving…" : "Save agreement"}</button>
+            {!framed && <button type="button" className="rx-button" data-inv-save="true" disabled={disabled || !dirty} aria-busy={inFlight} onClick={() => void submit("save")}>{inFlight ? "Saving…" : "Save agreement"}</button>}
             <button type="button" className="rx-button rx-button-secondary" data-inv-discard="true" disabled={disabled || !dirty} onClick={() => { setDraft(workingBaseline); setStatus(null); }}>Discard changes</button>
             {data.terms && (!confirmRemove
               ? <button type="button" className="rx-button rx-button-secondary" data-inv-remove="true" disabled={disabled} onClick={() => setConfirmRemove(true)}>Remove working agreement…</button>

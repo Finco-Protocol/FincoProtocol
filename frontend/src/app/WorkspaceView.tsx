@@ -1,3 +1,4 @@
+import { RunWord } from "./frame/Words";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
 import { Shell } from "../finco/_shared/FincoShell";
@@ -49,6 +50,12 @@ import { fetchRevenueContracts } from "./api";
 import { changeLifecycle } from "./library/api";
 import { cancelTimingFocus } from "./timing/timingFocus";
 import type { LifecycleCapability } from "./library/types";
+import { useFramed } from "./frame/layout";
+import { OverviewToFix } from "./frame/OverviewToFix";
+import { pageLabel, pageOf, pageOfField, pageOfGridSection, pagesFor, type PageId } from "./frame/pages";
+import { FrameHeader } from "./frame/WorkspaceFrame";
+import { StagedTiming } from "./frame/StagedTiming";
+import "../styles/workspace-frame.css";
 
 type Section = WorkspaceSection;
 
@@ -86,7 +93,7 @@ function StatusRow({ workspace }: { workspace: WorkspacePayload }) {
       <p className="rx-run-identity" data-run-state={workspace.freshness.state}>
         {identity
           ? <>Last Run: <RunIdentityLabel snapshotId={identity.snapshot_id} />{" · "}scenario {identity.scenario_proven ? identity.scenario : "not available"}</>
-          : "No Run yet. Use Run model above to calculate results; saving never runs the model."}
+          : <>No Run yet. Use <RunWord /> above to calculate results; saving never runs the model.</>}
       </p>
       <p className="rx-note">Active scenario: {workspace.workbook.scenario_name || "Base Case"}</p>
       <VerticalScopeBanner vertical={workspace.vertical} />
@@ -127,6 +134,18 @@ interface WorkspaceViewProps {
  *  Run all consult the same state the editors report into. */
 const GRID_DELEGATED_FIELDS: ReadonlySet<string> = new Set(["project_setup.technical.construction_months", "project_setup.technical.cod_date"]);
 
+/** Controls that the market price and certificate editor already holds. */
+const CURVE_EDITOR_FIELDS: ReadonlySet<string> = new Set(["revenue.balancing.co2_price_eur_mwh", "revenue.balancing.co2_enabled"]);
+const notInCurveEditor = (fieldId: string) => !CURVE_EDITOR_FIELDS.has(fieldId);
+/** One filter per page and technology, so an editor does not rebuild on every render. */
+const pageFilters = new Map<string, (fieldId: string) => boolean>();
+function pageFilter(page: PageId, technology: string) {
+  const key = `${page}|${technology}`;
+  const found = pageFilters.get(key) ?? ((fieldId: string) => pageOfField(fieldId, technology) === page);
+  pageFilters.set(key, found);
+  return found;
+}
+
 export function WorkspaceView(props: WorkspaceViewProps) {
   return <DirtyProvider><CapexProfileDraftProvider project={props.project}><WorkspaceViewInner {...props} /></CapexProfileDraftProvider></DirtyProvider>;
 }
@@ -134,6 +153,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
 function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: WorkspaceViewProps) {
   const profileSync = useCapexProfileDraft(false).syncWorkspace;
   const confirmIfDirty = useLeaveGuard();
+  const framed = useFramed();
   const { total: dirtyTotal } = useDirtyTotal();
   const dirtyTotalRef = useRef(dirtyTotal);
   dirtyTotalRef.current = dirtyTotal;
@@ -175,6 +195,10 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [importOpen, setImportOpen] = useState(false);
   const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
+  /** New workspace: input pages stay open (hidden) once visited. */
+  const seenRef = useRef({ inputs: false, financing: false });
+  const [held, setHeld] = useState(false);
+  const [searched, setSearched] = useState(false);
   // FINCO53E-A: a pending "focus the construction start" intent never survives a project or workspace-route change.
   useEffect(() => () => cancelTimingFocus(), [project, section]);
 
@@ -256,15 +280,28 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     if (runRefresh !== "idle") return;
     if ((section === "statements" || section === "overview") && !statements) void loadStatements();
     if ((section === "results" || section === "analysis") && !statements) void loadStatements();
-    if (section === "inputs" && !inputs && !recovery) void loadInputs();
+    if ((section === "inputs" || (framed && section === "overview")) && !inputs && !recovery) void loadInputs();
     if (section === "inputs" && !revenuePayload) void loadRevenue();
-  }, [section, statements, inputs, recovery, revenuePayload, loadStatements, loadInputs, loadRevenue, runRefresh]);
+  }, [section, statements, inputs, recovery, revenuePayload, loadStatements, loadInputs, loadRevenue, runRefresh, framed]);
 
   function sharesCapexDraft(next: WorkspaceDestination) {
     const current = workspaceRoute(destinationRef.current), target = workspaceRoute(next);
     return isCostWorkbench(current) && isCostWorkbench(target) && current.input === "capex" && target.input === "capex"
       && ["lines", "monthly"].includes(current.view) && ["lines", "monthly"].includes(target.view);
   }
+
+  // New workspace: the pages of the inputs stay open while another page is shown, so moving between pages keeps every change. Only what a
+  // move really closes is asked about: the forms of Scenarios, and the cost forms that belong to one cost table.
+  const benchRef = useRef<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
+  const keptOpen = (next: WorkspaceDestination) => {
+    const from = workspaceRoute(destinationRef.current), to = workspaceRoute(next), bench = benchRef.current;
+    const closesBench = isCostWorkbench(to) && bench !== null && (bench.sheet !== to.input || bench.view !== to.view);
+    return (key: string) => !((from.section === "scenarios" && to.section !== "scenarios" && key.startsWith("scenario-"))
+      || (from.section === "analysis" && to.section !== "analysis" && key.startsWith("whatif-"))
+      || (closesBench && (key.startsWith("cost-add-") || key.startsWith("cost-contingency-"))));
+  };
+  const keptOpenRef = useRef(keptOpen);
+  keptOpenRef.current = keptOpen;
 
   // Hash changes (typed URL, Back/Forward) are guarded like tab clicks: the URL has
   // already moved, so "stay" restores the hash of the section that is still shown.
@@ -278,6 +315,11 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
       const adopt = () => { setSection(route.section); setDestination(route.destination); };
       if (allowNextHash.current) { allowNextHash.current = false; adopt(); return; }
       if (route.destination === destinationRef.current) return;
+      if (framed) {
+        confirmIfDirty(adopt, { ignore: keptOpenRef.current(route.destination),
+          onStay: () => window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${destinationRef.current}`) });
+        return;
+      }
       // Moving between groups leaves the same editors mounted, so their drafts survive.
       if (route.section === sectionRef.current) {
         // Leaving the Monthly view unmounts its editor, so an unsaved spending-profile draft is asked about first (Back / typed URL included).
@@ -304,7 +346,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [confirmIfDirty]);
+  }, [confirmIfDirty, framed]);
 
   function navigateTo(next: WorkspaceDestination, financingView?: "terms" | "equity-shl" | "covenants") {
     if (next === destinationRef.current) return;
@@ -320,7 +362,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
       setDestination(next);
       setSection(target.section);
     };
-    if (target.section === sectionRef.current) adopt();
+    if (framed) confirmIfDirty(adopt, { ignore: keptOpen(next) });
+    else if (target.section === sectionRef.current) adopt();
     else confirmIfDirty(adopt, { ignore: (key) => key === "run" });
   }
   // A primary sheet/view change can unmount a cost editor or add-line form.
@@ -342,11 +385,13 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   }
   function navigate(sectionId: Section) { navigateTo(sectionId); }
 
-  useEffect(() => { window.scrollTo({ top: 0 }); }, [section]);
+  const page = framed ? destination : section;
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [page]);
 
   useEffect(() => {
     const route = workspaceRoute(destination);
     if (route.input === "tax") setVisitedInterestTax(true);
+    if (isCostWorkbench(route)) benchRef.current = { sheet: route.input, view: route.view };
     if (isCostWorkbench(route)) setLastBench((prev) => (prev && prev.sheet === route.input && prev.view === route.view ? prev : { sheet: route.input, view: route.view }));
   }, [destination]);
 
@@ -359,7 +404,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   useEffect(() => { routeFocusApplied.current = null; routeFocusOrigin.current = document.activeElement; }, [destination, section]);
   useEffect(() => {
     const route = workspaceRoute(destination);
-    if (!route.input || section !== "inputs" || !inputs) return;
+    if (framed || !route.input || section !== "inputs" || !inputs) return;     // a page of the new workspace starts at its own title
     if (routeFocusApplied.current === destination) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== routeFocusOrigin.current && active.isConnected
@@ -381,7 +426,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
       target.scrollIntoView({ block: "start" });
       target.focus({ preventScroll: true });
     }
-  }, [destination, section, inputs]);
+  }, [destination, section, inputs, framed]);
 
   // Any other in-app link that leaves this page (Project Library breadcrumb, legacy
   // workbook, ...) asks first when edits are unsaved.  Modified clicks open a new
@@ -587,37 +632,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     draftState: extensions?.draftState ?? "clean", onCommitted: afterMutation, onRefetch: loadWorkspace, refreshing: identityReads > 0,
   };
 
-  return (
-    <div style={{ display: "contents" }} onClickCapture={guardLinkClick} data-leave-guard="true">
-    <Shell crumb={workspace.project.name} dataOrigin="canonical-run" mainContentId="rx-main-content" hideBreadcrumb
-      originLabel={ORIGIN_CHIP}>
-      <div className="rx-page wsv2-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version} data-ux-pr1="true">
-        <h1 className="fm-sr-only">{workspaceHeading(workspace)}{workspace.project.protected_reference && " · TEMPLATE · READ ONLY"}</h1>
-        <WorkflowBar
-          project={project}
-          freshness={workspace.freshness.state}
-          protectedReference={Boolean(workspace.project.protected_reference)}
-          contentHash={workspace.workbook.composite_hash}
-          workbookVersion={workspace.workbook.version}
-          projectName={workspace.project.name}
-          technology={workspace.project.project_type}
-          scenarioName={workspace.workbook.scenario_name || "Base Case"}
-          onRan={reconcileRun}
-          onReload={refreshAll}
-          reconciliationBlocked={runRefresh !== "idle"}
-          identityRefreshing={identityReads > 0 || busy}
-          financingRunBlock={workspace.financing_run_block}
-        >
-          <ReportPrecisionControl />
-          <nav aria-label="Project actions" className="ux-project-actions">
-            <a className="rx-legacy-link" href="/v2/model-react/" data-nav-my-projects="true" onClick={(e) => { e.preventDefault(); confirmIfDirty(onNavigateToLibrary); }}>My Projects</a>
-            <a className="rx-legacy-link" href="/v2/model-react/#new-project" data-nav-new-project-workspace="true" data-nav-new-project="true" onClick={(e) => { e.preventDefault(); confirmIfDirty(() => { window.location.href = "/v2/model-react/#new-project"; }); }}>New Project</a>
-          </nav>
-        </WorkflowBar>
-        <div className="wsv2-layout">
-          <WorkspaceSidebar active={destination} onNavigate={navigateFromSidebar} />
-          <div className="wsv2-content" id="wsv2-content">
-
+  const alerts = <>
         {runRefresh !== "idle" && <div role={runRefresh === "blocked" ? "alert" : "status"} className="rx-card" data-run-refresh={runRefresh}>
           {runRefresh === "reading" ? "Reading the confirmed Run…" : "The Run was committed, but its current views could not be matched. Reload to reconcile before relying on the results. No extra Run was started."}
         </div>}
@@ -628,9 +643,10 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             {workspace.bank_case_readiness.remediation && <p>{workspace.bank_case_readiness.remediation}</p>}
           </div>
         )}
-        <WorkspaceExtensionBoundary extensions={extensions} context={extensionContext}>
-        {extensions?.renderChanges?.(extensionContext)}
-        <div key={section === "scenarios" ? "scenarios" : `scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
+  </>;
+
+  // The parts of the workspace. Both layouts show the same parts; only their place differs.
+  const overviewBlock = () => <>
         {section === "overview" && <>
           {runRefresh === "idle" && (statements ? statementsConflict
             ? <StatementIdentityConflict workspace={workspace} statements={statements} />
@@ -638,7 +654,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             : <p role="status">Loading saved Run overview…</p>)}
           <StatusRow workspace={workspace} />
         </>}
-        {section === "inputs" && (
+  </>;
+  const inputsBlock = () => (
           recovery
             ? <RecoveryPanel project={project} payload={recovery} onRepaired={refreshAll} />
             : inputs && displayedInputs
@@ -670,6 +687,47 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               const coverageBasis = revenuePayload && revenueVersion === dataVersion &&
                 workspace.workbook.composite_hash === revenuePayload.save.content_hash
                 ? coverageProjectBasis(projectFields, project, revenuePayload.save.content_hash, revenuePayload.save.workbook_version) : null;
+              if (framed) {
+                const technology = workspace.project.project_type;
+                const page = pageOf(destination, technology);
+                const on = (...pages: PageId[]) => pages.includes(page);
+                const pagePayload: InputsPayload = { ...gridPayload, grid: { ...gridPayload.grid, sections: gridPayload.grid.sections.map((sec) => ({ ...sec,
+                  categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && CURVE_EDITOR_FIELDS.has(row.field_id))
+                    && (row.field_id ? pageOfField(row.field_id, technology) : pageOfGridSection(sec.section_id, technology)) === page) })).filter((cat) => cat.rows.length > 0) }))
+                  .filter((sec) => sec.categories.length > 0) } };
+                const grid = pagePayload.grid.sections.length > 0;
+                return <div className="wsf-inputs" data-inputs-page={page}>
+                  {bench && <div hidden={!onBench || (isStorageProject && bessActive)} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
+                    <CostWorkbench project={project} sheet={bench.sheet} view={bench.view} protectedReference={protectedReference}
+                      reloadKey={dataVersion} query="" scenarioName={workspace.workbook.scenario_name || "Base Case"} onMutated={afterMutation} onNavigate={navigateTo} /></div>}
+                  {on("costs") && isStorageProject && bessActive && <p className="rx-card" data-storage-cost-pointer="true">Battery costs are on the <a href="#inputs/technical">Battery</a> page.</p>}
+                  {ledgerTechnology && <div id="wf-inputs-revenue" hidden={!on("revenue")} data-search-page="revenue" tabIndex={-1}>
+                    {revenuePayload && <PpaContractsEditor project={project} protectedReference={protectedReference} contracts={revenuePayload.contracts} save={revenuePayload.save}
+                      coverageBasis={coverageBasis} refreshing={revenueVersion !== dataVersion} onSaved={afterMutation} />}
+                    <RevenueCurvesEditor project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaved={afterMutation} />
+                  </div>}
+                  <div id="wf-inputs-setup" hidden={!on("project", "production", "battery")} tabIndex={-1}>
+                    <SheetFieldsEditor project={project} sheet="project_setup" title={pageLabel(page)} reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
+                      showField={pageFilter(on("project", "production", "battery") ? page : "project", technology)} onProjection={setProjectFields} />
+                    <div className="rx-card" id="wf-inputs-timing" data-timing-section="true" data-search-page="project" hidden={!on("project")}>
+                      <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
+                  </div>
+                  {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} /></div>}
+                  {isStorageProject && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE") &&
+                    <div hidden={!on("battery")} data-search-page="battery"><BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} /></div>}
+                  {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
+                    <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
+                      showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
+                  <div id="wf-inputs-grid" hidden={!grid} tabIndex={-1}>
+                    <CanonicalInputGrid payload={pagePayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
+                  {on("tax") && !grid && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
+                  <details className="rx-card" id="wf-inputs-import" hidden={!on("project")} data-inputs-import="true" open={importOpen}
+                    onToggle={(event) => setImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
+                    <summary>Import from Excel / CSV</summary>
+                    {importOpen && <ImportWorkspace project={project} protectedReference={protectedReference} onSaved={afterMutation} />}
+                  </details>
+                </div>;
+              }
               return <>
                 {bench && (
                   <div hidden={!onBench} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
@@ -754,16 +812,17 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               </>;
             })()
             : <p className="rx-boot-loading" role="status">Loading the project assumptions…</p>
-        )}
-        {section === "debt-metrics" && <DebtMetricsWorkspace project={project} reloadKey={dataVersion} scenarioId={workspace.workbook.scenario_id} onEditTerms={() => navigateTo("financing", "covenants")}
-          onEditFinancing={(group) => navigateTo("financing", group === "equity" ? "equity-shl" : "terms")} />}
-        {section === "financing" && (
+        );
+  const debtBlock = () => <DebtMetricsWorkspace project={project} reloadKey={dataVersion} scenarioId={workspace.workbook.scenario_id} onEditTerms={() => navigateTo("financing", "covenants")}
+          onEditFinancing={(group) => navigateTo("financing", group === "equity" ? "equity-shl" : "terms")} />;
+  const financingBlock = () => (
           <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />
-        )}
-        {section === "scenarios" && (
+        );
+  const scenariosBlock = () => (
           <ScenarioWorkspace project={project} freshness={workspace.freshness.state}
             onScenarioChanged={onScenarioChanged} onDataChanged={afterMutation} />
-        )}
+        );
+  const resultBlocks = () => <>
         {section === "diagnostics" && <DiagnosticsView project={project} />}
         {section === "trust" && <TrustView project={project} />}
         {section === "statements" && runRefresh === "idle" && (
@@ -798,8 +857,9 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
               <VerticalScopeBanner vertical={workspace.vertical} />
               <FinancialResults payload={statements} page="results" />
+              {framed ? <p><a href="#history">All Runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />
-              <ModelExportView project={project} freshness={workspace.freshness.state} />
+              <ModelExportView project={project} freshness={workspace.freshness.state} /></>}
             </div>
             : <p className="rx-boot-loading" role="status">Loading the results…</p>
         )}
@@ -825,6 +885,95 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           </div>
             )} />
         )}
+  </>;
+
+  if (framed) {
+    const technology = workspace.project.project_type;
+    const here = pageOf(destination, technology);
+    const pageInfo = pagesFor(technology).find((p) => p.id === here);
+    const seen = seenRef.current;
+    if (section === "inputs" || searched) seen.inputs = true;
+    if (section === "financing" || searched) seen.financing = true;
+    const go = (next: WorkspaceDestination) => (event: React.MouseEvent) => { event.preventDefault(); navigateTo(next); };
+    return (
+      <div style={{ display: "contents" }} onClickCapture={guardLinkClick} data-leave-guard="true">
+      <Shell crumb={workspace.project.name} dataOrigin="canonical-run" mainContentId="rx-main-content" hideBreadcrumb originLabel={ORIGIN_CHIP}>
+        <div className="wsf" data-workspace-frame="true" data-frame-page={here}>
+        <WorkspaceExtensionBoundary extensions={extensions} context={extensionContext}>
+          <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
+            protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
+            workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy} reconciliationBlocked={runRefresh !== "idle"}
+            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onLock={setHeld} onNavigate={navigateTo}
+            onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
+          <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
+            {extensions?.renderChanges?.(extensionContext)}
+            <div className="wsf-title"><h1>{pageInfo?.label ?? "Overview"}</h1>
+              {pageInfo && pageInfo.parts.length > 1 && <nav aria-label={pageInfo.label} className="wsf-parts">{pageInfo.parts.map((part) => (
+                <a key={part.destination} href={`#${part.destination}`} aria-current={part.destination === destination ? "page" : undefined} onClick={go(part.destination)}>{part.label}</a>))}</nav>}</div>
+            {alerts}
+            <div className="wsv2-content" id="wsv2-content" data-held={held || undefined} {...(held ? { inert: "" } : {})}>
+              <div key={`scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
+                {section === "overview" && <OverviewToFix workspace={workspace} inputs={displayedInputs} onNavigate={navigateTo} />}
+                {overviewBlock()}
+                {seen.inputs && <div hidden={section !== "inputs"}>{inputsBlock()}</div>}
+                {seen.financing && <div hidden={section !== "financing"} data-search-page="funding">{financingBlock()}</div>}
+                {section === "debt-metrics" && debtBlock()}
+                {resultBlocks()}
+                {section === "history" && <><RunsView project={project} showFinancingTax={["solar", "wind"].includes(technology.toLowerCase())} />
+                  <ModelExportView project={project} freshness={workspace.freshness.state} /></>}
+              </div>
+              <div key="scenarios">{section === "scenarios" && scenariosBlock()}</div>
+            </div>
+            <p className="rx-note">Results come from the saved Run. This page does not calculate them.</p>
+          </div>
+        </WorkspaceExtensionBoundary>
+        </div>
+      </Shell>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "contents" }} onClickCapture={guardLinkClick} data-leave-guard="true">
+    <Shell crumb={workspace.project.name} dataOrigin="canonical-run" mainContentId="rx-main-content" hideBreadcrumb
+      originLabel={ORIGIN_CHIP}>
+      <div className="rx-page wsv2-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version} data-ux-pr1="true">
+        <h1 className="fm-sr-only">{workspaceHeading(workspace)}{workspace.project.protected_reference && " · TEMPLATE · READ ONLY"}</h1>
+        <WorkflowBar
+          project={project}
+          freshness={workspace.freshness.state}
+          protectedReference={Boolean(workspace.project.protected_reference)}
+          contentHash={workspace.workbook.composite_hash}
+          workbookVersion={workspace.workbook.version}
+          projectName={workspace.project.name}
+          technology={workspace.project.project_type}
+          scenarioName={workspace.workbook.scenario_name || "Base Case"}
+          onRan={reconcileRun}
+          onReload={refreshAll}
+          reconciliationBlocked={runRefresh !== "idle"}
+          identityRefreshing={identityReads > 0 || busy}
+          financingRunBlock={workspace.financing_run_block}
+        >
+          <ReportPrecisionControl />
+          <nav aria-label="Project actions" className="ux-project-actions">
+            <a className="rx-legacy-link" href="/v2/model-react/" data-nav-my-projects="true" onClick={(e) => { e.preventDefault(); confirmIfDirty(onNavigateToLibrary); }}>My Projects</a>
+            <a className="rx-legacy-link" href="/v2/model-react/#new-project" data-nav-new-project-workspace="true" data-nav-new-project="true" onClick={(e) => { e.preventDefault(); confirmIfDirty(() => { window.location.href = "/v2/model-react/#new-project"; }); }}>New Project</a>
+          </nav>
+        </WorkflowBar>
+        <div className="wsv2-layout">
+          <WorkspaceSidebar active={destination} onNavigate={navigateFromSidebar} />
+          <div className="wsv2-content" id="wsv2-content">
+
+        {alerts}
+        <WorkspaceExtensionBoundary extensions={extensions} context={extensionContext}>
+        {extensions?.renderChanges?.(extensionContext)}
+        <div key={section === "scenarios" ? "scenarios" : `scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
+        {overviewBlock()}
+        {section === "inputs" && inputsBlock()}
+        {section === "debt-metrics" && debtBlock()}
+        {section === "financing" && financingBlock()}
+        {section === "scenarios" && scenariosBlock()}
+        {resultBlocks()}
         </div>
         </WorkspaceExtensionBoundary>
         <footer className="rx-footer">

@@ -1,3 +1,4 @@
+import { RunWord } from "../frame/Words";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-debtmetrics.css";
 import { useReportPrecision } from "../ReportPrecision";
@@ -69,7 +70,7 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
         {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit funding inputs</a>}
       </div>
       <section data-dm-empty="true" className="dm-card"><h3 className="rcm-h3">Debt Metrics</h3>
-        <p className="rx-empty" role="status">No committed Run yet. Enter and save inputs, then choose Run model. No debt metric is estimated before a Run.</p></section>
+        <p className="rx-empty" role="status">No committed Run yet. Enter and save inputs, then choose <RunWord />. No debt metric is estimated before a Run.</p></section>
       <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)}
         onEditFinancing={(group) => onEditFinancing?.(group)} />
     </div>;

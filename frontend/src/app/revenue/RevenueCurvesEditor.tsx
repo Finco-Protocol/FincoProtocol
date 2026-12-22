@@ -2,12 +2,16 @@
 // Server-authoritative calendar years, phases, CAS/CSRF, paste (no formula eval),
 // explicit clear/replace confirmation, and unresolved-lock readback reconciliation.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseCellPrice, parsePastedAnnualPrices } from "./curvePaste";
 import {
   StatusNote, useCanonicalRead, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock,
   type StatusMessage,
 } from "../workflow/workflowShared";
+import { keepTyped, type Values } from "../frame/keepTyped";
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { type CheckResult, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
 interface CurveYearRow {
   year: number;
@@ -148,6 +152,21 @@ function initialCo2Draft(curves: CurvesProjection): {
   return { enabled, mode, scalar, schedule };
 }
 
+type Co2Draft = ReturnType<typeof initialCo2Draft>;
+const co2Values = (d: Co2Draft): Values => ({ enabled: String(d.enabled), mode: d.mode, scalar: d.scalar, ...d.schedule });
+const co2FromValues = ({ enabled, mode, scalar, ...schedule }: Values): Co2Draft =>
+  ({ enabled: enabled === "true", mode: mode === "annual_schedule" ? "annual_schedule" : "scalar", scalar: scalar ?? "", schedule: schedule as Record<number, string> });
+
+const sameNumber = (a: string, b: string) => {
+  const x = parseCellPrice(a), y = parseCellPrice(b);
+  return x.ok && y.ok ? x.value === y.value : a.trim() === b.trim();
+};
+const sameValues = (a: Record<number, string>, b: Record<number, string>) =>
+  Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).every((y) => sameNumber(a[Number(y)] ?? "", b[Number(y)] ?? ""));
+/** Only the part the chosen mode stores is compared. */
+const sameCo2 = (a: ReturnType<typeof initialCo2Draft>, b: ReturnType<typeof initialCo2Draft>) =>
+  a.enabled === b.enabled && a.mode === b.mode && (a.mode === "scalar" ? sameNumber(a.scalar, b.scalar) : sameValues(a.schedule, b.schedule));
+
 export function RevenueCurvesEditor({
   project,
   protectedReference,
@@ -193,7 +212,9 @@ export function RevenueCurvesEditor({
   const [inFlight, setInFlight] = useState<string | null>(null);
   const [locked, setLocked] = useUnresolvedLock("revenue-curves");
   const [scopeKey, setScopeKey] = useState<string>("");
+  const framed = useFramed();
   const singleFlight = useSingleFlight();
+  const clash = useRef(false);
 
   // Reset on project switch
   useEffect(() => {
@@ -205,6 +226,7 @@ export function RevenueCurvesEditor({
     setCo2Open(false);
     setConfirmAction(null);
     setStatus(null);
+    clash.current = false;
     setScopeKey("");
   }, [project]);
 
@@ -237,6 +259,15 @@ export function RevenueCurvesEditor({
     return count;
   }, [co2Baseline, co2Enabled, co2Mode, co2Scalar, co2Schedule]);
 
+  const acceptMerchant = (next: Record<number, string>) => { setMerchantBaseline(next); setMerchantDraft(next); };
+  const acceptCo2 = (next: ReturnType<typeof initialCo2Draft>) => {
+    setCo2Baseline(next);
+    setCo2Enabled(next.enabled);
+    setCo2Mode(next.mode);
+    setCo2Scalar(next.scalar);
+    setCo2Schedule(next.schedule);
+  };
+
   // Initialize or detect baseline change on server reload/scenario switch (never silently rebase unsaved drafts).
   useEffect(() => {
     if (!curves || !curves.applicable) return;
@@ -259,6 +290,31 @@ export function RevenueCurvesEditor({
       return;
     }
 
+    if (framed && (merchMoved || co2Moved)) {
+      // Typed prices are never replaced. Where someone else saved another value for the same entry, saving waits until it was seen.
+      const clashes: string[] = [];
+      if (merchMoved) {
+        const kept = keepTyped(merchantBaseline, merchantDraft, nextMerch, sameNumber);
+        clashes.push(...kept.clashes.map((year) => `${year}: ${nextMerch[Number(year)] || "empty"}`));
+        setMerchantBaseline(nextMerch); setMerchantDraft(kept.values as Record<number, string>);
+      }
+      if (co2Moved && co2Baseline) {
+        const saved = co2Values(nextCo2);
+        const kept = keepTyped(co2Values(co2Baseline), co2Values({ enabled: co2Enabled, mode: co2Mode, scalar: co2Scalar, schedule: co2Schedule }), saved, sameNumber);
+        const words: Record<string, string> = { enabled: "CO2 on or off", mode: "CO2 price type", scalar: "CO2 price" };
+        clashes.push(...kept.clashes.map((key) => `${words[key] ?? `CO2 ${key}`}: ${saved[key] || "empty"}`));
+        const next = co2FromValues(kept.values);
+        setCo2Baseline(nextCo2); setCo2Enabled(next.enabled); setCo2Mode(next.mode); setCo2Scalar(next.scalar); setCo2Schedule(next.schedule);
+      }
+      if (clashes.length) {
+        clash.current = true;
+        setLocked(true);
+        setStatus({ tone: "conflict", text: `Someone else changed these prices. Your prices are kept and not saved. Saved now: ${clashes.slice(0, 5).join("; ")}${clashes.length > 5 ? `; and ${clashes.length - 5} more` : ""}.` });
+      }
+      setConfirmAction(null);
+      return;
+    }
+
     if (merchMoved || co2Moved) {
       if ((merchMoved && merchantDirty > 0) || (co2Moved && co2Dirty > 0)) {
         setStatus({
@@ -266,13 +322,8 @@ export function RevenueCurvesEditor({
           text: "Saved merchant or CO2 schedules changed on the server while you had unsaved edits. Reloaded values are shown; review before editing.",
         });
       }
-      setMerchantBaseline(nextMerch);
-      setMerchantDraft(nextMerch);
-      setCo2Baseline(nextCo2);
-      setCo2Enabled(nextCo2.enabled);
-      setCo2Mode(nextCo2.mode);
-      setCo2Scalar(nextCo2.scalar);
-      setCo2Schedule(nextCo2.schedule);
+      acceptMerchant(nextMerch);
+      acceptCo2(nextCo2);
       setConfirmAction(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -308,6 +359,34 @@ export function RevenueCurvesEditor({
   useReportDirty("revenue-curves", merchantDirty + co2Dirty);
   useReportPending("revenue-curves", inFlight !== null || locked);
 
+  // The two schedules are two server writes. The hooks come before the early returns; the functions are set below.
+  const writes = useRef<{ merchant: () => Promise<StepResult>; co2: () => Promise<StepResult> } | null>(null);
+  /** What was sent, so that a check compares the saved prices with it and not with the open form. */
+  const sent = useRef<{ merchant?: Record<number, string>; co2?: Co2Draft }>({});
+  const notReady = async (): Promise<StepResult> => ({ kind: "refused",
+    message: locked ? "The saved prices changed. Look at them on the Revenue page first." : "The price schedules cannot be saved now." });
+  const checkTarget = async (target: "merchant" | "co2"): Promise<CheckResult> => {
+    let latest: CurvesApiResponse;
+    try { latest = await fetchRevenueCurves(project); } catch { return { kind: "unknown", message: "The saved prices could not be read." }; }
+    const stored = target === "merchant"
+      ? sent.current.merchant !== undefined && sameValues(initialMerchantDraft(latest.curves), sent.current.merchant)
+      : sent.current.co2 !== undefined && sameCo2(initialCo2Draft(latest.curves), sent.current.co2);
+    // A price that someone else changed stays closed until it was seen, whatever became of our own request.
+    if (stored || !clash.current) { clash.current = false; setLocked(false); setStatus(null); }
+    if (stored) { rememberOwnSave(latest.save?.content_hash); if (target === "merchant") acceptMerchant(initialMerchantDraft(latest.curves)); else acceptCo2(initialCo2Draft(latest.curves)); }
+    setLiveResponse(latest);
+    if (stored) { onSaved?.(); return { kind: "saved", hash: latest.save?.content_hash }; }
+    return { kind: "not_saved" };
+  };
+  useSeparateWriter(framed ? {
+    key: "revenue-curves:merchant", label: "Revenue", order: WRITER_ORDER.merchantCurve, dirty: merchantDirty > 0, hash: saveEnv?.content_hash ?? null,
+    save: () => (writes.current?.merchant ?? notReady)(), check: () => checkTarget("merchant"),
+  } : null);
+  useSeparateWriter(framed ? {
+    key: "revenue-curves:co2", label: "Revenue", order: WRITER_ORDER.co2Curve, dirty: co2Dirty > 0, hash: saveEnv?.content_hash ?? null,
+    save: () => (writes.current?.co2 ?? notReady)(), check: () => checkTarget("co2"),
+  } : null);
+
   if (read.state === "loading" && !curves) {
     return <p className="rx-note" role="status">Loading annual merchant &amp; CO2 schedules…</p>;
   }
@@ -334,9 +413,9 @@ export function RevenueCurvesEditor({
     target: "merchant" | "co2",
     action: "save" | "clear" | "inherit",
     payloadBody: Record<string, unknown>,
-  ) {
-    if (!saveEnv || locked || inFlight !== null) return;
-    await singleFlight(async () => {
+  ): Promise<StepResult> {
+    if (!saveEnv || locked || inFlight !== null) return notReady();
+    return await singleFlight(async (): Promise<StepResult> => {
       setInFlight(target);
       setStatus(null);
       setConfirmAction(null);
@@ -367,21 +446,16 @@ export function RevenueCurvesEditor({
 
         if (response.ok && body?.ok && body.curves) {
           setLiveResponse(body);
-          const nextMerch = initialMerchantDraft(body.curves);
-          const nextCo2 = initialCo2Draft(body.curves);
-          setMerchantBaseline(nextMerch);
-          setMerchantDraft(nextMerch);
-          setCo2Baseline(nextCo2);
-          setCo2Enabled(nextCo2.enabled);
-          setCo2Mode(nextCo2.mode);
-          setCo2Scalar(nextCo2.scalar);
-          setCo2Schedule(nextCo2.schedule);
+          // The saved schedule is accepted. With the frame, an open draft of the other schedule stays open.
+          if (!framed || target === "merchant") acceptMerchant(initialMerchantDraft(body.curves));
+          if (!framed || target === "co2") acceptCo2(initialCo2Draft(body.curves));
+          rememberOwnSave(body.save?.content_hash);
           setStatus({
             tone: "ok",
             text: `${target === "merchant" ? "Merchant curve" : "CO2 certificate schedule"} saved to working inputs. Run the model to update results.`,
           });
           onSaved?.();
-          return;
+          return { kind: "saved", hash: body.save?.content_hash };
         }
 
         if (response.status >= 500 || !body || (response.ok && (!body.ok || !body.curves))) {
@@ -399,7 +473,15 @@ export function RevenueCurvesEditor({
               text: "Server response was uncertain and readback failed. Reload the page to reconcile saved schedules before editing.",
             });
           }
-          return;
+          return { kind: "unknown", message: "We could not confirm the price schedules." };
+        }
+
+        if (response.status === 409 && framed) {
+          // The typed prices stay. The read below brings the new version; a price changed on both sides locks the form until it was seen.
+          const message = "The project was changed by someone else. Your prices are kept. Check them on the Revenue page and save again.";
+          setStatus({ tone: "conflict", text: message });
+          try { setLiveResponse(await fetchRevenueCurves(project)); } catch { setLocked(true); }
+          return { kind: "refused", message };
         }
 
         if (response.status === 409) {
@@ -414,13 +496,14 @@ export function RevenueCurvesEditor({
             tone: "conflict",
             text: body.message || "Saved state changed on the server. Reloaded latest schedules; review and acknowledge before saving.",
           });
-          return;
+          return { kind: "refused", message: body.message || "Saved state changed on the server." };
         }
 
         setStatus({
           tone: "error",
           text: body.message || "Validation failed; nothing was saved.",
         });
+        return { kind: "refused", message: body.message || "Validation failed; nothing was saved." };
       } catch {
         setLocked(true);
         try {
@@ -436,10 +519,11 @@ export function RevenueCurvesEditor({
             text: "Network outcome was uncertain and readback could not complete. Reload to verify saved schedules.",
           });
         }
+        return { kind: "unknown", message: "We could not confirm the price schedules." };
       } finally {
         setInFlight(null);
       }
-    });
+    }) ?? notReady();
   }
 
   function handleApplyPaste(target: "merchant" | "co2") {
@@ -455,7 +539,7 @@ export function RevenueCurvesEditor({
       setMerchantPasteText("");
       setStatus({
         tone: "ok",
-        text: `Loaded ${outcome.count} merchant price row(s) into Draft. Click Save merchant curve to persist.`,
+        text: `Loaded ${outcome.count} merchant price row(s) into Draft.${framed ? "" : " Click Save merchant curve to persist."}`,
       });
     } else {
       const outcome = parsePastedAnnualPrices(co2PasteText, allOperatingYears);
@@ -470,31 +554,35 @@ export function RevenueCurvesEditor({
       setCo2PasteText("");
       setStatus({
         tone: "ok",
-        text: `Loaded ${outcome.count} CO2 price row(s) into Draft. Click Save CO2 settings to persist.`,
+        text: `Loaded ${outcome.count} CO2 price row(s) into Draft.${framed ? "" : " Click Save CO2 settings to persist."}`,
       });
     }
   }
 
-  function handleSaveMerchant() {
+  async function handleSaveMerchant(): Promise<StepResult> {
     if (Object.keys(merchantValidation).length > 0) {
-      setStatus({ tone: "error", text: "Enter valid non-negative prices for every required merchant year before saving." });
-      return;
+      const message = "Enter valid non-negative prices for every required merchant year before saving.";
+      setStatus({ tone: "error", text: message });
+      return { kind: "refused", message };
     }
     const points = requiredMerchantYears.map((yr) => {
       const parsed = parseCellPrice(merchantDraft[yr] ?? "");
       return { year: yr, price_eur_mwh: parsed.ok ? parsed.value : 0 };
     });
-    void commitCurveUpdate("merchant", "save", { points });
+    sent.current.merchant = { ...merchantDraft };
+    return commitCurveUpdate("merchant", "save", { points });
   }
 
-  function handleSaveCo2() {
+  async function handleSaveCo2(): Promise<StepResult> {
     if (Object.keys(co2Validation).length > 0) {
-      setStatus({ tone: "error", text: "Fix CO2 price validation errors before saving." });
-      return;
+      const message = "Fix CO2 price validation errors before saving.";
+      setStatus({ tone: "error", text: message });
+      return { kind: "refused", message };
     }
+    sent.current.co2 = { enabled: co2Enabled, mode: co2Mode, scalar: co2Scalar, schedule: { ...co2Schedule } };
     if (co2Mode === "scalar") {
       const parsed = parseCellPrice(co2Scalar);
-      void commitCurveUpdate("co2", "save", {
+      return commitCurveUpdate("co2", "save", {
         co2_enabled: co2Enabled,
         co2_mode: "scalar",
         co2_scalar_eur_mwh: parsed.ok ? parsed.value : 0,
@@ -504,7 +592,7 @@ export function RevenueCurvesEditor({
         const parsed = parseCellPrice(co2Schedule[yr] ?? "");
         return { year: yr, price_eur_mwh: parsed.ok ? parsed.value : 0 };
       });
-      void commitCurveUpdate("co2", "save", {
+      return commitCurveUpdate("co2", "save", {
         co2_enabled: co2Enabled,
         co2_mode: "annual_schedule",
         points,
@@ -512,7 +600,10 @@ export function RevenueCurvesEditor({
     }
   }
 
+  writes.current = { merchant: handleSaveMerchant, co2: handleSaveCo2 };
+
   function handleAcknowledgeUnlock() {
+    clash.current = false;
     setLocked(false);
     setStatus(null);
     read.reload();
@@ -526,7 +617,7 @@ export function RevenueCurvesEditor({
           <p className="rx-note">
             Scope: <strong>{curves.scope?.label ?? "Project inputs / Base"}</strong>
             {" · "}Calendar: <code>{curves.date_authority_version}</code>
-            {" · "}Saves separately from Save All; Save never runs the model.
+            {framed ? "" : " · Saves separately from Save All; Save never runs the model."}
           </p>
         </div>
         <div className="wf-curves-badges">
@@ -551,9 +642,9 @@ export function RevenueCurvesEditor({
 
       {locked && (
         <div className="fm-info-note wf-status" role="alert" data-tone="conflict" data-curves-unresolved-lock="true">
-          <span>Unresolved save outcome locked to prevent blind retry. Review the saved values below. </span>
+          <span>{framed ? "The saved prices changed. Saving again replaces them with yours. " : "Unresolved save outcome locked to prevent blind retry. Review the saved values below. "}</span>
           <button type="button" className="fm-btn" data-curves-ack-unlock="true" onClick={handleAcknowledgeUnlock}>
-            Acknowledge &amp; reload
+            {framed ? "Continue with my prices" : "Acknowledge & reload"}
           </button>
         </div>
       )}
@@ -629,13 +720,13 @@ export function RevenueCurvesEditor({
                   {curves.scope?.is_base_case ? "Clear saved curve" : "Inherit Base / Clear"}
                 </button>
               )}
-              {!merchantLocked && requiredMerchantYears.length > 0 && (
+              {!framed && !merchantLocked && requiredMerchantYears.length > 0 && (
                 <button
                   type="button"
                   className="fm-btn fm-btn-primary"
                   data-merchant-save-btn="true"
                   disabled={merchantDirty === 0 || Object.keys(merchantValidation).length > 0}
-                  onClick={handleSaveMerchant}
+                  onClick={() => void handleSaveMerchant()}
                 >
                   {inFlight === "merchant" ? "Saving…" : "Save merchant curve"}
                 </button>
@@ -835,13 +926,13 @@ export function RevenueCurvesEditor({
                   {curves.scope?.is_base_case ? "Disable & clear CO2" : "Inherit Base / Clear"}
                 </button>
               )}
-              {!co2Locked && (
+              {!framed && !co2Locked && (
                 <button
                   type="button"
                   className="fm-btn fm-btn-primary"
                   data-co2-save-btn="true"
                   disabled={co2Dirty === 0 || Object.keys(co2Validation).length > 0}
-                  onClick={handleSaveCo2}
+                  onClick={() => void handleSaveCo2()}
                 >
                   {inFlight === "co2" ? "Saving…" : "Save CO2 settings"}
                 </button>

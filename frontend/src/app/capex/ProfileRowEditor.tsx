@@ -1,3 +1,4 @@
+import { useFramed } from "../frame/layout";
 import { useEffect, useRef, useState } from "react";
 import { useCapexProfileDraft } from "./ProfileDraftProvider";
 import { emptyProfileRow, explicitInputText, explicitValues, editMonth, pasteMonths, sameDraftRow, SHAPE_LABEL } from "./profileDraft";
@@ -34,11 +35,12 @@ export function ProfileDraftNotice() {
 
 export function ProfileDraftActions() {
   const c = useCapexProfileDraft(false);
+  const framed = useFramed();
   const blocked = c.readOnly || c.externalPending || Boolean(c.stale) || !c.data || c.problems.length > 0 || Boolean(c.data.saved.error);
   return <div className="pr2b-actions">
-    <button type="button" className="rx-button" data-capex-save="true" data-capex-save-blocked={c.problems.length > 0 || undefined}
+    {!framed && <button type="button" className="rx-button" data-capex-save="true" data-capex-save-blocked={c.problems.length > 0 || undefined}
       disabled={blocked || (!c.dirtyCount && !c.orphans.length)} onClick={() => void c.save("save")}
-      title="Saves the whole profile document only, not staged line amounts or comments">Save profile to the project{c.dirtyCount ? ` (${c.dirtyCount} item${c.dirtyCount === 1 ? "" : "s"} changed)` : ""}</button>
+      title="Saves the whole profile document only, not staged line amounts or comments">Save profile to the project{c.dirtyCount ? ` (${c.dirtyCount} item${c.dirtyCount === 1 ? "" : "s"} changed)` : ""}</button>}
     <button type="button" className="rx-button rx-button-secondary" data-capex-preview="true" disabled={Boolean(c.busy) || c.locked || c.scopeMismatch || !c.specNow || !c.keys.some(k => c.draft[k]?.shape)} onClick={() => void c.runPreview()}>Preview monthly allocation (nothing saved)</button>
     <button type="button" className="rx-button rx-button-secondary" data-capex-undo="true" disabled={c.readOnly || !c.history.length} onClick={c.undo}>Undo profile change</button>
     <button type="button" className="rx-button rx-button-secondary" data-capex-redo="true" disabled={c.readOnly || !c.future.length} onClick={c.redo}>Redo profile change</button>

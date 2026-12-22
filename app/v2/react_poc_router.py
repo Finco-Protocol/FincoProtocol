@@ -103,6 +103,11 @@ def _json(payload: dict[str, Any], status: int = 200) -> JSONResponse:
 # the literal path can never be captured by the catch-all.
 
 
+def workspace_frame_on() -> bool:
+    """B1a display switch, off by default.  It selects the layout only: both layouts use the same data, writers and Run."""
+    return os.environ.get("FINCO_WORKSPACE_B1", "").strip() == "1"
+
+
 def _render_host(project_code: str) -> HTMLResponse:
     """Same-origin host page.  The React bundle reads its config from data attributes
     (never inline script/data, so no value crosses an HTML boundary unescaped)."""
@@ -110,6 +115,7 @@ def _render_host(project_code: str) -> HTMLResponse:
     html = _templates.get_template("react_poc.html").render(
         project_code=code,
         asset_version=REACT_ASSET_VERSION,
+        workspace_frame=workspace_frame_on(),
     )
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 

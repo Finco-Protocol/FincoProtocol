@@ -9,6 +9,9 @@ import { ThemeProvider } from "./finco/_shared/ThemeSelector";
 import { WorkspaceView } from "./app/WorkspaceView";
 import { ws2Extensions } from "./app/editing/wsv2Extensions";
 import { ReportPrecisionProvider } from "./app/ReportPrecision";
+import { FramedContext } from "./app/frame/layout";
+import { setOrderedSave } from "./app/frame/writers";
+import { setFrameAddresses } from "./app/workspaceNavigation";
 import "./styles/rx-mvp-correction.css";
 import "./styles/ux-final01.css";
 
@@ -54,7 +57,13 @@ export default function App({ host }: { host: HTMLElement }) {
  * the legacy Jinja2/HTMX fallback are unchanged from UX-01.
  */
 function ModelApp({ host }: { host: HTMLElement }) {
-  const [config] = useState<HostConfig | null>(() => readHostConfig(host));
+  const [config] = useState<HostConfig | null>(() => {
+    const read = readHostConfig(host);
+    const framed = read?.framed === true && read.project !== "";
+    setFrameAddresses(framed);
+    setOrderedSave(framed);
+    return read;
+  });
   const [phase, setPhase] = useState<Phase>("loading");
   const [errorMessage, setErrorMessage] = useState("");
   const [nonce, setNonce] = useState(0);
@@ -103,12 +112,14 @@ function ModelApp({ host }: { host: HTMLElement }) {
   if (project) {
     return (
       <ThemeProvider host={host}>
+        <FramedContext.Provider value={config.framed === true}>
         <WorkspaceView
           key={project}
           project={project}
           extensions={ws2Extensions}
           onNavigateToLibrary={() => { window.location.href = APP_ROUTES.library; }}
         />
+        </FramedContext.Provider>
       </ThemeProvider>
     );
   }

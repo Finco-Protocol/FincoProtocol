@@ -28,9 +28,12 @@ async function load(project: string, query: Record<string, string>): Promise<Pay
   }
 }
 
-export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved }: {
+export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false }: {
   project: string; protectedReference: boolean; reloadKey: number;
   onSaveCells?: (cells: Array<{ field_id: string; value: string }>) => Promise<GridSaveOutcome>; onSaved: () => void;
+  /** New workspace: the planned dates join the other unsaved changes instead of being saved here. */
+  onStage?: (cells: Array<{ field_id: string; value: string }>) => void;
+  staged?: boolean;
 }) {
   const [base, setBase] = useState<Payload | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -156,7 +159,10 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
             </p>
           )}
           <div className="rcm-controls-actions">
-            <button type="button" className="rx-button" data-timing-save="true" disabled={!plan?.ok || !plan.changed || saving} aria-busy={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save timing"}</button>
+            {onStage ? <button type="button" className="rx-button" data-timing-use="true" disabled={!plan?.ok || !plan.changed || !plan.cells}
+              onClick={() => { if (plan?.cells) onStage(plan.cells); }}>Use these dates</button>
+            : <button type="button" className="rx-button" data-timing-save="true" disabled={!plan?.ok || !plan.changed || saving} aria-busy={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save timing"}</button>}
+            {onStage && staged && <span role="status" data-timing-staged="true">These dates are used but not saved yet.</span>}
           </div>
           {outcome && <p className={`rx-status ${outcome.tone === "ok" ? "rx-status-saved" : "rx-status-error"}`} role="status" data-timing-outcome={outcome.tone}>{outcome.text}</p>}
         </>

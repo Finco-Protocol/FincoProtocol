@@ -7,6 +7,10 @@ import { decideDisappearance, type AuthoredSession } from "./profilePublish";
 import { useOptionalChanges } from "../editing/ChangesProvider";
 import { useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 
+import { useFramed } from "../frame/layout";
+import type { StepResult } from "../frame/saveInOrder";
+import { isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
+
 interface WorkspaceSignal { project: string; scenario: string; hash: string; version: number; onSaved: () => void }
 interface State {
   data: CapexProfiles | null; baseline: CapexProfiles | null; draft: ProfileDraft; history: ProfileDraft[]; future: ProfileDraft[];
@@ -75,6 +79,11 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
     update(s => {
       const retain = dirtyOf(s) > 0 || s.busy === "save" || lockedRef.current;
       const moved = s.baseline && (scopeOf(s.baseline) !== scopeOf(result) || s.baseline.save.content_hash !== result.save.content_hash);
+      // A save made on this page that left the profile alone: the open draft continues on the new version.
+      if (retain && moved && s.busy !== "save" && !lockedRef.current && s.baseline && scopeOf(s.baseline) === scopeOf(result)
+        && isOwnSave(result.save.content_hash) && sameProfileDocument(s.baseline.saved.rows, result.saved.rows)) {
+        return { ...s, data: result, baseline: result, loadError: "", stale: "", plan: null };
+      }
       return { ...s, data: result, loadError: "", ...(retain ? { stale: moved ? "The saved project or scenario changed. Draft retained; reconcile before saving." : s.stale }
         : { baseline: result, draft: profileDraftFromSaved(result), history: [], future: [], stale: "", plan: null }) };
     });
@@ -226,6 +235,7 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
       update(v => ({ ...v, busy: "", baseline: fresh, data: fresh, draft: profileDraftFromSaved(fresh), history: [], future: [], plan: null, stale: "",
         status: { tone: "ok", text: action === "reset" ? "Saved profile removed and verified in the fresh projection. The results are now STALE; the model was not run."
           : "Profile saved and verified in the fresh projection. The results are now STALE; the model was not run. Only profiles were saved, not staged line amounts or comments." } }));
+      rememberOwnSave(fresh.save.content_hash);
       (signal.current?.onSaved ?? callback.current)?.();
     } else { setLocked(true); update(v => ({ ...v, busy: "", status: { tone: "conflict", text: "The server answered success but full shape, percentages and milestone read-back did not confirm this change. Draft retained; reconcile without resubmitting." } })); }
   });
@@ -238,6 +248,7 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
         submitted.current = null; setLocked(false);
         update(v => ({ ...v, baseline: fresh, data: fresh, draft: profileDraftFromSaved(fresh), history: [], future: [], stale: "", plan: null,
           status: { tone: "ok", text: "The latest saved full profile matches the requested change. Verified by read-back; the model was not run." } }));
+        rememberOwnSave(fresh.save.content_hash);
         (signal.current?.onSaved ?? callback.current)?.();
       } else update(v => ({ ...v, status: { tone: "conflict", text: "The outcome is still UNKNOWN. The retained draft does not match the saved full document. No save was retried; reload the workspace to reconcile." } }));
       return;
@@ -338,6 +349,28 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
       }
     })();
   }, [stagedAlive]);
+  // With the frame: the profile goes with the combined save when it is staged there, otherwise it has its own writer.
+  const framed = useFramed();
+  const problemText = () => current.current.status?.tone !== "ok" && current.current.status?.text || problems[0]?.message || state.stale || "The monthly cost profile cannot be saved now.";
+  useSeparateWriter(framed ? {
+    key: "capex-profile", label: "Costs", order: WRITER_ORDER.costProfile, dirty: dirtyCount > 0 && !stagedAlive,
+    hash: state.stale ? null : state.baseline?.save.content_hash ?? null,
+    save: async (): Promise<StepResult> => {
+      if (combinedCapable) return { kind: "refused", message: problems[0]?.message ?? "Complete the monthly cost profile, then save again." };
+      await save("save");
+      const s = current.current;
+      if (lockedRef.current || submitted.current) return { kind: "unknown", message: "We could not confirm the monthly cost profile." };
+      return dirtyOf(s) === 0 && s.baseline ? { kind: "saved", hash: s.baseline.save.content_hash } : { kind: "refused", message: problemText() };
+    },
+    check: async () => {
+      await reconcile();
+      const s = current.current;
+      if (!submitted.current && dirtyOf(s) === 0 && s.baseline) return { kind: "saved", hash: s.baseline.save.content_hash };
+      if (s.loadError) return { kind: "unknown", message: "The saved monthly cost profile could not be read." };
+      submitted.current = null; setLocked(false); lockedRef.current = false;
+      return { kind: "not_saved" };
+    },
+  } : null);
   return { ...state, data, draft: state.draft, saved, keys, dirtyCount, orphans, problems, readOnly, editable, locked, scopeMismatch, externalPending,
     specNow, outdated, activate, syncWorkspace, reload: load, change, changeShape, undo, redo, applyBulk, clearAll, discard, runPreview, save, reconcile,
     setDialog: (dialog: State["dialog"]) => update(s => ({ ...s, dialog })) };

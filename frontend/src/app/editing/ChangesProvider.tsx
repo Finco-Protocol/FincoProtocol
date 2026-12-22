@@ -14,10 +14,11 @@ import {
   type ReactNode,
 } from "react";
 import {
-  conflicted, countBySection, editId, initialState, invalid, orderedEdits, pendingReducer, totalCount,
+  conflicted, countBySection, editId, initialState, initialStateWithDocuments, invalid, orderedEdits, pendingReducer, totalCount,
   blockingReason, type DocumentSource, type EditConflict, type EditIdentity, type EditSection, type PendingAction, type PendingEdit,
   type PendingState, type StageInput,
 } from "./pendingEdits";
+import { useFramed } from "../frame/layout";
 
 export interface ChangesApi {
   /** True for the shell's ONE provider (its total is reported to the leave guard once); false for a private fallback provider. */
@@ -42,6 +43,8 @@ export interface ChangesApi {
   discardAll: () => void;
   undo: () => void;
   redo: () => void;
+  /** The next edit starts a new undo step. */
+  checkpoint: () => void;
   rebase: (identity: EditIdentity, baselines: Record<string, { value: string; rowVersion?: string }>) => void;
   markRejected: (conflicts: Record<string, EditConflict>) => void;
   /** `source` = the identity the document was serialised against (defaults to the store's current identity). */
@@ -52,7 +55,7 @@ export interface ChangesApi {
 const ChangesContext = createContext<ChangesApi | null>(null);
 
 export function ChangesProvider({ identity, children, shell = false }: { identity: EditIdentity | null; children: ReactNode; shell?: boolean }) {
-  const [state, dispatch] = useReducer(pendingReducer, identity, initialState);
+  const [state, dispatch] = useReducer(pendingReducer, identity, useFramed() ? initialStateWithDocuments : initialState);
   const identityKey = identity ? `${identity.projectId}|${identity.activeScenario}|${identity.contentHash}` : "";
   const first = useRef(true);
   // A new canonical identity (reload, committed change elsewhere, scenario switch) is re-read, never rebased silently:
@@ -95,6 +98,7 @@ export function ChangesProvider({ identity, children, shell = false }: { identit
     discardAll: () => send({ type: "discardAll" }),
     undo: () => send({ type: "undo" }),
     redo: () => send({ type: "redo" }),
+    checkpoint: () => send({ type: "checkpoint" }),
     rebase: (next, baselines) => send({ type: "rebase", identity: next, baselines }),
     markRejected: (conflicts) => send({ type: "markRejected", conflicts }),
     setDocument: (section, json, source, editorDraft) => send({ type: "document", section, json, source, editorDraft }),
