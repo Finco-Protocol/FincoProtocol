@@ -4,6 +4,7 @@ import {
   type Coverage, type CoverageLayer, type Window,
 } from "./contractCoverage";
 import type { R04Review } from "../api";
+import { useFramed } from "../frame/layout";
 import { isIsoDate, type StreamDraft } from "./ModelWorkflowValidation";
 import "./revenueCoverage.css";
 
@@ -141,6 +142,7 @@ function CoveragePlot({rows, axis, cod, basis}:{rows:Coverage[];axis:Window;cod:
 export function RevenueCoveragePanel({streams, horizon, projectCod, grossAnnualBasis, physicalReview}:{
   streams:StreamDraft[];horizon:Window|null;projectCod:string;grossAnnualBasis:number|null;physicalReview:R04Review|null;
 }) {
+  const framed = useFramed();
   const saved = isCoverageWindow(horizon) ? horizon : null;
   const cod = isIsoDate(projectCod) ? projectCod : "";
   // The axis starts at COD. Do not invent physical sales before the saved model's operating grid.
@@ -154,15 +156,19 @@ export function RevenueCoveragePanel({streams, horizon, projectCod, grossAnnualB
   const late = Boolean(saved && streams.some(s=>isIsoDate(s.end_date) && s.end_date>saved.end));
   const peak = rows.reduce<Coverage|null>((prior,r)=>r.excess>0 && (!prior || r.physicalShare>prior.physicalShare)?r:prior,null);
   return <section className="fm-card wf-coverage-panel" aria-label="Contract coverage" data-revenue-coverage="true">
+    {framed ? <><h3>Who buys the production</h3>
+      <p className="wsf-hint">From the values in the table above. A contract ends at the start of its end date. Production without a buyer earns nothing. A CfD moves money only and sells no MWh.
+        {grossAnnualBasis!==null && " MWh a year are power × P50 hours, before losses and ageing."}</p></> : <>
     <strong>Contract coverage · working inputs</strong>
     <p className="fm-info-note">End dates are exclusive. Unallocated generation has no buyer in this contract book. A CfD is a financial hedge, not a second sale. This preview does not save or run the model.</p>
-    {grossAnnualBasis!==null && <p className="fm-info-note">Indicative rate = saved capacity × P50 hours, before availability and degradation. It is not delivered energy or a volume calculated for a partial period.</p>}
+    {grossAnnualBasis!==null && <p className="fm-info-note">Indicative rate = saved capacity × P50 hours, before availability and degradation. It is not delivered energy or a volume calculated for a partial period.</p>}</>}
     {!saved && <p className="fm-info-note">The saved operating horizon is unavailable. The chart ends at the last entered date; coverage beyond that date is unknown.</p>}
     {!cod && <p className="fm-info-note">Saved commercial operation date (COD) unavailable.</p>}
     {cod && saved && saved.start!==cod && <p className="fm-info-note">The saved model calendar begins on {saved.start}. The chart starts at COD and shows only the overlap with that calendar; the legacy calendar has not been changed.</p>}
     {(early || late) && <p className="wf-error" role="status">{early ? "Delivery entered before COD is not shown as operating sales. " : ""}{late ? "Delivery after the saved operating horizon is not shown." : ""}</p>}
     {peak && <p className="wf-error" role="status" data-coverage-overlap="true">
-      Overlap: physical sales reach {shownShare(peak.physicalShare,peak)}. Check the highlighted periods.
+      {framed ? `More than the production is sold: ${shownShare(peak.physicalShare,peak)} from ${peak.start} to ${peak.end}. Change the dates or the shares.`
+        : `Overlap: physical sales reach ${shownShare(peak.physicalShare,peak)}. Check the highlighted periods.`}
     </p>}
     {visible.length && axis ? <CoveragePlot rows={visible} axis={axis} cod={cod} basis={grossAnnualBasis} /> :
       <p>Enter valid delivery dates within the operating horizon to see coverage.</p>}

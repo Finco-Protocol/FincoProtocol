@@ -9,11 +9,11 @@ import { build } from 'esbuild';
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
 await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
-  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
 await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
-const { Save, Count, Pages, Paste, Table, Search, Keep, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
+const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
 test.after(() => rm(output, { recursive: true, force: true }));
 
 const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
@@ -160,4 +160,47 @@ test('a unit after a number must be the unit of that cell', () => {
 test('typed values stay when the saved ones move, and only real clashes are named', () => {
   assert.deepEqual(Keep.keepTyped({ a: '1', b: '1', c: '1', d: '1' }, { a: '7', b: '1', c: '3', d: '9' }, { a: '5', b: '2', c: '3', d: '1' }),
     { values: { a: '7', b: '2', c: '3', d: '9' }, clashes: ['a'] });
+});
+
+const YEARS = { merchant: [2042, 2043, 2044], co2: [2041, 2042, 2043, 2044] };
+const EACH = { kind: 'each_year', year: '', rise: '' };
+const used = (check, target = 'merchant') => check.rows.map((r) => [r.year, r.cells[target].value]);
+
+test('pasted prices keep their exact value and name their year', () => {
+  const two = Prices.checkPrices('Year\tEUR/MWh\n2042\t85,50\n2044\t0', YEARS, 'merchant', null, EACH);
+  assert.equal(two.problem, null);
+  assert.deepEqual(used(two), [[2042, '85.5'], [2044, '0']], 'a gap stays a gap and zero is a price');
+  const both = Prices.checkPrices('Year;Market price (EUR/MWh);CO2 price\n2042;80;12\n2043;81;13', YEARS, 'merchant', null, EACH);
+  assert.deepEqual([both.targets, used(both), used(both, 'co2')], [['merchant', 'co2'], [[2042, '80'], [2043, '81']], [[2042, '12'], [2043, '13']]]);
+  assert.deepEqual(used(Prices.checkPrices('80\n81\n82', YEARS, 'merchant', null, EACH)), [[2042, '80'], [2043, '81'], [2044, '82']]);
+});
+
+test('pasted prices with two meanings, wrong years or missing values are refused as a whole', () => {
+  const problem = (text, only = 'merchant', mark = null) => Prices.checkPrices(text, YEARS, only, mark, EACH);
+  assert.equal(problem('2042\t1.234').needsMark, true);
+  assert.deepEqual(used(problem('2042\t1.234', 'merchant', ',')), [[2042, '1234']]);
+  assert.deepEqual(used(problem('2042\t1.234', 'merchant', '.')), [[2042, '1.234']]);
+  for (const [text, words] of [['2042\t80\n2042\t81', /twice/], ['2041\t80', /cannot be entered/], ['2042\t80\n2043\t', /missing|cells/], ['2042\t-5', /zero or more/], ['2042\t=A1', /not a number/],
+    ['80\n81', /Add the year/], ['2042\t80\t12', /column names/], ['Year\tPower price\n2042\t1', /Unknown column/], ['2042\t80 MWh', /unit/], ['42\t80', /calendar year/]]) {
+    assert.match(problem(text).problem ?? '', words, text);
+  }
+});
+
+test('prices in the money of one year are raised once, in the open', () => {
+  const real = (year, rise) => Prices.checkPrices('2042\t50\n2043\t50', YEARS, 'merchant', null, { kind: 'fixed_year', year, rise });
+  assert.deepEqual(used(real('2042', '2')), [[2042, '50'], [2043, '51']]);
+  assert.deepEqual(used(real('2041', '10')), [[2042, '55'], [2043, '60.5']]);
+  assert.deepEqual(used(real('2026', '0')), [[2042, '50'], [2043, '50']]);
+  for (const [year, rise] of [['', '2'], ['2026', ''], ['26', '2'], ['2026', '80']]) assert.ok(real(year, rise).problem);
+});
+
+test('first and last year of a cost: what is typed, what is left out, what is sent', () => {
+  const draft = Years.draftFrom([{ line_key: 'B.01', year: 2, amount_keur: 0 }, { line_key: 'B.01', year: 7, amount_keur: 12.5 }], [{ line_key: 'B.01', first_year: 3, last_year: 5 }]);
+  assert.deepEqual(Years.setAside(draft, 'B.01', 10), [{ year: 2, text: '0' }, { year: 7, text: '12.5' }]);
+  assert.deepEqual(Years.toRequest(draft), { overrides: [{ line_key: 'B.01', year: 2, amount_keur: 0 }, { line_key: 'B.01', year: 7, amount_keur: 12.5 }], active_years: [{ line_key: 'B.01', first_year: 3, last_year: 5 }] });
+  const open = { ...draft, 'l|B.01': '' };
+  assert.deepEqual(Years.toRequest(open).active_years, [{ line_key: 'B.01', first_year: 3, last_year: null }]);
+  assert.ok(Years.errorOf({ ...draft, 'l|B.01': '2' }, 'l|B.01', 10) && Years.errorOf({ ...draft, 'f|B.01': '11' }, 'f|B.01', 10) && !Years.errorOf(draft, 'l|B.01', 10));
+  assert.deepEqual(Years.changedKeys(draft, { ...draft, 'y|B.01|7': '12.50' }), []);
+  assert.deepEqual(Years.changedKeys(draft, { ...draft, 'y|B.01|2': '' }), ['y|B.01|2'], 'an empty year is not a zero');
 });

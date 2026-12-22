@@ -3,8 +3,9 @@
 // Everything here reuses an existing component and writer: the cost-line grid (atomic batch save, add / retire / reactivate routes), the OPEX
 // base amounts (canonical cells, staged in the same store, saved by Save All), the CAPEX spending-profile editor (its own document and Save),
 // the read-only OPEX year projection and the generic Excel / CSV import. No Run, no engine, no new route.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useFramed } from "./frame/layout";
+import { RunningCostYears } from "./frame/RunningCostYears";
 import { CapexStudio } from "./capex/CapexStudio";
 import { CostLinesGridView } from "./editing/CostLinesGridView";
 import { ImportWorkspace } from "./importer/ImportWorkspace";
@@ -19,6 +20,8 @@ export function CostWorkbench({ project, sheet, view, protectedReference, reload
 }) {
   const [importOpen, setImportOpen] = useState(false);
   const framed = useFramed();
+  const yearsSeen = useRef(false);
+  if (view === "years") yearsSeen.current = true;
   const title = sheet === "capex" ? "CAPEX" : "OPEX";
   return (
     <section id="wf-inputs-costs" tabIndex={-1} className="cw" data-cost-workbench={sheet} data-cost-view={view} aria-label={`${title} workbench`}>
@@ -51,7 +54,10 @@ export function CostWorkbench({ project, sheet, view, protectedReference, reload
             : <CapexStudio project={project} reloadKey={reloadKey} onSaved={onMutated} />}
         </div>
       )}
-      {view === "years" && (
+      {framed && yearsSeen.current && <div hidden={view !== "years"} data-opex-years="true">
+        <RunningCostYears project={project} reloadKey={reloadKey} onSaved={onMutated} />
+        {view === "years" && <OpexRunProjection project={project} reloadKey={reloadKey} />}</div>}
+      {!framed && view === "years" && (
         <div data-opex-years="true">
           <OpexProjection project={project} reloadKey={reloadKey} />
           <OpexLineYears project={project} reloadKey={reloadKey} onMutated={onMutated} />

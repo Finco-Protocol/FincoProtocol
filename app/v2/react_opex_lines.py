@@ -55,6 +55,8 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
     from app.opex_annual_exceptions import (
         document_token as opex_ann_token,
         effective_raw as opex_ann_effective_raw,
+        outside,
+        parse_active_years,
         parse_exceptions as parse_opex_ann,
     )
     from app.persistence.scenarios_repository import get_scenario
@@ -73,7 +75,8 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
     active_sc = get_scenario(ws.active_scenario_id) if ws.active_scenario_id else None
     raw_ann = opex_ann_effective_raw(ws.draft_snapshot, active_sc)
     ann_map = parse_opex_ann(raw_ann) if raw_ann else {}
-    has_overrides = bool(ann_map)
+    active_map = parse_active_years(raw_ann)
+    has_overrides = bool(ann_map or active_map)
 
     groups = []
     fixed_totals = [0.0] * years
@@ -83,7 +86,7 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
         for ln in (vm_groups[g.code].lines if g.code in vm_groups else ()):
             if ln.is_contingency or not ln.is_active:
                 continue
-            row_values = _series(ln.year_values, years)
+            row_values = inherited = _series(ln.year_values, years)
             if ln.sub_line_id:
                 line_ov = ann_map.get(ln.code) or {}
                 overridden_years = sorted(yr for yr in line_ov if 1 <= yr <= years)
@@ -91,6 +94,9 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
                     row_values = list(row_values)
                     for yr in overridden_years:
                         row_values[yr - 1] = float(line_ov[yr])
+                active = active_map.get(ln.code)
+                if active is not None:
+                    row_values = [0.0 if outside(active, yr) else v for yr, v in enumerate(row_values, 1)]
                 lines.append({
                     "sub_line_id": ln.sub_line_id,
                     "business_code": ln.code,
@@ -99,6 +105,9 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
                     "inflation_pct": float(ln.inflation_pct),
                     "values": row_values,
                     "overridden_years": overridden_years,
+                    # the escalated amounts without anything entered by hand and without a first and last year
+                    **({"inherited_values": inherited} if overridden_years or active is not None else {}),
+                    **({} if active is None else {"active_years": [active[0], active[1]]}),
                     "source": "saved_line",
                 })
             elif any(v for v in row_values if v is not None):
@@ -182,6 +191,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
     from app.opex_annual_exceptions import (
         document_token as opex_ann_token,
         effective_raw as opex_ann_effective_raw,
+        parse_active_years,
         parse_exceptions as parse_opex_ann,
     )
     from app.persistence.projects_repository import resolve_accessible_project
@@ -223,6 +233,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
             for lk, ym in sorted(ann_map.items())
             for yr, amt in sorted(ym.items())
         ],
+        "active_years": [{"line_key": k, "first_year": a, "last_year": b} for k, (a, b) in sorted(parse_active_years(raw_ann).items())],
     })
 
 
@@ -260,6 +271,7 @@ async def save_opex_annual_exceptions(request: Request):
     import uuid as _uuid
     from app.opex_annual_exceptions import (
         SCHEMA_VERSION,
+        SCHEMA_VERSION_ACTIVE_YEARS,
         OpexAnnualExceptionError,
         document_token as opex_ann_token,
         effective_raw as opex_ann_effective_raw,
@@ -273,7 +285,8 @@ async def save_opex_annual_exceptions(request: Request):
     from app.workbook.update_service import StaleContentError
 
     overrides = body.get("overrides", [])
-    raw_doc = _json_mod.dumps({"schema_version": SCHEMA_VERSION, "overrides": overrides}, sort_keys=True)
+    years = {"active_years": body["active_years"]} if "active_years" in body else {}      # a page that sends none keeps the saved ones
+    raw_doc = _json_mod.dumps({"schema_version": SCHEMA_VERSION_ACTIVE_YEARS if years else SCHEMA_VERSION, "overrides": overrides, **years}, sort_keys=True)
     req_id = str(body.get("request_id") or f"opexann-{_uuid.uuid4().hex[:16]}")
     data = SaveAllInput(
         request_id=req_id,

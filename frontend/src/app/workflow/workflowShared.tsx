@@ -37,6 +37,7 @@ export function describeDirtyKey(key: string): string {
   if (key.startsWith("cost-")) return "CAPEX & OPEX";
   if (key === "capex-profile") return "CAPEX spending profile";
   if (key === "opex-base") return "OPEX group base amounts";
+  if (key === "opex-years") return "Running costs by year";
   if (key === "revenue-ppa") return "Revenue & PPA";
   if (key === "revenue-curves") return "Merchant & CO2 schedules";
   if (key === "bess-contract") return "Storage battery and dispatch";

@@ -147,3 +147,10 @@ body:has(.wsf) { margin: 0; }
 .finco-root .wsf .wsf-page .fm-card-title > span { font-size: 13px; }
 .finco-root .wsf .wsf-page :is(input, select, textarea) { font-family: inherit; }
 .finco-root .wsf .wsf-page .ci-col-line :is(input, .ws2-cell) { font-size: 14px; }
+.wsf-years th:first-child { position: sticky; left: 0; z-index: 1; background: var(--w-surface); min-width: 210px; }
+.wsf-years thead th:first-child { background: var(--w-soft); }
+.wsf-years .wsf-group > * { background: var(--w-soft); font-weight: 650; }
+.wsf-years input::placeholder { color: var(--w-muted); opacity: 1; }
+.wsf-years [data-cost-state="typed"] input { font-weight: 650; }
+.wsf-years [data-cost-state="off"] { background: var(--w-soft); color: var(--w-muted); }
+.wsf-years .wsf-years-note td { height: auto; padding: 6px 8px; white-space: normal; }
