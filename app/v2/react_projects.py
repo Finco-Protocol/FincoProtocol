@@ -305,6 +305,7 @@ async def react_templates(request: Request):
     from app.persistence.projects_repository import get_reference_by_template_source
     from app.services.project_library_service import ensure_reference_models
     from app.v2.react_new_project import _TECHNOLOGIES, _capability, _creatable, _reference, _timeline
+    from app.v2.react_workspace_router import needs_preview_acknowledgement
     from app.workbook.country_options import GENERIC_TAX_TEMPLATE_LABEL
 
     try:
@@ -320,7 +321,7 @@ async def react_templates(request: Request):
             "description": _DESCRIPTIONS[key], "creatable": creatable, "reason": reason,
             "pilot_tier": cap["pilot_tier"], "limitations": cap["limitations"][:3],
             "market_note": f"Choose the project's country or market. The {GENERIC_TAX_TEMPLATE_LABEL} applies; the country does not change the assumptions.",
-            "preview_acknowledgement_required": creatable and cap["pilot_tier"] != "PILOT_CANDIDATE",
+            "preview_acknowledgement_required": creatable and needs_preview_acknowledgement(cap["pilot_tier"]),
             "starting_assumptions": [], "capacity_mw": None, "capacity_label": "Capacity", "timeline": None,
         }
         if creatable:

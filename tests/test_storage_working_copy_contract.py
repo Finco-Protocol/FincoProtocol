@@ -741,7 +741,7 @@ def test_released_storage_reference_is_still_never_cloneable_through_any_user_ro
     _, cookies = _cookie()
     lib = client_contract.get("/v2/model-react/library", cookies=cookies).json()
     tiers = {r["template_source"]: r["vertical"]["pilot_tier"] for r in lib["references"]}
-    assert tiers["generic_storage_reference"] == "PREVIEW"
+    assert tiers["generic_storage_reference"] == "LIVE"
     assert all(t != "RELEASE_CLOSED" for t in tiers.values())
     cloneable = sorted(t for t in tiers if t in CLONEABLE_TEMPLATE_SOURCES)
     assert cloneable == ["generic_data_center_reference", "generic_ev_charging_reference",
@@ -756,7 +756,7 @@ def test_released_storage_reference_get_is_the_protected_limited_release_surface
     assert payload["ok"] is True and payload["project"]["protected_reference"] is True
     vertical = payload["vertical"]
     assert (vertical["key"], vertical["registry_status"], vertical["runnable"], vertical["pilot_tier"]) == (
-        "storage", "LIVE", True, "PREVIEW")
+        "storage", "LIVE", True, "LIVE")
     assert "limited release" in vertical["status_note"].lower()
     assert any("cannot be cloned" in item for item in vertical["limitations"])
     # the protected reference itself is never run or exported: no Last Run is seeded for it
@@ -768,7 +768,7 @@ def test_released_historical_storage_working_copy_is_the_limited_release_surface
     payload = client_contract.get(f"/v2/model-react/workspace?project={record.project_code}", cookies=cookies).json()
     assert payload["ok"] is True and payload["project"]["protected_reference"] is False
     vertical = payload["vertical"]
-    assert (vertical["key"], vertical["runnable"], vertical["pilot_tier"]) == ("storage", True, "PREVIEW")
+    assert (vertical["key"], vertical["runnable"], vertical["pilot_tier"]) == ("storage", True, "LIVE")
     assert "limited release" in vertical["status_note"].lower()
 
 

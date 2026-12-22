@@ -24,7 +24,7 @@
       <section class="kl-section">
         <h2 class="kl-section-title">Synthetic reference models</h2>
         <p><strong>Generic Solar Reference</strong>, <strong>Generic Wind Reference</strong>, <strong>Generic Data Center Reference</strong> and <strong>Generic EV Charging Hub Reference</strong> are the live production synthetic models covered by the public regression ring. They are not representations of real projects, companies or jurisdictions.</p>
-        <p><strong>Generic Storage Reference</strong> is also synthetic and protected, but its runtime validation coverage is currently narrower than the four live verticals. Storage working-copy runtime is not released.</p>
+        <p><strong>Generic Storage Reference</strong> is also synthetic and protected, but cannot be cloned. Create a Storage project with New project; Storage has no public API.</p>
         <p><strong>EV Charging</strong> is a fully supported production vertical. Known limitations: charging points are display metadata only (they do not drive modelled revenue); payment/network fees are a fixed amount rather than dynamically percentage-linked; availability is informational because equivalent full-load hours are already net of availability.</p>
       </section>
 
@@ -33,7 +33,7 @@
         <ul class="kl-list">
           <li><strong>Debt sizing.</strong> The engine supports deterministic debt sizing and coverage analysis, but specialist lender-specific structures may require additional modelling.</li>
           <li><strong>Tax.</strong> Country-specific tax conclusions require an explicit reviewed policy configuration; generic market profiles are illustrative.</li>
-          <li><strong>Storage.</strong> Storage modelling is available as a synthetic reference surface, with narrower runtime and validation coverage than Solar/Wind.</li>
+          <li><strong>Storage.</strong> Storage is live for standalone grid-merchant batteries only. Hybrid assets, negative prices, augmentation, tolling and ancillary services are not supported.</li>
           <li><strong>Portfolio.</strong> Portfolio capabilities remain experimental relative to the core single-project engine.</li>
         </ul>
       </section>

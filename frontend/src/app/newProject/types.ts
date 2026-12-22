@@ -2,7 +2,7 @@
 // Every value is read from the canonical registries/factories on the server; the browser holds
 // no financial default and computes nothing.
 
-export type PilotTier = "PILOT_CANDIDATE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
+export type PilotTier = "PILOT_CANDIDATE" | "LIVE" | "PREVIEW" | "RELEASE_CLOSED" | "UNCLASSIFIED";
 
 export interface WizardTimeline {
   financial_close: string;

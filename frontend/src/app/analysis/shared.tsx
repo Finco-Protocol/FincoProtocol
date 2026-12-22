@@ -2,7 +2,7 @@ import type { VerticalInfo } from "./types";
 
 /** Preview / closed verticals say so, so no one reads their analysis as pilot-ready. */
 export function TierNote({ vertical }: { vertical: VerticalInfo }) {
-  if (vertical.pilot_tier === "PILOT_CANDIDATE") return null;
+  if (vertical.pilot_tier === "PILOT_CANDIDATE" || vertical.pilot_tier === "LIVE") return null;
   return (
     <p className="rx-note rcm-tier-note" data-vertical-tier={vertical.pilot_tier}>
       <strong>{vertical.public_name} · {vertical.pilot_tier === "PREVIEW" ? "PREVIEW" : "NOT RELEASED"}</strong> — narrower validation than Solar and Wind.

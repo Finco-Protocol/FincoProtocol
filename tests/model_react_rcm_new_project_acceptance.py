@@ -175,10 +175,10 @@ def test_pilot_candidate_wizard_creates_exactly_one_not_run_working_copy(live_se
     options = context.request.get(f"{live_server}/v2/model-react/new-project/options").json()
     canon = {t["key"]: t for t in options["technologies"]}[key]
     open_wizard(page, live_server)
-    # step 1: release posture from the registry; FINCO53G: Storage V1 is a limited release (PREVIEW tier, selectable)
+    # step 1: release posture from the registry; FINCO53G: Storage V1 is a limited release (LIVE, selectable, limits under Details)
     assert page.locator(f"[data-tech-card='{key}'] [data-tier]").get_attribute("data-tier") == "PILOT_CANDIDATE"
     assert page.locator("[data-tech-card='storage']").is_enabled()
-    assert page.locator("[data-tech-card='storage'] [data-tier]").get_attribute("data-tier") == "PREVIEW"
+    assert page.locator("[data-tech-card='storage'] [data-tier]").get_attribute("data-tier") == "LIVE"
     assert page.locator("[data-wizard-next]").is_disabled()
     shot(page, f"{key}-step1-1440")
     pick(page, key)

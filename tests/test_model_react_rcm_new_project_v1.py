@@ -78,9 +78,9 @@ def test_options_describe_the_release_posture_from_the_canonical_registry(env):
     for key in ("data_center", "ev_charging"):
         assert techs[key]["creatable"] and techs[key]["pilot_tier"] == "PREVIEW"
         assert techs[key]["preview_acknowledgement_required"] is True and techs[key]["limitations"]
-    # FINCO53G: Storage V1 is a limited release (dedicated creator, acknowledged like the other preview-tier verticals).
-    assert techs["storage"]["creatable"] is True and techs["storage"]["pilot_tier"] == "PREVIEW"
-    assert techs["storage"]["preview_acknowledgement_required"] is True and techs["storage"]["limitations"]
+    # Storage is LIVE for its present scope (owner decision 2026-12-22): dedicated creator, no preview acknowledgement, limits shown.
+    assert techs["storage"]["creatable"] is True and techs["storage"]["pilot_tier"] == "LIVE"
+    assert techs["storage"]["preview_acknowledgement_required"] is False and techs["storage"]["limitations"]
     # The reference identity is shown, but it is never a clone source: the dedicated Storage creator builds the project and a
     # body naming a template_source is refused (test_malformed_and_extra_fields_are_refused_before_any_write).
     from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
@@ -193,11 +193,36 @@ def test_rolled_back_storage_options_and_preview_are_closed(env, monkeypatch):
     assert env.mine() == []
 
 
-def test_storage_needs_the_explicit_acknowledgement_and_writes_nothing_without_it(env):
+@pytest.mark.parametrize("sent", [{}, {"acknowledge_preview": False}, {"acknowledge_preview": True}])
+def test_storage_is_created_whatever_an_old_browser_sends_and_nothing_about_it_is_stored(env, sent):
+    """S-01 / B-12: the field stays accepted, is ignored for Storage and never reaches the stored project."""
+    from app.persistence.workspace_repository import get_workspace_state
     opts = env.options()
+    body = {k: v for k, v in env.body(opts, technology="storage", country="XC", capacity_mw=10.0).items() if k != "acknowledge_preview"}
+    created = env.client.post(f"{BASE}/create", json={**body, **sent})
+    assert created.status_code == 200 and created.json()["ok"], created.text
+    record, = env.mine()
+    stored = repr((record, get_workspace_state(OWNER, record.project_id))).lower()
+    assert "storage" in stored and "acknowledge" not in stored
+
+
+@pytest.mark.parametrize("tier", ["UNCLASSIFIED", "RELEASE_CLOSED", "SOMETHING_NEW", "live", "", None])
+def test_an_unknown_or_closed_tier_still_needs_the_acknowledgement(env, monkeypatch, tier):
+    """S-03: only PILOT_CANDIDATE and LIVE skip it, also on the route itself."""
+    from app.v2 import react_workspace_router as router
+    assert router.needs_preview_acknowledgement(tier) is True
+    monkeypatch.setattr(router, "_PILOT_TIER", {**router._PILOT_TIER, "storage": tier})
+    opts = env.options()
+    assert next(t for t in opts["technologies"] if t["key"] == "storage")["preview_acknowledgement_required"] is True
     refused = env.client.post(f"{BASE}/create", json=env.body(opts, technology="storage", country="XC", capacity_mw=10.0))
     assert refused.status_code == 409 and refused.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
     assert env.mine() == []
+
+
+def test_released_tiers_need_no_acknowledgement():
+    from app.v2.react_workspace_router import _PILOT_TIER, needs_preview_acknowledgement
+    assert {k: needs_preview_acknowledgement(t) for k, t in _PILOT_TIER.items()} == {
+        "solar": False, "wind": False, "storage": False, "data_center": True, "ev_charging": True}
 
 
 def test_storage_and_unknown_technologies_cannot_be_created(env, monkeypatch):

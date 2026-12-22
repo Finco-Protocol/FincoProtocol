@@ -166,12 +166,13 @@ def test_storage_create_clone_and_seed_stay_closed(client, monkeypatch):
     from app.services.project_library_service import CLONEABLE_TEMPLATE_SOURCES
     from app.services.reference_seed_service import CLONEABLE_SEED_TEMPLATE_SOURCES
     from app.v2.react_new_project import _creatable
-    # FINCO53G: clone and seed stay closed on the released switch; only the dedicated creator opens (acknowledged).
+    # FINCO53G: clone and seed stay closed on the released switch; only the dedicated creator opens. The preview acknowledgement refusal
+    # is checked on EV Charging: Storage is LIVE for its present scope (owner decision 2026-12-22) and needs none.
     assert "generic_storage_reference" not in CLONEABLE_TEMPLATE_SOURCES | CLONEABLE_SEED_TEMPLATE_SOURCES
     assert _creatable("storage") == (True, "")
     options = client.get(BASE + "/options").json()
     unacknowledged = client.post(BASE + "/create", json={"request_id": options["request_id"], "csrf_token": options["csrf_token"],
-        "name": "Synthetic Storage", "technology": "storage", "country": "XA", "capacity_mw": 1})
+        "name": "Synthetic EV", "technology": "ev_charging", "country": "XE", "capacity_mw": 1})
     assert unacknowledged.status_code == 409 and unacknowledged.json()["code"] == "PREVIEW_ACKNOWLEDGEMENT_REQUIRED"
     from tests.bess_rollback import close_storage
     close_storage(monkeypatch)                         # rollback rehearsal of the original closed expectation

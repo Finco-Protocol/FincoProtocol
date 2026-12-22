@@ -45,7 +45,7 @@ def test_storage_release_posture_is_literal_and_exact():
     for phrase in ("negative prices", "augmentation", "LCOS", "shareholder loans", "all-equity", "entered corporate income tax",
                    "final operating day", "operating envelope", "cannot be cloned"):
         assert phrase in joined, phrase
-    assert _PILOT_TIER["storage"] == "PREVIEW"
+    assert _PILOT_TIER["storage"] == "LIVE"          # presentation only: every capability above is unchanged
     # the other Storage switches stay closed
     from app.services import m7_bess_authority
     from app.bess_commercial_candidate import contracts as commercial

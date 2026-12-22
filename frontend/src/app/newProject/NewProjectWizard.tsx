@@ -22,7 +22,7 @@ const STEPS = [
 ] as const;
 
 const TIER_TEXT: Record<string, string> = {
-  PILOT_CANDIDATE: "RELEASED", PREVIEW: "PREVIEW", RELEASE_CLOSED: "NOT RELEASED", UNCLASSIFIED: "UNCLASSIFIED",
+  PILOT_CANDIDATE: "RELEASED", LIVE: "LIVE", PREVIEW: "PREVIEW", RELEASE_CLOSED: "NOT RELEASED", UNCLASSIFIED: "UNCLASSIFIED",
 };
 
 const LIBRARY_URL = "/v2/model-react/";
@@ -124,7 +124,7 @@ function SeededNewProjectWizard({ onCancel }: { onCancel: () => void }) {
     }));
   }
 
-  // FINCO53K: the preview's CTA uses the same selection path as clicking the Storage card (acknowledgement still required).
+  // FINCO53K: the preview's CTA uses the same selection path as clicking the Storage card.
   const storageTech = options?.technologies.find((t) => t.key === "storage" && t.creatable);
   function chooseStorage() {
     if (!storageTech) return;
@@ -342,6 +342,12 @@ function SeededNewProjectWizard({ onCancel }: { onCancel: () => void }) {
                     })}
                   </div>
                 </>
+              )}
+              {path !== "" && tech?.pilot_tier === "LIVE" && tech.limitations.length > 0 && (
+                <details className="rcm-preview-box" data-scope-limits="true">
+                  <summary>Details: what {tech.public_name} covers today</summary>
+                  <ul>{tech.limitations.map((l) => <li key={l}>{plain(l)}</li>)}</ul>
+                </details>
               )}
               {path !== "" && tech?.preview_acknowledgement_required && (
                 <div className="rcm-preview-box" role="group" aria-label="Preview limitations" data-preview-limitations="true">
