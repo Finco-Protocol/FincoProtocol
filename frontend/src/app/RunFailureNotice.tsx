@@ -1,5 +1,9 @@
 import { FriendlyError } from "./productLanguage";
 import type { RunFailureLocator } from "./api";
+import { useFramed } from "./frame/layout";
+import { pageLabel, pageOf } from "./frame/pages";
+import { PlainText } from "./frame/PlainText";
+import type { WorkspaceDestination } from "./workspaceNavigation";
 
 /** How a failed Run is explained.  Presentation only: the server's refusal is never overridden and nothing is retried here. */
 export type RunFailureKind = "SHL" | "TIMELINE" | "FINANCING" | "INPUTS" | "TRANSIENT" | "CONFLICT" | "EXECUTION" | "REFUSED";
@@ -102,6 +106,7 @@ export function classifyRunFailure(code: string | undefined, message: string, re
 /** Only the server's already-safe typed failure reaches this presentation layer. */
 export function RunFailureNotice({ code, message, reasonCode, locator }: { code?: string; message: string; reasonCode?: string; locator?: RunFailureLocator }) {
   const view = classifyRunFailure(code, message, reasonCode);
+  if (useFramed()) return <FramedFailure view={view} code={code} message={message} reasonCode={reasonCode} locator={locator} />;
   return <div data-run-failure="true" data-run-failure-kind={view.kind} data-run-failure-retryable={view.retryable ? "true" : "false"}
               data-run-failure-reason={reasonCode || undefined}>
     <FriendlyError code={code} message={message} />
@@ -109,6 +114,21 @@ export function RunFailureNotice({ code, message, reasonCode, locator }: { code?
     {locator && <RunFailureLocatorView locator={locator} />}
     <p className="rx-note" data-run-failure-links="true">Review {view.links.map((link, index) =>
       <span key={link.href}>{index > 0 && " · "}<a href={link.href}>{link.label}</a></span>)}.</p>
+  </div>;
+}
+
+const pageName = (href: string) => (href === "#new-project" ? "New project" : href === "#diagnostics" ? "Model checks" : href === "#inputs" ? "Overview"
+  : href === "#inputs/capex/monthly" ? "Building costs by month" : pageLabel(pageOf(destinationOf(href), "solar")));
+const destinationOf = (href: string) => href.slice(1) as WorkspaceDestination;
+
+/** The new workspace: one sentence, the input it is about, and the pages that can change it. */
+function FramedFailure({ view, code, message, reasonCode, locator }: { view: RunFailureView; code?: string; message: string; reasonCode?: string; locator?: RunFailureLocator }) {
+  const battery = `${reasonCode ?? ""} ${message}`.includes("BESS_");
+  const links = view.links.map((l) => (l.href === "#inputs" ? { ...l, href: "#overview" } : l));
+  return <div className="wsf-alert" role="alert" data-run-failure="true" data-run-failure-kind={view.kind} data-run-failure-retryable={view.retryable ? "true" : "false"} data-run-failure-reason={reasonCode || undefined}>
+    <PlainText message={message} code={reasonCode ?? code} /> <span>Earlier results stay.</span>
+    {locator && <RunFailureLocatorView locator={locator} />}
+    <p data-run-failure-links="true">{links.map((l) => <a key={l.href} href={l.href}>Open {battery && l.href === "#inputs/technical" ? "Battery" : pageName(l.href)}</a>)}</p>
   </div>;
 }
 

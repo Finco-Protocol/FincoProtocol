@@ -1,6 +1,8 @@
 // WF-React-2 — shared building blocks for the editable workflows: dirty-state
 // registry, accessible dialogs, status notes and a canonical read hook.
 
+import { useFramed } from "../frame/layout";
+import { PlainText } from "../frame/PlainText";
 import {
   createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode,
@@ -15,11 +17,12 @@ export type Tone = "ok" | "error" | "conflict";
 export interface StatusMessage { tone: Tone; text: string }
 
 export function StatusNote({ status }: { status: StatusMessage | null }) {
+  const framed = useFramed();
   if (!status) return null;
   return (
     <div className="fm-info-note wf-status" role={status.tone === "ok" ? "status" : "alert"}
          data-tone={status.tone} data-wf-status={status.tone}>
-      {status.text}
+      {framed ? <PlainText message={status.text} /> : status.text}
     </div>
   );
 }

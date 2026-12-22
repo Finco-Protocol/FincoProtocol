@@ -707,7 +707,6 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                   {bench && <div hidden={!onBench || (isStorageProject && bessActive)} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
                     <CostWorkbench project={project} sheet={bench.sheet} view={bench.view} protectedReference={protectedReference}
                       reloadKey={dataVersion} query="" scenarioName={workspace.workbook.scenario_name || "Base Case"} onMutated={afterMutation} onNavigate={navigateTo} /></div>}
-                  {on("costs") && isStorageProject && bessActive && <p className="rx-card" data-storage-cost-pointer="true">Battery costs are on the <a href="#inputs/technical">Battery</a> page.</p>}
                   {ledgerTechnology && <div id="wf-inputs-revenue" hidden={!on("revenue")} data-search-page="revenue" tabIndex={-1}>
                     {revenuePayload && <PpaContractsEditor project={project} protectedReference={protectedReference} contracts={revenuePayload.contracts} save={revenuePayload.save}
                       coverageBasis={coverageBasis} refreshing={revenueVersion !== dataVersion} onSaved={afterMutation} />}
@@ -720,8 +719,6 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
                   {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} /></div>}
-                  {isStorageProject && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE") &&
-                    <div hidden={!on("battery")} data-search-page="battery"><BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} /></div>}
                   {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
                     <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
@@ -910,7 +907,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
             workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy || readFailed} reconciliationBlocked={runRefresh !== "idle"}
-            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onLock={setHeld} onNavigate={navigateTo}
+            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
             {extensions?.renderChanges?.(extensionContext)}
@@ -922,6 +919,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <div key={`scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
                 {section === "overview" && <OverviewToFix workspace={workspace} inputs={displayedInputs} onNavigate={navigateTo} />}
                 {overviewBlock()}
+                {(seen.inputs || seen.financing) && technology.trim().toLowerCase() === "storage" && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE")
+                  && <BessWorkspace page={here} project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
                 {seen.inputs && <div hidden={section !== "inputs"}>{inputsBlock()}</div>}
                 {seen.financing && <div hidden={section !== "financing"} data-search-page="funding">{financingBlock()}</div>}
                 {section === "debt-metrics" && debtBlock()}

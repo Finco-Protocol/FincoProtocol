@@ -190,7 +190,8 @@ export interface BessRunInputs {
 
 /** Outcome of a confirmation Save. `saved` is claimed ONLY after the committed scope + digest were read back. */
 export type ConfirmationSave =
-  | { kind: "saved" }
+  /** `hash`: the saved version that holds the confirmation. */
+  | { kind: "saved"; hash: string }
   | { kind: "refused"; message: string }
   | { kind: "unknown"; message: string };
 
@@ -234,7 +235,7 @@ export async function saveRunConfirmation(project: string, offer: BessConfirmati
 export async function verifyConfirmation(project: string, offer: BessConfirmationOffer): Promise<ConfirmationSave> {
   const back = await readConfirmation(project);
   if (back === null) return { kind: "unknown", message: UNKNOWN_CONFIRMATION };
-  if (back.scope === offer.scope && back.digest === offer.digest) return { kind: "saved" };
+  if (back.scope === offer.scope && back.digest === offer.digest) return { kind: "saved", hash: back.composite };
   if (back.scope !== offer.scope) {
     return { kind: "refused", message: "The active scenario changed, so this confirmation does not apply here. Nothing is confirmed for the current scenario: press Run to review its values." };
   }

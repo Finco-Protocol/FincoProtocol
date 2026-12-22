@@ -5,6 +5,8 @@
 // legitimate vocabulary and are never replaced here.
 
 import { useState, type ReactNode } from "react";
+import { useFramed } from "./frame/layout";
+import { PlainText } from "./frame/PlainText";
 
 /** Run freshness as a financial user reads it.  The raw state stays in `data-*` attributes and in the audit trail. */
 export const RESULT_STATUS: Record<string, string> = {
@@ -122,6 +124,8 @@ export function FriendlyError({ code, message, role = "alert", className = "rx-s
 }) {
   const [open, setOpen] = useState(false);
   const text = friendlyMessage(code, message);
+  const framed = useFramed();
+  if (framed) return <div className={className} role={role} data-error-code={code || undefined}><PlainText message={message ?? ""} code={code} />{children}</div>;
   const technical = (code && code !== text) || (message && message !== text);
   return (
     <div className={className} role={role} data-error-code={code || undefined}>

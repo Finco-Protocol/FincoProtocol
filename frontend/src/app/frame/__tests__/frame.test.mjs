@@ -9,11 +9,11 @@ import { build } from 'esbuild';
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
 await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
-  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
 await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
-const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
+const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, Bat, Plain, S, buildSaveAllRequest } = await import(pathToFileURL(join(output, 'frame.mjs')));
 test.after(() => rm(output, { recursive: true, force: true }));
 
 const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
@@ -203,4 +203,50 @@ test('first and last year of a cost: what is typed, what is left out, what is se
   assert.ok(Years.errorOf({ ...draft, 'l|B.01': '2' }, 'l|B.01', 10) && Years.errorOf({ ...draft, 'f|B.01': '11' }, 'f|B.01', 10) && !Years.errorOf(draft, 'l|B.01', 10));
   assert.deepEqual(Years.changedKeys(draft, { ...draft, 'y|B.01|7': '12.50' }), []);
   assert.deepEqual(Years.changedKeys(draft, { ...draft, 'y|B.01|2': '' }), ['y|B.01|2'], 'an empty year is not a zero');
+});
+
+const BATTERY = { charge_power_mw: '20', discharge_power_mw: '20', grid_import_limit_mw: '22', grid_export_limit_mw: '20', usable_energy_mwh: '40', soc_min: '0', soc_max: '0.9',
+  charge_efficiency: '0.9', discharge_efficiency: '0.9', calendar_loss_per_year: '0.01', cycle_loss_per_efc: '0.00001' };
+const HOURS = Array.from({ length: 24 }, () => ({ charge_mw: '0', discharge_mw: '0', auxiliary_grid_mw: '0.2', buy_price_eur_mwh: '1', sell_price_eur_mwh: '2', import_charge_eur_mwh: '3', export_charge_eur_mwh: '4' }));
+const ALL = HOURS.map(() => true);
+
+test('the proposed battery day empties the battery exactly and changes only power and prices', () => {
+  
+  for (const [charge, discharge, cycles] of [['0.9', '0.9', '0.8'], ['1', '0.88', '0.7'], ['0.93', '0.947', '0.333'], ['1', '0.876543', '0.85']]) {
+    const b = { ...BATTERY, charge_efficiency: charge, discharge_efficiency: discharge };
+    const plan = Bat.proposePlan(b, { cycles, buy: '30', sell: '125.5', chargeFrom: 1, sellFrom: 17 }, HOURS, ALL);
+    assert.equal(plan.ok, true, plan.message);
+    const day = Bat.readDay(b, plan.rows, 1);
+    assert.deepEqual(day.problems, []);
+    assert.equal(day.hours[23].stored, 0);
+    assert.ok(Math.abs(day.boughtMwh * Number(charge) - Number(cycles) * 40) < 0.002);
+    assert.ok(Math.abs(day.soldMwh - day.boughtMwh * Number(charge) * Number(discharge)) < 1e-9);
+    assert.ok(plan.rows.every((r) => r.auxiliary_grid_mw === '0.2' && r.import_charge_eur_mwh === '3' && r.buy_price_eur_mwh === '30' && r.sell_price_eur_mwh === '125.5'));
+    assert.ok(plan.rows.every((r) => Number(r.charge_mw) <= 20 && Number(r.discharge_mw) <= 20 && !(Number(r.charge_mw) && Number(r.discharge_mw))));
+  }
+});
+
+test('a battery day that cannot be done is explained, never cut', () => {
+  
+  const ask = (o) => Bat.proposePlan(BATTERY, { cycles: '0.8', buy: '30', sell: '125', chargeFrom: 1, sellFrom: 17, ...o }, HOURS, ALL);
+  assert.match(ask({ chargeFrom: 23, sellFrom: 0 }).message, /before midnight/);
+  assert.match(ask({ sellFrom: 2 }).message, /Charging lasts until 03:00/);
+  assert.match(ask({ sellFrom: 23 }).message, /cannot be sold|Not everything can be sold/);
+  assert.match(ask({ buy: '' }).message, /0 is a price/);
+  assert.equal(ask({ buy: '0' }).ok, true);
+  assert.match(ask({ cycles: '0' }).message, /cycles/);
+  assert.match(Bat.proposePlan(BATTERY, { cycles: '0.8', buy: '1', sell: '2', chargeFrom: 1, sellFrom: 17 }, HOURS, ALL.map((_, h) => h !== 1)).message, /not available at 01:00/);
+  const full = ask({ cycles: '1' });
+  assert.match(Bat.readDay(BATTERY, full.rows, 0).problems.join(' '), /would hold 40|would hold 39\.99/);
+  const old = ask({ cycles: '0.85' });
+  assert.deepEqual(Bat.readDay(BATTERY, old.rows, 1).problems, []);
+  assert.match(Bat.readDay(BATTERY, old.rows, 22).problems.join(' '), /in the last year/);
+  assert.equal(Bat.readDay(BATTERY, HOURS.map((r, i) => (i === 4 ? { ...r, charge_mw: '' } : r)), 1), null);
+});
+
+test('percentages keep every digit and missing is never zero', () => {
+  
+  assert.equal(Bat.percentOf('0.00001'), '0.001'); assert.equal(Bat.fractionOf('0.001'), '0.00001');
+  assert.equal(Bat.fractionOf('87,6543'), '0.876543'); assert.equal(Bat.fractionOf(''), ''); assert.equal(Bat.percentOf(''), '');
+  assert.equal(Bat.product('1', '0.88'), '0.88'); assert.equal(Bat.product('0.9', '0.9'), '0.81'); assert.equal(Bat.hoursOf('40', '0'), null);
 });
