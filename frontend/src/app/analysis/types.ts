@@ -27,24 +27,32 @@ export interface RunInfo {
   completed?: number; failed?: number; unavailable?: number;
 }
 
+/** N-01: the senior loan of ONE case, read by the server from that case's own run. */
+export interface CaseDebt {
+  status: "DEBT" | "NO_DEBT" | "MISSING" | "FAILED" | "NO_CASE"; loan: string; last_repayment: string;
+  loan_keur: number | null; last_repayment_date: string | null; min_dscr?: string | null;
+}
+export interface DebtBasis { key: string; label: string; text: string }
+
 export interface StripValue { raw: number | null; display: string; delta: number | null; delta_display: string }
 export interface StripRow {
   index: number; level: number; label: string; is_base: boolean; status: "OK" | "FAILED" | "UNAVAILABLE"; reason: string;
   input: { text: string; original: number | null; shocked: number | null; unit: string };
   values: Record<string, StripValue>;
+  debt: CaseDebt;
 }
 export interface StripResult {
   ok: true; kind: "strip"; vertical: VerticalInfo; driver: DriverInfo;
   levels: LevelOption[]; columns: Array<{ key: string; label: string; unit: string; fmt: string }>; rows: StripRow[];
   base: { status: string; reason: string; values: Record<string, { raw: number | null; display: string }> };
-  counts: Record<string, number>; run: RunInfo; provenance: string;
+  counts: Record<string, number>; run: RunInfo; provenance: string; debt_basis: DebtBasis;
 }
 
 export interface MatrixCell {
   i: number; j: number; level_a: number; level_b: number; label_a: string; label_b: string;
   status: "OK" | "FAILED" | "UNAVAILABLE"; reason: string; raw: number | null; display: string;
   delta: number | null; delta_display: string; delta_pct: string | null;
-  threshold_status: string; inputs: Record<string, { text?: string }>; is_base: boolean;
+  threshold_status: string; inputs: Record<string, { text?: string }>; is_base: boolean; debt?: CaseDebt;
 }
 export interface MatrixView {
   metric: { key: string; label: string; unit: string; fmt: string };
@@ -56,7 +64,7 @@ export interface MatrixView {
   brackets: Array<{ axis: string; from: string[]; to: string[]; note: string }>;
   counts: Record<string, number>; threshold_counts: Record<string, number>;
 }
-export interface MatrixResult { ok: true; kind: "matrix"; vertical: VerticalInfo; matrix: MatrixView; run: RunInfo; provenance: string }
+export interface MatrixResult { ok: true; kind: "matrix"; vertical: VerticalInfo; matrix: MatrixView; run: RunInfo; provenance: string; debt_basis: DebtBasis }
 
 export interface GoalSeekCatalog {
   ok: true; available: boolean; reason: string; vertical: VerticalInfo;
@@ -87,6 +95,7 @@ export interface GoalSeekResultBody {
 export interface GoalSeekPreview {
   ok: true; preview_only: boolean; committed: boolean; is_a_run: boolean; vertical: VerticalInfo;
   result: GoalSeekResultBody; budgets: GoalSeekCatalog["budgets"]; apply: GoalSeekApplyBinding | null; provenance: string;
+  debt: { basis: DebtBasis; started: CaseDebt; solved: CaseDebt | null };
 }
 export interface GoalSeekApplied {
   ok: true; applied: boolean; field_id: string; value: string; content_hash: string; workbook_version: string; run_state: string; message: string;

@@ -257,12 +257,13 @@ def run_matrix_points(project_type: str, project_inputs) -> list[dict]:
     mapping (identical to ``run_history_projection._enriched_kpis``).  No value is computed or inferred here.
     """
     from app.api.project_runner import run_project
+    from app.services.case_debt import with_debt
 
     outputs: list[dict] = []
     for pi in project_inputs:
         try:
             result = run_project(project_type, "Base", project_inputs_override=pi)
-            outputs.append({"kpis": enrich_kpis(result)})
+            outputs.append(with_debt({"kpis": enrich_kpis(result)}, result))
         except Exception as exc:  # noqa: BLE001 - one failed point must not abort the grid
             outputs.append({"error": str(exc)[:120]})
     return outputs

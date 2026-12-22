@@ -147,6 +147,9 @@ async def matrix_run(
         "scenario": basis.scenario_display, "scenario_id": basis.scenario_id or "",
         "basis_hash": str(context.identity.composite_hash)[:12],
     }
+    from app.services.case_debt import basis_of, debt_view
+    for cell in view["cells"]:
+        cell["debt"] = debt_view(cell_outputs.get((cell["i"], cell["j"])))
     view["goal_seek_hint"] = "tariff" in (spec_a.key, spec_b.key)
 
     try:  # the Working Copy / scenario must not have changed while the batch ran
@@ -155,7 +158,7 @@ async def matrix_run(
         return _error(409, "MATRIX_CONTEXT_CHANGED",
                       "The workspace changed while the matrix was running; results were discarded.")
     html = _templates().get_template("partials/sensitivity_matrix_results.html").render(
-        {"request": request, "matrix": view, "project_code": project})
+        {"request": request, "debt_basis": basis_of([base_output, *cell_outputs.values()]), "matrix": view, "project_code": project})
     return HTMLResponse(html, headers=NO_STORE)
 
 

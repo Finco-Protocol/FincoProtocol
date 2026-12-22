@@ -40,6 +40,7 @@
         {% for item in kpi_catalog %}
         <th class="v2-compare-kpi-col">{{ item.label }}{% if item.unit %}<span class="d-muted">{{ item.unit }}</span>{% endif %}</th>
         {% endfor %}
+        <th>Senior loan</th><th>Last repayment</th>
       </tr>
     </thead>
     <tbody>
@@ -68,12 +69,14 @@
             {{ r.get('error', 'Engine error') }}
           </td>
         {% endif %}
+        <td>{{ (r.get('debt') or {}).get('loan', '—') }}</td><td>{{ (r.get('debt') or {}).get('last_repayment', '—') }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
 
+{% include "partials/_loan_basis.html" %}
 <div class="v2-compare-footer">
   <span class="v2-compare-authority-note">
     Each row is a full authoritative engine run (run_project()).
