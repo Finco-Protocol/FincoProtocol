@@ -13,13 +13,15 @@ from app.v2.react_workspace_router import router as _router  # noqa: F401  (impo
 from app.v2 import react_bess
 from app.workbook import bess_config
 from app.workbook import calculation_methods as methods
-from domain.bess.contracts import (
-    BESS_CALENDAR_V2, SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, BessInputError, parse_configuration,
+from domain.bess.calendar_v2 import (
+    BESS_CALENDAR_V2, SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, aggregate_to_financial_periods, operating_windows,
+    parse_configuration, settle_operating_periods,
 )
+from domain.bess.contracts import BessInputError
 from domain.bess.dispatch import evaluate
-from domain.bess.settlement import aggregate_to_financial_periods, operating_windows, settle_operating_periods
 from domain.bess.synthetic import example
-from financial_engine.bess import operating_evidence
+from financial_engine.bess import operating_evidence as earlier_evidence
+from financial_engine.bess_calendar import operating_evidence
 from finco_core.engine.period_engine import PeriodEngine
 from tests.bess_run_confirmation import run_confirmed, run_storage
 from tests.test_finco53_bess_creator_lifecycle import USER, _projection, _save, released  # noqa: F401
@@ -159,6 +161,22 @@ def test_old_plans_keep_every_character():
     rows = [json.loads(r) for r in operating_evidence(raw, axis(date(2028, 1, 1), 1))]
     assert [r["hours"] for r in rows] == [4344, 4416] and not any("battery_hours_method" in r for r in rows)
     assert bess_config._hours_method_values(json.loads(raw)) == {}
+
+
+def test_the_run_evidence_is_the_unchanged_calculation_over_the_real_days():
+    start = date(2031, 7, 14)
+    periods, config = axis(start, 2), plan(start, date(2033, 7, 13))
+    raw = json.dumps({"version": 1, "configuration": config, "variable_om_eur_per_dc_mwh": 0.5})
+    settled, rows = settle_operating_periods(parsed(config), periods), [json.loads(r) for r in operating_evidence(raw, periods)]
+    assert len(rows) == len(settled.periods) == len(operating(periods))
+    for row, own, period in zip(rows, settled.periods, operating(periods)):
+        assert row["input_fingerprint"] == settled.input_fingerprint
+        assert (row["hours"], row["cash_date"], row["canonical_accrual_days"]) == (own.proposal.hours, period.end_date.isoformat(), period.days_in_period)
+        assert row["net_merchant_contribution_keur"] == str(own.proposal.net_merchant_contribution_keur)
+    earlier = json.dumps({"version": 1, "configuration": plan(start, date(2033, 7, 13), included=False), "variable_om_eur_per_dc_mwh": 0.5})
+    assert operating_evidence(earlier, periods) == earlier_evidence(earlier, periods)
+    with pytest.raises(BessInputError, match="BESS_POLICY"):      # the unchanged function never takes the new method for the old one
+        earlier_evidence(raw, periods)
 
 
 def _set(env, record, contract, projection):  # noqa: F811

@@ -1,13 +1,11 @@
 """Native merchant receipts/expenses into the ONE existing financial engine."""
 from dataclasses import dataclass
 import json
-from datetime import timedelta
 from decimal import getcontext
 
 from financial_engine.inputs import TechnicalInput
 from financial_engine.run_scope import scoped_memo
 from finco_core.inputs.bess_native import parse_native_contract
-from domain.bess.contracts import BESS_CALENDAR_V2
 from domain.bess.settlement import settle_operating_periods
 
 
@@ -27,15 +25,6 @@ class LegacyBessTechnicalInput(TechnicalInput):
     bess_legacy_unsupported: bool = True
 
 
-def _working_hours(config, first, hours) -> dict:
-    """Method and first and last working hour of a period; empty with the method that leaves out the last day."""
-    if not config.last_day_included:
-        return {}
-    stamp = lambda at: at.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
-    return {"battery_hours_method": BESS_CALENDAR_V2, "first_hour_utc": stamp(first),
-            "last_hour_utc": stamp(first + timedelta(hours=hours - 1))}
-
-
 @scoped_memo(maxsize=2)
 def operating_evidence(raw: str, periods: tuple):
     """Bounded period evidence is the finance handoff; the hourly proof streams through and is never kept.
@@ -51,7 +40,7 @@ def operating_evidence(raw: str, periods: tuple):
     if config.battery.initial_energy_mwh or config.battery.terminal_energy_mwh:
         raise ValueError("BESS_INVENTORY_FINANCIAL_BASIS_UNRESOLVED")
     settled = settle_operating_periods(config, periods)
-    evidence, first = [], config.start
+    evidence = []
     for period in settled.periods:
         row = period.proposal
         throughput = period.dc_throughput_mwh_in(getcontext())
@@ -75,9 +64,7 @@ def operating_evidence(raw: str, periods: tuple):
             "closing_soh": str(period.closing_soh),
             "cumulative_efc": str(period.cumulative_efc),
             "max_energy_residual_mwh": str(row.maximum_energy_residual_mwh),
-            **_working_hours(config, first, row.hours),
         }, sort_keys=True))
-        first += timedelta(hours=row.hours)
     return tuple(evidence)
 
 

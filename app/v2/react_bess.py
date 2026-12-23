@@ -76,7 +76,7 @@ def _starting_contract(snapshot: dict) -> dict:
     axis = tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
                  if p.is_operation)
     from app.workbook import calculation_methods
-    from domain.bess.contracts import SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, operating_end
+    from domain.bess.calendar_v2 import SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, operating_end
     policy = (SETTLE_THROUGH_PERIOD_END_DAY if calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
               and calculation_methods.BESS_CALENDAR_V2_FOR_NEW_PROJECTS else SETTLE_BEFORE_PERIOD_END_DAY)
     config = example(axis[0].start_date.isoformat() + "T00:00:00Z",

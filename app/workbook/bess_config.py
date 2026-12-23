@@ -3,7 +3,8 @@ from dataclasses import fields, replace
 from datetime import date
 import json
 
-from finco_core.inputs.bess_native import NativeBessTechnicalParams, parse_native_contract
+from finco_core.inputs.bess_calendar import parse_native_contract
+from finco_core.inputs.bess_native import NativeBessTechnicalParams
 from finco_core.inputs._models import TechnicalParams
 
 FIELD_ID = "project_setup.bess.configuration"
@@ -297,7 +298,8 @@ HOURS_METHOD_CLOSED = "BESS_CALENDAR_V2_RELEASE_CLOSED"
 def require_released_hours(configuration) -> None:
     """A plan that includes the last day of operation is refused while that method is not released. Saved plans stay readable."""
     from app.workbook import calculation_methods
-    if configuration.last_day_included and not calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED:
+    from domain.bess.calendar_v2 import last_day_included
+    if last_day_included(configuration) and not calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED:
         raise ValueError(f"{HOURS_METHOD_CLOSED}: battery hours up to the last day are not available yet.")
 
 
@@ -311,10 +313,11 @@ def writable_json(raw):
 def with_last_day(raw) -> str:
     """The same plan with the last day of operation included. A 24-hour plan repeats; an hourly plan needs its own prices."""
     from datetime import timedelta
-    from domain.bess.contracts import LAST_DAY_PRICES_MISSING, SETTLE_THROUGH_PERIOD_END_DAY, DispatchMode
+    from domain.bess.calendar_v2 import LAST_DAY_PRICES_MISSING, SETTLE_THROUGH_PERIOD_END_DAY, last_day_included
+    from domain.bess.contracts import DispatchMode
     contract = parse_native_contract(raw)
     config = contract.configuration
-    if config.last_day_included:
+    if last_day_included(config):
         return contract.canonical_json
     if config.mode is DispatchMode.EXPLICIT_HOURLY:
         raise ValueError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
@@ -326,11 +329,12 @@ def with_last_day(raw) -> str:
 
 def require_complete_hours(configuration, first_day, last_day) -> None:
     """The plan covers the hours from the first to the last financial period, by its own method."""
-    from domain.bess.contracts import LAST_DAY_PRICES_MISSING, DispatchMode, operating_end
-    end = operating_end(last_day, configuration.settlement_policy)
+    from domain.bess.calendar_v2 import LAST_DAY_PRICES_MISSING, last_day_included, operating_end, policy_of
+    from domain.bess.contracts import DispatchMode
+    end = operating_end(last_day, policy_of(configuration))
     if configuration.start.date() == first_day and configuration.end == end:
         return
-    if (configuration.last_day_included and configuration.mode is DispatchMode.EXPLICIT_HOURLY
+    if (last_day_included(configuration) and configuration.mode is DispatchMode.EXPLICIT_HOURLY
             and configuration.start.date() == first_day and configuration.end.date() == last_day):
         raise ValueError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
     raise ValueError("BESS_FINANCE_AXIS: configuration must cover complete canonical horizon")
@@ -505,7 +509,7 @@ def run_confirmation_values(project_inputs, cit_source: str = CIT_SOURCE_TEMPLAT
 
 def _hours_method_values(contract) -> dict:
     """The method that includes the last day is part of what the user confirms; the earlier method adds nothing."""
-    from domain.bess.contracts import BESS_CALENDAR_V2, SETTLE_THROUGH_PERIOD_END_DAY
+    from domain.bess.calendar_v2 import BESS_CALENDAR_V2, SETTLE_THROUGH_PERIOD_END_DAY
     configuration = contract.get("configuration") if isinstance(contract, dict) else None
     policy = configuration.get("settlement_policy") if isinstance(configuration, dict) else None
     return {"battery_hours_method": BESS_CALENDAR_V2} if policy == SETTLE_THROUGH_PERIOD_END_DAY else {}
