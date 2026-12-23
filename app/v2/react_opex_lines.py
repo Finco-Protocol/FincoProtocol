@@ -189,6 +189,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
     if user is None:
         return _json({"ok": False, "code": "AUTH_REQUIRED"}, 401)
     from app.opex_annual_exceptions import (
+        SCHEMA_VERSION_ACTIVE_YEARS,
         document_token as opex_ann_token,
         effective_raw as opex_ann_effective_raw,
         parse_active_years,
@@ -232,6 +233,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
         "editable": True,
         "operating_years": operating_years,
         "base_token": opex_ann_token(raw_ann),
+        "document_schema": SCHEMA_VERSION_ACTIVE_YEARS,       # what a page that sends first and last years writes
         "content_hash": ident.composite_hash,
         "workbook_version": WORKBOOK.version,
         "scenario_id": ws_consistent.active_scenario_id,
@@ -319,7 +321,9 @@ async def save_opex_annual_exceptions(request: Request):
     ws_after = get_workspace_state(owner, record.project_id)
     active_sc = get_scenario(ws_after.active_scenario_id, owner) if ws_after and ws_after.active_scenario_id else None
     raw_after = opex_ann_effective_raw(ws_after.draft_snapshot if ws_after else {}, active_sc)
-    fresh = resolve_runtime_freshness(ws_after, current_composite_hash=res.content_hash) if ws_after else None
+    from app.workbook.workbook_identity import assemble_consistent_for_get
+    now = assemble_consistent_for_get(owner, record.project_id, WORKBOOK.version).composite_hash
+    fresh = resolve_runtime_freshness(ws_after, current_composite_hash=now) if ws_after else None
     run_state = (
         str(fresh.state.value)
         if fresh is not None and hasattr(fresh.state, "value")
@@ -328,7 +332,8 @@ async def save_opex_annual_exceptions(request: Request):
     return _json({
         "ok": True,
         "content_hash": res.content_hash,
-        "base_token": opex_ann_token(raw_after),
+        # ``content_hash`` is what this request stored. When the project has changed since, the version of these costs is not ours to give.
+        "base_token": opex_ann_token(raw_after) if now == res.content_hash else None,
         "replayed": res.replayed,
         "model_executed": False,
         "run_state": run_state,

@@ -241,6 +241,35 @@ def test_twenty_confirmed_saves_and_runs_never_hang(battery, half):  # noqa: F81
     assert page.locator("[data-save-report]").count() == 0
 
 
+def test_the_battery_plan_and_its_cost_lines_are_saved_together_after_the_cost_basis_was_confirmed(battery):  # noqa: F811
+    from tests.test_finco53d_cost_browser import _fill_itemized
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+    seen = []
+    page.on("request", lambda r: seen.append(r.url.split("/v2/")[1]) if r.method == "POST" else None)
+    page.evaluate("document.querySelectorAll('.wsf-page details').forEach((d) => { d.open = true })")
+    page.locator("[data-bess-field='variable_om']").fill("0.5")
+    go(page, "costs")
+    _fill_itemized(page)
+    page.locator("[data-frame-save]").click()
+    confirm = page.locator("[data-bess-cost-ack='true']")
+    confirm.wait_for()
+    assert contract(code)["variable_om_eur_per_dc_mwh"] == 0 and not workspace(code).draft_snapshot.get("bess_cost_items_json")   # nothing is stored yet
+    page.locator("[data-bess-cost-ack-check='true']").check()
+    page.locator("[data-bess-cost-ack-save='true']").click()
+    page.wait_for_selector("[data-bess-cost-agreed]")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+    assert seen == ["workbook/save-all"] * 2                     # the answer to the question goes with the same documents
+    assert json.loads(workspace(code).draft_snapshot["bess_cost_items_json"])["mode"] == "ITEMIZED"
+    assert contract(code)["variable_om_eur_per_dc_mwh"] == 0.5
+    assert runs(code) == 0
+
+
 def set_years(code, years):
     """The years stand before the first battery plan, as on a new project."""
     from app.persistence.workspace_repository import save_workspace_state

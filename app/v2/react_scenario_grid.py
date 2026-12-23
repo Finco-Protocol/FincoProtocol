@@ -267,6 +267,19 @@ def react_scenario_grid(request: Request, project: str):
         return _json({"ok": False, "code": "SCENARIOS_UNAVAILABLE", "message": "The scenarios could not be read. Reload the page."}, 503)
 
 
+def read_edits(edits: Any) -> list[dict[str, Any]]:
+    """The changes of one Save: each names one scenario, the version that was read and the values typed for it."""
+    if not isinstance(edits, list) or not edits:
+        raise _refuse(422, "INVALID_REQUEST", "The changes and the save tokens are required.")
+    seen = set()
+    for edit in edits:
+        if (not isinstance(edit, dict) or set(edit) != {"scenario_id", "version", "values"} or not isinstance(edit["scenario_id"], str)
+                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2"} or edit["scenario_id"] in seen):
+            raise _refuse(422, "INVALID_REQUEST", "A change does not name a scenario and its values.")
+        seen.add(edit["scenario_id"])
+    return edits
+
+
 async def _body(request: Request) -> dict[str, Any]:
     data = bytearray()
     async for chunk in request.stream():
@@ -279,15 +292,9 @@ async def _body(request: Request) -> dict[str, Any]:
         raise _refuse(400, "INVALID_JSON", "The request could not be read.") from exc
     if isinstance(body, dict) and (not isinstance(body.get("content_hash"), str) or not body["content_hash"]):
         raise _refuse(422, "PROJECT_VERSION_REQUIRED", "The page did not say which saved project it read. Reload it.", reload=True)
-    edits = body.get("edits") if isinstance(body, dict) else None
-    if not isinstance(body, dict) or set(body) != _BODY_KEYS or not isinstance(edits, list) or not edits or not isinstance(body["project"], str):
+    if not isinstance(body, dict) or set(body) != _BODY_KEYS or not isinstance(body["project"], str):
         raise _refuse(422, "INVALID_REQUEST", "The changes and the save tokens are required.")
-    seen = set()
-    for edit in edits:
-        if (not isinstance(edit, dict) or set(edit) != {"scenario_id", "version", "values"} or not isinstance(edit["scenario_id"], str)
-                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2"} or edit["scenario_id"] in seen):
-            raise _refuse(422, "INVALID_REQUEST", "A change does not name a scenario and its values.")
-        seen.add(edit["scenario_id"])
+    read_edits(body["edits"])
     return body
 
 
@@ -320,10 +327,64 @@ def _apply(overrides: dict[str, Any], values: Mapping[str, Any], draft: Mapping[
     return changed
 
 
+def _load_editable(cursor, owner: str, project_id: str):
+    project, workspace, scenarios = _load(cursor, owner, project_id)
+    if reason := _read_only(project):
+        raise _refuse(409, "READ_ONLY", reason)
+    if (project.project_type or "").strip().lower() not in ("solar", "wind"):
+        raise _refuse(422, "SCENARIO_VALUE_UNSUPPORTED", "These prices can be changed for solar and wind projects only.")
+    return project, workspace, scenarios
+
+
+def verify_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, Any]]) -> None:
+    """Every edited scenario is still the one that was read (on the caller's transaction, before any write)."""
+    known = {s.scenario_id: s for s in _load_editable(cursor, owner, project_id)[2] if not s.is_base_case}
+    for edit in edits:
+        scenario = known.get(edit["scenario_id"])
+        if scenario is None:
+            raise _refuse(409, "SCENARIO_NOT_FOUND", "One of the scenarios was removed. Reload the page.", reload=True)
+        if edit["version"] != scenario_version(scenario):
+            raise _refuse(409, "SCENARIO_CHANGED", f"{scenario.scenario_name} was changed elsewhere.", scenario_id=scenario.scenario_id, reload=True)
+
+
+def apply_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, Any]]) -> tuple[str, list[str]]:
+    """The ONE writer body of the typed scenario values, on the caller's transaction. Returns the composite hash and the changed scenarios."""
+    from app.workbook.input_set import ProjectInputSet
+
+    _project, workspace, scenarios = _load_editable(cursor, owner, project_id)
+    draft, known = dict(workspace.draft_snapshot or {}), {s.scenario_id: s for s in scenarios if not s.is_base_case}
+    planned = []
+    for edit in edits:                     # every value is checked before the first write
+        scenario = known.get(edit["scenario_id"])
+        if scenario is None:
+            raise _refuse(409, "SCENARIO_NOT_FOUND", "One of the scenarios was removed. Reload the page.", reload=True)
+        if lock := _lock(scenario):
+            raise _refuse(422, "SCENARIO_LOCKED", f"{scenario.scenario_name}: {lock}", scenario_id=scenario.scenario_id)
+        overrides = _apply(dict(scenario.overrides or {}), edit["values"], draft, scenario.scenario_name)
+        try:
+            if PRICE_KEY in overrides and (overrides.get(CONTRACTS_KEY) or draft.get(CONTRACTS_KEY)):
+                raise ValueError("The price is in the contracts. Change them on the Revenue page.")
+            effective = resolve_scenario_snapshot(draft, overrides)
+            ProjectInputSet.from_snapshot(effective).to_projectinputs()
+        except ValueError as exc:
+            text = str(exc) if str(exc).startswith("The price is") else "These values do not fit the project."
+            raise _refuse(422, "SCENARIO_VALUE_REFUSED", f"{scenario.scenario_name}: {text}", scenario_id=scenario.scenario_id, detail=str(exc)[:200]) from exc
+        if overrides != (scenario.overrides or {}):
+            planned.append((scenario, overrides, effective))
+    now = _now_utc().isoformat()
+    for scenario, overrides, effective in planned:
+        cursor.execute("UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
+                       (_to_json(overrides), _to_json(effective), now, scenario.scenario_id, owner))
+    content_hash = _hash(cursor, owner, project_id, draft, workspace.active_scenario_id, workspace.active_scenario_name)
+    if any(s.scenario_id == workspace.active_scenario_id for s, _o, _e in planned):
+        cursor.execute("UPDATE workspace_states SET draft_content_hash=?, dirty=1, updated_at=? WHERE workspace_id=? AND user_id=?",
+                       (content_hash, now, workspace.workspace_id, owner))
+    return content_hash, [s.scenario_id for s, _o, _e in planned]
+
+
 @router.post(_PATH)
 async def save_scenario_grid(request: Request):
     from app.v2.react_workspace_router import _resolve_project
-    from app.workbook.input_set import ProjectInputSet
 
     if (closed := _available()) is not None:
         return closed
@@ -340,43 +401,11 @@ async def save_scenario_grid(request: Request):
             raise _refuse(409, "WORKBOOK_VERSION_MISMATCH", "FINCO was updated. Reload the page.")
         with lifecycle_transaction() as conn:
             cursor = conn.cursor()
-            project, workspace, scenarios = _load(cursor, owner, record.project_id)
-            _same_project(cursor, owner, record.project_id, workspace, body["content_hash"])
-            if reason := _read_only(project):
-                raise _refuse(409, "READ_ONLY", reason)
-            if (project.project_type or "").strip().lower() not in ("solar", "wind"):
-                raise _refuse(422, "SCENARIO_VALUE_UNSUPPORTED", "These prices can be changed for solar and wind projects only.")
-            draft, known = dict(workspace.draft_snapshot or {}), {s.scenario_id: s for s in scenarios if not s.is_base_case}
-            planned = []
-            for edit in body["edits"]:             # every version and every value is checked before the first write
-                scenario = known.get(edit["scenario_id"])
-                if scenario is None:
-                    raise _refuse(409, "SCENARIO_NOT_FOUND", "One of the scenarios was removed. Reload the page.", reload=True)
-                if edit["version"] != scenario_version(scenario):
-                    raise _refuse(409, "SCENARIO_CHANGED", f"{scenario.scenario_name} was changed elsewhere.", scenario_id=scenario.scenario_id, reload=True)
-                if lock := _lock(scenario):
-                    raise _refuse(422, "SCENARIO_LOCKED", f"{scenario.scenario_name}: {lock}", scenario_id=scenario.scenario_id)
-                overrides = _apply(dict(scenario.overrides or {}), edit["values"], draft, scenario.scenario_name)
-                try:
-                    if PRICE_KEY in overrides and (overrides.get(CONTRACTS_KEY) or draft.get(CONTRACTS_KEY)):
-                        raise ValueError("The price is in the contracts. Change them on the Revenue page.")
-                    effective = resolve_scenario_snapshot(draft, overrides)
-                    ProjectInputSet.from_snapshot(effective).to_projectinputs()
-                except ValueError as exc:
-                    text = str(exc) if str(exc).startswith("The price is") else "These values do not fit the project."
-                    raise _refuse(422, "SCENARIO_VALUE_REFUSED", f"{scenario.scenario_name}: {text}", scenario_id=scenario.scenario_id, detail=str(exc)[:200]) from exc
-                if overrides != (scenario.overrides or {}):
-                    planned.append((scenario, overrides, effective))
-            now = _now_utc().isoformat()
-            for scenario, overrides, effective in planned:
-                cursor.execute("UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
-                               (_to_json(overrides), _to_json(effective), now, scenario.scenario_id, owner))
-            content_hash = _hash(cursor, owner, record.project_id, draft, workspace.active_scenario_id, workspace.active_scenario_name)
-            if any(s.scenario_id == workspace.active_scenario_id for s, _o, _e in planned):
-                cursor.execute("UPDATE workspace_states SET draft_content_hash=?, dirty=1, updated_at=? WHERE workspace_id=? AND user_id=?",
-                               (content_hash, now, workspace.workspace_id, owner))
+            _same_project(cursor, owner, record.project_id, _load(cursor, owner, record.project_id)[1], body["content_hash"])
+            verify_in_tx(cursor, owner=owner, project_id=record.project_id, edits=body["edits"])
+            content_hash, saved = apply_in_tx(cursor, owner=owner, project_id=record.project_id, edits=body["edits"])
     except HTTPException as exc:
         return _json(exc.detail if isinstance(exc.detail, dict) else {"ok": False, "code": "REFUSED", "message": str(exc.detail)}, exc.status_code)
     except WorkbookIdentityError:
         return _json({"ok": False, "code": "SCENARIOS_UNAVAILABLE", "message": "The saved project could not be read. Nothing was saved."}, 422)
-    return _json({"ok": True, "content_hash": content_hash, "saved": [s.scenario_id for s, _o, _e in planned]})
+    return _json({"ok": True, "content_hash": content_hash, "saved": saved})

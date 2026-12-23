@@ -76,11 +76,13 @@ function LinesSummary({ lines, caption }: { lines: CostLines | null; caption: st
   );
 }
 
-export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, token = null, onSaved, onDirtyChange }: {
+export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, token = null, onSaved, onDirtyChange, together = false }: {
   project: string; costs: BessCosts; variableOm: number; readOnly: boolean; blocked: boolean; token?: string | null;
   /** Resolves with the new saved version when the caller reads it. */
   onSaved: (text: string) => Promise<string | undefined>;
   onDirtyChange?: (dirty: boolean) => void;
+  /** The battery itself has unsaved changes: a confirmed cost basis is then stored with them, by the one Save. */
+  together?: boolean;
 }) {
   const framed = useFramed();
   const say = (plain: string, today: string) => (framed ? plain : today);
@@ -94,6 +96,7 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   const [note, setNote] = useState<{ tone: "ok" | "error" | "conflict"; text: string } | null>(null);
   const [pendingAck, setPendingAck] = useState<{ preview: CostPreview; acknowledge: string; doc: CostDocument } | null>(null);
   const [reviewed, setReviewed] = useState(false);
+  const [agreed, setAgreed] = useState<string | null>(null);      // confirmed here, sent with the next Save together with the battery
   const attempted = useRef<CostDocument | null>(null);
   const singleFlight = useSingleFlight();
   const live = useRef(true);
@@ -103,17 +106,17 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   useReportPending(lockKey, busy || locked);
 
   const disabled = readOnly || blocked || busy || locked || !costs.save || !costs.readable;
-  const edit = (apply: (d: Draft) => Draft) => { if (disabled) return; setDraft(apply); setDirty(true); setNote(null); setPendingAck(null); setReviewed(false); };
+  const edit = (apply: (d: Draft) => Draft) => { if (disabled) return; setDraft(apply); setDirty(true); setNote(null); setPendingAck(null); setReviewed(false); setAgreed(null); };
 
   async function settle(result: CostSave, doc: CostDocument): Promise<StepResult> {
     if (!live.current) return { kind: "unknown", message: "The cost lines were left before the answer came." };
     if (result.kind === "saved") {
-      setLocked(false); attempted.current = null; setPendingAck(null); setDirty(false);
+      setLocked(false); attempted.current = null; setPendingAck(null); setAgreed(null); setDirty(false);
       const hash = await onSaved(result.unchanged ? "These cost lines were already saved (verified on the server). Nothing changed; not run."
         : "Cost lines saved and verified on the server (not run). Press Run: the confirmation will show these exact lines.");
       return { kind: "saved", hash };
     } else if (result.kind === "ack") {
-      setPendingAck({ preview: result.preview, acknowledge: result.acknowledge, doc }); setReviewed(false);
+      setPendingAck({ preview: result.preview, acknowledge: result.acknowledge, doc }); setReviewed(false); setAgreed(null);
       setNote({ tone: "conflict", text: say("This changes which costs the run uses. Compare both below and confirm. Nothing is stored yet.", "This changes the cost authority. Review the conversion below and acknowledge it; nothing was saved yet.") });
       return { kind: "refused", message: "Review and confirm the change of the cost basis on the Costs page." };
     } else if (result.kind === "refused") {
@@ -155,7 +158,7 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
 
   useSeparateWriter(framed ? {
     key: "bess-costs", label: "Battery costs", order: WRITER_ORDER.bessCosts, dirty, hash: token,
-    save: () => submit(),
+    save: () => submit(agreed ?? undefined),
     check: async () => {
       const seen = await reconcile();
       return seen.kind === "refused" ? { kind: "not_saved", message: seen.message } : seen;
@@ -246,7 +249,8 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
         <p className="bess-note">{costs.tax_life_disclosure}</p></>}
       </details>
 
-      {pendingAck && <div className="bess-warn" role="alert" data-bess-cost-ack="true">
+      {agreed && <p className="bess-note" role="status" data-bess-cost-agreed="true">Confirmed. Save stores these costs together with the battery.</p>}
+      {pendingAck && !agreed && <div className="bess-warn" role="alert" data-bess-cost-ack="true">
         <p><strong>{framed ? `The run will use ${pendingAck.preview.to_mode === "ITEMIZED" ? "the cost lines" : "the totals"}.` : `Conversion ${pendingAck.preview.from_mode} → ${pendingAck.preview.to_mode}.`}</strong> {say("Building costs", "Hard CAPEX")} {fmt(pendingAck.preview.old.hard_capex_total_keur)} → {fmt(pendingAck.preview.new.hard_capex_total_keur)} kEUR
           (difference {fmt(pendingAck.preview.difference.hard_capex_keur)} kEUR); {say("yearly costs", "fixed OPEX")} year 1 {fmt(pendingAck.preview.old.fixed_opex_y1_total_keur)} → {fmt(pendingAck.preview.new.fixed_opex_y1_total_keur)} kEUR/year.</p>
         <LinesSummary lines={pendingAck.preview.old.lines} caption="Before (currently effective)" />
@@ -254,7 +258,7 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
         {!framed && <ul>{pendingAck.preview.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
         <label><input type="checkbox" checked={reviewed} disabled={busy || locked} data-bess-cost-ack-check="true" onChange={(e) => setReviewed(e.target.checked)} /> {say("I compared the amounts, the payments and the lives", "I reviewed this conversion (old total, new total, difference, timing and depreciation)")}</label>{" "}
         <button type="button" className="fm-btn fm-btn-primary" disabled={!reviewed || busy || locked} data-bess-cost-ack-save="true"
-          onClick={() => void submit(pendingAck.acknowledge)}>{say("Use these costs", "Save with this conversion")}</button>{" "}
+          onClick={() => together ? setAgreed(pendingAck.acknowledge) : void submit(pendingAck.acknowledge)}>{say("Use these costs", "Save with this conversion")}</button>{" "}
         <button type="button" className="fm-btn" disabled={busy} onClick={() => { setPendingAck(null); setNote(null); }}>Cancel</button>
       </div>}
 

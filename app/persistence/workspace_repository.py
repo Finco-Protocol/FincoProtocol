@@ -769,6 +769,128 @@ def mirror_project_name_cursor(cur: Any, *, user_id: str, project_id: str, befor
     return True
 
 
+def v2_draft_update_in_tx(
+    cur: Any,
+    *,
+    user_id: str,
+    project_id: str,
+    expected_content_hash: str,
+    field_id: str,
+    typed_value: Any,
+    in_transaction_finalizer: "Optional[Callable[[Any, dict], dict]]" = None,
+    skip_cas: bool = False,
+) -> bool:
+    """The ONE single-field write of :func:`v2_atomic_draft_update` on the CALLER's exclusive transaction (no BEGIN/COMMIT here).
+
+    Returns False, with nothing written, when the workspace is missing or the composite identity is not the expected one.
+    ``skip_cas`` is for a composing caller (Save All) that already compared the identity once under its own transaction."""
+    from app.workbook.input_set import ProjectInputSet
+    from app.workbook.registry import WORKBOOK
+
+    import json as _json
+
+    now_iso = _now_utc().isoformat()
+    cur.execute(
+        "SELECT * FROM workspace_states WHERE user_id=? AND project_id=?",
+        (user_id, project_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return False
+
+    # STAB-1B: Build composite workbook identity from the persisted snapshot
+    # (scalar + CAPEX rows + OPEX rows + scenario) inside the already-open
+    # BEGIN EXCLUSIVE cursor, then compare the composite hash against the
+    # client-supplied expected_content_hash.
+    # Legacy scalar-only tokens (no _schema:composite_v1 discriminator) will
+    # never match composite hashes, so they are correctly rejected with a
+    # stale-content 409 — the client refreshes and receives a composite token.
+    from app.workbook.workbook_identity import assemble_transactional
+
+    identity = assemble_transactional(
+        draft_snapshot_json=row["draft_snapshot_json"] or "{}",
+        project_id=project_id,
+        user_id=user_id,
+        active_scenario_id=row["active_scenario_id"],
+        active_scenario_name=row["active_scenario_name"],
+        cursor=cur,
+        workbook_version=WORKBOOK.version,
+    )
+
+    if not skip_cas and identity.composite_hash != expected_content_hash:
+        return False  # stale — caller raises StaleContentError
+
+    # Apply the validated update to the snapshot read inside the transaction.
+    row_snapshot = _json.loads(row["draft_snapshot_json"] or "{}")
+    _assert_revenue_v2_pricing_authority(
+        cursor=cur, persisted_workspace=row, persisted_snapshot=row_snapshot,
+        user_id=user_id, project_id=project_id, field_id=field_id)
+    if field_id == "revenue.multistream.contracts" and row["active_scenario_id"]:
+        cur.execute("SELECT is_base_case FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
+                    (row["active_scenario_id"], user_id, project_id))
+        selected = cur.fetchone()
+        if selected is None or not selected["is_base_case"]:
+            raise ValueError("REVENUE_V2_SCENARIO: use the scenario contract editor")
+    current_pis = ProjectInputSet.from_snapshot(row_snapshot, workbook=WORKBOOK)
+    if field_id == "debt.senior.interest_rate_pct":
+        from app.input_adapter import assert_rate_unit, assert_debt_scalar_edit_allowed
+        assert_rate_unit(row_snapshot)
+        assert_debt_scalar_edit_allowed(current_pis, field_id)
+    from app.workbook.multisenior_config import (
+        FIELD_ID as f3_field, apply_state,
+    )
+    scope = _assert_f3_editor_authority(
+        cursor=cur, persisted_workspace=row, persisted_snapshot=row_snapshot,
+        user_id=user_id, project_id=project_id,
+        field_ids=(field_id,),
+        transition_value=typed_value if field_id == f3_field else None,
+    )
+    updated_pis = current_pis.with_value(field_id, typed_value)
+    if field_id == f3_field:
+        # Scalar-only transition: effective project F3 activation remains
+        # governed by the existing release, reserve and proposal authority.
+        apply_state(updated_pis.to_projectinputs(), typed_value, scope,
+            bankability_raw=row_snapshot.get("bankability_config_json"))
+    else:
+        _assert_f3_effective_candidate(row_snapshot, scope, updated_pis)
+    new_snapshot = updated_pis.to_snapshot()
+    if field_id in ("project_setup.technical.p90_10y_hours", "project_setup.technical.p50_hours"):
+        from app.workbook.update_service import validate_proposed_p90_p50_snapshot
+        validate_proposed_p90_p50_snapshot(new_snapshot)
+    if in_transaction_finalizer is not None:
+        new_snapshot = in_transaction_finalizer(cur, new_snapshot)
+
+    # Re-assemble composite identity after the mutation (and any finalizer row writes), same transaction.
+    new_identity = assemble_transactional(
+        draft_snapshot_json=_to_json(new_snapshot),
+        project_id=project_id,
+        user_id=user_id,
+        active_scenario_id=row["active_scenario_id"],
+        active_scenario_name=row["active_scenario_name"],
+        cursor=cur,
+        workbook_version=WORKBOOK.version,
+    )
+    new_content_hash = new_identity.composite_hash
+
+    cur.execute(
+        """
+        UPDATE workspace_states
+        SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=?
+        WHERE workspace_id=? AND user_id=?
+        """,
+        (
+            _to_json(new_snapshot),
+            new_content_hash,
+            now_iso,
+            row["workspace_id"],
+            user_id,
+        ),
+    )
+    mirror_project_name_cursor(
+        cur, user_id=user_id, project_id=project_id, before=row_snapshot, after=new_snapshot, now_iso=now_iso)
+    return True
+
+
 def v2_atomic_draft_update(
     *,
     user_id: str,
@@ -812,119 +934,18 @@ def v2_atomic_draft_update(
     """
     from app.persistence.db import get_connection
     from app.persistence.records import WorkspaceStateRecord
-    from app.workbook.input_set import ProjectInputSet
-    from app.workbook.registry import WORKBOOK
 
-    import json as _json
-
-    now = _now_utc()
     conn = get_connection()
     cur = None
     try:
         # Exclusive lock: prevents any concurrent read or write until COMMIT/ROLLBACK.
         conn.execute("BEGIN EXCLUSIVE")
         cur = conn.cursor()
-
-        cur.execute(
-            "SELECT * FROM workspace_states WHERE user_id=? AND project_id=?",
-            (user_id, project_id),
-        )
-        row = cur.fetchone()
-        if row is None:
+        if not v2_draft_update_in_tx(
+                cur, user_id=user_id, project_id=project_id, expected_content_hash=expected_content_hash, field_id=field_id,
+                typed_value=typed_value, in_transaction_finalizer=in_transaction_finalizer):
             conn.execute("ROLLBACK")
             return None
-
-        # STAB-1B: Build composite workbook identity from the persisted snapshot
-        # (scalar + CAPEX rows + OPEX rows + scenario) inside the already-open
-        # BEGIN EXCLUSIVE cursor, then compare the composite hash against the
-        # client-supplied expected_content_hash.
-        # Legacy scalar-only tokens (no _schema:composite_v1 discriminator) will
-        # never match composite hashes, so they are correctly rejected with a
-        # stale-content 409 — the client refreshes and receives a composite token.
-        from app.workbook.workbook_identity import assemble_transactional
-
-        identity = assemble_transactional(
-            draft_snapshot_json=row["draft_snapshot_json"] or "{}",
-            project_id=project_id,
-            user_id=user_id,
-            active_scenario_id=row["active_scenario_id"],
-            active_scenario_name=row["active_scenario_name"],
-            cursor=cur,
-            workbook_version=WORKBOOK.version,
-        )
-
-        if identity.composite_hash != expected_content_hash:
-            conn.execute("ROLLBACK")
-            return None  # stale — caller raises StaleContentError
-
-        # Apply the validated update to the snapshot read inside the transaction.
-        row_snapshot = _json.loads(row["draft_snapshot_json"] or "{}")
-        _assert_revenue_v2_pricing_authority(
-            cursor=cur, persisted_workspace=row, persisted_snapshot=row_snapshot,
-            user_id=user_id, project_id=project_id, field_id=field_id)
-        if field_id == "revenue.multistream.contracts" and row["active_scenario_id"]:
-            cur.execute("SELECT is_base_case FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
-                        (row["active_scenario_id"], user_id, project_id))
-            selected = cur.fetchone()
-            if selected is None or not selected["is_base_case"]:
-                raise ValueError("REVENUE_V2_SCENARIO: use the scenario contract editor")
-        current_pis = ProjectInputSet.from_snapshot(row_snapshot, workbook=WORKBOOK)
-        if field_id == "debt.senior.interest_rate_pct":
-            from app.input_adapter import assert_rate_unit, assert_debt_scalar_edit_allowed
-            assert_rate_unit(row_snapshot)
-            assert_debt_scalar_edit_allowed(current_pis, field_id)
-        from app.workbook.multisenior_config import (
-            FIELD_ID as f3_field, apply_state,
-        )
-        scope = _assert_f3_editor_authority(
-            cursor=cur, persisted_workspace=row, persisted_snapshot=row_snapshot,
-            user_id=user_id, project_id=project_id,
-            field_ids=(field_id,),
-            transition_value=typed_value if field_id == f3_field else None,
-        )
-        updated_pis = current_pis.with_value(field_id, typed_value)
-        if field_id == f3_field:
-            # Scalar-only transition: effective project F3 activation remains
-            # governed by the existing release, reserve and proposal authority.
-            apply_state(updated_pis.to_projectinputs(), typed_value, scope,
-                bankability_raw=row_snapshot.get("bankability_config_json"))
-        else:
-            _assert_f3_effective_candidate(row_snapshot, scope, updated_pis)
-        new_snapshot = updated_pis.to_snapshot()
-        if field_id in ("project_setup.technical.p90_10y_hours", "project_setup.technical.p50_hours"):
-            from app.workbook.update_service import validate_proposed_p90_p50_snapshot
-            validate_proposed_p90_p50_snapshot(new_snapshot)
-        if in_transaction_finalizer is not None:
-            new_snapshot = in_transaction_finalizer(cur, new_snapshot)
-
-        # Re-assemble composite identity after the mutation (and any finalizer row writes), same transaction.
-        new_identity = assemble_transactional(
-            draft_snapshot_json=_to_json(new_snapshot),
-            project_id=project_id,
-            user_id=user_id,
-            active_scenario_id=row["active_scenario_id"],
-            active_scenario_name=row["active_scenario_name"],
-            cursor=cur,
-            workbook_version=WORKBOOK.version,
-        )
-        new_content_hash = new_identity.composite_hash
-
-        cur.execute(
-            """
-            UPDATE workspace_states
-            SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=?
-            WHERE workspace_id=? AND user_id=?
-            """,
-            (
-                _to_json(new_snapshot),
-                new_content_hash,
-                now.isoformat(),
-                row["workspace_id"],
-                user_id,
-            ),
-        )
-        mirror_project_name_cursor(
-            cur, user_id=user_id, project_id=project_id, before=row_snapshot, after=new_snapshot, now_iso=now.isoformat())
         conn.execute("COMMIT")
 
         cur.execute(

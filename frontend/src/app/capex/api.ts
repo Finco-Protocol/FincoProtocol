@@ -1,3 +1,4 @@
+import { sendSave } from "../frame/oneSave";
 import type { CapexFailure, CapexPreview, CapexProfiles, Draft } from "./types";
 
 const HEADERS = { Accept: "application/json", "X-Finco-React-Request": "1" };
@@ -30,7 +31,7 @@ export const fetchCapexPreview = (project: string, spec: string, signal?: AbortS
 export type SaveOutcome =
   | { kind: "saved" }
   /** Definitive refusal: nothing was written. */
-  | { kind: "refused"; code: string; message: string }
+  | { kind: "refused"; code: string; message: string; /** The one Save only: was the project changed by someone else? */ moved?: boolean }
   /** Ambiguous: the writer may have committed.  Never retried; the studio must be reloaded. */
   | { kind: "unknown"; message: string };
 
@@ -40,10 +41,14 @@ const REFUSAL_TEXT: Record<string, string> = {
   CAPEX_PROFILE_SCENARIO_EDIT_UNSUPPORTED: "A scenario is selected. Switch to the Base case to edit the profile. Nothing was changed.",
 };
 
+export const PROFILE_WRITER = "capex-profile";
+
 /** Post the EXISTING canonical form (CSRF + composite-hash CAS).  A followed redirect is not proof of a commit: the caller re-reads the
  *  projection to verify.  Anything unverifiable is UNKNOWN and is never retried automatically. */
 export async function saveCapexProfile(args: {
   url: string; project: string; csrfToken: string; contentHash: string; action: "save" | "reset"; items: readonly string[]; draft: Draft;
+  /** With the one Save of the new workspace: the plan as its document, with the version it was started from. */
+  together?: { profile_json: string; profile_base_token: string };
 }): Promise<SaveOutcome> {
   const unknown: SaveOutcome = { kind: "unknown", message: "The outcome is UNKNOWN: the profile may have been saved. Reload the studio to reconcile before trying again." };
   const fields: Record<string, string> = { project: args.project, csrf_token: args.csrfToken, content_hash: args.contentHash, action: args.action };
@@ -51,6 +56,14 @@ export async function saveCapexProfile(args: {
     const row = args.draft[key] ?? { shape: "", explicit: "", milestone: "" };
     fields[`key_${index}`] = key; fields[`shape_${index}`] = row.shape; fields[`explicit_${index}`] = row.explicit; fields[`milestone_${index}`] = row.milestone;
   });
+  if (args.together) {
+    // The one Save answers for its own part; the plan travels as the document that the server writes in the same transaction.
+    const answer = await sendSave({ key: PROFILE_WRITER, hash: args.contentHash, url: args.url, init: {}, fields: args.together });
+    if (answer.ok) return { kind: "saved" };
+    const said = (await answer.json().catch(() => null)) as { code?: string; message?: string; reload?: boolean } | null;
+    if (!said || answer.status >= 500) return unknown;
+    return { kind: "refused", code: said.code ?? `HTTP_${answer.status}`, message: REFUSAL_TEXT[said.code ?? ""] ?? said.message ?? "Nothing was changed.", moved: said.reload === true };
+  }
   let response: Response;
   try {
     response = await fetch(args.url, { method: "POST", credentials: "same-origin", redirect: "follow",

@@ -20,12 +20,17 @@ contract, no line, no hash, no dirty flag and no ledger row survives.  The model
 never touched; a persisted change leaves the Last Run STALE through the canonical freshness authority.
 
 Idempotency: ``(user, project, request_id)`` is unique.  The same id with the same canonical body returns the stored
-outcome without writing; the same id with a different body is refused.  F3 financing collections are outside Save All.
+outcome (the committed hash and scenario, never the present ones) without writing; the same id with a different body is refused.
+``recorded_outcome`` answers the same question without being able to write.  F3 financing collections are outside Save All.
 
 B1 (Financing one-Save): the structured Equity & SHL document joins the same transaction through its ONE existing writer body
 (``react_equity_shl.apply_equity_shl_in_tx``), after the scalar cells; its document token is verified before the first mutation
 of any section, exactly like the PPA / profile / annual-OPEX documents.  The raw ``debt.equity_shl.configuration`` cell stays
 excluded: the document is only accepted through the typed section.
+
+B2 (one Save for the workspace): every other document of the workspace joins the same transaction through the body of its own writer
+(``save_documents.OWNERS``). All saved versions are compared before the first write. Each part runs in its own savepoint, so one Save can
+name every part that was refused; any refusal still rolls the whole Save back and raises the first one, exactly as before.
 """
 from __future__ import annotations
 
@@ -33,8 +38,11 @@ import hashlib
 import json
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
+
+from fastapi import HTTPException
 
 from app.persistence._helpers import _now_utc
 from app.persistence.db import get_connection
@@ -46,8 +54,13 @@ from app.v2.capex_commands import (
 )
 from app.v2.cost_batch_commands import (
     MAX_BATCH_LINES, CostBatchInvalidError, CostLineEdit, apply_cost_lines_in_tx, validate_cost_line_edits,
+    verify_cost_lines_in_tx,
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
+from app.v2.save_documents import (
+    AFTER_LINES, CAPACITY, FIRST, LAST, OWNERS, PROJECT_NAME, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of, read_documents,
+    seed_battery_plan,
+)
 
 MAX_ITEMS = 200                 # cells + lines + (1 if a contracts document)
 MAX_CELLS = 50                  # the C0 batch bound
@@ -142,6 +155,9 @@ class SaveAllInput:
     # Structured, Base-only Solar financing draft; never an ordinary scalar write.
     solar_financing_draft: Optional[str] = None
     solar_financing_base: Optional[str] = None
+    #: B2: the other documents of the workspace, each written by its own existing writer body (``save_documents``). Part of the
+    #: fingerprint ONLY when supplied, so every earlier body keeps its fingerprint.
+    workspace_documents: Sequence[WorkspaceDocument] = field(default_factory=tuple)
 
     def canonical_body(self) -> str:
         body = {
@@ -164,14 +180,19 @@ class SaveAllInput:
             body["document_bases"] = [list(b) for b in self.document_bases]
         if self.solar_financing_draft is not None:
             body["solar_financing_draft"] = [self.solar_financing_draft, self.solar_financing_base]
+        if self.workspace_documents:
+            body["workspace_documents"] = sorted([d.key, d.value, d.base_token] for d in self.workspace_documents)
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
 class SaveAllResult:
+    #: What THIS request stored, also when it is asked for again after later changes of the project.
     content_hash: str
     counts: dict[str, int]
     replayed: bool = False
+    #: The scenario that was in use when it was stored.
+    scenario_id: Optional[str] = None
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -194,7 +215,7 @@ def _validate_shape(data: SaveAllInput) -> list:
     n_solar = 1 if data.solar_financing_draft is not None else 0
     if n_profile and not profile_enabled():
         raise SaveAllProfileNotEnabled("Saving the CAPEX profile together with other sections is not enabled; save the profile in the CAPEX planner.")
-    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity + n_solar
+    total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity + n_solar + len(data.workspace_documents)
     if total < 1:
         raise SaveAllInvalid("There is nothing to save.", "SAVE_ALL_EMPTY")
     if total > MAX_ITEMS:
@@ -248,6 +269,125 @@ def _validate_shape(data: SaveAllInput) -> list:
     return validate_cost_line_edits(data.cost_lines) if n_lines else []
 
 
+#: Page and reason names for the parts of the first combined save; a workspace document names its own page.
+_PAGES = {"cells": "", "equity_shl": "Funding", "financing_documents": "Funding", "solar_financing_draft": "Funding", "contracts": "Revenue",
+          "cost_lines": "Costs", "profile": "Costs", "opex_annual_exceptions": "Costs"}
+
+
+class _Parts:
+    """The parts of one Save. A refused part is undone to its own savepoint and remembered; the Save then ends with the first one."""
+
+    def __init__(self, cur: Any):
+        self._cur = cur
+        self._refused: list[tuple[str, Exception]] = []
+
+    @contextmanager
+    def part(self, key: str):
+        self._cur.execute("SAVEPOINT save_part")
+        try:
+            yield
+        except (ValueError, TypeError, OverflowError, HTTPException) as exc:      # anything else is a fault: the whole Save is rolled back at once
+            self._cur.execute("ROLLBACK TO save_part")
+            self._refused.append((key, exc))
+        self._cur.execute("RELEASE save_part")
+
+    def problems(self) -> list[Problem]:
+        out: dict[str, Problem] = {}
+        for key, exc in self._refused:
+            if key not in out:
+                out[key] = problem_of(key, OWNERS[key].page if key in OWNERS else _PAGES[key], exc)
+        return list(out.values())
+
+    def stop_if_refused(self) -> None:
+        if not self._refused:
+            return
+        key, exc = self._refused[0]
+        problems = self.problems()
+        if key in OWNERS:
+            raise DocumentsRefused(problems) from exc
+        exc.save_problems = problems
+        raise exc
+
+
+@contextmanager
+def _on_this_connection(conn: Any):
+    """Reads that a writer body makes through the shared repositories see this transaction, not the last committed state."""
+    from app.persistence.db import _LIFECYCLE_TRANSACTION
+    token = _LIFECYCLE_TRANSACTION.set(conn)
+    try:
+        yield
+    finally:
+        _LIFECYCLE_TRANSACTION.reset(token)
+
+
+def _verify_documents(conn: Any, scope: Scope, documents: dict[str, Any], parts: _Parts) -> None:
+    for key, (document, base_token) in documents.items():
+        with _on_this_connection(conn), parts.part(key):
+            OWNERS[key].verify(scope, document, base_token)
+
+
+def _apply_documents(conn: Any, scope: Scope, documents: dict[str, Any], parts: _Parts, keys: Sequence[str]) -> None:
+    for key in keys:
+        if key in documents:
+            with _on_this_connection(conn), parts.part(key):
+                OWNERS[key].apply(scope, documents[key][0])
+
+
+#: Fields a document of this Save writes itself. Sent as a cell too, one of the two values would be lost without a word.
+_WRITTEN_BY = {
+    "merchant_curve": ("revenue.merchant.price_curve_json",),
+    "co2_curve": ("revenue.balancing.co2_enabled", "revenue.balancing.co2_price_eur_mwh", "revenue.balancing.co2_price_curve_json"),
+    "bess_contract": ("project_setup.bess.configuration",),
+    "bess_costs": ("project_setup.bess.cost_items",),
+    "investors": ("investor.agreement.common_equity",),
+    "project_name": (PROJECT_NAME,),
+    "capacity": (CAPACITY,),
+}
+
+
+def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = ()) -> None:
+    """One Save never decides between two values of one field: a cell and a document, or the CO2 price typed on two pages."""
+    sent = {field_id for field_id, _value in cells}
+    for key in documents:
+        if sent & set(_WRITTEN_BY.get(key, ())):
+            with parts.part(key):
+                raise SaveAllInvalid("This value was sent twice in one Save. Keep one of the two changes.", "SAVE_ALL_SAME_VALUE_TWICE")
+    if "scenarios" in documents and "co2_curve" in documents and any(
+            edit["scenario_id"] == scenario_id and "co2" in edit["values"] for edit in documents["scenarios"][0]):
+        with parts.part("scenarios"):
+            raise SaveAllInvalid("The CO2 price of this scenario was changed on the Revenue page too. Keep one of the two changes.",
+                                 "SAVE_ALL_SAME_VALUE_TWICE")
+
+
+def _recorded(cur: Any, user_id: str, project_id: str, data: SaveAllInput, body_sha: str) -> Optional[SaveAllResult]:
+    prior = cur.execute("SELECT body_sha256, outcome_json FROM save_all_requests WHERE user_id=? AND project_id=? AND request_id=?",
+                        (user_id, project_id, data.request_id)).fetchone()
+    if prior is None:
+        return None
+    if prior["body_sha256"] != body_sha:
+        raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
+    stored = json.loads(prior["outcome_json"])
+    # Rows written before the scenario was kept: a Save is stored only when the scenario in use is the one it names.
+    return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True,
+                         scenario_id=stored.get("scenario_id", data.scenario_id))
+
+
+def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -> Optional[SaveAllResult]:
+    """What became of exactly this request: its stored outcome, or None when it was never stored. Reads only."""
+    if not _REQUEST_ID.match(data.request_id or ""):
+        raise SaveAllInvalid("A request id of 8-64 letters, digits, '-' or '_' is required.", "SAVE_ALL_REQUEST_ID_INVALID")
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        conn.execute("BEGIN IMMEDIATE")          # waits for a Save that is still being written; nothing is written here
+        return _recorded(cur, user_id, project_record.project_id, data, hashlib.sha256(data.canonical_body().encode("utf-8")).hexdigest())
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        cur.close()
+        conn.close()
+
+
 def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
     """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted."""
     from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
@@ -260,6 +400,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         _opex_project_allows(project_record)
     _check_workbook_version(data.workbook_version)
     parsed_lines = _validate_shape(data)
+    documents = read_documents(project_record, data.workspace_documents)
     from app.workbook import solar_financing_draft as solar
     solar_text = None
     if data.solar_financing_draft is not None:
@@ -285,6 +426,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         if str(getattr(project_record, "project_type", "") or "").strip().lower() not in _EQUITY_TECH:
             raise SaveAllInvalid("Editable Equity & SHL terms apply to Solar and Wind projects only.", "UNSUPPORTED_VERTICAL",
                                  {"section": "equity_shl"})
+    counts.update({key: 1 for key in documents})
     equity_config: Any = None
     if data.equity_shl_config_json is not None:
         try:
@@ -295,21 +437,24 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
     conn = get_connection()
     conn.execute("BEGIN EXCLUSIVE")
     cur = conn.cursor()
+    parts = _Parts(cur)
+    scope = Scope(cur=cur, record=project_record, owner=user_id)
     try:
-        prior = cur.execute(
-            "SELECT body_sha256, outcome_json FROM save_all_requests WHERE user_id=? AND project_id=? AND request_id=?",
-            (user_id, project_id, data.request_id)).fetchone()
+        prior = _recorded(cur, user_id, project_id, data, body_sha)
         if prior is not None:
-            if prior["body_sha256"] != body_sha:
-                raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
-            stored = json.loads(prior["outcome_json"])
             conn.execute("ROLLBACK")          # read-only replay: nothing to commit
-            return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True)
+            return prior
 
         if storage_refusal:
             raise SaveAllInvalid(storage_refusal.message, storage_refusal.code)
 
-        ws_row = check_identity_in_tx(cur, user_id, project_id, data.content_hash)      # the ONE composite CAS
+        try:
+            ws_row = check_identity_in_tx(cur, user_id, project_id, data.content_hash)      # the ONE composite CAS
+        except Exception as exc:
+            # Refused already. Where a document has its own version, say which one was changed.
+            _verify_documents(conn, scope, documents, parts)
+            exc.save_problems = parts.problems()
+            raise
         ws_full = cur.execute("SELECT workspace_id, active_scenario_id, draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
                               (user_id, project_id)).fetchone()
         if ws_full["active_scenario_id"] != data.scenario_id:
@@ -317,186 +462,213 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             raise StaleContentError("SAVE_ALL_SCENARIO_MISMATCH")
 
         if solar_text is not None:
-            import hmac
-            try:
-                solar.require_base_owner_in_tx(cur, owner=user_id, project_id=project_id, scenario_id=data.scenario_id)
-            except solar.SolarDraftError as exc:
-                raise SaveAllInvalid(str(exc), exc.code, {"section": "financing", "field_id": solar.FIELD_ID}) from exc
-            current_solar = solar.stored_text(json.loads(ws_full["draft_snapshot_json"] or "{}"))
-            if not hmac.compare_digest(current_solar.encode("utf-8"), data.solar_financing_base.encode("utf-8")):
-                raise SaveAllDocumentStale(
-                    "The saved Solar financing draft changed.",
-                    code="SOLAR_DRAFT_BASE_STALE",
-                    detail={"section": "financing", "field_id": solar.FIELD_ID, "reload": True})
+            with parts.part("solar_financing_draft"):
+                import hmac
+                try:
+                    solar.require_base_owner_in_tx(cur, owner=user_id, project_id=project_id, scenario_id=data.scenario_id)
+                except solar.SolarDraftError as exc:
+                    raise SaveAllInvalid(str(exc), exc.code, {"section": "financing", "field_id": solar.FIELD_ID}) from exc
+                current_solar = solar.stored_text(json.loads(ws_full["draft_snapshot_json"] or "{}"))
+                if not hmac.compare_digest(current_solar.encode("utf-8"), data.solar_financing_base.encode("utf-8")):
+                    raise SaveAllDocumentStale(
+                        "The saved Solar financing draft changed.",
+                        code="SOLAR_DRAFT_BASE_STALE",
+                        detail={"section": "financing", "field_id": solar.FIELD_ID, "reload": True})
 
         if data.contracts_json is not None:
-            # O1: the whole-document version is verified BEFORE the first mutation of any section (cells run before contracts below).
-            check_base_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.contracts_base_token)
+            with parts.part("contracts"):
+                # O1: the whole-document version is verified BEFORE the first mutation of any section (cells run before contracts below).
+                check_base_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.contracts_base_token)
 
         if data.profile_json is not None:
-            # D7: the profile-document version is verified before the first mutation of ANY section too (typed STALE_PROFILE_DOCUMENT).
-            from app.capex_profiles.service import ProfileDocumentError, profile_document_token, stored_profile_text_in_tx
-            import hmac
-            if not data.profile_base_token or not hmac.compare_digest(
-                    str(data.profile_base_token), profile_document_token(project_id, stored_profile_text_in_tx(cur, user_id, project_id))):
-                raise ProfileDocumentError("STALE_PROFILE_DOCUMENT" if data.profile_base_token else "PROFILE_DOCUMENT_TOKEN_REQUIRED",
-                                           "the saved CAPEX profile changed after this page loaded; reload; nothing was saved")
+            with parts.part("profile"):
+                # D7: the profile-document version is verified before the first mutation of ANY section too (typed STALE_PROFILE_DOCUMENT).
+                from app.capex_profiles.service import ProfileDocumentError, profile_document_token, stored_profile_text_in_tx
+                import hmac
+                if not data.profile_base_token or not hmac.compare_digest(
+                        str(data.profile_base_token), profile_document_token(project_id, stored_profile_text_in_tx(cur, user_id, project_id))):
+                    raise ProfileDocumentError("STALE_PROFILE_DOCUMENT" if data.profile_base_token else "PROFILE_DOCUMENT_TOKEN_REQUIRED",
+                                               "the saved CAPEX profile changed after this page loaded; reload; nothing was saved")
 
         if data.opex_annual_exceptions_json is not None:
-            from app.opex_annual_exceptions import SNAPSHOT_KEY as _OPEX_ANN_KEY, document_token as _opex_ann_token
-            import hmac
-            _draft_pre = json.loads(ws_full["draft_snapshot_json"] or "{}")
-            _stored_ann = _draft_pre.get(_OPEX_ANN_KEY) or ""
-            if data.scenario_id:
-                _sc_row = cur.execute("SELECT is_base_case, overrides_json FROM scenarios WHERE scenario_id=? AND project_id=?",
-                                      (data.scenario_id, project_id)).fetchone()
-                if _sc_row and not _sc_row["is_base_case"]:
-                    _sc_ov = json.loads(_sc_row["overrides_json"] or "{}")
-                    if _OPEX_ANN_KEY in _sc_ov:
-                        _stored_ann = _sc_ov.get(_OPEX_ANN_KEY) or ""
-            if not data.opex_annual_exceptions_base_token or not hmac.compare_digest(
-                    str(data.opex_annual_exceptions_base_token), _opex_ann_token(_stored_ann)):
-                from app.workbook.update_service import StaleContentError
-                raise StaleContentError("STALE_OPEX_ANNUAL_EXCEPTIONS")
+            with parts.part("opex_annual_exceptions"):
+                from app.opex_annual_exceptions import SNAPSHOT_KEY as _OPEX_ANN_KEY, document_token as _opex_ann_token
+                import hmac
+                _draft_pre = json.loads(ws_full["draft_snapshot_json"] or "{}")
+                _stored_ann = _draft_pre.get(_OPEX_ANN_KEY) or ""
+                if data.scenario_id:
+                    _sc_row = cur.execute("SELECT is_base_case, overrides_json FROM scenarios WHERE scenario_id=? AND project_id=?",
+                                          (data.scenario_id, project_id)).fetchone()
+                    if _sc_row and not _sc_row["is_base_case"]:
+                        _sc_ov = json.loads(_sc_row["overrides_json"] or "{}")
+                        if _OPEX_ANN_KEY in _sc_ov:
+                            _stored_ann = _sc_ov.get(_OPEX_ANN_KEY) or ""
+                if not data.opex_annual_exceptions_base_token or not hmac.compare_digest(
+                        str(data.opex_annual_exceptions_base_token), _opex_ann_token(_stored_ann)):
+                    from app.workbook.update_service import StaleContentError
+                    raise StaleContentError("STALE_OPEX_ANNUAL_EXCEPTIONS")
 
         if data.equity_shl_action is not None:
-            # B1: the Equity & SHL document version is verified before the first mutation of ANY section too.
-            from app.v2.react_equity_shl import _EquityShlConflict, verify_equity_shl_token_in_tx
-            try:
-                verify_equity_shl_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.equity_shl_base_token)
-            except _EquityShlConflict as exc:
-                raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
+            with parts.part("equity_shl"):
+                # B1: the Equity & SHL document version is verified before the first mutation of ANY section too.
+                from app.v2.react_equity_shl import _EquityShlConflict, verify_equity_shl_token_in_tx
+                try:
+                    verify_equity_shl_token_in_tx(cur, owner=user_id, project_id=project_id, base_token=data.equity_shl_base_token)
+                except _EquityShlConflict as exc:
+                    raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
 
         if data.document_bases:
-            # B1: every whole-document Financing cell is compared with the stored text its editor read (the same projection the
-            # fields endpoint serves), before the first mutation of ANY section. A document saved elsewhere meanwhile is refused.
-            import hmac
-            from app.workbook.input_set import ProjectInputSet
-            _pis_pre = ProjectInputSet.from_snapshot(snapshot=json.loads(ws_full["draft_snapshot_json"] or "{}"))
-            for _fid, _base in data.document_bases:
-                _now = _pis_pre.get(_fid)
-                _now_text = "" if _now is None else str(_now)
-                if not hmac.compare_digest(_now_text.encode("utf-8"), str(_base).encode("utf-8")):
-                    raise SaveAllDocumentStale(
-                        "This Financing document was saved elsewhere after this page loaded.", None,
-                        {"section": "financing", "field_id": _fid, "reload": True})
+            with parts.part("financing_documents"):
+                # B1: every whole-document Financing cell is compared with the stored text its editor read (the same projection the
+                # fields endpoint serves), before the first mutation of ANY section. A document saved elsewhere meanwhile is refused.
+                import hmac
+                from app.workbook.input_set import ProjectInputSet
+                _pis_pre = ProjectInputSet.from_snapshot(snapshot=json.loads(ws_full["draft_snapshot_json"] or "{}"))
+                for _fid, _base in data.document_bases:
+                    _now = _pis_pre.get(_fid)
+                    _now_text = "" if _now is None else str(_now)
+                    if not hmac.compare_digest(_now_text.encode("utf-8"), str(_base).encode("utf-8")):
+                        raise SaveAllDocumentStale(
+                            "This Financing document was saved elsewhere after this page loaded.", None,
+                            {"section": "financing", "field_id": _fid, "reload": True})
 
-        if data.cells:
-            from app.workbook.update_service import find_line_owned_cost_fields
-            _owned = find_line_owned_cost_fields(project_id, [f for f, _v in data.cells], cur=cur)
-            if _owned:
-                raise SaveAllInvalid(
-                    f"Line-owned cost scalar field(s) cannot be edited directly while active sub-lines exist: {', '.join(sorted(_owned))}",
-                    "LINE_OWNED_COST_SCALAR_REFUSED",
-                    {"fields": sorted(_owned)},
-                )
-            v2_apply_batch_draft_update_in_tx(
-                cur, user_id=user_id, project_id=project_id, expected_workspace_id=ws_full["workspace_id"],
-                expected_scenario_id=data.scenario_id, expected_content_hash=data.content_hash,
-                expected_workbook_version=data.workbook_version, updates=[(f, v) for f, v in data.cells], skip_cas=True)
-        if data.equity_shl_action is not None:
-            # After the scalar cells, so the effective financing stack is validated against the final combined inputs.
-            from app.v2.react_equity_shl import _EquityShlConflict, apply_equity_shl_in_tx
-            try:
-                apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config)
-            except _EquityShlConflict as exc:
-                raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
-            except (ValueError, TypeError) as exc:
-                msg = str(exc)
-                raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
-        if data.contracts_json is not None:
-            save_contracts_in_tx(cur, owner=user_id, project_id=project_id, expected_hash=data.content_hash,
-                                 raw=data.contracts_json, skip_cas=True, check_token=False)
         if parsed_lines:
-            apply_cost_lines_in_tx(cur, project_id, parsed_lines)
-        if data.opex_annual_exceptions_json is not None:
-            from app.opex_annual_exceptions import (
-                SNAPSHOT_KEY as _OPEX_ANN_KEY,
-                OpexAnnualExceptionError,
-                keep_active_years,
-                validate_and_canonicalize,
-            )
-            from app.services.opex_sub_lines_integration import opex_fold_provenance
-            from app.persistence.opex_sub_lines import OpexSubLine
-            from app.persistence.scenarios_repository import resolve_scenario_snapshot
-            _draft_now_row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
-                                         (user_id, project_id)).fetchone()
-            _draft_now = json.loads(_draft_now_row["draft_snapshot_json"] or "{}")
-            _effective_snap = dict(_draft_now)
-            _sc_row_now = None
-            if data.scenario_id:
-                _sc_row_now = cur.execute(
-                    "SELECT is_base_case, overrides_json FROM scenarios WHERE scenario_id=? AND project_id=?",
-                    (data.scenario_id, project_id),
-                ).fetchone()
-                if _sc_row_now and not _sc_row_now["is_base_case"]:
-                    _effective_snap = resolve_scenario_snapshot(
-                        _draft_now, json.loads(_sc_row_now["overrides_json"] or "{}")
+            with parts.part("cost_lines"):
+                verify_cost_lines_in_tx(cur, project_id, parsed_lines)
+        _verify_documents(conn, scope, documents, parts)
+        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells)
+        parts.stop_if_refused()             # every version was compared; nothing is written yet
+
+        if "bess_contract" in documents and data.cells:
+            seed_battery_plan(scope, documents["bess_contract"][0])
+        if data.cells:
+            with parts.part("cells"):
+                from app.workbook.update_service import find_line_owned_cost_fields
+                _owned = find_line_owned_cost_fields(project_id, [f for f, _v in data.cells], cur=cur)
+                if _owned:
+                    raise SaveAllInvalid(
+                        f"Line-owned cost scalar field(s) cannot be edited directly while active sub-lines exist: {', '.join(sorted(_owned))}",
+                        "LINE_OWNED_COST_SCALAR_REFUSED",
+                        {"fields": sorted(_owned)},
                     )
-            _raw_h = _effective_snap.get("horizon_years")
-            try:
-                _horizon = int(float(_raw_h))
-            except (TypeError, ValueError) as exc:
-                raise OpexAnnualExceptionError(
-                    "OPEX_ANNUAL_HORIZON_UNRESOLVED",
-                    f"Effective project horizon_years is missing or invalid: {_raw_h!r}",
-                ) from exc
-            if _horizon <= 0:
-                raise OpexAnnualExceptionError(
-                    "OPEX_ANNUAL_HORIZON_UNRESOLVED",
-                    f"Effective project horizon_years must be positive, got {_horizon}",
+                v2_apply_batch_draft_update_in_tx(
+                    cur, user_id=user_id, project_id=project_id, expected_workspace_id=ws_full["workspace_id"],
+                    expected_scenario_id=data.scenario_id, expected_content_hash=data.content_hash,
+                    expected_workbook_version=data.workbook_version, updates=[(f, v) for f, v in data.cells], skip_cas=True)
+        parts.stop_if_refused()             # the other parts are checked against these fields; without them their answers would mislead
+        if data.equity_shl_action is not None:
+            with parts.part("equity_shl"):
+                # After the scalar cells, so the effective financing stack is validated against the final combined inputs.
+                from app.v2.react_equity_shl import _EquityShlConflict, apply_equity_shl_in_tx
+                try:
+                    apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config)
+                except _EquityShlConflict as exc:
+                    raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
+                except (ValueError, TypeError) as exc:
+                    msg = str(exc)
+                    raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
+        _apply_documents(conn, scope, documents, parts, FIRST)
+        if data.contracts_json is not None:
+            with parts.part("contracts"):
+                save_contracts_in_tx(cur, owner=user_id, project_id=project_id, expected_hash=data.content_hash,
+                                     raw=data.contracts_json, skip_cas=True, check_token=False)
+        if parsed_lines:
+            with parts.part("cost_lines"):
+                apply_cost_lines_in_tx(cur, project_id, parsed_lines)
+        _apply_documents(conn, scope, documents, parts, AFTER_LINES)
+        if data.opex_annual_exceptions_json is not None:
+            with parts.part("opex_annual_exceptions"):
+                from app.opex_annual_exceptions import (
+                    SNAPSHOT_KEY as _OPEX_ANN_KEY,
+                    OpexAnnualExceptionError,
+                    keep_active_years,
+                    validate_and_canonicalize,
                 )
-            _sub_rows = cur.execute(
-                "SELECT * FROM opex_sub_lines WHERE project_id=? AND is_active=1", (project_id,)
-            ).fetchall()
-            _active_subs = [OpexSubLine.from_row(r) for r in _sub_rows]
-            _prov = opex_fold_provenance(_active_subs)
-            _allowed_keys = [s.business_code for s in _active_subs]
-            _canonical_ann = validate_and_canonicalize(
-                keep_active_years(data.opex_annual_exceptions_json, _stored_ann, _allowed_keys),
-                horizon_years=_horizon,
-                allowed_line_keys=_allowed_keys,
-                replaced_canonical_keys=_prov.get("replaced_canonical_keys") or (),
-                project_type=str(_effective_snap.get("project_type") or ""),
-            )
-            _write_to_scenario = False
-            if _sc_row_now and not _sc_row_now["is_base_case"]:
-                _write_to_scenario = True
-                _sc_ov = json.loads(_sc_row_now["overrides_json"] or "{}")
-                _sc_ov[_OPEX_ANN_KEY] = _canonical_ann
-                cur.execute("UPDATE scenarios SET overrides_json=?, updated_at=? WHERE scenario_id=? AND project_id=?",
-                            (json.dumps(_sc_ov, sort_keys=True), _now_utc().isoformat(), data.scenario_id, project_id))
-            if not _write_to_scenario:
-                if _canonical_ann:
-                    _draft_now[_OPEX_ANN_KEY] = _canonical_ann
-                else:
-                    _draft_now.pop(_OPEX_ANN_KEY, None)
-                cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
-                            (json.dumps(_draft_now, sort_keys=True), _now_utc().isoformat(), user_id, project_id))
+                from app.services.opex_sub_lines_integration import opex_fold_provenance
+                from app.persistence.opex_sub_lines import OpexSubLine
+                from app.persistence.scenarios_repository import resolve_scenario_snapshot
+                _draft_now_row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
+                                             (user_id, project_id)).fetchone()
+                _draft_now = json.loads(_draft_now_row["draft_snapshot_json"] or "{}")
+                _effective_snap = dict(_draft_now)
+                _sc_row_now = None
+                if data.scenario_id:
+                    _sc_row_now = cur.execute(
+                        "SELECT is_base_case, overrides_json FROM scenarios WHERE scenario_id=? AND project_id=?",
+                        (data.scenario_id, project_id),
+                    ).fetchone()
+                    if _sc_row_now and not _sc_row_now["is_base_case"]:
+                        _effective_snap = resolve_scenario_snapshot(
+                            _draft_now, json.loads(_sc_row_now["overrides_json"] or "{}")
+                        )
+                _raw_h = _effective_snap.get("horizon_years")
+                try:
+                    _horizon = int(float(_raw_h))
+                except (TypeError, ValueError) as exc:
+                    raise OpexAnnualExceptionError(
+                        "OPEX_ANNUAL_HORIZON_UNRESOLVED",
+                        f"Effective project horizon_years is missing or invalid: {_raw_h!r}",
+                    ) from exc
+                if _horizon <= 0:
+                    raise OpexAnnualExceptionError(
+                        "OPEX_ANNUAL_HORIZON_UNRESOLVED",
+                        f"Effective project horizon_years must be positive, got {_horizon}",
+                    )
+                _sub_rows = cur.execute(
+                    "SELECT * FROM opex_sub_lines WHERE project_id=? AND is_active=1", (project_id,)
+                ).fetchall()
+                _active_subs = [OpexSubLine.from_row(r) for r in _sub_rows]
+                _prov = opex_fold_provenance(_active_subs)
+                _allowed_keys = [s.business_code for s in _active_subs]
+                _canonical_ann = validate_and_canonicalize(
+                    keep_active_years(data.opex_annual_exceptions_json, _stored_ann, _allowed_keys),
+                    horizon_years=_horizon,
+                    allowed_line_keys=_allowed_keys,
+                    replaced_canonical_keys=_prov.get("replaced_canonical_keys") or (),
+                    project_type=str(_effective_snap.get("project_type") or ""),
+                )
+                _write_to_scenario = False
+                if _sc_row_now and not _sc_row_now["is_base_case"]:
+                    _write_to_scenario = True
+                    _sc_ov = json.loads(_sc_row_now["overrides_json"] or "{}")
+                    _sc_ov[_OPEX_ANN_KEY] = _canonical_ann
+                    cur.execute("UPDATE scenarios SET overrides_json=?, updated_at=? WHERE scenario_id=? AND project_id=?",
+                                (json.dumps(_sc_ov, sort_keys=True), _now_utc().isoformat(), data.scenario_id, project_id))
+                if not _write_to_scenario:
+                    if _canonical_ann:
+                        _draft_now[_OPEX_ANN_KEY] = _canonical_ann
+                    else:
+                        _draft_now.pop(_OPEX_ANN_KEY, None)
+                    cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
+                                (json.dumps(_draft_now, sort_keys=True), _now_utc().isoformat(), user_id, project_id))
         if data.profile_json is not None:       # LAST: the candidate profile is proved bindable against the final, uncommitted lines and cells
-            from app.capex_profiles.service import save_profiles_in_tx
-            save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
+            with parts.part("profile"):
+                from app.capex_profiles.service import save_profiles_in_tx
+                save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
+        _apply_documents(conn, scope, documents, parts, LAST)
 
         if solar_text is not None:
-            # Assess the final combined document and lender inputs on this cursor.
-            # A conflict rolls back ALL sections before changing the final identity.
-            final_row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
-                                    (user_id, project_id)).fetchone()
-            final_draft = json.loads(final_row["draft_snapshot_json"] or "{}")
-            try:
-                solar.apply_to_snapshot(final_draft, solar_text)
-            except ValueError as exc:
-                raise SaveAllInvalid("The Solar draft cannot replace other financing authority.",
-                    getattr(exc, "code", "SOLAR_DRAFT_CONFLICT"), {"section": "financing", "field_id": solar.FIELD_ID}) from exc
-            cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE user_id=? AND project_id=?",
-                        (json.dumps(final_draft, sort_keys=True), user_id, project_id))
+            with parts.part("solar_financing_draft"):
+                # Assess the final combined document and lender inputs on this cursor.
+                # A conflict rolls back ALL sections before changing the final identity.
+                final_row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
+                                        (user_id, project_id)).fetchone()
+                final_draft = json.loads(final_row["draft_snapshot_json"] or "{}")
+                try:
+                    solar.apply_to_snapshot(final_draft, solar_text)
+                except ValueError as exc:
+                    raise SaveAllInvalid("The Solar draft cannot replace other financing authority.",
+                        getattr(exc, "code", "SOLAR_DRAFT_CONFLICT"), {"section": "financing", "field_id": solar.FIELD_ID}) from exc
+                cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE user_id=? AND project_id=?",
+                            (json.dumps(final_draft, sort_keys=True), user_id, project_id))
+        parts.stop_if_refused()
         new_hash = finalize_identity_in_tx(cur, user_id, project_id, ws_row)               # ONE final identity
         cur.execute(
             "INSERT INTO save_all_requests (user_id, project_id, request_id, body_sha256, outcome_json, created_at) VALUES (?,?,?,?,?,?)",
             (user_id, project_id, data.request_id, body_sha,
-             json.dumps({"content_hash": new_hash, "counts": counts}, sort_keys=True), _now_utc().isoformat()))
+             json.dumps({"content_hash": new_hash, "counts": counts, "scenario_id": data.scenario_id}, sort_keys=True), _now_utc().isoformat()))
         conn.execute("COMMIT")
-        return SaveAllResult(content_hash=new_hash, counts=counts)
+        return SaveAllResult(content_hash=new_hash, counts=counts, scenario_id=data.scenario_id)
     except Exception:
         try:
             conn.execute("ROLLBACK")
@@ -509,4 +681,5 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
 
 
 __all__ = ["MAX_ITEMS", "MAX_CELLS", "MAX_CONTRACTS_BYTES", "MAX_PROFILE_BYTES", "SaveAllError", "SaveAllInvalid", "SaveAllProfileNotEnabled",
-           "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "save_all"]
+           "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "recorded_outcome",
+           "save_all"]

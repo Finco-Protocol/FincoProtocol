@@ -582,6 +582,27 @@ def reorder_capex_lines(
     return result_holder[0], hash_out.value
 
 
+def write_contingency_in_tx(cur: Any, *, project_id: str, kind: str, clean: Optional[float]) -> None:
+    """The ONE write of a checked contingency percentage (``None`` clears it), on the caller's transaction."""
+    import json as _json
+
+    from app.contingency_authority import write_authority
+
+    cur.execute(
+        "SELECT replay_metadata_json FROM projects WHERE project_id=?",
+        (project_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise CapexCommandError("Project row is missing.")
+    current = _json.loads(row["replay_metadata_json"] or "{}")
+    updated = write_authority(current, kind, clean)
+    cur.execute(
+        "UPDATE projects SET replay_metadata_json=?, updated_at=? WHERE project_id=?",
+        (_json.dumps(updated, sort_keys=True), _now_utc_iso(), project_id),
+    )
+
+
 def set_contingency_percentage(
     *,
     project_record: Any,
@@ -599,9 +620,7 @@ def set_contingency_percentage(
     hash-CAS transaction as every other workbook mutation.  Returns the new
     composite hash.
     """
-    import json as _json
-
-    from app.contingency_authority import validate_pct, write_authority
+    from app.contingency_authority import validate_pct
 
     if kind not in ("capex", "opex"):
         raise CapexCommandError(f"Unknown contingency kind {kind!r}.")
@@ -618,17 +637,5 @@ def set_contingency_percentage(
         user_id, project_id,
         expected_content_hash=expected_content_hash, hash_out=hash_out,
     ) as cur:
-        cur.execute(
-            "SELECT replay_metadata_json FROM projects WHERE project_id=?",
-            (project_id,),
-        )
-        row = cur.fetchone()
-        if row is None:
-            raise CapexCommandError("Project row is missing.")
-        current = _json.loads(row["replay_metadata_json"] or "{}")
-        updated = write_authority(current, kind, clean)
-        cur.execute(
-            "UPDATE projects SET replay_metadata_json=?, updated_at=? WHERE project_id=?",
-            (_json.dumps(updated, sort_keys=True), _now_utc_iso(), project_id),
-        )
+        write_contingency_in_tx(cur, project_id=project_id, kind=kind, clean=clean)
     return hash_out.value

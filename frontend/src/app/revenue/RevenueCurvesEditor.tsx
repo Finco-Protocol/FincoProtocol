@@ -2,6 +2,7 @@
 // Server-authoritative calendar years, phases, CAS/CSRF, paste (no formula eval),
 // explicit clear/replace confirmation, and unresolved-lock readback reconciliation.
 
+import { inJointSave, sendSave } from "../frame/oneSave";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseCellPrice, parsePastedAnnualPrices } from "./curvePaste";
 import {
@@ -215,6 +216,7 @@ export function RevenueCurvesEditor({
   const [scopeKey, setScopeKey] = useState<string>("");
   const framed = useFramed();
   const singleFlight = useSingleFlight();
+  const co2Flight = useSingleFlight();        // both price lists can travel in one joint Save
   const clash = useRef(false);
 
   // Reset on project switch
@@ -416,12 +418,16 @@ export function RevenueCurvesEditor({
     payloadBody: Record<string, unknown>,
   ): Promise<StepResult> {
     if (!saveEnv || locked || inFlight !== null) return notReady();
-    return await singleFlight(async (): Promise<StepResult> => {
+    return await (target === "co2" && inJointSave("revenue-curves:co2") ? co2Flight : singleFlight)(async (): Promise<StepResult> => {
       setInFlight(target);
       setStatus(null);
       setConfirmAction(null);
       try {
-        const response = await fetch(saveEnv.url, {
+        const response = await sendSave({
+          key: `revenue-curves:${target}`, hash: saveEnv.content_hash, url: saveEnv.url,
+          fields: { workspace_document: { key: target === "merchant" ? "merchant_curve" : "co2_curve", value: JSON.stringify({ action, ...payloadBody }), base_token: saveEnv.base_token } },
+          saved: () => fetchRevenueCurves(project),           // this route answers with the stored prices
+          init: {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -435,7 +441,7 @@ export function RevenueCurvesEditor({
             target,
             action,
             ...payloadBody,
-          }),
+          }) },
         });
 
         let body: CurvesApiResponse | null = null;

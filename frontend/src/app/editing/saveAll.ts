@@ -5,6 +5,7 @@
 // per-section writers: it builds a single typed request for a single endpoint and, while
 // that endpoint is not released, reports the feature as BLOCKED instead of pretending.
 
+import type { JointRequest, ServerProblem } from "../frame/oneSave";
 import { F3_LIMIT_MESSAGE, orderedEdits, sameSource, submitValue, unsupported, type EditIdentity, type PendingState } from "./pendingEdits";
 import { buildEquityShlSection, type EquitySection } from "../financing/equityShlDoc";
 
@@ -24,6 +25,10 @@ export interface SaveAllCapability {
   sections?: string[];
   /** B1: typed documents written inside the same transaction by their one writer (e.g. `equity_shl`). */
   documents?: string[];
+  /** B2: every other workspace document this server writes in the same transaction for this project. */
+  workspace_documents?: string[];
+  /** B2: says what became of one request that got no answer. It takes the same request and only reads. */
+  outcome_url?: string;
   /** Field ids the server refuses as Save All cells (their own editor or typed section owns them). */
   excluded?: string[];
   reason?: string;
@@ -71,6 +76,10 @@ export interface SaveAllRequest {
   document_cells?: DocumentCell[];
   /** B1: the structured Equity & SHL document, with the server token of the document it was authored against. */
   equity_shl?: EquitySection & { base_token: string };
+  /** B2: documents of the other editors, collected by the one Save. */
+  workspace_documents?: JointRequest["workspace_documents"];
+  opex_annual_exceptions_json?: string;
+  opex_annual_exceptions_base_token?: string;
 }
 
 export type BuildResult = { ok: true; request: SaveAllRequest } | { ok: false; reason: string };
@@ -172,8 +181,10 @@ export function buildSaveAllRequest(
 }
 
 export type SaveAllOutcome =
-  | { kind: "saved"; contentHash: string; runState: string; savedIds: string[] }
-  | { kind: "rejected"; code: string; message: string; conflicts: Record<string, { message: string }> }
-  | { kind: "stale"; message: string }
+  | { kind: "saved"; contentHash: string; runState: string; savedIds: string[];
+      /** The project was changed again after this request was stored; `contentHash` is what the request stored. */
+      changedSince?: boolean }
+  | { kind: "rejected"; code: string; message: string; conflicts: Record<string, { message: string }>; problems?: ServerProblem[] }
+  | { kind: "stale"; message: string; problems?: ServerProblem[] }
   /** Network loss / unreadable answer: the commit may or may not have happened.  Reconcile by `request_id`, never re-submit blindly. */
   | { kind: "unknown"; message: string };

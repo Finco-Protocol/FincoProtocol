@@ -359,7 +359,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const costEditor = data.costs && (
     <BessCostEditor key={framed ? costKey(data) : `${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
       variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={(dirty && !framed) || locked || moved}
-      onDirtyChange={setCostDirty}
+      onDirtyChange={setCostDirty} together={framed && dirty}
       token={latest?.save.content_hash ?? null}
       onSaved={async (text) => {
         setCostDirty(false); setStatus({ tone: "ok", text });

@@ -54,6 +54,11 @@ def _json(payload: dict[str, Any], status: int = 200) -> JSONResponse:
     return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _workspace_documents(record) -> list[str]:
+    from app.v2.save_documents import accepted_documents
+    return accepted_documents(record)
+
+
 def _resolve_project(request: Request, project: str):
     """(user, record, owner) or a ready JSONResponse — the canonical authorization order."""
     user = resolve_request_session(request)
@@ -331,7 +336,10 @@ async def react_workspace_shell(request: Request, project: str):
             "integrity": None,
             "save_all": ({"available": False, "reason": save_all_reason} if save_all_reason else
                          {"available": True, "url": "/v2/workbook/save-all",
+                          "outcome_url": "/v2/workbook/save-all/outcome",      # what became of one request (reads only)
                           "csrf_token": _issue_csrf_token(request, project, purpose="model-save-all-v1"),
+                          # B2: every other document of the workspace that joins the same transaction for THIS project.
+                          "workspace_documents": _workspace_documents(record),
                           "sections": ["cells", "contracts", "cost_lines"], "max_items": 200,
                           # B1: typed documents written inside the same transaction by their one existing writer.
                           "documents": ["equity_shl"],

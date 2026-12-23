@@ -203,6 +203,83 @@ def get_interest_tax_run(request: Request, project: str, run: str):
     })
 
 
+_CHANGED = "Saved inputs changed. Reload and review before saving."
+
+
+def read_document(action, config):
+    """``(action, stored text)`` of one interest-tax document; nothing is read from or written to the project."""
+    try:
+        if action == "save":
+            raw = InterestTaxConfig.from_document(config).to_json()
+        elif action in ("clear", "inherit") and config is None:
+            raw = ""
+        else:
+            raise ValueError("Choose Save, Reset or Inherit.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return action, raw
+
+
+def verify_in_tx(cursor, *, owner, project_id, base_token):
+    """The saved interest-tax terms are still the ones the editor read (on the caller's transaction, before any write)."""
+    workspace, scenario = _load(cursor, owner, project_id, write=True)
+    if base_token != document_token(project_id, workspace.active_scenario_id, workspace.draft_snapshot, _override_state(scenario)):
+        raise HTTPException(409, _CHANGED)
+
+
+def apply_in_tx(cursor, *, owner, project_id, action, raw):
+    """The ONE writer body of the interest-tax terms, on the caller's transaction. Returns the new composite hash."""
+    workspace, scenario = _load(cursor, owner, project_id, write=True)
+    scenario_id = workspace.active_scenario_id
+    draft = dict(workspace.draft_snapshot)
+    overrides = _override_state(scenario)
+    content_hash = _identity(cursor, draft, owner, project_id, workspace)
+    try:
+        current_source = resolve_scenario_snapshot(draft, overrides)
+        current_source.pop(SNAPSHOT_KEY, None)
+        lock = _scenario_lock(scenario) or policy_lock(_effective_tax(current_source))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if lock:
+        raise HTTPException(422, lock)
+    scenario_edit = bool(scenario and not scenario["is_base_case"])
+    if action == "inherit" and not scenario_edit:
+        raise HTTPException(422, "Only a scenario can inherit the Base Case.")
+    if action == "clear" and scenario_edit:
+        raise HTTPException(422, "Select Inherit Base Case to remove this scenario override.")
+    before = (dict(draft), dict(overrides))
+    if scenario_edit:
+        if action == "inherit":
+            overrides.pop(SNAPSHOT_KEY, None)
+        else:
+            overrides[SNAPSHOT_KEY] = raw
+    elif raw:
+        draft[SNAPSHOT_KEY] = raw
+    else:
+        draft.pop(SNAPSHOT_KEY, None)
+    try:
+        effective = resolve_scenario_snapshot(draft, overrides)
+        _effective_tax(effective)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    changed = (draft, overrides) != before
+    if changed:
+        now = _now_utc().isoformat()
+        if scenario_edit:
+            cursor.execute(
+                "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
+                (_to_json(overrides), _to_json(effective), now, scenario_id, owner),
+            )
+        content_hash = _identity(cursor, draft, owner, project_id, workspace)
+        cursor.execute(
+            "UPDATE workspace_states SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=? "
+            "WHERE workspace_id=? AND user_id=?",
+            (_to_json(draft), content_hash, now, workspace.workspace_id, owner),
+        )
+    return content_hash
+
+
 async def _body(request):
     data = bytearray()
     async for chunk in request.stream():
@@ -234,69 +311,13 @@ async def save_interest_tax(request: Request):
     if body["workbook_version"] != WORKBOOK.version:
         raise HTTPException(409, "Workbook version changed. Reload before saving.")
 
-    action = body["action"]
-    try:
-        if action == "save":
-            raw = InterestTaxConfig.from_document(body["config"]).to_json()
-        elif action in ("clear", "inherit") and body["config"] is None:
-            raw = ""
-        else:
-            raise ValueError("Choose Save, Reset or Inherit.")
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-
+    action, raw = read_document(body["action"], body["config"])
     with lifecycle_transaction() as conn:
         cursor = conn.cursor()
         workspace, scenario = _load(cursor, owner, record.project_id, write=True)
-        scenario_id = workspace.active_scenario_id
-        draft = dict(workspace.draft_snapshot)
-        overrides = _override_state(scenario)
-        content_hash = _identity(cursor, draft, owner, record.project_id, workspace)
-        if (body["scenario_id"] != scenario_id or body["content_hash"] != content_hash
-                or body["base_token"] != document_token(record.project_id, scenario_id, draft, overrides)):
-            raise HTTPException(409, "Saved inputs changed. Reload and review before saving.")
-
-        try:
-            current_source = resolve_scenario_snapshot(draft, overrides)
-            current_source.pop(SNAPSHOT_KEY, None)
-            lock = _scenario_lock(scenario) or policy_lock(_effective_tax(current_source))
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        if lock:
-            raise HTTPException(422, lock)
-        scenario_edit = bool(scenario and not scenario["is_base_case"])
-        if action == "inherit" and not scenario_edit:
-            raise HTTPException(422, "Only a scenario can inherit the Base Case.")
-        if action == "clear" and scenario_edit:
-            raise HTTPException(422, "Select Inherit Base Case to remove this scenario override.")
-        before = (dict(draft), dict(overrides))
-        if scenario_edit:
-            if action == "inherit":
-                overrides.pop(SNAPSHOT_KEY, None)
-            else:
-                overrides[SNAPSHOT_KEY] = raw
-        elif raw:
-            draft[SNAPSHOT_KEY] = raw
-        else:
-            draft.pop(SNAPSHOT_KEY, None)
-        try:
-            effective = resolve_scenario_snapshot(draft, overrides)
-            _effective_tax(effective)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-
-        changed = (draft, overrides) != before
-        if changed:
-            now = _now_utc().isoformat()
-            if scenario_edit:
-                cursor.execute(
-                    "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
-                    (_to_json(overrides), _to_json(effective), now, scenario_id, owner),
-                )
-            content_hash = _identity(cursor, draft, owner, record.project_id, workspace)
-            cursor.execute(
-                "UPDATE workspace_states SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=? "
-                "WHERE workspace_id=? AND user_id=?",
-                (_to_json(draft), content_hash, now, workspace.workspace_id, owner),
-            )
-    return _json({"ok": True, "content_hash": content_hash, "scenario_id": scenario_id})
+        content_hash = _identity(cursor, dict(workspace.draft_snapshot), owner, record.project_id, workspace)
+        if body["scenario_id"] != workspace.active_scenario_id or body["content_hash"] != content_hash:
+            raise HTTPException(409, _CHANGED)
+        verify_in_tx(cursor, owner=owner, project_id=record.project_id, base_token=body["base_token"])
+        content_hash = apply_in_tx(cursor, owner=owner, project_id=record.project_id, action=action, raw=raw)
+    return _json({"ok": True, "content_hash": content_hash, "scenario_id": workspace.active_scenario_id})

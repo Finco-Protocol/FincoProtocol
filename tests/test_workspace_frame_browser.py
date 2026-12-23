@@ -13,6 +13,9 @@ import re
 
 import pytest
 
+pytest.importorskip("playwright", reason="playwright not installed in this workflow")
+from playwright.sync_api import expect
+
 from tests.model_react_mvp_acceptance import api, runs, session
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
 
@@ -31,21 +34,33 @@ def frame(monkeypatch):
     return monkeypatch
 
 
+def without_joint_save(route):
+    """A server from before the one request for all documents: the page saves them one after the other, in its fixed order."""
+    reply = route.fetch()
+    body = reply.json()
+    (body.get("save_all") or {}).pop("workspace_documents", None)
+    route.fulfill(response=reply, body=json.dumps(body))
+
+
 @pytest.fixture
 def opened(browser, live_server, frame, request):  # noqa: F811
     """A new project in the new workspace; the test ends with no page error."""
     made = []
 
-    def make(kind="solar", at="overview", name=""):
+    def make(kind="solar", at="overview", name="", older_server=False):
         uid = f"b1a-{request.node.name}{name}"[:60]
         context, page, record, errors = session(browser, live_server, uid, kind)
         made.append((context, errors))
+        if older_server:
+            page.route("**/v2/model-react/workspace?*", without_joint_save)
         page.goto(f"{live_server}/v2/model-react/{record.project_code}#{at}")
         page.wait_for_selector("[data-frame-header]", timeout=30000)
         return context, page, record
 
     yield make
     for context, errors in made:
+        for page in context.pages:
+            page.unroute_all(behavior="ignoreErrors")          # a read that is still under way when the test ends
         context.close()
         # Refused and cut requests are part of these tests; a script error never is.
         assert not [e for e in errors if "Failed to load resource" not in e], errors
@@ -292,11 +307,12 @@ def test_a_double_click_saves_and_runs_once(opened, live_server):  # noqa: F811
 
 
 def test_a_second_writer_that_fails_is_reported_as_partly_saved(opened, live_server):  # noqa: F811
-    context, page, record = opened(at="inputs/technical")
+    context, page, record = opened(at="inputs/technical", older_server=True)
     set_field(page, HOURS, "1525")
     stage_tax_limit(page)
     page.route(TAX_SAVE, lambda r: r.fulfill(status=422, content_type="application/json", body='{"detail": "The limit is not possible."}')
                if r.request.method == "POST" else r.fallback())
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save-run]").click()
     report = page.locator("[data-save-report='refused']")
     report.wait_for()
@@ -313,7 +329,7 @@ def test_a_second_writer_that_fails_is_reported_as_partly_saved(opened, live_ser
 
 
 def test_a_second_writer_without_a_reply_blocks_run_until_checked(opened, live_server):  # noqa: F811
-    context, page, record = opened(at="inputs/technical")
+    context, page, record = opened(at="inputs/technical", older_server=True)
     set_field(page, HOURS, "1525")
     stage_tax_limit(page)
 
@@ -328,6 +344,7 @@ def test_a_second_writer_without_a_reply_blocks_run_until_checked(opened, live_s
         else:
             route.fallback()
     page.route("**/v2/model-react/tax/interest*", lose)
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save-run]").click()
     report = page.locator("[data-save-report='unknown']")
     report.wait_for()
@@ -337,7 +354,7 @@ def test_a_second_writer_without_a_reply_blocks_run_until_checked(opened, live_s
     page.locator("[data-check-now]").click()
     status(page, "Saved. Not run yet")
     assert runs(context, live_server, record) == []
-    assert page.locator("[data-frame-run]").is_enabled()
+    expect(page.locator("[data-frame-run]")).to_be_enabled()          # as soon as the saved project was read again
 
 
 def test_changes_survive_every_page_and_undo_brings_values_back(opened, live_server):  # noqa: F811
@@ -909,7 +926,7 @@ def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa
 
 
 def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server):  # noqa: F811
-    context, page, record = opened(at="inputs/project")
+    context, page, record = opened(at="inputs/project", older_server=True)
     set_field(page, NAME, "Renamed here")
     set_field(page, CAPACITY, "61")
     go(page, "production")
@@ -917,6 +934,7 @@ def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server
     assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "3"
     # The first answer about the capacity is lost: what was saved before it stays saved, and Run waits.
     page.route("**/v2/workbook/update", lambda r: (r.fetch(), r.abort()) if CAPACITY in (r.request.post_data or "") else r.fallback())
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save]").click()
     page.wait_for_selector("[data-check-now]", timeout=30000)
     page.unroute("**/v2/workbook/update")

@@ -352,6 +352,7 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     }
     if (!result.ok) {
       // A refusal changed nothing; the typed draft stays on screen.
+      submitted.current = null;
       setStatus({ tone: "error", text: result.message });
       setInFlight(false);
       return { kind: "refused", message: result.message };
@@ -365,10 +366,12 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash) rememberOwnSave(newHash);
     if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash && sameJson(freshRaw, payload)) {
       setStatus({ tone: "ok", text: "Contracts saved atomically and verified in the fresh projection. The project is now newer than the Last Run (results outdated); the model was not run." });
+      submitted.current = null;
       onSaved?.();
       return { kind: "saved", hash: newHash };
     } else if (freshRaw !== null && fresh?.save && fresh.save.content_hash !== save.content_hash) {
       setStatus({ tone: "conflict", text: "Contracts were saved, but the saved data differs from what was submitted (the server normalised it). Review the reloaded values before continuing; the model was not run." });
+      submitted.current = null;
       onSaved?.();
       return { kind: "saved", hash: newHash };
     } else {
@@ -385,12 +388,15 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
     if (fresh?.ok !== true || !fresh.save) return { kind: "unknown", message: "The saved contracts could not be read." };
     setLockedByUnknown(false); setStatus(null);
     if (submitted.current !== null && typeof fresh.contracts?.raw === "string" && sameJson(fresh.contracts.raw, submitted.current)) {
+      submitted.current = null;
       rememberOwnSave(fresh.save.content_hash); onSaved?.();
       return { kind: "saved", hash: fresh.save.content_hash };
     }
-    return { kind: "not_saved" };
+    submitted.current = null;
+    return { kind: "not_saved", message: hasContract ? "The Revenue page shows the contracts that are saved now." : undefined };
   };
-  useSeparateWriter(framed && !hasContract && !protectedReference ? {
+  // The project can be read again before the lost answer was checked. The table then exists already, and the check still has to find this part.
+  useSeparateWriter(framed && (!hasContract || submitted.current !== null) && !protectedReference ? {
     key: "revenue-ppa", label: "Revenue", order: WRITER_ORDER.contracts, dirty: creating && draft !== null, hash: refreshing ? null : save.content_hash,
     save: () => draft ? submit(draft, firstBook) : Promise.resolve(notNow), check: checkFirst,
   } : null);

@@ -4,6 +4,7 @@
 // workbook/run — Run initiation goes through the canonical route's own form
 // contract (303 on success / ?v2_err= on failure); Save NEVER triggers a Run).
 
+import { inJointSave, sendSave, type SavePart } from "./frame/oneSave";
 import type {
   InputsPayload,
   LibraryPayload,
@@ -440,15 +441,16 @@ export async function signOutSession(): Promise<void> {
   window.location.reload();
 }
 
-async function postForm(url: string, body: URLSearchParams): Promise<Response | null> {
+async function postForm(url: string, body: URLSearchParams, part?: Pick<SavePart, "key" | "hash" | "fields">): Promise<Response | null> {
   try {
-    return await fetch(url, {
+    const init: RequestInit = {
       method: "POST",
       credentials: "same-origin",
       redirect: "follow",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
-    });
+    };
+    return await (part ? sendSave({ ...part, url, init }) : fetch(url, init));
   } catch {
     return null;
   }
@@ -492,7 +494,16 @@ export async function saveWorkbookField(args: SaveWorkbookFieldArgs): Promise<Sa
       ? (args.financingCsrfToken ?? "")
       : args.csrfToken,
   });
-  const response = await postForm(args.updateUrl, body);
+  const response = await postForm(args.updateUrl, body, {
+    key: `field-${args.fieldId}`, hash: args.contentHash,
+    fields: { workspace_document: { key: args.fieldId === "project_setup.identity.project_name" ? "project_name" : "capacity", value: JSON.stringify({ value: args.value }) } },
+  });
+  if (response !== null && inJointSave(`field-${args.fieldId}`)) {
+    // The joint Save answers in JSON; a value counts as saved only when it is read back, as below.
+    if (response.status >= 500) return { kind: "unknown", message: "The server did not confirm the change." };
+    if (!response.ok) return { ok: false, message: String(((await response.json()) as { message?: string }).message ?? "Not saved.") };
+    return await args.verifyCommitted?.().catch(() => false) ? { ok: true, verified: true } : { kind: "unknown", message: "The saved value could not be read back." };
+  }
   if (response === null) {
     return {
       kind: "unknown",
@@ -660,7 +671,13 @@ export async function saveRevenueContracts(args: RevenueContractsSaveArgs): Prom
     action: "save",
   });
   if (args.baseToken) body.set("contracts_base_token", args.baseToken);
-  const response = await postForm(args.saveUrl, body);
+  const response = await postForm(args.saveUrl, body, { key: "revenue-ppa", hash: args.contentHash,
+    fields: { contracts_json: args.contractsJson, ...(args.baseToken ? { contracts_base_token: args.baseToken } : {}) } });
+  if (response !== null && inJointSave("revenue-ppa")) {
+    if (response.ok) return { ok: true };
+    const answer = (await response.json()) as { message?: string };
+    return response.status >= 500 ? { kind: "unknown", message: answer.message ?? "The server did not answer." } : { ok: false, message: answer.message ?? "Nothing was saved." };
+  }
   if (response === null) {
     return {
       kind: "unknown",
@@ -751,7 +768,14 @@ export async function saveCostContingency(args: SaveCostContingencyArgs): Promis
   });
   let response: Response;
   try {
-    response = await fetch(args.url, {
+    response = await sendSave({
+      key: `cost-contingency-${args.project}-${args.kind}`, hash: args.contentHash, url: args.url,
+      fields: { workspace_document: { key: `contingency_${args.kind}`, value: JSON.stringify({ pct: args.clear ? null : args.contingencyPct }) } },
+      saved: async (hash) => {                                   // this route answers with the stored percentage
+        const now = await fetchCostLines(args.project, args.kind);
+        return { ok: true, contingency: (now as { contingency?: unknown }).contingency, save: { content_hash: hash, workbook_version: args.workbookVersion } };
+      },
+      init: {
       method: "POST",
       credentials: "same-origin",
       redirect: "manual",
@@ -760,6 +784,7 @@ export async function saveCostContingency(args: SaveCostContingencyArgs): Promis
         Accept: "application/json",
       },
       body: body.toString(),
+      },
     });
   } catch {
     return { kind: "unknown", message: UNKNOWN_CONTINGENCY_SAVE };

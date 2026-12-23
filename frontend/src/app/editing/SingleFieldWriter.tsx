@@ -5,6 +5,7 @@ import { useCallback, useRef } from "react";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import { sameDecimalText } from "../costLinePayload";
 import { pageLabel, pageOfField } from "../frame/pages";
+import { inJointSave } from "../frame/oneSave";
 import type { StepResult } from "../frame/saveInOrder";
 import { rememberOwnSave, useSeparateWriter, type CheckResult } from "../frame/writers";
 import type { WorkspaceExtensionContext } from "../workspaceExtensions";
@@ -35,6 +36,7 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
   const live = useRef({ changes, context }); live.current = { changes, context };
   const sent = useRef<{ value: string; hash: string } | null>(null);
   const project = context.projectId;
+  const key = `field-${fieldId}`;
 
   const read = useCallback(async (): Promise<{ data: SheetFieldsPayload; value: string } | null> => {
     const data = await fetchSheetFields(project, SHEET);
@@ -59,22 +61,25 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
     if (mine === undefined || value === undefined) return { kind: "refused", message: "There is nothing to save." };
     const before = await read();
     if (!before) return { kind: "refused", message: "The saved values could not be read. Your change is kept." };
-    if (before.data.save.content_hash !== now.context.contentHash || !sameStored(fieldId, before.value, mine.baseline)) {
+    // In a joint Save the server compares the project version for all parts at once and says which of them moved.
+    const joint = inJointSave(key);
+    if ((!joint && before.data.save.content_hash !== now.context.contentHash) || !sameStored(fieldId, before.value, mine.baseline)) {
       await onMoved();
       return { kind: "refused", message: "The project was changed by someone else. Your change is kept. Look at it, then save again." };
     }
-    sent.current = { value, hash: before.data.save.content_hash };
+    const version = joint ? now.context.contentHash : before.data.save.content_hash;
+    sent.current = { value, hash: version };
     let after: Awaited<ReturnType<typeof read>> = null;
     const result = await saveWorkbookField({
       updateUrl: before.data.save.url, project, fieldId, value, sheetId: SHEET,
-      workbookVersion: before.data.save.workbook_version, contentHash: before.data.save.content_hash, csrfToken: before.data.save.csrf_token,
+      workbookVersion: before.data.save.workbook_version, contentHash: version, csrfToken: before.data.save.csrf_token,
       verifyCommitted: async () => { after = await read(); return after !== null && sameStored(fieldId, after.value, value); },
     });
     if ("kind" in result) return { kind: "unknown", message: "The server did not confirm the change." };
     if (!result.ok) {
       sent.current = null;
       const back = await read();
-      if (!back || back.data.save.content_hash !== before.data.save.content_hash) await onMoved();
+      if (!back || back.data.save.content_hash !== version) await onMoved();
       return { kind: "refused", message: result.message };
     }
     return { kind: "saved", hash: confirmed((after as unknown as { data: SheetFieldsPayload }).data.save.content_hash) };
@@ -94,7 +99,7 @@ export function SingleFieldWriter({ context, fieldId, order, onMoved }: {
   };
 
   useSeparateWriter({
-    key: `field-${fieldId}`, label: pageLabel(pageOfField(fieldId, "")), order, dirty: edit !== undefined || sent.current !== null,
+    key, label: pageLabel(pageOfField(fieldId, "")), order, dirty: edit !== undefined || sent.current !== null,
     hash: context.refreshing ? null : context.contentHash, save, check,
   });
   return null;
