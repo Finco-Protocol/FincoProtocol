@@ -2732,6 +2732,11 @@ _ENGINE_FAIL_CLOSED_MESSAGES = (
      "Senior debt tenor must be shorter than the project operating horizon. "
      "Increase project horizon or shorten debt tenor and run again. No Run was "
      "saved; the previous Last Run is unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"),
+    ("DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED",
+     "In at least one period the cash does not cover the loan payment while the loan reserve is being released, and "
+     "there is no agreed rule for that, so the model did not produce a result. Check that sales continue until the "
+     "loan is repaid, or change the loan terms, and run again. Your edits are saved; the previous Last Run is unchanged. "
+     "(Reference: DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED)"),
     ("SHL_MATURITY_RESIDUAL_FAILS_CLOSED",
      "These inputs leave part of the shareholder loan unpaid at its maturity, so "
      "the model did not produce a result. Review OPEX, CAPEX, revenue or "
