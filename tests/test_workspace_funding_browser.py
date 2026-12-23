@@ -75,7 +75,8 @@ def test_one_question_decides_who_pays_and_the_loan_keeps_its_terms(opened, live
     shot(page, "funding-loan")
 
     page.locator("[data-who-pays='CAPITAL']").check()
-    assert "Its terms are kept" in page.locator(ROW % "shl").inner_text() and "Pays the rest" in page.locator(ROW % "rest").inner_text()
+    expect(page.locator(ROW % "shl")).to_contain_text("Its terms are kept")
+    expect(page.locator(ROW % "rest")).to_contain_text("Pays the rest")
     assert page.get_by_text("cannot be restored").count() == 0
     save(page)
     capital = owners(record)
@@ -135,4 +136,6 @@ def test_the_page_is_accessible_and_fits_a_phone(opened):  # noqa: F811
     wide = page.evaluate("""() => { const held = (e) => { for (let p = e.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
       return [...document.querySelectorAll('body *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && !held(e)).slice(0, 8).map((e) => e.tagName + '.' + e.className); }""")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), wide
+    page.add_style_tag(content="* { font-family: 'DejaVu Sans' !important }")      # a wide font, as on some computers
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     shot(page, "funding-phone")

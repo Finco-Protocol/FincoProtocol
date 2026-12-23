@@ -480,6 +480,13 @@ def test_pages_fit_and_have_no_access_problem(opened, live_server, width):  # no
         page.locator("[data-page-select]").select_option("revenue")
         page.wait_for_selector("[data-frame-page='revenue']")
         assert page.locator("[data-edit-table='contract'] table").count() == 0
+        page.add_style_tag(content="* { font-family: 'DejaVu Sans' !important }")      # a wide font, as on some computers
+        for address in PAGES:
+            page.evaluate("a => { window.location.hash = a; }", address)
+            page.wait_for_function("t => document.querySelector('.wsf-title h1')?.textContent === t", arg=PAGES[address])
+            page.wait_for_load_state("networkidle")
+            page.wait_for_function("() => !document.querySelector('.wsf-page').innerText.includes('Loading')")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), address
 
 
 def test_the_keyboard_alone_changes_saves_and_moves_between_pages(opened, live_server):  # noqa: F811

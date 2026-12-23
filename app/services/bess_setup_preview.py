@@ -9,7 +9,7 @@ import json
 import hashlib
 
 from domain.bess.contracts import Battery, BessInputError, number
-from finco_core.inputs.bess_native import parse_native_contract
+from finco_core.inputs.bess_calendar import parse_native_contract
 
 # Presentation metadata only. Bounds and relationships belong to the native parser.
 EDIT_FIELDS = (

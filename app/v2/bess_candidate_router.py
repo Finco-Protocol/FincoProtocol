@@ -12,7 +12,8 @@ from app.ui.protected_reference_service import is_protected_reference
 from app.utils.workbook_flag import require_v2_active
 from app.workbook.registry import WORKBOOK
 from app.workbook.workbook_identity import assemble_consistent_for_get, WorkbookIdentityError
-from domain.bess.contracts import parse_configuration, BessInputError, DispatchMode
+from domain.bess.calendar_v2 import parse_configuration
+from domain.bess.contracts import BessInputError, DispatchMode
 from domain.bess.dispatch import evaluate
 from domain.bess.synthetic import example
 
