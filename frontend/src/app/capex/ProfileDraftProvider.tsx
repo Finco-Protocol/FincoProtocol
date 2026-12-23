@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { encodeSpec, fetchCapexPreview, fetchCapexProfiles, saveCapexProfile } from "./api";
+import { encodeSpec, fetchCapexPreview, fetchCapexProfiles, PROFILE_WRITER, saveCapexProfile } from "./api";
 import type { CapexPlan, CapexProfiles, SavedRow } from "./types";
 import { emptyProfileRow, profileD7Document, profileDraftFromSaved, profileDocument, rowProblems, sameDraftRow, sameProfileDocument,
   wireProfileDraft, type ProfileDraft, type ProfileDraftRow } from "./profileDraft";
@@ -8,6 +8,7 @@ import { useOptionalChanges } from "../editing/ChangesProvider";
 import { useDirtyTotal, useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } from "../workflow/workflowShared";
 
 import { useFramed } from "../frame/layout";
+import { inJointSave } from "../frame/oneSave";
 import type { StepResult } from "../frame/saveInOrder";
 import { isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
@@ -203,20 +204,30 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
           : "Use Save All: it will save this profile together with the staged line amounts in one all-or-none transaction." } }));
       return;
     }
-    if (!snapshot || !baseline || readOnly || lockedRef.current || (action === "reset" ? false : externalPending) || s.stale || scopeMismatch || (action === "save" && (problems.length || snapshot.saved.error || (!dirtyOf(s) && !orphans.length)))) return;
+    if (!snapshot || !baseline || readOnly || lockedRef.current || (action === "reset" || inJointSave(PROFILE_WRITER) ? false : externalPending) || s.stale || scopeMismatch || (action === "save" && (problems.length || snapshot.saved.error || (!dirtyOf(s) && !orphans.length)))) return;
     if (action === "save" && orphans.length && !confirmed) { update(v => ({ ...v, dialog: "orphans" })); return; }
     const wire = action === "reset" ? Object.fromEntries(keys.map(k => [k, { shape: "", explicit: "", milestone: "" }])) : wireProfileDraft(keys, s.draft);
+    // In the one Save the plan travels as its document; without one there is nothing that could be sent with the others.
+    const joint = inJointSave(PROFILE_WRITER), token = baseline.save.save_all_combined?.profile_base_token;
+    const text = joint ? profileD7Document(keys, s.draft, profileDraftFromSaved(baseline)) : null;
+    if (joint && (text === null || !token)) { update(v => ({ ...v, status: { tone: "error", text: "The payment plan by month cannot be saved now. Look at it, then save again." } })); return; }
     const submission: Submission = { project, scope: scopeOf(snapshot), expected: action === "reset" ? {} : profileDocument(keys, s.draft) };
     submitted.current = submission;
     update(v => ({ ...v, busy: "save", status: null, dialog: null }));
     const outcome = await saveCapexProfile({ url: snapshot.save.url, project, csrfToken: baseline.save.csrf_token,
-      contentHash: baseline.save.content_hash, action, items: keys, draft: wire });
+      contentHash: baseline.save.content_hash, action, items: keys, draft: wire, ...(text !== null && token ? { together: { profile_json: text, profile_base_token: token } } : {}) });
     if (projectRef.current !== submission.project || (signal.current && `${signal.current.project}|${signal.current.scenario}` !== submission.scope)) {
       setLocked(true); update(v => ({ ...v, busy: "", status: { tone: "conflict", text: "The save belongs to the previous project/scenario. Draft retained and locked; return to that context to reconcile." } })); return;
     }
     if (outcome.kind === "unknown") { setLocked(true); update(v => ({ ...v, busy: "", status: { tone: "conflict", text: outcome.message } })); return; }
     if (outcome.kind === "refused") {
       submitted.current = null;
+      if (outcome.moved !== undefined) {      // the one Save: nothing was stored, and the draft goes on from the saved plan if that is still the same
+        update(v => ({ ...v, busy: "", status: { tone: "error", text: outcome.message } }));
+        const now = outcome.moved ? await load() : null;
+        if (now && scopeOf(now) === submission.scope && sameProfileDocument(now.saved.rows, baseline.saved.rows)) update(v => ({ ...v, baseline: now, stale: "", plan: null }));
+        return;
+      }
       update(v => ({ ...v, busy: "", stale: "The save was refused. Refresh and reconcile the retained draft before trying again.", status: { tone: "error", text: outcome.message } }));
       void load(); return;
     }
@@ -352,9 +363,17 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
   // With the frame: the profile goes with the combined save when it is staged there, otherwise it has its own writer.
   const framed = useFramed();
   const problemText = () => current.current.status?.tone !== "ok" && current.current.status?.text || problems[0]?.message || state.stale || "The monthly cost profile cannot be saved now.";
+  const orphansFirst = (): string | null => {
+    if (!orphans.length) return null;
+    update(v => ({ ...v, dialog: "orphans" }));
+    return "Some costs with a payment plan are no longer used. Confirm that their plan is removed, then save the rest.";
+  };
   useSeparateWriter(framed ? {
-    key: "capex-profile", label: "Costs", order: WRITER_ORDER.costProfile, dirty: dirtyCount > 0 && !stagedAlive,
+    key: PROFILE_WRITER, label: "Costs", order: WRITER_ORDER.costProfile, dirty: dirtyCount > 0 && !stagedAlive,
     hash: state.stale ? null : state.baseline?.save.content_hash ?? null,
+    // The server saves this plan inside the one Save. A plan that could not be staged there is not finished, or started on an older version.
+    joins: Boolean(data?.save.save_all_combined?.available) && !scopeMismatch,
+    refuses: () => problems[0]?.message ?? orphansFirst() ?? (state.stale || (combinedCapable ? "Look at the monthly cost profile again, then save." : null)),
     save: async (): Promise<StepResult> => {
       if (combinedCapable) return { kind: "refused", message: problems[0]?.message ?? "Complete the monthly cost profile, then save again." };
       await save("save");

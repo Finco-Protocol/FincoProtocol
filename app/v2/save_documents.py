@@ -247,7 +247,12 @@ def _apply_battery_costs(scope: Scope, body: dict[str, Any]) -> None:
                        acknowledge=body.get("acknowledge"), content_hash="", cur=scope.cur)
 
 
-# ── Scenarios: values typed in the grid ──
+# ── Scenarios: values typed in the grid, which exists only in the new workspace ──
+def _scenario_grid(record: Any) -> bool:
+    from app.v2.react_poc_router import workspace_frame_on
+    return workspace_frame_on() and _renewable(record)
+
+
 def _read_scenarios(text: str) -> list[dict[str, Any]]:
     from app.v2.react_scenario_grid import read_edits
     return read_edits(_object({"edits"})(text)["edits"])
@@ -313,7 +318,7 @@ OWNERS: Mapping[str, Owner] = {
     "contingency_opex": Owner("Costs", 200, _renewable, _read_contingency, _no_token, _apply_contingency("opex")),
     "bess_contract": Owner("Battery", 2_100_000, _storage, _read_battery, _verify_battery, _apply_battery, needs_token=True),
     "bess_costs": Owner("Costs", 65_536, _storage, _read_battery_costs, _no_token, _apply_battery_costs),
-    "scenarios": Owner("Scenarios", 65_536, _renewable, _read_scenarios, _verify_scenarios, _apply_scenarios),
+    "scenarios": Owner("Scenarios", 65_536, _scenario_grid, _read_scenarios, _verify_scenarios, _apply_scenarios),
     "investors": Owner("Funding", _AGREEMENT_BYTES, _investors, _read_agreement, _verify_agreement, _apply_agreement),
 }
 assert tuple(OWNERS) == ORDER

@@ -336,6 +336,7 @@ async def react_workspace_shell(request: Request, project: str):
             "integrity": None,
             "save_all": ({"available": False, "reason": save_all_reason} if save_all_reason else
                          {"available": True, "url": "/v2/workbook/save-all",
+                          "outcome_url": "/v2/workbook/save-all/outcome",      # what became of one request (reads only)
                           "csrf_token": _issue_csrf_token(request, project, purpose="model-save-all-v1"),
                           # B2: every other document of the workspace that joins the same transaction for THIS project.
                           "workspace_documents": _workspace_documents(record),

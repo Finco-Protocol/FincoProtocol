@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
-await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as One from './oneSave'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
+await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as One from './oneSave'; export * as Cap from './capability'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
   export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as Pays from './WhoPays'; export * as Doc from '../financing/equityShlDoc'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
@@ -286,7 +286,7 @@ test('terms that were never entered are not invented and not kept', () => {
 });
 
 // ── B2: one request for every open editor ──
-const { One } = M;
+const { One, Cap } = M;
 const editor = (key, label, over = {}) => { const log = []; return { key, label, log, save: async () => {
   if (over.stop) return over.stop;
   const response = await One.sendSave({ key, hash: over.hash ?? 'h1', url: 'http://x/own', init: {}, coded: over.coded, saved: over.saved, fields: over.fields ?? { workspace_document: { key: One.documentOf(key), value: key } } });
@@ -360,12 +360,15 @@ test('one Save: a part that answered is not asked again and its answer still cou
 });
 
 test('one Save: only what the server lists joins; an older server keeps the fixed order', () => {
-  assert.equal(One.canJoin(TAX, []), false);
-  assert.equal(One.canJoin(TAX, ['interest_tax']), true);
-  assert.equal(One.canJoin('bess-contract', ['interest_tax']), false);
-  assert.equal(One.canJoin('capex-profile', ['interest_tax']), false);
-  assert.equal(One.canJoin('opex-years', ['interest_tax']), true);
+  assert.equal(One.canJoin({ key: TAX }, []), false);
+  assert.equal(One.canJoin({ key: TAX }, ['interest_tax']), true);
+  assert.equal(One.canJoin({ key: 'bess-contract' }, ['interest_tax']), false);
+  assert.equal(One.canJoin({ key: 'capex-profile' }, ['interest_tax']), false);
+  assert.equal(One.canJoin({ key: 'opex-years' }, ['interest_tax']), true);
   assert.deepEqual(['cost-contingency-p-capex', 'cost-contingency-p-opex'].map(One.documentOf), ['contingency_capex', 'contingency_opex']);
+  assert.equal(One.canJoin({ key: 'capex-profile', joins: true }, ['interest_tax']), true);      // released on the server
+  assert.equal(One.canJoin({ key: 'capex-profile', joins: false }, ['interest_tax']), false);
+  assert.equal(One.canJoin({ key: 'capex-profile', joins: true }, []), false);
 });
 
 test("a name somebody typed is never changed or removed from a sentence", () => {
@@ -377,4 +380,39 @@ test("costs by year: what the server stores in another form is still the same va
   assert.equal(Years.sameText("12,5", "12.5"), true);
   assert.equal(Years.sameText("12,5", "125"), false);
   assert.deepEqual(Years.asStored({ "f|a": "1", "l|a": "4", "y|a|2": "0", "y|a|3": "" }), { "l|a": "4", "y|a|2": "0" });
+});
+
+test('how the server saves: unknown and unreadable answers are never an older server', () => {
+  const ok = (save_all, over = {}) => Cap.readSupport({ ok: true, project: { code: 'p' }, save_all, ...over }, 'p');
+  const full = { available: true, url: '/s', csrf_token: 't', workspace_documents: ['interest_tax'] };
+  assert.equal(ok(full).state, 'together');
+  assert.deepEqual(Cap.offeredBy(ok(full)), ['interest_tax']);
+  assert.equal(ok({ ...full, workspace_documents: undefined }).state, 'in_order');
+  assert.equal(ok(undefined).state, 'in_order');
+  assert.deepEqual([ok({ available: false, reason: 'Read only.' }).state, ok({ available: false, reason: 'Read only.' }).reason], ['refused', 'Read only.']);
+  for (const bad of [null, {}, { ok: false, code: 'SERVER_UNREACHABLE' }, { ok: true, project: { code: 'other' }, save_all: full }]) assert.equal(Cap.readSupport(bad, 'p').state, 'failed');
+  for (const bad of ['yes', { ...full, workspace_documents: 'interest_tax' }, { ...full, workspace_documents: [1] }, { ...full, workspace_documents: null }, { ...full, url: '' }, { ...full, csrf_token: undefined }, { available: 'true' }]) assert.equal(ok(bad).state, 'failed');
+  assert.deepEqual([Cap.offeredBy({ state: 'loading' }), Cap.offeredBy({ state: 'failed' }), Cap.capabilityOf({ state: 'loading' })], [[], [], null]);
+});
+
+test('what is said before a Save that needs more than one request', () => {
+  const plan = (together, after, left = []) => Cap.planText({ together, after, left });
+  assert.equal(plan(['Project', 'Tax'], []), null);
+  assert.equal(plan([], ['Tax']), null);
+  assert.equal(plan(['Project', 'Project', 'Tax'], ['Costs']), 'These changes cannot be saved in one step. First Project, Tax together, then one after the other: Costs. If one is refused, the ones before it stay saved.');
+  assert.equal(plan([], ['Tax', 'Funding']), 'These changes cannot be saved in one step. One after the other: Tax, Funding. If one is refused, the ones before it stay saved.');
+  assert.equal(plan(['Tax'], [], ['Financing']), 'Not part of this save: Financing. Finish or cancel it on its page.');
+});
+
+test('one Save: after a missing answer the record of the server decides, a later change by someone else is not "not saved"', async () => {
+  const seen = [], part = (kind) => async () => { seen.push([One.madeHere('h2'), One.madeHere('h3')]); return { kind }; };
+  const record = async () => ({ kind: 'saved', hash: 'h2', recorded: true });
+  assert.deepEqual(await One.checkTogether([record, part('saved')]), { kind: 'saved' });
+  assert.deepEqual(seen, [[true, false]], 'a newer version is not taken for this page\'s own');
+  assert.deepEqual([One.madeHere('h3')], [true]);
+  assert.deepEqual(await One.checkTogether([record, part('not_saved'), part('saved')]), { kind: 'settled', message: One.SAVED_THEN_CHANGED });
+  assert.equal((await One.checkTogether([async () => ({ kind: 'settled', message: 'Changed again.', recorded: true }), part('saved')])).message, 'Changed again.');
+  assert.equal((await One.checkTogether([async () => ({ kind: 'not_saved' }), part('saved')])).kind, 'not_saved');
+  assert.equal((await One.checkTogether([record, part('unknown')])).kind, 'unknown');
+  assert.deepEqual(await One.checkTogether([part('not_saved')], [{ kind: 'saved', hash: 'h2', recorded: true }]), { kind: 'settled', message: One.SAVED_THEN_CHANGED });
 });

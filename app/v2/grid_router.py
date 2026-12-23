@@ -413,40 +413,15 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
     return _json({**json.loads(answer.body), "problems": [p.public() for p in problems]}, answer.status_code)
 
 
-def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception]) -> JSONResponse:
-    # Session-, project- and operation-bound token with its own purpose (the existing bound-token primitive).
-    if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
-        return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
-    resolved = _resolve(request, body.project)
-    if isinstance(resolved, JSONResponse):
-        return resolved
-    user, record, owner, ws = resolved
-    if owner != user.user_id:
-        return _json({"ok": False, "code": "OWNER_MISMATCH"}, 403)
-
-    from app.opex_annual_exceptions import OpexAnnualExceptionError
-    from app.v2.capex_commands import (
-        CapexCommandError, CapexProtectedReferenceError, CapexStaleIdentityError, CapexVersionMismatchError)
-    from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError, CostLineEdit
-    from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
-    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
-    from app.v2.save_documents import DocumentsRefused, WorkspaceDocument
-    from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
-    from app.capex_profiles.runtime import CapexProfileBindingError
-    from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
-
+def _save_all_input(body: SaveAllBody):
+    from app.v2.cost_batch_commands import CostLineEdit
+    from app.v2.save_all_commands import SaveAllInput
+    from app.v2.save_documents import WorkspaceDocument
     from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD
-    solar_docs = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
-    if len(solar_docs) > 1:
-        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
-    if solar_docs and user.is_demo:
-        return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
-    solar_doc = solar_docs[0] if solar_docs else None
-    if solar_doc is not None and "value" not in solar_doc.model_fields_set:
-        return _json({"ok": False, "code": "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED"}, 422)
-    other_documents = [d for d in body.document_cells if d.field_id != SOLAR_DRAFT_FIELD]
 
-    data = SaveAllInput(
+    solar_doc = next((d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD), None)
+    other_documents = [d for d in body.document_cells if d.field_id != SOLAR_DRAFT_FIELD]
+    return SaveAllInput(
         request_id=body.request_id, workbook_version=body.workbook_version, content_hash=body.content_hash,
         scenario_id=body.scenario_id,
         cells=tuple((c.field_id, c.value) for c in body.cells) + tuple((d.field_id, d.value) for d in other_documents),
@@ -464,6 +439,41 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
         solar_financing_draft=solar_doc.value if solar_doc else None,
         solar_financing_base=solar_doc.base if solar_doc else None,
         workspace_documents=tuple(WorkspaceDocument(key=d.key, value=d.value, base_token=d.base_token) for d in body.workspace_documents))
+
+
+def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception]) -> JSONResponse:
+    # Session-, project- and operation-bound token with its own purpose (the existing bound-token primitive).
+    if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
+        return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
+    resolved = _resolve(request, body.project)
+    if isinstance(resolved, JSONResponse):
+        return resolved
+    user, record, owner, ws = resolved
+    if owner != user.user_id:
+        return _json({"ok": False, "code": "OWNER_MISMATCH"}, 403)
+
+    from app.opex_annual_exceptions import OpexAnnualExceptionError
+    from app.v2.capex_commands import (
+        CapexCommandError, CapexProtectedReferenceError, CapexStaleIdentityError, CapexVersionMismatchError)
+    from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError
+    from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
+    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllRequestIdReused, save_all
+    from app.v2.save_documents import DocumentsRefused
+    from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
+    from app.capex_profiles.runtime import CapexProfileBindingError
+    from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
+
+    from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD
+    solar_docs = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
+    if len(solar_docs) > 1:
+        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
+    if solar_docs and user.is_demo:
+        return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
+    solar_doc = solar_docs[0] if solar_docs else None
+    if solar_doc is not None and "value" not in solar_doc.model_fields_set:
+        return _json({"ok": False, "code": "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED"}, 422)
+
+    data = _save_all_input(body)
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
     try:
@@ -530,14 +540,46 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
     warnings = _post_save_plausibility_warnings(pis)
     out = {
         "ok": True, "replayed": result.replayed, "saved": result.counts,
-        "content_hash": identity.composite_hash, "workbook_version": WORKBOOK.version,
-        "scenario_id": fresh.active_scenario_id, "run_state": freshness.state.value, "model_executed": False,
+        # What this request stored. Asked for again after somebody else saved, it is still that; ``current`` and ``run_state`` are the present.
+        "content_hash": result.content_hash, "scenario_id": result.scenario_id, "workbook_version": WORKBOOK.version,
+        "current": {"content_hash": identity.composite_hash, "scenario_id": fresh.active_scenario_id}, "run_state": freshness.state.value, "model_executed": False,
     }
     if readiness is not None:
         out["bank_case_readiness"] = readiness
     if warnings:
         out["warnings"] = warnings
     return _json(out)
+
+
+def _present(owner: str, record, ws) -> dict[str, Any]:
+    """The saved project as it is now; apart from what one request stored."""
+    fresh = get_workspace_state(owner, record.project_id) or ws
+    return {"content_hash": assemble_consistent_for_get(owner, record.project_id, WORKBOOK.version).composite_hash, "scenario_id": fresh.active_scenario_id}
+
+
+@router.post("/workbook/save-all/outcome")
+async def workbook_save_all_outcome(body: SaveAllBody, request: Request, _: None = Depends(require_v2_active)):
+    """What became of exactly this Save, for a page that never got the answer. The same request, token and owner; it can only read."""
+    from app.v2.save_all_commands import SaveAllInvalid, SaveAllRequestIdReused, recorded_outcome
+
+    if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
+        return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
+    resolved = _resolve(request, body.project)
+    if isinstance(resolved, JSONResponse):
+        return resolved
+    user, record, owner, ws = resolved
+    if owner != user.user_id:
+        return _json({"ok": False, "code": "OWNER_MISMATCH"}, 403)
+    try:
+        stored = recorded_outcome(project_record=record, user_id=user.user_id, data=_save_all_input(body))
+    except SaveAllRequestIdReused as exc:
+        return _json({"ok": False, "code": exc.code, "message": str(exc)}, 409)
+    except SaveAllInvalid as exc:
+        return _json({"ok": False, "code": exc.code, "message": str(exc)}, 422)
+    answer = {"ok": True, "state": "NOT_STORED" if stored is None else "STORED", "current": _present(owner, record, ws)}
+    if stored is not None:
+        answer.update(saved=stored.counts, content_hash=stored.content_hash, scenario_id=stored.scenario_id)
+    return _json(answer)
 
 
 def _post_save_plausibility_warnings(pis: ProjectInputSet) -> list[dict[str, Any]]:

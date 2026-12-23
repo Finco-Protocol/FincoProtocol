@@ -236,11 +236,17 @@ def test_every_problem_is_listed_at_once_also_from_the_first_combined_save(clien
     record = project()
     before = everything()
     parts = documents(client, record, "capacity", "co2_curve", "merchant_curve", merchant_curve={"action": "save", "points": [{"year": 2031, "price_eur_mwh": 50}]})
+    first = first_save(client, record)
+    years = {**json.loads(first["opex_annual_exceptions_json"]), "overrides": [{"line_key": "NO-SUCH-LINE", "year": 2, "amount_keur": 44}]}
+    bad = {"opex_annual_exceptions_json": json.dumps(years), "opex_annual_exceptions_base_token": first["opex_annual_exceptions_base_token"]}
+    reply = client.post(URL, json=body(client, record, parts, cells=CELLS, cost_lines=cost_lines(record, 1), **bad))
+    assert reply.status_code == 422 and {p["document"]: p["page"] for p in reply.json()["problems"]} == {"merchant_curve": "Revenue", "opex_annual_exceptions": "Costs"}, reply.text[:600]
+    assert everything() == before
+    # 552-04: with an old version among the parts the Save ends there, before the first write, so only the versions are reported.
     lines = cost_lines(record, 1)
     lines[0]["row_version"] = "2001-01-01T00:00:00"
-    reply = client.post(URL, json=body(client, record, parts, cost_lines=lines, cells=CELLS))
-    assert reply.status_code == 422 and {p["document"]: p["page"] for p in reply.json()["problems"]} == {"merchant_curve": "Revenue", "cost_lines": "Costs"}, reply.text[:600]
-    assert everything() == before
+    reply = client.post(URL, json=body(client, record, parts, cells=CELLS, cost_lines=lines, **bad))
+    assert reply.status_code == 409 and [(p["document"], p["page"]) for p in reply.json()["problems"]] == [("cost_lines", "Costs")] and everything() == before
     twice = body(client, record, documents(client, record, "capacity"))
     twice["workspace_documents"] *= 2
     unknown = body(client, record, {"run": ({}, None), "bess_costs": ({"document": "{}"}, None)})
@@ -537,3 +543,262 @@ def test_new_years_and_the_plan_for_them_are_saved_together(storage):
     assert reply.status_code == 200, reply.text[:500]
     assert float(get_workspace_state(BESS_USER, record.project_id).draft_snapshot["horizon_years"]) == 8
     assert _projection(storage, record)["contract"]["configuration"]["end"] == dispatch["end"]
+
+
+# ── 552-01, 552-05: the grid of scenarios is part of the new workspace only, and its own route still compares the whole project ──
+
+@pytest.fixture(autouse=True)
+def new_workspace(monkeypatch):
+    monkeypatch.setenv("FINCO_WORKSPACE_B1", "1")
+    return monkeypatch
+
+
+def test_without_the_new_workspace_the_scenario_document_is_not_offered_and_not_accepted(client, new_workspace):
+    record = project()
+    scenario(client, record, "Case")
+    request = body(client, record, documents(client, record, "scenarios", "capacity"))
+    assert "scenarios" in workspace(client, record.project_code)["save_all"]["workspace_documents"]
+    new_workspace.delenv("FINCO_WORKSPACE_B1")
+    offered = workspace(client, record.project_code)["save_all"]["workspace_documents"]
+    assert "scenarios" not in offered and "capacity" in offered
+    before = everything()
+    reply = client.post(URL, json=request)
+    assert reply.status_code == 422 and reply.json()["code"] == "SAVE_ALL_DOCUMENT_NOT_APPLICABLE" and everything() == before
+
+
+def test_the_scenario_part_is_checked_against_the_project_before_this_save_not_after_its_own_first_writes(client):
+    """The capacity of the same Save changes the project; that is not somebody else's change."""
+    record = project()
+    scenario(client, record, "Case", active=True)
+    old = body(client, record, documents(client, record, "scenarios", "capacity"))
+    assert client.post(URL, json=old).status_code == 200
+    grid = read(client, "/v2/model-react/scenario-grid", record.project_code)
+    assert next(c for c in grid["columns"] if c["name"] == "Case")["cells"]["price"]["value"] == "41"
+    before = everything()
+    assert client.post(URL, json={**old, "request_id": "b2-" + uuid.uuid4().hex[:16]}).status_code == 409 and everything() == before
+
+
+# ── 552-03: what one request stored stays what it stored ──
+
+OUTCOME = URL + "/outcome"
+
+
+def _later_change(client, record, kind):
+    if kind == "project":
+        assert client.post(URL, json=body(client, record, documents(client, record, "capacity", capacity={"value": "19"}))).status_code == 200
+    else:
+        scenario(client, record, "Somebody's", active=True)
+
+
+@pytest.mark.parametrize("later", ["project", "scenario"])
+def test_the_same_request_again_after_somebody_elses_change_gives_what_it_stored_then(client, later):
+    record = project()
+    request = body(client, record, documents(client, record, "capacity", "interest_tax"), cells=CELLS)
+    first = client.post(URL, json=request).json()
+    assert first["ok"] and first["content_hash"] == first["current"]["content_hash"] == workspace(client, record.project_code)["workbook"]["composite_hash"]
+    _later_change(client, record, later)
+    now, before = workspace(client, record.project_code)["workbook"], everything()
+    again = client.post(URL, json=request).json()
+    assert again["replayed"] is True and (again["content_hash"], again["scenario_id"], again["saved"]) == (first["content_hash"], first["scenario_id"], first["saved"])
+    assert again["current"] == {"content_hash": now["composite_hash"], "scenario_id": now["scenario_id"]}
+    assert (again["content_hash"], again["scenario_id"]) != (now["composite_hash"], now["scenario_id"])
+    asked = client.post(OUTCOME, json=request).json()
+    assert asked["state"] == "STORED" and {k: asked[k] for k in ("content_hash", "scenario_id", "saved", "current")} == {k: again[k] for k in ("content_hash", "scenario_id", "saved", "current")}
+    assert everything() == before
+
+
+def test_a_change_of_a_scenario_not_in_use_is_known_although_the_project_version_is_the_same(client):
+    record = project()
+    scenario(client, record, "Case")
+    request = body(client, record, documents(client, record, "scenarios"))
+    before = everything()
+    asked = client.post(OUTCOME, json=request)
+    assert asked.status_code == 200 and asked.json()["state"] == "NOT_STORED" and "content_hash" not in asked.json() and everything() == before
+    stored = client.post(URL, json=request).json()
+    assert stored["content_hash"] == request["content_hash"]                     # the project itself did not change
+    after = everything()
+    assert after["scenarios"] != before["scenarios"] and len(after["save_all_requests"]) == len(before["save_all_requests"]) + 1
+    asked = client.post(OUTCOME, json=request).json()
+    assert asked["state"] == "STORED" and asked["content_hash"] == request["content_hash"]
+    assert client.post(URL, json=request).json()["replayed"] is True and everything() == after
+
+
+def test_asking_what_became_of_a_save_needs_the_same_request_token_and_owner_and_never_writes(client):
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"))
+    assert client.post(URL, json=request).status_code == 200
+    before = everything()
+    other = {**request, "workspace_documents": [{"key": "capacity", "value": json.dumps({"value": "21"})}]}
+    for url in (URL, OUTCOME):
+        reply = client.post(url, json=other)
+        assert reply.status_code == 409 and reply.json()["code"] == "SAVE_ALL_REQUEST_ID_REUSED"
+    assert client.post(OUTCOME, json={**request, "csrf_token": "x"}).status_code == 403
+    assert client.post(OUTCOME, json={**request, "request_id": "bad id!!"}).status_code == 422
+    stranger = TestClient(client.app, cookies={COOKIE_NAME: create_session_token(user_id="somebody-else", username="x")})
+    assert stranger.post(OUTCOME, json=request).status_code in (403, 404)
+    visitor = TestClient(client.app)
+    assert visitor.post(OUTCOME, json=request, follow_redirects=False).status_code in (302, 303, 401, 403)
+    elsewhere = project()                                                      # the same id in another project is another request
+    mine = body(client, elsewhere, documents(client, elsewhere, "capacity"), request_id=request["request_id"])
+    asked = client.post(OUTCOME, json=mine).json()
+    assert asked["state"] == "NOT_STORED"
+    assert {k: v for k, v in everything().items() if k != "projects"}["save_all_requests"] == before["save_all_requests"]
+
+
+def test_a_request_stored_before_the_scenario_was_kept_is_answered_with_the_scenario_it_named(client):
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"))
+    first = client.post(URL, json=request).json()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE save_all_requests SET outcome_json=?", (json.dumps({"content_hash": first["content_hash"], "counts": first["saved"]}),))
+        conn.commit()
+    _later_change(client, record, "scenario")
+    again = client.post(URL, json=request).json()
+    assert (again["content_hash"], again["scenario_id"]) == (first["content_hash"], request["scenario_id"])
+
+
+# ── 552-04: every version is compared before the first write ──
+
+@pytest.fixture
+def writes_seen(monkeypatch):
+    """Every changing statement on the ledger of the connection a Save uses."""
+    from app.v2 import save_all_commands as module
+    seen, real = [], module.get_connection
+
+    def traced():
+        conn = real()
+        conn.set_trace_callback(lambda sql: seen.append(sql.split()[0].upper() + " " + " ".join(sql.split()[1:4])) if sql.split()[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE") else None)
+        return conn
+    monkeypatch.setattr(module, "get_connection", traced)
+    return seen
+
+
+@pytest.mark.parametrize("earlier", ["valid", "invalid"])
+def test_an_old_cost_line_stops_the_save_before_anything_is_written(client, writes_seen, earlier):
+    record = project()
+    lines = cost_lines(record)
+    lines[1] = {**lines[1], "row_version": "2001-01-01T00:00:00"}
+    parts = documents(client, record, "interest_tax", "capacity", "merchant_curve", **({"capacity": {"value": "-5"}} if earlier == "invalid" else {}))
+    request, before = body(client, record, parts, cells=CELLS, cost_lines=lines, equity_shl=equity(client, record)), everything()
+    reply = client.post(URL, json=request)
+    assert reply.status_code == 409 and reply.json()["section"] == "cost_lines", reply.text[:300]
+    assert [line["ok"] for line in reply.json()["lines"]] == [True, False] and [p["document"] for p in reply.json()["problems"]] == ["cost_lines"]
+    assert writes_seen == [] and everything() == before
+    # the same Save with the present line is stored, so the refusal was about that line only
+    if earlier == "valid":
+        assert client.post(URL, json={**request, "cost_lines": cost_lines(record), "request_id": "b2-" + uuid.uuid4().hex[:16]}).status_code == 200
+        assert writes_seen
+
+
+def test_a_line_of_another_project_and_an_old_document_are_both_named_before_any_write(client, writes_seen):
+    record, other = project(), project()
+    parts = documents(client, record, "interest_tax", "capacity")
+    parts["interest_tax"] = (parts["interest_tax"][0], "0" * 64)
+    request, before = body(client, record, parts, cost_lines=cost_lines(other, 1)), everything()
+    reply = client.post(URL, json=request)
+    assert reply.status_code == 409 and {p["document"] for p in reply.json()["problems"]} == {"cost_lines", "interest_tax"}
+    assert reply.json()["lines"][0]["code"] == "ROW_NOT_FOUND" and writes_seen == [] and everything() == before
+
+
+# ── 552-05: a fault after each part of the first combined save leaves nothing either ──
+
+PARTS_OF_THE_FIRST_SAVE = {
+    "cells": ("app.persistence.workspace_repository", "v2_apply_batch_draft_update_in_tx"),
+    "equity_shl": ("app.v2.react_equity_shl", "apply_equity_shl_in_tx"),
+    "contracts": ("app.workbook.revenue_contracts_service", "save_contracts_in_tx"),
+    "profile": ("app.capex_profiles.service", "save_profiles_in_tx"),
+    "opex_annual_exceptions": ("app.opex_annual_exceptions", "validate_and_canonicalize"),
+}
+
+
+def first_save(client, record):
+    """Every part of the first combined save, from the reads its pages use."""
+    from datetime import date, timedelta
+
+    from tests.test_d7_save_all_profile_atomic import _doc, _edits
+    code = record.project_code
+    years, lines = (read(client, f"/v2/model-react/opex-projection/{part}", code) for part in ("annual-exceptions/editor", "lines"))
+    line = next(l["business_code"] for g in lines["groups"] for l in g["lines"])
+    revenue = read(client, "/v2/model-react/revenue", code)
+    window = revenue["contracts"]["operating_window"]
+    book = {"version": 2, "technology": "solar", "indexation_basis": "OPERATING_YEAR", "streams": [{
+        "id": "ppa", "type": "ppa", "volume_share": 1, "price_eur_mwh": 71, "start_date": window["start"], "end_date": (date.fromisoformat(window["end"]) + timedelta(days=1)).isoformat(),
+        "indexation_rate": 0, "settlement": "SAME_PERIOD", "source_ref": "synthetic"}]}
+    plan = read(client, "/v2/model-react/capex/profiles", code)
+    return {"cells": CELLS, "equity_shl": equity(client, record), "cost_lines": _edits(record),
+            "contracts_json": json.dumps(book), "contracts_base_token": revenue["contracts"]["base_token"],
+            "profile_json": _doc(plan["items"][0]["item_key"]), "profile_base_token": plan["save"]["save_all_combined"]["profile_base_token"],
+            "opex_annual_exceptions_json": json.dumps({"schema_version": years["document_schema"], "overrides": [{"line_key": line, "year": 2, "amount_keur": 44}], "active_years": []}),
+            "opex_annual_exceptions_base_token": years["base_token"]}
+
+
+def test_the_plan_by_month_is_saved_in_the_same_request_as_every_other_part(client):
+    """552-02: the server writes the plan inside the one Save; its release switch is on unless an operator turns it off."""
+    record = project()
+    parts = first_save(client, record)
+    reply = client.post(URL, json=body(client, record, documents(client, record, "interest_tax", "capacity"), **parts))
+    assert reply.status_code == 200, reply.text[:600]
+    assert set(reply.json()["saved"]) >= {"cells", "contracts", "cost_lines", "profile", "opex_annual_exceptions", "equity_shl", "interest_tax", "capacity"}
+    assert read(client, "/v2/model-react/capex/profiles", record.project_code)["saved"]["rows"]
+    stale = body(client, record, documents(client, record, "interest_tax", "capacity"), profile_json=parts["profile_json"], profile_base_token=parts["profile_base_token"])
+    before = everything()
+    refused = client.post(URL, json=stale)
+    assert refused.status_code == 409 and refused.json()["code"] == "STALE_PROFILE_DOCUMENT" and everything() == before
+
+
+@pytest.mark.parametrize("part", sorted(PARTS_OF_THE_FIRST_SAVE))
+def test_a_fault_after_each_part_of_the_first_save_leaves_nothing(client, monkeypatch, part):
+    import importlib
+    record = project()
+    request = body(client, record, documents(client, record, "interest_tax", "capacity"), **first_save(client, record))
+    where, name = PARTS_OF_THE_FIRST_SAVE[part]
+    module, called = importlib.import_module(where), []
+    real, before = getattr(module, name), everything()
+
+    def broken(*args, **kwargs):
+        real(*args, **kwargs)
+        called.append(1)
+        raise RuntimeError("disk")
+    with monkeypatch.context() as m:
+        m.setattr(module, name, broken)
+        assert client.post(URL, json=request).status_code == 500
+    assert called == [1] and everything() == before
+    again = client.post(URL, json=request)
+    assert again.status_code == 200, again.text[:300]                             # the refused attempt did not use up its request id
+
+
+def test_two_browsers_with_every_part_one_is_stored_whole_and_the_other_not_at_all(client):
+    """The request that loses may be sent again: it is refused again and its id is still free."""
+    record, untouched = project(), project()
+    parts = first_save(client, record)
+    requests = [body(client, record, documents(client, record, "interest_tax", "capacity", capacity={"value": v}), **parts) for v in ("18", "19")]
+    alone = lambda: {t: [r for r in rows if untouched.project_id in r] for t, rows in everything().items()}  # noqa: E731
+    before, history = alone(), get_run_history(USER, record.project_id)
+    answers, gate = [None, None], threading.Barrier(2)
+
+    def send(i):
+        mine = TestClient(client.app, cookies=dict(client.cookies))
+        gate.wait()
+        answers[i] = mine.post(URL, json=requests[i])
+    threads = [threading.Thread(target=send, args=(i,)) for i in range(2)]
+    [t.start() for t in threads]; [t.join(90) for t in threads]
+    assert sorted(a.status_code for a in answers) == [200, 409], [a.text[:200] for a in answers]
+    won = next(i for i, a in enumerate(answers) if a.status_code == 200)
+    stored = everything()
+    assert float(get_workspace_state(USER, record.project_id).draft_snapshot["capacity_mw"]) == (18, 19)[won]
+    assert len(stored["save_all_requests"]) == 1 and get_run_history(USER, record.project_id) == history and alone() == before
+    assert client.post(URL, json=requests[1 - won]).status_code == 409 and client.post(OUTCOME, json=requests[1 - won]).json()["state"] == "NOT_STORED"
+    assert client.post(URL, json=requests[won]).json()["replayed"] is True and everything() == stored
+
+
+def test_a_save_that_changes_no_value_is_still_recorded_once(client):
+    record = project()
+    code = record.project_code
+    same = str(get_workspace_state(USER, record.project_id).draft_snapshot.get("capacity_mw") or 16)
+    request = body(client, record, {"capacity": ({"value": same}, None)})
+    first = client.post(URL, json=request)
+    assert first.status_code == 200, first.text[:300]
+    assert first.json()["content_hash"] == workspace(client, code)["workbook"]["composite_hash"]
+    stored = everything()
+    assert len(stored["save_all_requests"]) == 1 and client.post(OUTCOME, json=request).json()["state"] == "STORED"
+    assert client.post(URL, json=request).json()["content_hash"] == first.json()["content_hash"] and everything() == stored

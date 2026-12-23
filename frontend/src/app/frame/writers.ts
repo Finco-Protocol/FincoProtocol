@@ -2,13 +2,14 @@
 // order. An editor is registered while it is mounted; it keeps its own draft, request and version check. Module state, like the
 // Save bridge: one workspace is mounted at a time, and no project value is held here.
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { JointRequest, JointResult } from "./oneSave";
+import type { SaveSupport } from "./capability";
+import { madeHere, type JointRequest, type JointResult } from "./oneSave";
 import type { StepResult } from "./saveInOrder";
 
 /** `settled`: the saved state was read. "saved" = it holds this draft; "not_saved" = it does not, and the draft is kept. */
-export type CheckResult = { kind: "saved"; hash?: string } | { kind: "not_saved"; message?: string } | { kind: "unknown"; message: string }
+export type CheckResult = { kind: "saved"; hash?: string; /** From the server's record of the request. */ recorded?: true } | { kind: "not_saved"; message?: string } | { kind: "unknown"; message: string }
   /** The saved state was read, but there is no longer anything here to compare it with. */
-  | { kind: "settled"; message: string };
+  | { kind: "settled"; message: string; hash?: string; recorded?: true };
 
 export interface SeparateWriter {
   key: string;
@@ -17,6 +18,10 @@ export interface SeparateWriter {
   dirty: boolean;
   /** Saved version this editor would send with its request; null while it is reading. */
   hash: string | null;
+  /** Only for a document that the server releases apart from its list: it may travel with the others. */
+  joins?: boolean;
+  /** Why this editor would refuse its Save now; asked before anything of the same Save is sent. */
+  refuses?: () => string | null;
   save: () => Promise<StepResult>;
   check: () => Promise<CheckResult>;
 }
@@ -49,19 +54,19 @@ const own = new Set<string>();
 let ordered = false;
 /** Set with the frame: only its ordered Save moves open drafts to a version saved by this page. */
 export const setOrderedSave = (on: boolean) => { ordered = on; own.clear(); };
-export const rememberOwnSave = (hash: string | null | undefined) => { if (ordered && hash) own.add(hash); };
+export const rememberOwnSave = (hash: string | null | undefined) => { if (ordered && hash && madeHere(hash)) own.add(hash); };
 export const isOwnSave = (hash: string | null | undefined): boolean => Boolean(hash && own.has(hash));
 
 // The combined save lives with the pending changes; the header calls it through this handle.
 export interface CombinedSave {
-  /** False until the server has said how to save; a Save pressed before that waits. */
-  ready: boolean;
+  /** How the server saves the project, version and scenario on the screen. A Save waits while this is loading. */
+  support: SaveSupport;
+  /** Asks the server again, after a failed answer. */
+  ask: () => void;
   /** Why the staged changes cannot be sent now; null when they can. */
   blocked: string | null;
   /** With `joint`: the documents of the open editors travel in the same request. */
   save: (joint?: JointRequest) => Promise<JointResult>;
-  /** The documents this server stores in the same request; empty for a server that does not know the joint Save. */
-  joins: readonly string[];
   check: () => Promise<CheckResult>;
   /** Opens the list of changes. */
   review: () => void;

@@ -134,13 +134,11 @@ def _validate_shape(edits: Sequence[CostLineEdit]) -> list[tuple[CostLineEdit, f
     return parsed
 
 
-def apply_cost_lines_in_tx(cur: Any, project_id: str, parsed: Sequence[tuple[CostLineEdit, float, Optional[float]]]) -> list[dict[str, Any]]:
-    """Verify every line and write the validated edits on the CALLER's cursor and transaction.
+def verify_cost_lines_in_tx(cur: Any, project_id: str, parsed: Sequence[tuple[CostLineEdit, float, Optional[float]]]) -> dict[str, dict[str, Any]]:
+    """Every submitted line is still the active line of this project that the page read. Reads only; returns the stored lines.
 
-    No BEGIN/COMMIT/ROLLBACK and no identity CAS here: the caller (``update_cost_lines_batch`` or Save All) owns both.
-    Raises ``CostBatchConflictError`` before the first write when any line is unknown, inactive or stale.
+    Raises ``CostBatchConflictError`` when any line is unknown, inactive or stale.
     """
-    saved: list[dict[str, Any]] = []
     stored = {
         "capex": {r.sub_line_id: r for r in _list_capex(cur, project_id, include_inactive=True)},
         "opex": {r.sub_line_id: r for r in _list_opex(cur, project_id, include_inactive=True)},
@@ -158,7 +156,17 @@ def apply_cost_lines_in_tx(cur: Any, project_id: str, parsed: Sequence[tuple[Cos
         verdicts.append(verdict)
     if not all(v["ok"] for v in verdicts):
         raise CostBatchConflictError("One or more lines changed; nothing was saved.", verdicts)
+    return stored
 
+
+def apply_cost_lines_in_tx(cur: Any, project_id: str, parsed: Sequence[tuple[CostLineEdit, float, Optional[float]]]) -> list[dict[str, Any]]:
+    """Verify every line and write the validated edits on the CALLER's cursor and transaction.
+
+    No BEGIN/COMMIT/ROLLBACK and no identity CAS here: the caller (``update_cost_lines_batch`` or Save All) owns both. Save All also
+    calls ``verify_cost_lines_in_tx`` with its other version checks, before the first write of any part.
+    """
+    saved: list[dict[str, Any]] = []
+    stored = verify_cost_lines_in_tx(cur, project_id, parsed)
     for index, (edit, amount, inflation) in enumerate(parsed):
         row = stored[edit.kind][edit.sub_line_id]
         notes = row.comments if edit.notes is None else edit.notes
@@ -206,5 +214,5 @@ def update_cost_lines_batch(
     return saved, hash_out.value
 
 
-__all__ = ["apply_cost_lines_in_tx", "validate_cost_line_edits", "CostBatchError", "CostBatchInvalidError", "CostBatchConflictError", "CostLineEdit",
+__all__ = ["apply_cost_lines_in_tx", "verify_cost_lines_in_tx", "validate_cost_line_edits", "CostBatchError", "CostBatchInvalidError", "CostBatchConflictError", "CostLineEdit",
            "MAX_BATCH_LINES", "update_cost_lines_batch"]

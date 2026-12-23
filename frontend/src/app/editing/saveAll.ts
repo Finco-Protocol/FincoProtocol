@@ -27,6 +27,8 @@ export interface SaveAllCapability {
   documents?: string[];
   /** B2: every other workspace document this server writes in the same transaction for this project. */
   workspace_documents?: string[];
+  /** B2: says what became of one request that got no answer. It takes the same request and only reads. */
+  outcome_url?: string;
   /** Field ids the server refuses as Save All cells (their own editor or typed section owns them). */
   excluded?: string[];
   reason?: string;
@@ -179,7 +181,9 @@ export function buildSaveAllRequest(
 }
 
 export type SaveAllOutcome =
-  | { kind: "saved"; contentHash: string; runState: string; savedIds: string[] }
+  | { kind: "saved"; contentHash: string; runState: string; savedIds: string[];
+      /** The project was changed again after this request was stored; `contentHash` is what the request stored. */
+      changedSince?: boolean }
   | { kind: "rejected"; code: string; message: string; conflicts: Record<string, { message: string }>; problems?: ServerProblem[] }
   | { kind: "stale"; message: string; problems?: ServerProblem[] }
   /** Network loss / unreadable answer: the commit may or may not have happened.  Reconcile by `request_id`, never re-submit blindly. */

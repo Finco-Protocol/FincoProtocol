@@ -9,6 +9,27 @@ import type { SaveAllOutcome, SaveAllRequest } from "./saveAll";
 
 type Json = Record<string, unknown>;
 
+/** `content_hash` and `scenario_id` are what the request stored; `current` is the project now. An older server sends no `current`. */
+function stored(body: Json): SaveAllOutcome {
+  const now = body.current as { content_hash?: unknown; scenario_id?: unknown } | undefined;
+  const changedSince = Boolean(now) && (now?.content_hash !== body.content_hash || (now?.scenario_id ?? null) !== (body.scenario_id ?? null));
+  return { kind: "saved", contentHash: String(body.content_hash ?? ""), runState: String(body.run_state ?? ""), savedIds: [], ...(changedSince ? { changedSince } : {}) };
+}
+
+/** What became of `request`, from the server's own record of it. Never sends the changes again as a save. */
+export async function askOutcome(url: string, request: SaveAllRequest, fetchImpl: typeof fetch = fetch): Promise<SaveAllOutcome | { kind: "not_stored"; contentHash: string }> {
+  const unknown: SaveAllOutcome = { kind: "unknown", message: "The server could not say what became of the save. Check again." };
+  try {
+    const response = await fetchImpl(url, { method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(request) });
+    const body = (await response.json()) as Json | null;
+    if (!response.ok || body?.ok !== true) return unknown;
+    if (body.state === "STORED" && typeof body.content_hash === "string") return stored(body);
+    const now = body.current as { content_hash?: unknown } | undefined;
+    return body.state === "NOT_STORED" ? { kind: "not_stored", contentHash: String(now?.content_hash ?? "") } : unknown;
+  } catch { return unknown; }
+}
+
 export async function postSaveAll(url: string, request: SaveAllRequest, fetchImpl: typeof fetch = fetch): Promise<SaveAllOutcome> {
   let response: Response;
   try {
@@ -23,7 +44,7 @@ export async function postSaveAll(url: string, request: SaveAllRequest, fetchImp
   let body: Json | null = null;
   try { body = (await response.json()) as Json; } catch { body = null; }
   if (response.ok && body && body.ok === true) {
-    return { kind: "saved", contentHash: String(body.content_hash ?? ""), runState: String(body.run_state ?? ""), savedIds: [] };
+    return stored(body);
   }
   if (!body) {
     // An unreadable answer (proxy page, redirect to login) is not proof of either outcome.

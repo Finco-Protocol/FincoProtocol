@@ -20,7 +20,8 @@ contract, no line, no hash, no dirty flag and no ledger row survives.  The model
 never touched; a persisted change leaves the Last Run STALE through the canonical freshness authority.
 
 Idempotency: ``(user, project, request_id)`` is unique.  The same id with the same canonical body returns the stored
-outcome without writing; the same id with a different body is refused.  F3 financing collections are outside Save All.
+outcome (the committed hash and scenario, never the present ones) without writing; the same id with a different body is refused.
+``recorded_outcome`` answers the same question without being able to write.  F3 financing collections are outside Save All.
 
 B1 (Financing one-Save): the structured Equity & SHL document joins the same transaction through its ONE existing writer body
 (``react_equity_shl.apply_equity_shl_in_tx``), after the scalar cells; its document token is verified before the first mutation
@@ -53,6 +54,7 @@ from app.v2.capex_commands import (
 )
 from app.v2.cost_batch_commands import (
     MAX_BATCH_LINES, CostBatchInvalidError, CostLineEdit, apply_cost_lines_in_tx, validate_cost_line_edits,
+    verify_cost_lines_in_tx,
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
 from app.v2.save_documents import (
@@ -185,9 +187,12 @@ class SaveAllInput:
 
 @dataclass(frozen=True)
 class SaveAllResult:
+    #: What THIS request stored, also when it is asked for again after later changes of the project.
     content_hash: str
     counts: dict[str, int]
     replayed: bool = False
+    #: The scenario that was in use when it was stored.
+    scenario_id: Optional[str] = None
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -354,6 +359,32 @@ def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[st
                                  "SAVE_ALL_SAME_VALUE_TWICE")
 
 
+def _recorded(cur: Any, user_id: str, project_id: str, data: SaveAllInput, body_sha: str) -> Optional[SaveAllResult]:
+    prior = cur.execute("SELECT body_sha256, outcome_json FROM save_all_requests WHERE user_id=? AND project_id=? AND request_id=?",
+                        (user_id, project_id, data.request_id)).fetchone()
+    if prior is None:
+        return None
+    if prior["body_sha256"] != body_sha:
+        raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
+    stored = json.loads(prior["outcome_json"])
+    # Rows written before the scenario was kept: a Save is stored only when the scenario in use is the one it names.
+    return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True,
+                         scenario_id=stored.get("scenario_id", data.scenario_id))
+
+
+def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -> Optional[SaveAllResult]:
+    """What became of exactly this request: its stored outcome, or None when it was never stored. Reads only."""
+    if not _REQUEST_ID.match(data.request_id or ""):
+        raise SaveAllInvalid("A request id of 8-64 letters, digits, '-' or '_' is required.", "SAVE_ALL_REQUEST_ID_INVALID")
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        return _recorded(cur, user_id, project_record.project_id, data, hashlib.sha256(data.canonical_body().encode("utf-8")).hexdigest())
+    finally:
+        cur.close()
+        conn.close()
+
+
 def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
     """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted."""
     from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
@@ -406,15 +437,10 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
     parts = _Parts(cur)
     scope = Scope(cur=cur, record=project_record, owner=user_id)
     try:
-        prior = cur.execute(
-            "SELECT body_sha256, outcome_json FROM save_all_requests WHERE user_id=? AND project_id=? AND request_id=?",
-            (user_id, project_id, data.request_id)).fetchone()
+        prior = _recorded(cur, user_id, project_id, data, body_sha)
         if prior is not None:
-            if prior["body_sha256"] != body_sha:
-                raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
-            stored = json.loads(prior["outcome_json"])
             conn.execute("ROLLBACK")          # read-only replay: nothing to commit
-            return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True)
+            return prior
 
         if storage_refusal:
             raise SaveAllInvalid(storage_refusal.message, storage_refusal.code)
@@ -503,6 +529,9 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                             "This Financing document was saved elsewhere after this page loaded.", None,
                             {"section": "financing", "field_id": _fid, "reload": True})
 
+        if parsed_lines:
+            with parts.part("cost_lines"):
+                verify_cost_lines_in_tx(cur, project_id, parsed_lines)
         _verify_documents(conn, scope, documents, parts)
         _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells)
         parts.stop_if_refused()             # every version was compared; nothing is written yet
@@ -634,9 +663,9 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         cur.execute(
             "INSERT INTO save_all_requests (user_id, project_id, request_id, body_sha256, outcome_json, created_at) VALUES (?,?,?,?,?,?)",
             (user_id, project_id, data.request_id, body_sha,
-             json.dumps({"content_hash": new_hash, "counts": counts}, sort_keys=True), _now_utc().isoformat()))
+             json.dumps({"content_hash": new_hash, "counts": counts, "scenario_id": data.scenario_id}, sort_keys=True), _now_utc().isoformat()))
         conn.execute("COMMIT")
-        return SaveAllResult(content_hash=new_hash, counts=counts)
+        return SaveAllResult(content_hash=new_hash, counts=counts, scenario_id=data.scenario_id)
     except Exception:
         try:
             conn.execute("ROLLBACK")
@@ -649,4 +678,5 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
 
 
 __all__ = ["MAX_ITEMS", "MAX_CELLS", "MAX_CONTRACTS_BYTES", "MAX_PROFILE_BYTES", "SaveAllError", "SaveAllInvalid", "SaveAllProfileNotEnabled",
-           "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "save_all"]
+           "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "recorded_outcome",
+           "save_all"]

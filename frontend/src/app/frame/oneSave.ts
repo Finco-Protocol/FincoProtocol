@@ -4,34 +4,46 @@
 import type { CheckResult, SeparateWriter } from "./writers";
 import type { StepResult } from "./saveInOrder";
 
-/** One document of the request: a workspace document, or one of the two documents that have their own field there. */
+/** One document of the request: a workspace document, or one of the three documents that have their own field there. */
 export type JointFields =
   | { workspace_document: { key: string; value: string; base_token?: string } }
+  | { profile_json: string; profile_base_token: string }
   | { opex_annual_exceptions_json: string; opex_annual_exceptions_base_token: string }
   | { contracts_json: string; contracts_base_token?: string };
 
 export interface JointRequest {
   workspace_documents?: Array<{ key: string; value: string; base_token?: string }>;
+  profile_json?: string; profile_base_token?: string;
   opex_annual_exceptions_json?: string; opex_annual_exceptions_base_token?: string;
   contracts_json?: string; contracts_base_token?: string;
 }
 
 /** One refused part, as the server names it. `page` is a page name, or empty for a changed field. */
 export interface ServerProblem { document: string; page: string; code: string; message: string; reload: boolean; detail?: Record<string, unknown> }
+/** While the parts of one request are read back, only the version THAT request stored was made by this page; a newer one was not. */
+let stored: string | null = null;
+export const madeHere = (hash: string): boolean => stored === null || stored === hash;
+async function only<T>(hash: string | null, task: () => Promise<T>): Promise<T> {
+  const before = stored; stored = hash;
+  try { return await task(); } finally { stored = before; }
+}
+
 export type JointResult = StepResult & { problems?: ServerProblem[]; reload?: boolean };
 
 /** The name the server uses for the document of an editor; null when the editor cannot join and keeps its own Save. */
 export function documentOf(writerKey: string): string | null {
   if (writerKey.startsWith("sheet-tax-interest:")) return "interest_tax";
   if (writerKey.startsWith("cost-contingency-")) return writerKey.endsWith("-capex") ? "contingency_capex" : "contingency_opex";
-  return { "revenue-curves:merchant": "merchant_curve", "revenue-curves:co2": "co2_curve", "revenue-ppa": "contracts", "opex-years": "opex_annual_exceptions",
+  return { "revenue-curves:merchant": "merchant_curve", "revenue-curves:co2": "co2_curve", "revenue-ppa": "contracts", "opex-years": "opex_annual_exceptions", "capex-profile": "profile",
     "field-project_setup.identity.project_name": "project_name", "field-project_setup.technical.capacity_mw": "capacity",
     "bess-contract": "bess_contract", "bess-costs": "bess_costs", "scenario-grid": "scenarios", "sheet-debt-investors": "investors" }[writerKey] ?? null;
 }
 
-/** Can this editor join? `offered`: the documents the server lists for the project; an older server lists none. */
-export const canJoin = (writerKey: string, offered: readonly string[]): boolean => {
-  const name = documentOf(writerKey);
+/** Can this editor join? `offered`: the documents the server lists for the project; an older server lists none. The payment plan by month
+ *  has a release switch of its own on the server, which its editor reads with the plan (`joins`). */
+export const canJoin = ({ key, joins }: Pick<SeparateWriter, "key" | "joins">, offered: readonly string[]): boolean => {
+  const name = documentOf(key);
+  if (name === "profile") return offered.length > 0 && joins === true;
   return offered.length > 0 && name !== null && (offered.includes(name) || name === "contracts" || name === "opex_annual_exceptions");
 };
 
@@ -166,7 +178,7 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
         return refused(outcome.message, problems);
       }
       const now = outcome.hash ?? "";
-      await answer(async ({ part }) => json(part.saved ? await part.saved(now) : { ok: true, saved: true, content_hash: now }, 200, part.url));
+      await only(now || null, () => answer(async ({ part }) => json(part.saved ? await part.saved(now) : { ok: true, saved: true, content_hash: now }, 200, part.url)));
       const open = writers.filter((w) => done.get(w.key)?.kind !== "saved");
       if (!open.length) return { kind: "saved", hash: now };
       const notSaved = Array.from(new Set(open.map((w) => w.label)));
@@ -178,15 +190,27 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
   });
 }
 
+export const SAVED_THEN_CHANGED = "The changes were saved. After that, someone else changed some of the same values. Yours are still shown on their page.";
+/** The server's own record of the request, not a comparison of values. */
+const isRecord = (r: CheckResult): r is Extract<CheckResult, { hash?: string }> => (r.kind === "saved" || r.kind === "settled") && r.recorded === true;
+
 const messageOf = (result: StepResult | undefined): string => (result && result.kind !== "saved" ? result.message : "");
 
 /** `earlier`: what parts already answered in a check that another part did not finish; they are never asked twice.
- *  After a missing answer: every part reads the saved state. All of them were in one request, so they agree unless something moved since. */
+ *  After a missing answer: the request itself comes first, then every part reads the saved state. When the server's record says that the
+ *  request was stored, a part that no longer holds its values was changed after that. It is not "not saved", and its draft is kept. */
 export function checkTogether(checks: ReadonlyArray<() => Promise<CheckResult>>, earlier: readonly CheckResult[] = [], onResult: (index: number, result: CheckResult) => void = () => undefined): Promise<CheckResult> {
   if (checks.length === 1 && earlier.length === 0) return checks[0]();
   return holdReads(async () => {
     const results: CheckResult[] = [...earlier];
-    for (const [index, check] of checks.entries()) { const result = await check(); onResult(index, result); results.push(result); }
+    for (const [index, check] of checks.entries()) {
+      const record = results.find(isRecord);
+      const result = record ? await only(record.hash ?? null, check) : await check();
+      onResult(index, result); results.push(result);
+    }
+    if (results.some(isRecord) && !results.some((r) => r.kind === "unknown")) {
+      return results.some((r) => r.kind === "not_saved") ? { kind: "settled", message: SAVED_THEN_CHANGED } : results.find((r) => r.kind === "settled") ?? { kind: "saved" };
+    }
     return results.find((r) => r.kind === "unknown") ?? results.find((r) => r.kind === "not_saved") ?? results.find((r) => r.kind === "settled") ?? { kind: "saved" };
   });
 }

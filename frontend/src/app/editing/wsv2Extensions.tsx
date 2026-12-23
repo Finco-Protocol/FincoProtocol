@@ -24,7 +24,8 @@ import type { JointRequest, JointResult } from "../frame/oneSave";
 import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type BuildResult, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
 import { createSaveAllSession } from "./saveAllSession";
 import { SINGLE_FIELDS, SingleFieldWriter, isSingleField, sameStored } from "./SingleFieldWriter";
-import { postSaveAll } from "./saveAllApi";
+import { askOutcome, postSaveAll } from "./saveAllApi";
+import { capabilityOf, offeredBy, readSupport, type SaveSupport } from "../frame/capability";
 import { missingFromSections } from "../frame/count";
 import { useFramed } from "../frame/layout";
 import type { StepResult } from "../frame/saveInOrder";
@@ -69,19 +70,22 @@ function DirtyBridge() {
   return null;
 }
 
-/** Re-reads the server-published capability whenever the saved version changes (read-only GET, same endpoint the shell uses). */
-function useSaveAllCapability(project: string, contentHash: string): SaveAllCapability | null {
-  const [capability, setCapability] = useState<SaveAllCapability | null>(null);
+/** Re-reads how the server saves whenever the project, its saved version or its scenario changes (read-only GET, the endpoint the shell uses).
+ *  `support` speaks only for what is on the screen: an answer for another project, version or scenario is "loading". `last` is the last
+ *  answer for the same project, which the older layout keeps showing while it reads. */
+function useSaveAllCapability(project: string, contentHash: string, scenario: string | null): { support: SaveSupport; last: SaveAllCapability | null; ask: () => void } {
+  const [heard, setHeard] = useState<{ key: string; project: string; support: SaveSupport } | null>(null);
+  const [asked, setAsked] = useState(0);
+  const key = JSON.stringify([project, contentHash, scenario, asked]);
   useEffect(() => {
     let live = true;
-    void fetchWorkspace(project).then((result) => {
-      if (!live) return;
-      const published = (result as { save_all?: SaveAllCapability } | null)?.save_all;
-      setCapability(published ?? null);
-    });
+    void fetchWorkspace(project).then((result) => readSupport(result, project), (): SaveSupport => ({ state: "failed" }))
+      .then((support) => { if (live) setHeard({ key, project, support }); });
     return () => { live = false; };
-  }, [project, contentHash]);
-  return capability;
+  }, [project, key]);
+  const ask = useCallback(() => setAsked((n) => n + 1), []);
+  const support = useMemo((): SaveSupport => (heard?.key === key ? heard.support : { state: "loading" }), [heard, key]);
+  return { support, last: heard?.project === project ? capabilityOf(heard.support) : null, ask };
 }
 
 /** Editors whose staged documents are written by their OWN typed writers.  They are never part of the one atomic Save All request.
@@ -133,8 +137,9 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   const framed = useFramed();
   const headerSave = useHeaderSave();
   /** The last request without a usable answer; `Check now` settles exactly this one. */
-  const unanswered = useRef<{ request: SaveAllRequest; url: string; ids: string[]; id: EditIdentity } | null>(null);
-  const capability = useSaveAllCapability(context.projectId, context.contentHash);
+  const unanswered = useRef<{ request: SaveAllRequest; outcomeUrl?: string; url: string; ids: string[]; id: EditIdentity } | null>(null);
+  const { support, last, ask } = useSaveAllCapability(context.projectId, context.contentHash, context.activeScenario);
+  const capability = framed ? capabilityOf(support) : last;
   const session = useRef(createSaveAllSession());
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
@@ -263,6 +268,10 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       setIssue({ kind: "rejected", message: "A separately saved editor has unsaved or unresolved changes. Save or discard it first." });
       return { kind: "refused", message: "A separately saved editor has unsaved or unresolved changes." };
     }
+    // The documents were collected for what this server offers; a server that no longer lists one of them gets nothing.
+    if (joint && (support.state !== "together" || !(joint.workspace_documents ?? []).every((d) => offeredBy(support).includes(d.key)))) {
+      return { kind: "refused", message: "The project is being read again. Try again in a moment." };
+    }
     const id = changes.identity;
     if (id.projectId !== context.projectId || id.contentHash !== context.contentHash || id.activeScenario !== context.activeScenario) {
       setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
@@ -276,17 +285,32 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     const request = session.current.next({ ...built.request, ...joint }, () => `sa-${crypto.randomUUID()}`);
     inFlight.current = true; setSaving(true); setIssue(null);
     const ids = listed.map((e) => e.id);
-    unanswered.current = { request, url: availability.url, ids, id };
+    unanswered.current = { request, url: availability.url, outcomeUrl: capability?.outcome_url, ids, id };
     let outcome: SaveAllOutcome;
     try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
     return await answered(outcome, ids, id);
-  }, [availability, changes, context, blockedReason, dirtyTotal, framed, answered, markMoved]);
+  }, [availability, changes, context, blockedReason, dirtyTotal, framed, answered, markMoved, support, capability]);
 
-  /** After a missing answer: read the saved version. Unchanged = the request did not arrive. Changed = ask the server for the outcome of
-   *  the very same request (its id is remembered with the save, so it can never be written twice). */
+  /** After a missing answer: ask the server what its record says about this very request. An unchanged project version proves nothing,
+   *  because a scenario that is not in use can be changed without it. */
   const check = useCallback(async (): Promise<CheckResult> => {
     const sent = unanswered.current;
     if (!sent) return { kind: "not_saved" };
+    if (sent.outcomeUrl) {
+      const outcome = await askOutcome(sent.outcomeUrl, sent.request);
+      if (outcome.kind === "not_stored") {
+        unanswered.current = null; setIssue(null);
+        if (outcome.contentHash !== sent.id.contentHash) await markMoved();      // someone else saved: show both values before the next Save
+        return { kind: "not_saved" };
+      }
+      const result = await answered(outcome, sent.ids, sent.id);
+      if (result.kind !== "saved") return { kind: "unknown", message: result.message };
+      return outcome.kind === "saved" && outcome.changedSince
+        ? { kind: "settled", message: "The changes were saved. After that, the project was changed again.", hash: result.hash, recorded: true }
+        : { kind: "saved", hash: result.hash, recorded: true };
+    }
+    // An older server has no such answer, and it knows only requests that change the project version.
+    if (sent.request.workspace_documents?.length) return { kind: "unknown", message: "The server cannot say what became of the save. Reload the project and look at the values." };
     const read = await fetchWorkspace(sent.id.projectId);
     if (!("ok" in read) || read.ok !== true) return { kind: "unknown", message: "The saved project could not be read." };
     if (read.workbook.composite_hash === sent.id.contentHash) {
@@ -295,13 +319,13 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     }
     const result = await answered(await postSaveAll(sent.url, sent.request), sent.ids, sent.id);
     return result.kind === "refused" ? { kind: "not_saved", message: result.message } : result;
-  }, [answered]);
+  }, [answered, markMoved]);
 
   useEffect(() => {
     if (!framed) return undefined;
-    publishCombinedSave({ ready: capability !== null, blocked: changes.total === 0 ? null : blockedReason, save, check, review: openReview, joins: capability?.available ? capability.workspace_documents ?? [] : [] });
+    publishCombinedSave({ support, ask, blocked: changes.total === 0 ? null : blockedReason, save, check, review: openReview });
     return () => publishCombinedSave(null);
-  }, [framed, capability, changes.total, blockedReason, save, check, openReview]);
+  }, [framed, support, ask, changes.total, blockedReason, save, check, openReview]);
 
   const resolve = useCallback((r: BalancingResolution) => {
     const staged = changes.edits.find((e) => e.key === r.zeroField);

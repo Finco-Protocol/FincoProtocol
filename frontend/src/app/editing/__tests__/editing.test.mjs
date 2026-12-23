@@ -233,6 +233,13 @@ const fakeFetch = (status, body, throws = false) => async () => { if (throws) th
 const req = { project: 'p', csrf_token: 't', workbook_version: 'v', content_hash: 'h', scenario_id: null, request_id: 'req-12345678', cells: [], contracts_json: null, cost_lines: [] };
 test('Save All outcomes: saved, stale, rejected with per-line conflicts, unknown (safe idempotent retry)', async () => {
   assert.deepEqual(await N.postSaveAll('/x', req, fakeFetch(200, { ok: true, content_hash: 'h2', run_state: 'STALE' })), { kind: 'saved', contentHash: 'h2', runState: 'STALE', savedIds: [] });
+  const later = { content_hash: 'h2', scenario_id: 's1', run_state: 'STALE', ok: true };
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(200, { ...later, current: { content_hash: 'h2', scenario_id: 's1' } }))).changedSince, undefined);
+  assert.deepEqual(await N.postSaveAll('/x', req, fakeFetch(200, { ...later, current: { content_hash: 'h9', scenario_id: 's1' } })), { kind: 'saved', contentHash: 'h2', runState: 'STALE', savedIds: [], changedSince: true });
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(200, { ...later, current: { content_hash: 'h2', scenario_id: 's2' } }))).changedSince, true);
+  assert.deepEqual(await N.askOutcome('/o', req, fakeFetch(200, { ok: true, state: 'NOT_STORED', current: { content_hash: 'h1' } })), { kind: 'not_stored', contentHash: 'h1' });
+  assert.equal((await N.askOutcome('/o', req, fakeFetch(200, { ...later, state: 'STORED' }))).contentHash, 'h2');
+  for (const [status, body, fails] of [[200, { ok: true }], [403, { ok: false }], [502, undefined], [0, null, true]]) assert.equal((await N.askOutcome('/o', req, fakeFetch(status, body, fails))).kind, 'unknown');
   assert.equal((await N.postSaveAll('/x', req, fakeFetch(409, { ok: false, code: 'STALE_CONTENT', reload: true, message: 'm' }))).kind, 'stale');
   const rej = await N.postSaveAll('/x', req, fakeFetch(409, { ok: false, code: 'COST_BATCH_CONFLICT', message: 'm', lines: [{ ok: false, kind: 'capex', sub_line_id: 'L1', message: 'stale row' }, { ok: true, kind: 'opex', sub_line_id: 'L2' }] }));
   assert.equal(rej.kind, 'rejected'); assert.deepEqual(Object.keys(rej.conflicts), ['capex:L1#amount']);

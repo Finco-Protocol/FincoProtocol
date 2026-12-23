@@ -188,7 +188,8 @@ def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server, los
         page.locator("[data-check-now]").click()
     status(page, "Saved. Not run yet")
     nothing_left(page)
-    assert [url for url, _ in seen] == ["workbook/save-all"] * (2 if lost else 1)       # the check repeats the same request, which the server recognises
+    assert [url for url, _ in seen] == ["workbook/save-all"] + (["workbook/save-all/outcome"] if lost else [])       # the check only asks; it sends nothing again
+    assert not lost or json.loads(seen[1][1]) == json.loads(seen[0][1])
     assert {d["key"] for d in json.loads(seen[0][1])["workspace_documents"]} == {"merchant_curve", "co2_curve", "scenarios"}
     from tests.test_workspace_scenarios_browser import stored as scenario
     assert scenario(record, "Low")["tariff_eur_mwh"] == 41
@@ -217,3 +218,361 @@ def test_a_saved_part_that_cannot_be_read_back_is_checked_and_never_blocks_the_p
     page.locator("[data-check-now]").click()
     status(page, "Saved. Not run yet")
     nothing_left(page)
+
+
+# ── 552-01: how the server saves is known before anything is counted or sent ──
+
+WORKSPACE = "**/v2/model-react/workspace?*"
+
+
+class Held:
+    """The page is drawn from the first answer; every later question how the server saves waits until the test lets it through."""
+
+    def __init__(self, page):
+        self.page, self.waiting, self.open, self.first = page, [], False, True
+        page.route(WORKSPACE, self)
+
+    def __call__(self, route):
+        if self.first or self.open:
+            self.first = False
+            route.fallback()
+        else:
+            self.waiting.append(route)
+
+    def release(self, answer=lambda route: route.fallback()):
+        self.open = True
+        for route in self.waiting:
+            answer(route)
+        self.waiting = []
+
+
+@pytest.fixture
+def early(browser, live_server, frame, request):  # noqa: F811
+    """A project on which the answer about saving has not arrived yet."""
+    from tests.test_workspace_frame_browser import session
+    context, page, record, errors = session(browser, live_server, f"early-{request.node.name}"[:60], "solar")
+    held = Held(page)
+    page.goto(f"{live_server}/v2/model-react/{record.project_code}#inputs/project")
+    page.wait_for_selector("[data-frame-header]", timeout=30000)
+    yield context, page, record, held
+    page.unroute_all(behavior="ignoreErrors")
+    assert [e for e in errors if "Failed to load resource" not in e] == []      # the refusals and lost answers of these tests
+    context.close()
+
+
+def two_editors(page, cells):
+    """Two editors that join; with ``cells`` also a changed field."""
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+    if cells:
+        go(page, "production")
+        set_field(page, HOURS, "1533")
+    return {"interest_tax", "contingency_capex"}
+
+
+def press(page, how):
+    if how == "button":
+        page.locator("[data-frame-save]").click()
+    elif how == "twice":
+        page.locator("[data-frame-save]").evaluate("b => { b.click(); b.click(); }")
+        page.keyboard.press("Control+s")
+    else:
+        page.keyboard.press("Control+s")
+
+
+@pytest.mark.parametrize("cells,how", [(False, "button"), (True, "button"), (False, "keyboard"), (True, "twice")])
+def test_a_save_pressed_before_the_server_said_how_waits_and_is_one_request(early, cells, how):  # noqa: F811
+    _context, page, record, held = early
+    documents = two_editors(page, cells)
+    seen, before = writes(page), stored(record)
+    press(page, how)
+    page.wait_for_timeout(1500)
+    assert held.waiting and seen == [] and stored(record) == before
+    held.release()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert [url for url, _ in seen] == ["workbook/save-all"]
+    body = json.loads(seen[0][1])
+    assert {d["key"] for d in body["workspace_documents"]} == documents and [c["field_id"] for c in body["cells"]] == ([HOURS] if cells else [])
+    assert json.loads(stored(record)["interest_tax_config_json"])["atad_ebitda_pct"] == 30
+
+
+@pytest.mark.parametrize("cells", [False, True])
+def test_a_refusal_after_a_late_answer_leaves_every_part_unsaved(early, live_server, cells):  # noqa: F811
+    context, page, record, held = early
+    two_editors(page, cells)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    stage_tax_limit(other)
+    other.locator("[data-tax-interest='ebitda']").fill("20")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_timeout(500)
+    assert seen == []
+    held.release()
+    page.locator("[data-save-report='refused'], [data-frame-note='error']").first.wait_for()
+    assert [url for url, _ in seen if url != "workbook/save-all"] == [] and len(seen) <= 1, [u for u, _ in seen]
+    assert stored(record) == before and page.locator("[data-frame-header]").get_attribute("data-unsaved") != "0"
+    assert contingency(page).input_value() == "6"
+    if cells:
+        go(page, "production")
+        assert page.locator(f"[data-field-id='{HOURS}']:visible").input_value() == "1533"
+
+
+@pytest.mark.parametrize("answer", ["no answer", "error", "not understood"])
+def test_when_the_server_cannot_say_how_it_saves_nothing_is_sent(early, answer):  # noqa: F811
+    _context, page, record, held = early
+    two_editors(page, False)
+    seen, before = writes(page), stored(record)
+
+    def broken(route):
+        if answer == "no answer":
+            route.abort()
+        elif answer == "error":
+            route.fulfill(status=500, content_type="application/json", body='{"ok": false, "code": "INTERNAL"}')
+        else:
+            reply = route.fetch()
+            body = reply.json()
+            body["save_all"]["workspace_documents"] = "all"
+            route.fulfill(response=reply, body=json.dumps(body))
+    page.route(WORKSPACE, broken)
+    held.release(broken)
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-frame-note='error']").wait_for()
+    assert "Not saved. The server did not say how this project is saved. Your changes are kept." in page.locator("[data-frame-note='error']").inner_text()
+    assert seen == [] and stored(record) == before
+    page.unroute(WORKSPACE, broken)
+    page.locator("[data-frame-save]").click()                      # the next press asks again
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert [url for url, _ in seen] == ["workbook/save-all"]
+
+
+def test_an_older_server_says_before_the_save_that_the_pages_are_saved_one_after_the_other(opened, live_server):  # noqa: F811
+    _context, page, record = opened(at="inputs/project", older_server=True)
+    stage_tax_limit(page)
+    assert page.locator("[data-save-plan]").count() == 0                # one part is one request
+    contingency(page).fill("6")
+    notice = page.locator("[data-save-plan]")
+    notice.wait_for()
+    assert notice.inner_text() == "These changes cannot be saved in one step. One after the other: Tax, Costs. If one is refused, the ones before it stay saved."
+    seen = writes(page)
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert len(seen) == 2 and all("save-all" not in url for url, _ in seen)
+    notice.wait_for(state="detached")
+
+
+def test_an_older_server_found_out_only_by_the_save_is_told_before_anything_is_sent(early):  # noqa: F811
+    from tests.test_workspace_frame_browser import without_joint_save
+    _context, page, record, held = early
+    two_editors(page, False)
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.route(WORKSPACE, without_joint_save)
+    held.release(without_joint_save)
+    page.locator("[data-save-plan]").wait_for()
+    assert "Press Save again" in page.locator("[data-frame-note='error']").inner_text().replace("press", "Press")
+    assert seen == [] and stored(record) == before
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert len(seen) == 2
+
+
+def test_the_late_answer_of_another_project_does_not_decide_how_this_one_is_saved(early, live_server):  # noqa: F811
+    from app.services.reference_seed_service import create_reference_seeded_project
+    from tests.test_workspace_frame_browser import without_joint_save
+    context, page, record, held = early
+    second = create_reference_seeded_project(user_id=record.user_id, requested_name="The second one", template_source="generic_solar_reference", capacity_mw=20)
+    page.wait_for_timeout(300)
+    late, held.waiting, held.open = held.waiting, [], True
+    assert late
+    page.locator("[data-nav-my-projects]").first.click()
+    page.locator(f"[data-open-project='{second.project_code}']").click()
+    page.wait_for_function("name => document.querySelector('[data-bar-project]')?.textContent === name", arg=second.project_name)
+    before = stored(record)
+    for route in late:
+        without_joint_save(route)                                  # the first project was on an older server
+    documents, seen = two_editors(page, False), writes(page)
+    assert page.locator("[data-save-plan]").count() == 0
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert [url for url, _ in seen] == ["workbook/save-all"]
+    body = json.loads(seen[0][1])
+    assert body["project"] == second.project_code and {d["key"] for d in body["workspace_documents"]} == documents
+    assert stored(record) == before
+
+
+# ── 552-02: the payment plan by month ──
+
+def stage_plan(page, shape="FRONT_LOADED"):
+    """A plan for every cost, on the Costs page."""
+    page.evaluate("location.hash = 'inputs/capex/monthly'")
+    bulk = page.locator("[data-capex-bulk-shape]")
+    bulk.wait_for()
+    bulk.select_option(shape)
+    page.locator("[data-capex-bulk-apply]").click()
+
+
+def test_the_payment_plan_is_saved_in_the_one_request(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    stage_plan(page)
+    seen = writes(page)
+    assert page.locator("[data-save-plan]").count() == 0
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert [url for url, _ in seen] == ["workbook/save-all"]
+    body = json.loads(seen[0][1])
+    assert body["profile_json"] and body["profile_base_token"] and [d["key"] for d in body["workspace_documents"]] == ["interest_tax"]
+    rows = api(context, live_server, f"/v2/model-react/capex/profiles?project={record.project_code}")["saved"]["rows"]
+    assert rows and {r["shape"] for r in rows.values()} == {"FRONT_LOADED"}
+
+
+def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stores_it(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    stage_plan(page)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    stage_tax_limit(other)
+    other.locator("[data-tax-interest='ebitda']").fill("20")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    seen = writes(page)
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-save-report='refused']").wait_for()
+    assert [url for url, _ in seen] == ["workbook/save-all"]
+    plan = f"/v2/model-react/capex/profiles?project={record.project_code}"
+    assert api(context, live_server, plan)["saved"]["rows"] == {}
+    go(page, "tax")
+    page.locator("[data-tax-keep]").click()
+    page.locator("[data-tax-keep]").wait_for(state="detached")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert api(context, live_server, plan)["saved"]["rows"] and json.loads(stored(record)["interest_tax_config_json"])["atad_ebitda_pct"] == 30
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_lost_answer_about_the_payment_plan_is_settled(opened, live_server, arrived):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    stage_plan(page)
+    page.route(SAVE_ALL, lambda route: (route.fetch() if arrived else None, route.abort()))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(SAVE_ALL)
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector(f"[data-frame-note='{'ok' if arrived else 'error'}']")
+    rows = f"/v2/model-react/capex/profiles?project={record.project_code}"
+    if not arrived:
+        assert api(context, live_server, rows)["saved"]["rows"] == {}
+        page.locator("[data-frame-save]").click()
+        status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert api(context, live_server, rows)["saved"]["rows"]
+
+
+def test_with_the_plan_switched_off_on_the_server_its_own_request_is_announced_first(opened, live_server, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("FINCO_SAVE_ALL_PROFILE_ENABLED", "0")
+    context, page, record = opened(at="inputs/project")
+    set_field(page, NAME, "Two requests")
+    stage_tax_limit(page)
+    stage_plan(page)
+    page.locator("[data-save-plan]").wait_for()
+    assert page.locator("[data-save-plan]").inner_text() == ("These changes cannot be saved in one step. First Project, Tax together, then one after the other: "
+                                                            "Costs (payment plan by month). If one is refused, the ones before it stay saved.")
+    seen = writes(page)
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert [url for url, _ in seen][0] == "workbook/save-all" and len(seen) == 2 and "profile_json" not in json.loads(seen[0][1])
+    assert api(context, live_server, f"/v2/model-react/capex/profiles?project={record.project_code}")["saved"]["rows"]
+
+
+@pytest.mark.parametrize("released", ["1", "0"])
+def test_an_unfinished_plan_stops_the_save_before_anything_is_sent(opened, live_server, monkeypatch, released):  # noqa: F811
+    monkeypatch.setenv("FINCO_SAVE_ALL_PROFILE_ENABLED", released)
+    _context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    page.evaluate("location.hash = 'inputs/capex/monthly'")
+    page.locator("[data-capex-shape]").first.select_option("EXPLICIT")       # percentages by month are still empty
+    seen, before = writes(page), stored(record)
+    if released == "0":
+        page.locator("[data-save-plan]").wait_for()
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-save-report='refused']").wait_for()
+    assert seen == [] and stored(record) == before
+    assert page.locator("[data-save-link='costs']").count() == 1
+
+
+# ── 552-03: a lost answer is settled from the record of the server ──
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_lost_answer_about_a_scenario_not_in_use_is_told_as_it_was(opened, live_server, arrived):  # noqa: F811
+    """Such a change leaves the version of the project as it is, so only the record of the server can tell."""
+    from tests.test_n05_scenario_grid import select
+    from tests.test_workspace_scenarios_browser import cell, new_scenario, stored as scenario
+    from app.persistence.scenarios_repository import list_scenarios
+    context, page, record = opened()
+    go(page, "scenarios")
+    new_scenario(page, "Low")
+    new_scenario(page, "High")
+    cell(page, "Low", "price").fill("41")
+    version = content_hash(context, live_server, record)
+    go(page, "costs")
+    page.route(SAVE_ALL, lambda route: (route.fetch() if arrived else None, route.abort()))
+    contingency(page).fill("6")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(SAVE_ALL)
+    seen = writes(page)
+    page.locator("[data-check-now]").click()
+    if arrived:
+        page.wait_for_selector("[data-frame-note='ok']")
+        nothing_left(page)
+        assert scenario(record, "Low")["tariff_eur_mwh"] == 41
+    else:
+        page.wait_for_selector("[data-frame-note='error']:has-text('not saved and is kept')")
+        assert content_hash(context, live_server, record) == version and "tariff_eur_mwh" not in (scenario(record, "Low") or {})
+    assert [url for url, _ in seen] == ["workbook/save-all/outcome"]
+
+
+@pytest.mark.parametrize("same_part", [True, False])
+def test_a_stored_save_that_someone_changed_afterwards_is_never_called_not_saved(opened, live_server, same_part):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+    page.route(SAVE_ALL, lambda route: (route.fetch(), route.abort()))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(SAVE_ALL)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    if same_part:
+        go(other, "tax")
+        other.locator("[data-tax-interest='ebitda']").fill("20")
+    else:
+        go(other, "production")
+        set_field(other, HOURS, "1601")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    after, seen = stored(record), writes(page)
+    page.locator("[data-check-now]").click()
+    note = page.locator("[data-frame-note='ok']")
+    note.wait_for()
+    assert "The changes were saved. After that," in note.inner_text() and "not saved" not in note.inner_text()
+    assert [url for url, _ in seen] == ["workbook/save-all/outcome"] and stored(record) == after
+    if same_part:                                                  # mine is still on the page, theirs is stored, and the user chooses
+        assert "Look at: Tax." in note.inner_text()
+        go(page, "tax")
+        assert page.locator("[data-tax-interest='ebitda']").input_value() == "30"
+        assert page.locator("[data-tax-keep]").count() == 1
+    else:
+        nothing_left(page)
+        go(page, "production")
+        assert page.locator(f"[data-field-id='{HOURS}']:visible").input_value() == "1601"
