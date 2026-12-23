@@ -405,11 +405,14 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
     """Atomic Save All.  One transaction, one CAS, one commit; never runs the model; idempotent by ``request_id``.
 
     B2: a refusal of a Save with workspace documents names every part that was refused (``problems``). ``not_stored`` is only in a
-    refusal of the Save itself, which comes after the record of this request was looked for: a refusal at the door cannot say it."""
+    refusal of the Save itself, which comes after the record of this request was looked for and not found: neither a refusal at the door nor a reused id can say it."""
     refused: list[Exception] = []
     answer = _save_all_answer(body, request, refused)
     problems = getattr(refused[0], "save_problems", None) or getattr(refused[0], "problems", None) if refused else None
     if not refused:
+        return answer
+    from app.v2.save_all_commands import SaveAllRequestIdReused
+    if isinstance(refused[0], SaveAllRequestIdReused):
         return answer
     named = bool(problems) and bool(body.workspace_documents or len(problems) > 1)
     return _json({**json.loads(answer.body), "not_stored": True, **({"problems": [p.public() for p in problems]} if named else {})}, answer.status_code)

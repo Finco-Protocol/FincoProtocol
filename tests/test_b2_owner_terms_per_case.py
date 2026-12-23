@@ -296,3 +296,15 @@ def test_only_a_refusal_after_the_record_was_read_proves_that_nothing_was_stored
         door = client.post(URL, json={**request, **wrong})
         assert door.status_code in (403, 404) and "not_stored" not in door.json(), door.text[:300]
     assert client.post(URL, json=request).json()["replayed"] is True
+    reused = client.post(URL, json={**request, **body(client, record, {"capacity": ({"value": "20"}, None)}, request_id=request["request_id"])})
+    assert reused.status_code == 409 and reused.json()["code"] == "SAVE_ALL_REQUEST_ID_REUSED" and "not_stored" not in reused.json()
+    from app.persistence import db
+    conn = db.get_connection()
+    conn.execute("UPDATE save_all_requests SET outcome_json='{' WHERE request_id=?", (request["request_id"],))
+    conn.commit(); conn.close()
+    before = everything()                                                                 # stored, but its record is damaged: a fault, not "not stored"
+    from starlette.testclient import TestClient
+    damaged = TestClient(client.app, cookies=client.cookies, raise_server_exceptions=False)
+    for url in (URL, OUTCOME):
+        broken = damaged.post(url, json=request)
+        assert broken.status_code == 500 and "not_stored" not in broken.text and everything() == before

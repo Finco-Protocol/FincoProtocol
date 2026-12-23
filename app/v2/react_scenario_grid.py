@@ -372,7 +372,7 @@ def check_owner_terms_in_tx(cursor, *, owner: str, project_id: str, scenarios: M
     for scenario_id, name in scenarios.items():
         try:
             check_scenario_stack_in_tx(cursor, owner=owner, project_id=project_id, scenario_id=scenario_id)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:                 # as the Funding page reads them
             code = str(exc).split(":", 1)[0].strip() if ":" in str(exc) else "EQUITY_SHL_INVALID"
             raise _refuse(422, code, f"{name}: the shareholder loan and capital of the project do not fit this scenario. Keep its own terms, or "
                           "change the terms on the Funding page.", scenario_id=scenario_id, detail=str(exc)[:200]) from exc

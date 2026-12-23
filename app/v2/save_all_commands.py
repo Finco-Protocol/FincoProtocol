@@ -375,7 +375,10 @@ def _recorded(cur: Any, user_id: str, project_id: str, data: SaveAllInput, body_
         return None
     if prior["body_sha256"] != body_sha:
         raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
-    stored = json.loads(prior["outcome_json"])
+    try:
+        stored = json.loads(prior["outcome_json"])
+    except ValueError as exc:      # it WAS stored: a fault of the record, never a refusal of the Save
+        raise RuntimeError("SAVE_ALL_RECORD_UNREADABLE") from exc
     # Rows written before the scenario was kept: a Save is stored only when the scenario in use is the one it names.
     return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True,
                          scenario_id=stored.get("scenario_id", data.scenario_id))
