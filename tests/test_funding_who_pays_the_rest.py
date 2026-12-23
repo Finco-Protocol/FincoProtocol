@@ -182,3 +182,12 @@ def test_a_result_that_could_not_be_checked_is_never_an_amount():
     chosen = canonical_json(json.dumps(_nobody()))
     for unknown in (float("nan"), float("inf"), "x", True):
         assert funding_gap(chosen, result(unknown)) == funding_gap(chosen, {})
+
+
+def test_a_damaged_amount_in_the_ledger_is_a_general_refusal_and_never_a_figure():
+    from app.persistence.run_intent_repository import _decode
+    row = {"reservation_id": "r", "state": "FAILED", "generation": 1, "owner_nonce": "n", "request_fingerprint": "f", "lease_until_ms": 0, "history_id": None}
+    assert (_decode({**row, "error_code": f"{GAP_CODE}:12.5"}).error_code, _decode({**row, "error_code": f"{GAP_CODE}:12.5"}).gap_keur) == (GAP_CODE, 12.5)
+    for amount in ("abc", "", "nan", "inf", "-inf"):
+        read = _decode({**row, "error_code": f"{GAP_CODE}:{amount}"})
+        assert (read.error_code, read.gap_keur) == ("FINANCIAL_REFUSED", None)

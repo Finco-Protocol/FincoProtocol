@@ -17,7 +17,7 @@ import { PlainText } from "./PlainText";
 import { pageDestination, pageLabel, pageOf, pageOfEdit, pagesFor, type PageId } from "./pages";
 import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep } from "./saveInOrder";
 import { isSingleField } from "../editing/SingleFieldWriter";
-import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter } from "./writers";
+import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter, startOwnSave } from "./writers";
 
 const WAIT_MS = 15000;
 const CHANGED = "The project changed while saving. Check the values, then save again.";
@@ -29,6 +29,12 @@ async function until(ready: () => boolean, ms: number): Promise<boolean> {
     await new Promise((r) => window.setTimeout(r, 40));
   }
   return true;
+}
+
+/** Every version that `save` produces was made from `hash`. */
+async function fromVersion<T>(hash: string | null, save: () => Promise<T>): Promise<T> {
+  startOwnSave(hash);
+  try { return await save(); } finally { startOwnSave(null); }
 }
 
 const isTextBox = (el: EventTarget | null) => el instanceof HTMLElement
@@ -105,14 +111,14 @@ export function FrameHeader(props: FrameHeaderProps) {
       if (together.length > 0) {
         steps.push({
           key: "changes", labels: together.map((e) => pageLabel(pageOfEdit(e, technology))), ready: async () => null,
-          save: async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." },
+          save: () => fromVersion(live.current.contentHash, async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." }),
         });
       }
       for (const writer of dirtyWriters()) {
         steps.push({
           key: writer.key, labels: [writer.label],
           ready: async (hash) => await until(() => !live.current.refreshing && separateWriter(writer.key)?.hash === hash, WAIT_MS) ? null : CHANGED,
-          save: async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` },
+          save: () => fromVersion(separateWriter(writer.key)?.hash ?? null, async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` }),
         });
       }
       const covered = new Set([...steps.map((s) => s.key), "revenue-curves"]);

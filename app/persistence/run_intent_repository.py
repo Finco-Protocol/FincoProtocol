@@ -221,7 +221,12 @@ _WITH_AMOUNT = "FUNDING_GAP_NOBODY_PAYS"
 def _decode(row) -> Reservation:
     code, gap = row["error_code"], None
     if code is not None and code.startswith(_WITH_AMOUNT + ":"):
-        code, gap = _WITH_AMOUNT, float(code.split(":", 1)[1])
+        try:
+            code, gap = _WITH_AMOUNT, float(code.split(":", 1)[1])
+        except ValueError:
+            gap = math.nan
+        if not math.isfinite(gap):                  # a damaged row still says that the Run was refused, without an amount
+            code, gap = "FINANCIAL_REFUSED", None
     return Reservation(row["reservation_id"], row["state"], row["generation"],
                        row["owner_nonce"], row["request_fingerprint"],
                        row["lease_until_ms"], row["history_id"], code, gap)
