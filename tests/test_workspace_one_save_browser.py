@@ -677,6 +677,32 @@ def test_a_fault_that_answers_in_words_is_not_taken_for_a_refusal(opened, live_s
         assert len(sent) == 2 and sent[0]["request_id"] == sent[1]["request_id"]     # the same request, not a second one
 
 
+@pytest.mark.parametrize("status_code, answer", [(404, {"ok": False, "code": "PROJECT_NOT_FOUND", "message": "Nothing was saved."}), (429, {"ok": False, "code": "RATE_LIMITED", "message": "Nothing was saved."}), (404, None)])
+def test_a_refusal_at_the_door_after_a_lost_answer_is_not_called_not_saved(opened, live_server, status_code, answer):  # noqa: F811
+    """The Save was stored and its answer lost. The same request, refused before the server looks for it, proves nothing; later the record does."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+    before = stored(record)
+    page.route(SAVE_ALL, lambda route: (route.fetch(), route.abort()))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    after = stored(record)
+    assert after != before
+    page.unroute(SAVE_ALL)
+    door = {"status": status_code, "content_type": "application/json" if answer else "text/html", "body": json.dumps(answer) if answer else "<html>gone</html>"}
+    page.route("**/v2/workbook/save-all**", lambda route: route.fulfill(**door))
+    seen = writes(page)
+    page.locator("[data-check-now]").click()
+    page.wait_for_function("() => !document.querySelector('[data-check-now]')?.disabled")
+    assert page.locator("[data-check-now]").count() == 1 and "Nothing was saved" not in page.evaluate("document.body.innerText")
+    page.unroute("**/v2/workbook/save-all**")
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector("[data-frame-note='ok']")
+    nothing_left(page)
+    assert stored(record) == after and {json.loads(b)["request_id"] for _, b in seen} and len({json.loads(b)["request_id"] for _, b in seen}) == 1
+
+
 @pytest.mark.parametrize("same_part", [True, False])
 def test_a_stored_save_that_someone_changed_afterwards_is_never_called_not_saved(opened, live_server, same_part):  # noqa: F811
     context, page, record = opened(at="inputs/project")

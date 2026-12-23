@@ -184,3 +184,35 @@ def test_edit_in_revenue_leaves_focus_on_the_field_and_the_open_review_has_no_ax
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_a_retry_refused_at_the_door_after_a_lost_answer_never_says_nothing_was_saved(live_server, browser, rcm_react_flag):
+    """The Save was stored and its answer lost. A retry that is refused before the server looks for it proves nothing; the next one is confirmed."""
+    context, page, record, errors = session(browser, live_server, "finco61-retry-door", "wind")
+    try:
+        code = record.project_code
+        _open_revenue(page, live_server, code)
+        _cell(page, TARIFF).fill("80")
+        save_all, sent = "**/v2/workbook/save-all", _writes(page)
+        page.route(save_all, lambda route: (route.fetch(), route.abort()))
+        modal = open_review(page)
+        confirm = modal.locator("[data-review-confirm='true']")
+        confirm.click()
+        expect(confirm).to_contain_text("Retry save", timeout=20000)
+        assert float(_saved(context, live_server, code, TARIFF)) == 80.0
+        page.unroute(save_all)
+        for status_code in (404, 429):
+            door = {"ok": False, "code": "RATE_LIMITED", "message": "Nothing was saved."}
+            with page.expect_response(save_all):
+                page.route(save_all, lambda route: route.fulfill(status=status_code, json=door), times=1)
+                confirm.click()
+            expect(confirm).to_be_enabled()
+            expect(confirm).to_contain_text("Retry save")
+            assert "Nothing was saved" not in modal.inner_text()
+        confirm.click()
+        expect(page.locator("[data-review-modal='true']")).to_have_count(0, timeout=30000)
+        assert len([s for s in sent if s[0] == "POST"]) == 4 and _runs(context, live_server, code) == []
+        assert float(_saved(context, live_server, code, TARIFF)) == 80.0
+        assert [e for e in errors if "Failed to load resource" not in e] == []
+    finally:
+        context.close()

@@ -30,7 +30,8 @@ export async function askOutcome(url: string, request: SaveAllRequest, fetchImpl
   } catch { return unknown; }
 }
 
-/** `repeated`: an earlier answer to this very request was lost. A refusal at the door (sign-in, token) then says nothing about that attempt. */
+/** `repeated`: an earlier answer to this very request was lost. A refusal then proves something about that attempt only when the server says that
+ *  it looked for this request (`not_stored`). A refusal at the door (sign-in, token, project not found, too many requests) does not. */
 export async function postSaveAll(url: string, request: SaveAllRequest, fetchImpl: typeof fetch = fetch, repeated = false): Promise<SaveAllOutcome> {
   let response: Response;
   try {
@@ -49,8 +50,11 @@ export async function postSaveAll(url: string, request: SaveAllRequest, fetchImp
   }
   // A fault can come after the changes were stored, whatever its text says. Only a refusal (4xx) proves that nothing was.
   if (response.status >= 500) return { kind: "unknown", message: "The server had a fault and did not confirm the save. Use “Check and retry”: the same request is safe to repeat." };
-  if (repeated && (response.status === 401 || response.status === 403)) {
-    return { kind: "unknown", message: "The server cannot confirm the earlier save because you are signed out or have no access. Sign in again in another tab, then check once more." };
+  if (repeated && body?.not_stored !== true) {
+    return { kind: "unknown", message: response.status === 401 || response.status === 403
+      ? "The server cannot confirm the earlier save because you are signed out or have no access. Sign in again in another tab, then check once more."
+      : response.status === 429 ? "The server is busy and could not confirm the earlier save. Wait a moment, then check again."
+        : "The server refused before it looked for the earlier save, so it may have been stored. Check again." };
   }
   if (!body) {
     // An unreadable answer (proxy page, redirect to login) is not proof of either outcome.
