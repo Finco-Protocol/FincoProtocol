@@ -434,7 +434,8 @@ def test_the_payment_plan_is_saved_in_the_one_request(opened, live_server):  # n
     assert rows and {r["shape"] for r in rows.values()} == {"FRONT_LOADED"}
 
 
-def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stores_it(opened, live_server):  # noqa: F811
+@pytest.mark.parametrize("slow", ["none", "first", "later"])
+def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stores_it(opened, live_server, slow):  # noqa: F811
     context, page, record = opened(at="inputs/project")
     stage_tax_limit(page)
     stage_plan(page)
@@ -443,7 +444,14 @@ def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stor
     other.locator("[data-tax-interest='ebitda']").fill("20")
     other.locator("[data-frame-save]").click()
     status(other, "Saved. Not run yet")
-    seen = writes(page)
+    seen, reads = writes(page), []
+
+    def late(route):                                                           # the plan is read more than once at the same time
+        reads.append(route)
+        if slow == "first" and len(reads) == 1 or slow == "later" and len(reads) > 1:
+            page.wait_for_timeout(900)
+        route.continue_()
+    page.route("**/v2/model-react/capex/profiles?*", late)
     page.locator("[data-frame-save]").click()
     page.locator("[data-save-report='refused']").wait_for()
     assert [url for url, _ in seen] == ["workbook/save-all"]

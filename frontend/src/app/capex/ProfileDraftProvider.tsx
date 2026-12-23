@@ -229,13 +229,13 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
       submitted.current = null;
       if (outcome.moved !== undefined) {      // the one Save: nothing was stored, and the draft goes on from the saved plan if that is still the same
         update(v => ({ ...v, busy: "", status: { tone: "error", text: outcome.message } }));
-        if (!outcome.moved) {                 // only whether the plan may still travel with the others; the draft and its version stay as they are
-          const next = await fetchCapexProfiles(submission.project).catch(() => null);
-          if (next?.ok) update(v => (v.data && scopeOf(v.data) === scopeOf(next) && v.data.save.content_hash === next.save.content_hash ? { ...v, data: next } : v));
-          return;
-        }
-        const now = await load();
-        if (now && scopeOf(now) === submission.scope && sameProfileDocument(now.saved.rows, baseline.saved.rows)) update(v => ({ ...v, baseline: now, stale: "", plan: null }));
+        // A read of its own: the page reads the project again at the same time, and the later of two shared reads would drop the earlier one.
+        const next = await fetchCapexProfiles(submission.project).catch(() => null);
+        if (!next?.ok) { if (outcome.moved) void load(); return; }
+        if (scopeOf(next) === submission.scope && sameProfileDocument(next.saved.rows, baseline.saved.rows)) {
+          update(v => (v.baseline && scopeOf(v.baseline) === scopeOf(next) && (outcome.moved || v.baseline.save.content_hash === next.save.content_hash)
+            ? { ...v, data: next, baseline: next, stale: "", plan: null, loadError: "" } : v));
+        } else if (outcome.moved) await load();
         return;
       }
       update(v => ({ ...v, busy: "", stale: "The save was refused. Refresh and reconcile the retained draft before trying again.", status: { tone: "error", text: outcome.message } }));
