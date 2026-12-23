@@ -186,11 +186,14 @@ class GearingCapRepaymentMethod(str, Enum):
 
     LEVEL_PRINCIPAL preserves the shipped engine default. DSCR_SCULPTED is the
     explicit M6 opt-in that changes repayment shape only; it never changes the
-    gearing-sized senior debt amount.
+    gearing-sized senior debt amount. SAME_COVER_FULL_TERM asks for one raised
+    cover until the last date (financing/full_term_repayment.py); the loan solver
+    itself refuses it.
     """
 
     LEVEL_PRINCIPAL = "level_principal"
     DSCR_SCULPTED = "dscr_sculpted"
+    SAME_COVER_FULL_TERM = "same_cover_full_term"
 
 
 class SHLRepaymentMethod(Enum):

@@ -83,6 +83,11 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
     convention = getattr(rate_cfg.day_count, "name", str(rate_cfg.day_count))
     explicit = schedule.explicit_all_in_rates if schedule.mode == SeniorRateMode.EXPLICIT_ALL_IN_SCHEDULE else ()
     sculpting = fin.senior_sculpting_config
+    # The same cover until the last date is repaid with a higher cover than the lender asks for; the target is what the lender asks for.
+    asked = fin
+    if (getattr(clean_run, "authority_metadata", None) or {}).get("loan_repayment"):
+        asked = clean_run.base_project_inputs.financing
+    asked_by_period = asked.senior_sculpting_config.target_dscr_schedule
     dates = {p.period_index: (p.period_start, p.period_end) for p in model.periods}
     bank_cfads = dict(zip(model.debt_sizing.period_indices, model.debt_sizing.bank_cfads_keur))
     base_cfads = dict(zip(model.post_senior_cash.period_indices, model.post_senior_cash.base_cfads_keur))
@@ -106,9 +111,9 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
             rate = schedule.flat_all_in_rate
         else:
             rate = None
-        target = (sculpting.target_dscr_schedule[position]
-                  if sculpting.target_dscr_schedule and position < len(sculpting.target_dscr_schedule)
-                  else fin.target_dscr)
+        target = (asked_by_period[position]
+                  if asked_by_period and position < len(asked_by_period)
+                  else asked.target_dscr)
         availability = (sculpting.debt_service_availability_schedule[position]
                         if sculpting.debt_service_availability_schedule
                         and position < len(sculpting.debt_service_availability_schedule) else 1.0)

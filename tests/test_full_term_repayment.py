@@ -10,10 +10,11 @@ import pytest
 
 from app import project_factories as pf
 from app.services import production_financial_authority as pfa
+from app.services.production_waterfall_seam import execute_production_waterfall
 from app.workbook import calculation_methods as methods
 from app.workbook.bankability_config import FULL_TERM_CLOSED, apply_config, assert_materialized_fee_authority, build_view, parse_config
 from financial_engine.financing.generic_product_policy import build_sources_and_uses
-from finco_core.inputs import SponsorFundingMode
+from finco_core.inputs import DebtSizingMode, GearingBasisMode, GearingCapRepaymentMethod, SponsorFundingMode
 
 FULL = json.dumps({"version": 1, "repayment": "same_cover_full_term"})
 
@@ -88,9 +89,13 @@ def test_a_loan_set_by_gearing_is_repaid_with_one_cover_until_its_last_date(name
     # the usual plan ends early, this one on the contractual date, exactly
     assert old.senior_principal_keur[-1] == 0.0 and new.period_indices == old.period_indices
     assert min(new.senior_principal_keur) > 0.0 and new.senior_debt_closing_keur[-1] == 0.0
+    # one label everywhere: gearing set the loan; the cash could carry more at the cover the lender asks for
+    assert (new.binding_constraint, after.binding_senior_constraint, new.diagnostics["binding_constraint"]) == ("GEARING",) * 3
+    assert after.dscr_debt_capacity_keur == new.diagnostics["dscr_debt_capacity_keur"] == note["capacity_at_required_cover_keur"]
     # one common factor on what the lender asks for, never below it
     asked = fin.senior_sculpting_config.target_dscr_schedule or (fin.target_dscr,) * len(new.period_indices)
-    assert note["cover_factor"] > 1.0 and note["cover_used"] == pytest.approx(fin.target_dscr * note["cover_factor"])
+    assert note["cover_factor"] > 1.0 and (note["required_cover"], note["required_cover_highest"]) == (min(asked), max(asked))
+    assert (note["cover_used"], note["cover_used_highest"]) == pytest.approx((min(asked) * note["cover_factor"], max(asked) * note["cover_factor"]))
     left, payments = _own_plan(full, lambda n: asked[n] * note["cover_factor"])
     assert left == pytest.approx(0.0, abs=1e-3) and payments == pytest.approx(new.senior_debt_service_keur, abs=1e-3)
     assert _own_plan(full, lambda n: asked[n] * note["cover_factor"] * 1.001)[0] > 1.0          # a higher cover leaves something unpaid
@@ -111,6 +116,42 @@ def test_a_loan_set_by_gearing_is_repaid_with_one_cover_until_its_last_date(name
     assert full.financial_statements_result is not None
 
 
+def _config(**more):
+    return json.dumps({"version": 1, "repayment": "same_cover_full_term", **more})
+
+
+FIXED = {"mode": "cash_fixed", "months": 0, "requirement_keur": 900.0, "commitment_keur": 0.0, "fee_pct": 0.0}
+MORE = {
+    "solar-no-reserve": (dict(dsra_months=0), _config()),
+    "solar-no-reserve-74": (dict(dsra_months=0, gearing_ratio=.74), _config()),
+    "solar-fixed-reserve": ({}, _config(reserve=FIXED)),
+    "solar-p90": ({}, _config(lender_case="P90-10y")),
+    "solar-nine-years-just-above": (dict(senior_tenor_years=9, target_dscr=1.01, gearing_ratio=.751), _config()),
+    "solar-rates-by-period": ({}, _config(rates_pct=[5.0 + i / 20 for i in range(30)], day_count="act_365")),
+}
+
+
+@pytest.mark.parametrize("name", MORE)
+def test_other_projects_end_exactly_on_the_last_date(name):
+    change, raw = MORE[name]
+    full = _run("solar", _fin(pf.create_generic_solar_reference(), **change), raw)
+    note, fin = full.authority_metadata["loan_repayment"], full.g2c_result.financing_result
+    senior = fin.project_model_result.senior_debt
+    assert note["limit"] == "GEARING" and note["cover_factor"] > 1.0
+    assert senior.senior_debt_closing_keur[-1] == 0.0 and min(senior.senior_principal_keur) > 0.0
+    assert senior.debt_size_keur == pytest.approx(full.base_project_inputs.financing.gearing_ratio * fin.gearing_basis_keur, abs=1e-3)
+    left, payments = _own_plan(full, lambda n: note["cover_used"])
+    assert left == pytest.approx(0.0, abs=1e-3) and payments == pytest.approx(senior.senior_debt_service_keur, abs=1e-3)
+
+
+def test_a_caller_that_does_not_name_the_technology_gets_the_same_plan(monkeypatch):
+    monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", True)
+    named = _full("solar-cover-sets-the-loan")
+    other = execute_production_waterfall(apply_config(PROJECTS["solar-cover-sets-the-loan"][1](), FULL, project_type="Solar"))
+    assert repr(other.clean_run.g2c_result) == repr(named.g2c_result)
+    assert other.clean_run.authority_metadata["loan_repayment"] == named.authority_metadata["loan_repayment"]
+
+
 def test_when_the_cover_sets_the_loan_nothing_changes():
     from tests.native_v10_support import evidence_of
     usual, full = _usual("solar-cover-sets-the-loan"), _full("solar-cover-sets-the-loan")
@@ -126,9 +167,8 @@ def test_the_older_solver_of_the_same_plan_agrees():
     from financial_engine.run_scope import engine_run_scope
     from financial_engine.shareholder_waterfall import run_project_shareholder_waterfall_model
     _kind, build = PROJECTS["wind-equity-only-60"]
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", True)
-        inputs = apply_config(build(), FULL, project_type="Wind")
+    inputs = _fin(build(), debt_sizing_mode=DebtSizingMode.GEARING_CAP, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
+                  gearing_cap_repayment_method=GearingCapRepaymentMethod.DSCR_SCULPTED)
     with engine_run_scope():
         other, _inputs, _evidence = run_with_generic_financing_policy(inputs, run_project_shareholder_waterfall_model)
     mine = _full("wind-equity-only-60").g2c_result
@@ -152,8 +192,13 @@ def test_a_plan_that_no_single_cover_can_reach_is_refused():
 def test_closed_nothing_is_offered_and_a_stored_choice_never_runs_as_something_else():
     assert methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED is False
     project = pf.create_generic_solar_reference()
-    closed = apply_config(project, FULL, project_type="Solar")
-    assert closed == project                                                     # the project still opens
+    closed = apply_config(project, FULL, project_type="Solar")                   # the project still opens
+    for call in (lambda: pfa.run_clean_production(closed, project_type="solar"), lambda: execute_production_waterfall(closed)):
+        with pytest.raises(pfa.CleanProductionRunUnavailable, match="FULL_TERM_CLOSED"):
+            call()                                                               # no caller gets the usual plan instead, with or without a type
+    from financial_engine.shareholder_waterfall import run_project_shareholder_waterfall_model
+    with pytest.raises(ValueError, match="GEARING_CAP_REPAYMENT_METHOD_INVALID"):
+        run_project_shareholder_waterfall_model(closed)                          # and the engine itself does not know the request
     with pytest.raises(ValueError, match="not available now"):
         assert_materialized_fee_authority(closed, FULL)                          # but it does not run
     assert "full_term_repayment" not in build_view(project, None, project_type="Solar")
@@ -170,8 +215,8 @@ def test_only_wind_and_solar_with_dscr_sculpting_can_choose_it(monkeypatch):
     with pytest.raises(ValueError):
         parse_config(json.dumps({"version": 1, "repayment": "something"}))
     centre = pf.create_generic_data_center_reference()
-    with pytest.raises(ValueError, match="not available now"):
-        assert_materialized_fee_authority(apply_config(centre, FULL, project_type="Data Center"), FULL)
+    with pytest.raises(ValueError, match="Solar and Wind only"):
+        apply_config(centre, FULL, project_type="Data Center")
     solar = apply_config(pf.create_generic_solar_reference(), FULL, project_type="Solar")
     assert_materialized_fee_authority(solar, FULL)
     view = build_view(solar, FULL, project_type="Solar")

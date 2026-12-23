@@ -300,6 +300,12 @@ def _structure(inp: RunInput) -> dict[str, Any]:
     }
 
 
+def _cover_range(repayment: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """One cover, or its lowest and highest value when the lender asks for a cover by period."""
+    low, high = _cell(repayment.get(key), "x"), _cell(repayment.get(f"{key}_highest"), "x")
+    return low if low["d"] == high["d"] else low | {"d": f"{low['d']} to {high['d']}", "highest": high["v"]}
+
+
 def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
     entry = inp.entry
     rs = _mapping(entry.runtime_summary)
@@ -331,7 +337,7 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
         statement_cfads = _cell(None, "keur", "FCF-to-banks statement series not persisted for this Run.")
     method = {} if not repayment else {"repayment_method": {
         "method_id": repayment.get("method_id"), "limit": repayment.get("limit"),
-        "required_cover": _cell(repayment.get("required_cover"), "x"), "cover_used": _cell(repayment.get("cover_used"), "x")}}
+        "required_cover": _cover_range(repayment, "required_cover"), "cover_used": _cover_range(repayment, "cover_used")}}
     return method | {
         "cfads_statement_total": statement_cfads,
         "dscr_debt_capacity": _cell(bank.get("dscr_debt_capacity_keur"), "keur", "DSCR debt capacity is not persisted for this Run."),
@@ -349,7 +355,7 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
             "note": "Numerical convergence of the solver is not credit feasibility: a Run can converge with a DSCR below 1.0x."},
         "min_dscr": _cell(rs.get("min_dscr"), "x", "Minimum DSCR not persisted."),
         "avg_dscr": _cell(rs.get("avg_dscr"), "x", "Average DSCR not persisted."),
-        "target_dscr": _cell(repayment["required_cover"] if repayment else rs.get("target_dscr") if rs.get("target_dscr") is not None else debt_summary.get("target_dscr"), "x",
+        "target_dscr": _cell(rs.get("target_dscr") if rs.get("target_dscr") is not None else debt_summary.get("target_dscr"), "x",
                              "Sizing target DSCR not persisted."),
         "min_llcr": _cell(rs.get("min_llcr") if rs.get("min_llcr") is not None else debt_summary.get("min_llcr"), "x",
                           str(debt_summary.get("llcr_unavailable_reason") or "Minimum LLCR is not persisted with this Run (no discount basis).")),

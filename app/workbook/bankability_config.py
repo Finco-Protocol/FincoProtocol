@@ -144,14 +144,14 @@ def workspace_fees_editable(pi, ws):
 def assert_materialized_fee_authority(pi, raw):
     """The checks that every calculation makes on the saved configuration before it starts."""
     config = parse_config(raw)
-    if config.get("repayment") is not None and not _requests_full_term(pi):
-        raise ValueError(FULL_TERM_CLOSED)        # apply_config leaves the usual repayment when the method is closed: never run that instead
+    if config.get("repayment") is not None:
+        assert_released_for_save(config)
     if config.get("fees") is not None and not fees_editable(pi):
         raise ValueError("Materialized CAPEX or explicit construction pricing owns fees. Remove the bankability fee override before Run.")
 
 
 def assert_released_for_save(config):
-    """A method that is closed is not stored anew."""
+    """A method that is closed is not stored anew and not run."""
     from app.workbook.calculation_methods import FULL_TERM_REPAYMENT_ACTIVATION_ENABLED
     if config.get("repayment") is not None and not FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
         raise ValueError(FULL_TERM_CLOSED)
@@ -231,12 +231,13 @@ def apply_config(pi, raw, *, project_type=None):
             dsrf_commitment_keur=reserve["commitment_keur"], dsrf_commitment_fee_rate_pa=reserve["fee_pct"] / 100,
             dsrf_fee_expires_at_senior_maturity=True)
     if config.get("repayment") is not None:
-        from app.workbook.calculation_methods import full_term_repayment_available
+        if project_type not in ("Solar", "Wind"):
+            raise ValueError("The same cover until the last date is available for Solar and Wind only.")
         if fin.debt_sizing_mode != DebtSizingMode.FLAT_DSCR_SCULPTED:
             raise ValueError("The same cover until the last date needs DSCR sculpting.")
-        if full_term_repayment_available(project_type):
-            fin = replace(fin, debt_sizing_mode=DebtSizingMode.GEARING_CAP, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
-                          gearing_cap_repayment_method=GearingCapRepaymentMethod.DSCR_SCULPTED)
+        # Also while the method is closed: the project opens, and every calculation refuses the request instead of using another method.
+        fin = replace(fin, debt_sizing_mode=DebtSizingMode.GEARING_CAP, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
+                      gearing_cap_repayment_method=GearingCapRepaymentMethod.SAME_COVER_FULL_TERM)
     result = replace(pi, financing=fin)
     if reserve is not None:
         assert_selection_realised(requested, result.financing, result.capex)

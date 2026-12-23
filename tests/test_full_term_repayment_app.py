@@ -1,11 +1,16 @@
 """The choice of the repayment plan in the real application: saved, run, shown, exported; closed by default."""
 from __future__ import annotations
 
+import csv
 from io import BytesIO
 
 import pytest
 from openpyxl import load_workbook
 
+from app.persistence.run_history_repository import get_run_history_entry
+from app.services.export_service import (
+    build_institutional_workbook_export, build_runtime_summary_csv_export, resolve_export_authority)
+from app.v2.debt_metrics_projection import build_debt_metrics
 from app.workbook import calculation_methods as methods
 from tests.model_mutation_csrf import post_valid_mutation
 from tests.run_clone_csrf import post_valid_csrf
@@ -20,6 +25,10 @@ JSON = {"x-finco-react-request": "1", "accept": "application/json"}
 @pytest.fixture
 def opened(monkeypatch):
     monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", True)
+
+
+def _file(build, record):
+    return build("generic_solar_reference", safe_project=record.project_code, project_record=record, user_id=record.user_id)
 
 
 def _view(env, record):  # noqa: F811
@@ -49,7 +58,13 @@ def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch):  #
     assert usual["repayment"]["payoff_status"] == "EXTINGUISHED_BEFORE_CONTRACTUAL_MATURITY"
     assert full["repayment"]["actual_payoff_date"] == full["repayment"]["contractual_maturity_date"]
     assert {e.integrity_evidence["digest"] for e in history(record)} and len(history(record)) == 2
-    assert full_ws.last_runtime_summary["target_dscr"] == pytest.approx(full["repayment_method"]["cover_used"], abs=1e-3)
+    assert full_ws.last_runtime_summary["target_dscr"] == 1.2                                 # what the lender asks for, everywhere
+    kept = history(record)[-1].integrity_evidence["senior_debt"]["periods"] + history(record)[0].integrity_evidence["senior_debt"]["periods"]
+    assert {round(p["target_dscr"], 9) for p in kept if p["debt_service"]} == {1.2}
+    metrics = next(r for r in build_debt_metrics(get_run_history_entry(record.user_id, record.project_id, history(record)[-1].history_id))["covenant_table"]
+                   if r["id"] == "SIZING_TARGET")
+    assert metrics["required"]["v"] == 1.2
+    assert metrics["actual"]["v"] == pytest.approx(full["repayment_method"]["cover_used"], abs=1e-6)
 
     # what the lender sees: the limit, what the lender asks for and the cover used are three different things
     credit = env.client.get("/v2/model-react/analysis/credit-decision", params={"project": record.project_code}, headers=JSON)
@@ -64,9 +79,21 @@ def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch):  #
     assert rows["Repayment method"] == "SAME_COVER_FULL_TERM_V1" and rows["Cover the lender asks for"] == 1.2
     assert rows["Cover used for the repayment plan"] == pytest.approx(full["repayment_method"]["cover_used"])
 
+    # the files that calculate again show the same plan as the Run
+    summary = _file(build_runtime_summary_csv_export, record)
+    figures = {row["metric"]: row["value"] for row in csv.DictReader(summary.bytes_data.decode("utf-8-sig").splitlines())}
+    assert float(figures["equity_irr"]) == pytest.approx(full_ws.last_runtime_summary["equity_irr"], abs=1e-9)
+    assert float(figures["avg_dscr"]) == pytest.approx(full_ws.last_runtime_summary["avg_dscr"], abs=1e-3)
+    assert not _file(build_institutional_workbook_export, record).has_error()
+
     # the release closes: the project opens, its Run stays, a new Run is refused with the way out
     monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", False)
     assert _view(env, record)["full_term_repayment"] is False
+    for build in (build_runtime_summary_csv_export, build_institutional_workbook_export):
+        answer = _file(build, record)
+        assert answer.status_code == 400 and "not available now" in answer.error_content
+    with pytest.raises(ValueError, match="not available now"):                                # the source of the Excel download
+        resolve_export_authority(record, record.user_id)
     refused = post_valid_csrf(env.client, "/v2/workbook/run", headers={"HX-Request": "true"},
                               data=dict(project=record.project_code, **_workbook_tokens(env, record.project_code)))
     assert "not available now" in refused.text and len(history(record)) == 2

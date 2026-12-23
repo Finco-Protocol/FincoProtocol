@@ -58,6 +58,8 @@ _RULES = (
     ("FULL_TERM_COVER_NOT_POSSIBLE", "FAIL_CLOSED_REFUSAL", _DEBT,
      "The loan cannot be repaid with the same cover until its last date: in some periods the cash at that cover pays only the interest.",
      "Choose the usual repayment in Bankability, section D, then Run again."),
+    ("FULL_TERM_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "Repayment with the same cover until the last date is chosen, and it is not available now.",
+     "Choose the usual repayment in Bankability, section D, then Run again."),
     ("FULL_TERM_NO_LOAN", "FAIL_CLOSED_REFUSAL", _DEBT, "The gearing limit leaves no loan, so there is nothing to repay until a last date.",
      "Choose the usual repayment in Bankability, section D, then Run again."),
     ("FULL_TERM_", "FAIL_CLOSED_REFUSAL", _DEBT,

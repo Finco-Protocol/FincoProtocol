@@ -4,6 +4,9 @@ Today a loan that the gearing limit keeps below what the cash could carry is rep
 years before its last date. This method keeps the loan limit and raises the cover, by one common factor, until the last payment falls
 on the contractual date. Every calculation is an ordinary run of the existing engine with that cover: loan, interest, tax, reserve,
 fees and owners' funding settle together. Nothing is changed when the required cover is what limits the loan.
+
+The request is a value of its own in the inputs (``SAME_COVER_FULL_TERM``). Only ``run_full_term`` understands it; the loan solver refuses it,
+so no path can answer it with another method.
 """
 from __future__ import annotations
 
@@ -43,7 +46,8 @@ class FullTermRepayment:
     """What the method did; ``limit`` says what decided the size of the loan."""
 
     limit: str                          # GEARING or COVER
-    required_cover: float
+    required_cover: float               # the lowest one when the lender asks for a cover by period
+    required_cover_highest: float
     cover_factor: float                 # 1.0 when the required cover limits the loan
     loan_keur: float
     capacity_at_required_cover_keur: float
@@ -56,13 +60,13 @@ class FullTermRepayment:
         return self.required_cover * self.cover_factor
 
     def as_dict(self) -> dict[str, Any]:
-        return dc.asdict(self) | {"cover_used": self.cover_used}
+        return dc.asdict(self) | {"cover_used": self.cover_used, "cover_used_highest": self.required_cover_highest * self.cover_factor}
 
 
 def requests_full_term(project_inputs: Any) -> bool:
     fin = project_inputs.financing
     return (fin.debt_sizing_mode is DebtSizingMode.GEARING_CAP
-            and fin.gearing_cap_repayment_method is GearingCapRepaymentMethod.DSCR_SCULPTED)
+            and fin.gearing_cap_repayment_method is GearingCapRepaymentMethod.SAME_COVER_FULL_TERM)
 
 
 def _with_factor(project_inputs: Any, factor: float) -> Any:
@@ -90,10 +94,20 @@ def _peak_at_full_term(result: Any, applied: Any) -> float:
     return max([max(0.0, cash[i]) / cover * part for i, cover, part in zip(periods, covers, parts)][1:], default=0.0)
 
 
+def _with_limits(result: Any, at_required: float) -> Any:
+    """The finished run with the limits that decided the loan. At the raised cover both limits meet by construction, which says nothing."""
+    fin = result.financing_result
+    model = fin.project_model_result
+    senior = model.senior_debt
+    senior = dc.replace(senior, binding_constraint="GEARING", diagnostics=dict(senior.diagnostics) | {
+        "binding_constraint": "GEARING", "dscr_debt_capacity_keur": at_required})
+    return dc.replace(result, financing_result=dc.replace(
+        fin, binding_senior_constraint="GEARING", dscr_debt_capacity_keur=at_required,
+        project_model_result=dc.replace(model, senior_debt=senior)))
+
+
 def _require_whole_term(result: Any) -> None:
     senior = result.financing_result.project_model_result.senior_debt
-    if senior.senior_debt_closing_keur[-1] != 0.0:
-        raise FullTermRepaymentError("FULL_TERM_LOAN_NOT_REPAID", f"{senior.senior_debt_closing_keur[-1]:.9f} kEUR stays after the last date")
     if senior.senior_principal_keur[-1] <= PRINCIPAL_TOLERANCE_KEUR:
         raise FullTermRepaymentError(
             "FULL_TERM_COVER_NOT_POSSIBLE", "in some periods the cash at this cover pays interest only, so one cover cannot reach the last date")
@@ -113,14 +127,15 @@ def run_full_term(
         raise FullTermRepaymentError("FULL_TERM_FIXED_LOANS", "loans with their own amounts are not worked out again")
     if policy.shl_maturity_authority != SHL_MATURITY_POLICY_CANONICAL:
         raise FullTermRepaymentError("FULL_TERM_POLICY_NOT_SUPPORTED", "another rule for the end of the shareholder loan is requested")
-    required = project_inputs.financing.target_dscr
+    asked = project_inputs.financing.senior_sculpting_config.target_dscr_schedule or (project_inputs.financing.target_dscr,)
+    required = min(asked), max(asked)
     start = _with_factor(project_inputs, 1.0)
     result, applied, evidence = run_with_generic_financing_policy(start, run, policy)
     capacity, cap = _capacities(result)
     at_required, runs = capacity, 1
     if capacity <= cap:
         loan = result.financing_result.project_model_result.senior_debt.debt_size_keur
-        return result, applied, evidence, FullTermRepayment("COVER", required, 1.0, loan, at_required, capacity - cap, runs)
+        return result, applied, evidence, FullTermRepayment("COVER", *required, 1.0, loan, at_required, capacity - cap, runs)
     if cap <= 0.0:
         raise FullTermRepaymentError("FULL_TERM_NO_LOAN", "the gearing limit leaves no loan to repay")
 
@@ -130,6 +145,9 @@ def run_full_term(
     shortening = 0.0
     funding = evidence.initial_dsra_funding_keur * cap / capacity
     x_next = cap / capacity / _FIRST_STEP
+    if x_next >= 1.0:                  # never try a cover below the required one
+        x_next = (1.0 + cap / capacity) / 2.0
+    aim = _AIM_KEUR
     while runs < MAX_RUNS:
         inputs = _with_factor(project_inputs, 1.0 / x_next)
         applied, construction_on, dsra_on = apply_generic_financing_policy(inputs, policy, initial_dsra_keur=funding)
@@ -139,25 +157,31 @@ def run_full_term(
         needed = _peak_forward_debt_service_keur(result) * reserve_months if dsra_on else funding
         x, gap = x_next, capacity - cap
         if 0.0 <= gap <= CAPACITY_TOLERANCE_KEUR and abs(needed - funding) <= policy.dsra_tolerance_keur:
-            _require_whole_term(result)
-            loan = result.financing_result.project_model_result.senior_debt.debt_size_keur
-            evidence = FinancingPolicyEvidence(POLICY_AUTHORITY, construction_on, dsra_on, funding if dsra_on else 0.0, runs if dsra_on else 0,
-                                               abs(needed - funding))
-            return result, applied, evidence, FullTermRepayment("GEARING", required, 1.0 / x, loan, at_required, gap, runs)
+            if result.financing_result.project_model_result.senior_debt.senior_debt_closing_keur[-1] == 0.0:
+                _require_whole_term(result)
+                loan = result.financing_result.project_model_result.senior_debt.debt_size_keur
+                evidence = FinancingPolicyEvidence(POLICY_AUTHORITY, construction_on, dsra_on, funding if dsra_on else 0.0,
+                                                   runs if dsra_on else 0, abs(needed - funding))
+                return _with_limits(result, at_required), applied, evidence, FullTermRepayment(
+                    "GEARING", *required, 1.0 / x, loan, at_required, gap, runs)
+            # Too near to the limit: the last payment does not clear the loan exactly. Look a little further from it.
+            aim = min(aim + _AIM_KEUR / 2.0, CAPACITY_TOLERANCE_KEUR * 0.9)
         slope = capacity / x
-        step = (gap - _AIM_KEUR) / slope
+        step = (gap - aim) / slope
         if dsra_on:
             # A payment is cash / cover: the reserve for the next cover follows from the largest payment at this one. While the limit still
             # shortens the last payment, that payment is read as it will be at the cover sought.
             full = _peak_at_full_term(result, applied) * reserve_months * (1.0 - step / x)
             if gap > 0.0:              # by how much the small distance kept from the limit shortens the last payment
                 shortening = max(0.0, _peak_at_full_term(result, applied) * reserve_months - needed) / gap
-            full -= shortening * _AIM_KEUR
-            x_next = x - (gap - _AIM_KEUR - share * (full - funding)) / slope
+            full -= shortening * aim
+            x_next = x - (gap - aim - share * (full - funding)) / slope
             funding = full
         else:
             x_next = x - step
-        if not 0.0 < x_next < 1.0:
+        if x_next >= 1.0:
+            x_next = (1.0 + x) / 2.0
+        if x_next <= 0.0:
             raise FullTermRepaymentError("FULL_TERM_COVER_NOT_FOUND", "no cover above the required one repays the loan on its last date")
     raise FullTermRepaymentError("FULL_TERM_COVER_NOT_FOUND", f"no cover was found in {MAX_RUNS} calculations")
 

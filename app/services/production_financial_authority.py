@@ -586,9 +586,12 @@ def run_clean_production(
     from app.workbook.calculation_methods import return_dates_policy, terminal_cash_policy
     terminal_cash = terminal_cash_policy(project_type)      # None while the method is not released
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
-    from app.workbook.calculation_methods import full_term_repayment_available
+    from app.workbook import calculation_methods
     from financial_engine.financing.full_term_repayment import FULL_TERM_METHOD_ID, requests_full_term, run_full_term
-    full_term = full_term_repayment_available(project_type) and requests_full_term(effective_inputs)
+    full_term = requests_full_term(effective_inputs)        # the request is in the inputs, so every caller gets this method or a refusal
+    if full_term and not calculation_methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
+        from app.workbook.bankability_config import FULL_TERM_CLOSED
+        raise CleanProductionRunUnavailable(reason_code="FULL_TERM_CLOSED", detail=FULL_TERM_CLOSED)
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
