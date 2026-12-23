@@ -231,3 +231,8 @@ body:has(.wsf) { margin: 0; }
 .finco-root .wsf .wf-status { font-size: 14px; }
 .finco-root .wsf .fm-theme-select-caption { font-size: 13px; }
 .finco-root .wsf .wsf-page .dm-dot { font-size: 12px; }
+/* Funding on a narrow screen: groups of fields and lists may get narrower than their longest text. */
+.wsf .fin-workflow,.wsf .fin-page{grid-template-columns:minmax(0,1fr)}
+.wsf .fin-basic-grid,.wsf .fin-basic-grid>*,.wsf .fin-sponsor-panel{min-width:0}
+.wsf fieldset{min-inline-size:0;max-width:100%}
+.wsf select,.wsf input{max-width:100%}
