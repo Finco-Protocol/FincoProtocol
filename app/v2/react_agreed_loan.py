@@ -24,7 +24,7 @@ ASSUMPTIONS = (
     "The reserve pays only the bank. It is not released to the owners while the bank is owed anything.",
     "Late amounts carry no interest and no penalty. This is an assumption of this analysis, not a term of the loan.",
     "The owners do not add money. They receive nothing while something is owed, the reserve is short or cover is below the payout limit.",
-    "A shareholder loan that is short on its repayment date is repaid from later cash before anything is paid to equity.",
+    "A shareholder loan that is short on its repayment date is repaid from later cash before anything is paid to equity, without interest after that date.",
     "Loan interest is deducted from tax in the period in which it is due, also when it is paid late or not at all.",
     "Cover (DSCR) is the cash of the period divided by what is due in it, whether or not it was paid.",
 )
@@ -49,7 +49,7 @@ async def react_agreed_loan_runs(request: Request, project: str):
         return refused
     from app.persistence.run_history_repository import RunHistoryError, get_run_history
     from app.persistence.workspace_repository import get_workspace_state
-    from app.services.agreed_loan_service import DRIVERS, MAX_CASES, MAX_CHANGE_PCT, inputs_are_kept
+    from app.services.agreed_loan_service import DRIVERS, MAX_CASES, MAX_CHANGE_PCT, has_loan_record, inputs_are_kept
     from app.v2.react_analysis import _fail, _json
 
     try:
@@ -60,7 +60,7 @@ async def react_agreed_loan_runs(request: Request, project: str):
     return _json({
         "ok": True,
         "runs": [{"history_id": e.history_id, "ran_at": e.ran_at, "scenario": e.active_scenario_name or "Base Case",
-                  "usable": ws is not None and inputs_are_kept(ws, owner, e)} for e in entries],
+                  "usable": ws is not None and has_loan_record(e) and inputs_are_kept(ws, owner, e)} for e in entries],
         "drivers": [{"key": k, "label": d["label"], "default_levels": list(d["levels"])} for k, d in DRIVERS.items()],
         "limits": {"max_cases": MAX_CASES, "max_change_pct": MAX_CHANGE_PCT}, "assumptions": list(ASSUMPTIONS),
     })

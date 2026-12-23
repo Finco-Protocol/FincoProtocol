@@ -256,6 +256,23 @@ def test_a_short_shareholder_loan_is_repaid_before_anything_goes_to_equity(matur
         assert case.owner_loan_late_keur > 1 and "OWNER_LOAN" in case.problems and not case.is_complete
 
 
+@pytest.mark.parametrize("level", [-20.0, -35.0])
+def test_a_loan_repaid_from_surplus_cash_follows_the_same_rule_after_its_last_date(level):
+    """No interest after the last date, whichever way the shareholder loan is repaid."""
+    project = _fin(pf.create_generic_solar_reference(), gearing_ratio=.5, share_capital_keur=500.0, shl_maturity_period_index=43)
+    clean = run_clean_production(project, project_type="solar")
+    run, inputs = clean.g2c_result, clean.project_inputs
+    require_run_reproduced(run_agreed_loan_case(run, inputs), run)
+    case = run_agreed_loan_case(run, inputs, changed_inputs=changed_inputs(inputs, "price", level))
+    owners = [o for o in case.owners if not o.is_construction]
+    assert case.owner_loan_late_keur > 1000 and "OWNER_LOAN" in case.problems
+    assert all(o.loan_interest_received_keur == 0 for o in owners if o.period_index > 43)
+    before = {p.period_index: p.ebitda_keur for p in run.financing_result.project_model_result.periods}
+    own = replay(run, inputs, {row[0]: row[2] - row[3] - before[row[0]] for row in case.operating}, last_date=43)
+    for r, o, mine in zip(case.rows, owners, own, strict=True):
+        assert (r.cfads_keur, o.loan_closing_keur, o.distribution_keur) == pytest.approx((mine["cfads"], mine["loan"], mine["equity"]), abs=1e-5)
+
+
 def test_a_run_whose_own_shareholder_loan_is_short_is_refused():
     clean = run_clean_production(_bullet(pf.create_generic_solar_reference(), shl_maturity_period_index=36), project_type="solar")
     with pytest.raises(AgreedLoanError, match="AGREED_LOAN_OWNER_LOAN_SHORT_IN_RUN"):

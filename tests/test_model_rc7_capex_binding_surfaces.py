@@ -27,6 +27,9 @@ BINDS = {
     # Owners' money against the cost lines before a Save: proven in tests/test_b2_one_save.py (the months reach the check; months that
     # cannot be bound leave the refusal in place)
     "app/v2/react_equity_shl.py": "apply_snapshot_profiles",
+    # The agreed loan (closed) rebuilds the inputs of a saved Run and must give every stored figure again; the months are proven in
+    # tests/test_agreed_loan_app.py (a Run with monthly costs is accepted and its first case equals it)
+    "app/services/agreed_loan_service.py": "svc.materialise_financing(basis",
     # Fixed Solar preview owns its financing dates, not the monthly CAPEX profile. The refusal is tested below.
     "app/v2/solar_stack_review.py": "SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED",
 }

@@ -8,7 +8,6 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from financial_engine.shl.contracts import ShlRepaymentMode
 
 
 def owner_loan_of_run(project_inputs: Any, model_result: Any, financing: Any, senior_last_period_index: int | None) -> Any:
@@ -79,19 +78,19 @@ def owner_loan_of_run(project_inputs: Any, model_result: Any, financing: Any, se
 
 
 def repay_late_balance(schedule: Any, owner_loan: Any, available_by_period: dict[int, float]) -> Any:
-    """A loan with one repayment date that is short on it: later cash repays the rest before anything goes to equity.
+    """A shareholder loan that is short on its last date: later cash repays the rest before anything goes to equity.
 
-    The engine's schedule stops at that date and leaves the balance open. The late part carries no interest, like the late amounts of the
-    bank loan. A loan repaid from surplus cash needs nothing here; its schedule goes on by itself.
+    One rule for every form of repayment: the late part carries no interest, like the late amounts of the bank loan. The engine's schedule
+    either stops at that date (one repayment date) or goes on with interest (repaid from surplus cash); both are replaced after it.
     """
-    if owner_loan.repayment_mode != ShlRepaymentMode.BULLET:
-        return schedule
     opening, principal = list(schedule.shl_opening_keur), list(schedule.shl_principal_keur)
     service, closing = list(schedule.shl_debt_service_keur), list(schedule.shl_closing_keur)
+    gross, cash, added = (list(getattr(schedule, f"shl_{name}_interest_keur")) for name in ("gross", "cash", "pik"))
     late = None
     for n, period in enumerate(schedule.period_indices):
         if late is not None:
             opening[n] = late
+            gross[n] = cash[n] = added[n] = 0.0
             principal[n] = service[n] = min(late, available_by_period.get(period, 0.0))
             late = closing[n] = late - principal[n]
         elif period == owner_loan.maturity_period_index and closing[n] > 0.0:
@@ -99,7 +98,8 @@ def repay_late_balance(schedule: Any, owner_loan: Any, available_by_period: dict
     if late is None:
         return schedule
     return dataclasses.replace(schedule, shl_opening_keur=tuple(opening), shl_principal_keur=tuple(principal),
-                               shl_debt_service_keur=tuple(service), shl_closing_keur=tuple(closing))
+                               shl_debt_service_keur=tuple(service), shl_closing_keur=tuple(closing), shl_gross_interest_keur=tuple(gross),
+                               shl_cash_interest_keur=tuple(cash), shl_pik_interest_keur=tuple(added))
 
 
 __all__ = ["owner_loan_of_run", "repay_late_balance"]

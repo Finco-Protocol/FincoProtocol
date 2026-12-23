@@ -15,7 +15,7 @@ _COVER, _PCT = '0.000"x"', "0.00%"
 _HEAD, _FAILED = PatternFill("solid", fgColor="E8EDF3"), PatternFill("solid", fgColor="FBE3E1")
 OUTCOMES = {
     "NO_LOAN": "No loan", "PAID_ON_TIME": "Paid on time", "PAID_WITH_RESERVE": "Paid on time, reserve used",
-    "LATE_THEN_SETTLED": "Paid late, settled before the last date", "SETTLED_AFTER_MATURITY": "Paid late, settled after the last date",
+    "LATE_THEN_SETTLED": "Paid late, settled by the last date", "SETTLED_AFTER_MATURITY": "Paid late, settled after the last date",
     "UNPAID": "Not fully paid",
 }
 PROBLEMS = {"BANK_LOAN": "bank loan paid late or not fully", "OPERATION": "operating shortfall", "TAX": "tax due after the last period",

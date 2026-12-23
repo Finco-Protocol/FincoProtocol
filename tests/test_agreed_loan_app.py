@@ -142,6 +142,49 @@ def test_a_scenario_run_uses_the_inputs_of_that_run(env, opened):  # noqa: F811
         assert not next(r for r in _get(env, record, "/runs").json()["runs"] if r["history_id"] == fresh["history_id"])["usable"]
 
 
+def test_a_scenario_put_away_or_damaged_closes_its_own_run_only(env, opened):  # noqa: F811
+    from app.persistence.db import get_connection
+    from app.persistence.scenarios_repository import archive_scenario
+    record = env.create("solar")
+    base = run(env, record)[0]
+    assert base is not None
+    first = history(record)[0].history_id
+    away = _scenario(env, record, "Put away", {})
+    run(env, record)
+    with get_connection() as connection:                   # an unreadable scenario record
+        connection.execute("UPDATE scenarios SET overrides_json = '{broken' WHERE scenario_id = ?", (away.scenario_id,))
+        connection.commit()
+    listing = _get(env, record, "/runs")
+    assert listing.status_code == 200
+    usable = {r["scenario"]: r["usable"] for r in listing.json()["runs"]}
+    assert usable["Put away"] is False and sum(usable.values()) == 1
+    newest = history(record)[-1].history_id
+    refused = _get(env, record, run=newest, levels="0,-10")
+    assert (refused.status_code, refused.json()["code"]) == (422, "AGREED_LOAN_INPUTS_NOT_KEPT")
+    assert _get(env, record, run=first, levels="0").status_code == 200
+    with get_connection() as connection:
+        connection.execute("UPDATE scenarios SET overrides_json = '{}' WHERE scenario_id = ?", (away.scenario_id,))
+        connection.commit()
+    again = {r["scenario"]: r["usable"] for r in _get(env, record, "/runs").json()["runs"]}
+    assert again["Put away"] is True
+    assert archive_scenario("decision-user", away.scenario_id)          # nothing else changed
+    assert {r["scenario"]: r["usable"] for r in _get(env, record, "/runs").json()["runs"]}["Put away"] is False
+
+
+def test_a_run_with_costs_by_month_gives_its_own_figures_again(env, opened):  # noqa: F811
+    from tests.test_model_react_rcm_capex_profile_v1 import _profile
+    record = env.create("solar")
+    usual, _ = run(env, record)
+    _profile(record)
+    monthly, _ = run(env, record)
+    assert monthly.last_runtime_summary["sponsor_irr"] != usual.last_runtime_summary["sponsor_irr"]
+    entry = history(record)[-1]
+    answer = _get(env, record, run=entry.history_id, levels="0,-10")
+    assert answer.status_code == 200, answer.text[:400]
+    zero = answer.json()["result"]["cases"][0]["summary"]
+    assert zero["sponsor_irr"] == pytest.approx(entry.integrity_evidence["sponsor"]["reported"]["total_sponsor_xirr"], abs=1e-9)
+
+
 def test_an_input_that_shows_only_in_a_changed_case_is_not_taken_from_another_state(env, opened):  # noqa: F811
     """The years for which losses can be used change nothing in this Run, only in a weak case. Its stored figures cannot show the difference."""
     from dataclasses import replace

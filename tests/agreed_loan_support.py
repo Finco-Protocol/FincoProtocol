@@ -128,10 +128,11 @@ def year_shares(start, end):
             for y in range(start.year, end.year + 1) if min(end, date(y + 1, 1, 1)) > max(start, date(y, 1, 1))}
 
 
-def replay(run, inputs, change_by_period, bullet=None):
+def replay(run, inputs, change_by_period, bullet=None, last_date=None):
     """The project's cash after ``change_by_period`` (kEUR of EBITDA), on the same loan, without the product's method.
 
-    ``bullet``: period of the only repayment of the owner loan. Taken from the Run: operating profit, taxable profit per year, loan schedule, reserve targets and owner-loan terms.
+    ``bullet``: period of the only repayment of the owner loan. ``last_date``: period after which nothing accrues on a late owner loan.
+    Taken from the Run: operating profit, taxable profit per year, loan schedule, reserve targets and owner-loan terms.
     """
     fin = run.financing_result
     model = fin.project_model_result
@@ -195,7 +196,7 @@ def replay(run, inputs, change_by_period, bullet=None):
             low = due[n] > 0 and cfads / due[n] < limit
             stop = owed > 0 or shortfall > 0 or (n <= last and (reserve < targets[n] - 1e-9 or low))
             held, pool = (pool, 0.0) if stop else (0.0, pool)
-            accrued = balance * rate * fraction[n] if bullet is None or axis[n] <= bullet else 0.0      # nothing accrues on the late part
+            accrued = balance * rate * fraction[n] if axis[n] <= (bullet or last_date or axis[-1]) else 0.0      # nothing accrues on the late part
             to_interest = min(pool, accrued)
             may_repay = axis[n] >= bullet if bullet is not None else first_principal is not None and axis[n] >= first_principal
             to_principal = min(pool - to_interest, balance + accrued - to_interest) if may_repay else 0.0

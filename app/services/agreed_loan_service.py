@@ -252,13 +252,29 @@ def _as_run(ws: Any, entry: Any) -> Any:
 
 
 def inputs_are_kept(ws: Any, owner: str, entry: Any) -> bool:
-    """True when the kept snapshot, today's cost lines and today's scenario still have the identity stored with the Run."""
-    from app.workbook.workbook_identity import assemble_for_workspace
+    """True when the kept snapshot, today's cost lines and today's scenario still have the identity stored with the Run.
+
+    A Run whose scenario was put away or cannot be read is not usable; the other Runs of the project stay so.
+    """
+    from app.persistence.scenarios_repository import get_scenario
+    from app.workbook.workbook_identity import WorkbookIdentityError, assemble_for_workspace
 
     if not ws.last_runtime_snapshot or not entry.composite_hash:
         return False
-    identity = assemble_for_workspace(_as_run(ws, entry), user_id=owner, project_id=ws.project_id, workbook_version="")
+    try:
+        if entry.last_runtime_scenario_id:
+            scenario = get_scenario(scenario_id=entry.last_runtime_scenario_id, user_id=owner)
+            if scenario is None or scenario.archived or scenario.project_id != ws.project_id:
+                return False
+        identity = assemble_for_workspace(_as_run(ws, entry), user_id=owner, project_id=ws.project_id, workbook_version="")
+    except (WorkbookIdentityError, ValueError):
+        return False
     return identity.composite_hash == entry.composite_hash
+
+
+def has_loan_record(entry: Any) -> bool:
+    evidence = entry.integrity_evidence or {}
+    return bool((evidence.get("senior_debt") or {}).get("periods") and evidence.get("digest"))
 
 
 def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
@@ -322,7 +338,7 @@ def load_saved_run(*, record: Any, owner: str, ws: Any, history_id: str) -> Save
     if entry is None:
         raise AgreedLoanRefusal("AGREED_LOAN_RUN_NOT_FOUND", "Choose a saved Run of this project.")
     evidence = dict(entry.integrity_evidence or {})
-    if not (evidence.get("senior_debt") or {}).get("periods") or not evidence.get("digest"):
+    if not has_loan_record(entry):
         raise AgreedLoanRefusal("AGREED_LOAN_SCHEDULE_INCOMPLETE", _SENTENCES["AGREED_LOAN_SCHEDULE_INCOMPLETE"])
     if evidence_digest(evidence) != evidence["digest"]:
         raise AgreedLoanRefusal("AGREED_LOAN_RUN_DAMAGED", "The stored record of this Run does not match its own checksum.")
