@@ -38,6 +38,13 @@ def opened(monkeypatch):
     monkeypatch.setattr(methods, "BESS_CALENDAR_V2_ACTIVATION_ENABLED", True)
 
 
+@pytest.fixture
+def connected(monkeypatch):
+    """What an owner-approved change of the engine source would do: the Run asks the module that knows both methods."""
+    from financial_engine import bess
+    monkeypatch.setattr(bess, "operating_evidence", operating_evidence)
+
+
 def axis(cod, years):
     """The full dated calendar: operation ends on the day before the anniversary of its start."""
     return tuple(PeriodEngine(cod - relativedelta(months=12), 12, years, 0, cod_date=cod,
@@ -212,7 +219,7 @@ def test_an_old_battery_project_runs_with_the_same_digits_while_the_method_is_op
         k: v for k, v in kpis.items() if isinstance(v, (int, float))}
 
 
-def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_its_hours(released, opened):  # noqa: F811
+def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_its_hours(released, opened, connected):  # noqa: F811
     from app.v2.react_compare import build_method_differences
     record = _prepare(released, "New hours")
     old, _ = run_storage(released, record)
@@ -243,6 +250,16 @@ def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_i
     assert "battery hours" in build_method_differences(runs)["method_differences"][0]
     shown = _projection(released, record)["evidence"]["periods"]
     assert shown[-1]["last_hour_utc"] == "2033-12-31T23:00:00Z"
+
+
+def test_an_opened_switch_alone_never_runs_a_plan_of_the_new_method(released, opened):  # noqa: F811
+    """The approved engine source is not changed here. Without the owner's change to it such a Run is refused and leaves nothing."""
+    record = _prepare(released, "Not connected")
+    p = _projection(released, record)
+    assert _set(released, record, json.loads(bess_config.with_last_day(json.dumps(p["contract"]))), p).status_code == 303
+    answer = run_confirmed(released, record.project_code)
+    assert "banner-error" in answer.text and "no result was produced" in answer.text
+    assert history(record) == []
 
 
 def test_the_file_shows_the_first_and_last_working_hour():
