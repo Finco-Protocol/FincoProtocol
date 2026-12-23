@@ -11,6 +11,7 @@ import re
 import threading
 import uuid
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -543,6 +544,83 @@ def test_new_years_and_the_plan_for_them_are_saved_together(storage):
     assert reply.status_code == 200, reply.text[:500]
     assert float(get_workspace_state(BESS_USER, record.project_id).draft_snapshot["horizon_years"]) == 8
     assert _projection(storage, record)["contract"]["configuration"]["end"] == dispatch["end"]
+
+
+def _plan_dates(env, record, **typed):  # noqa: F811
+    before = everything()
+    reply = env.client.get("/v2/model-react/bess/plan-dates", params={"project": record.project_code, **typed})
+    assert everything() == before and get_run_history(BESS_USER, record.project_id) == []      # a preview, never a Save or a Run
+    return reply
+
+
+def _dated(env, record, years):  # noqa: F811
+    """A saved plan for ``years`` years."""
+    page = _projection(env, record)
+    contract, plan = page["contract"], _plan_dates(env, record, horizon_years=years).json()
+    config = contract["configuration"]
+    config.update(plan["required"])
+    parts = {"bess_contract": (json.dumps(contract, separators=(",", ":")), page["save"]["contracts_base_token"])}
+    reply = env.client.post(URL, json=body(env.client, record, parts, cells=[{"field_id": "project_setup.technical.horizon_years", "value": str(years)}]))
+    assert reply.status_code == 200, reply.text[:400]
+    return _projection(env, record)
+
+
+def test_other_years_are_shown_against_the_saved_plan_and_nothing_is_stored(storage):
+    record = storage_project(storage, "Battery dates")
+    config = _dated(storage, record, 6)["contract"]["configuration"]
+    same = _plan_dates(storage, record).json()
+    assert not same["changed"] and same["added"] == same["removed"] == [] and same["present"] == same["required"] == {"start": config["start"], "end": config["end"]}
+    longer = _plan_dates(storage, record, horizon_years="8").json()
+    assert longer["mode"] == "daily" and longer["changed"] and not longer["blocked"] and longer["years"] == 8
+    assert longer["added"] == [{"start": config["end"], "end": longer["required"]["end"], "hours": longer["hours"]["required"] - longer["hours"]["present"]}]
+    assert longer["hours"]["kept"] == longer["hours"]["present"] and longer["removed"] == []
+    assert len(longer["periods"]) == 16 and sum(p["hours"] for p in longer["periods"]) == longer["hours"]["required"]
+    assert sum(p["kept"] for p in longer["periods"]) == longer["hours"]["kept"]
+    shorter = _plan_dates(storage, record, horizon_years="4").json()
+    assert shorter["added"] == [] and shorter["hours"]["kept"] == shorter["hours"]["required"]
+    assert shorter["removed"][0]["hours"] == shorter["hours"]["present"] - shorter["hours"]["required"]
+    # The proposed dates are the ones the Save accepts.
+    contract = copy.deepcopy(_projection(storage, record)["contract"])
+    contract["configuration"]["end"] = longer["required"]["end"]
+    contract["configuration"]["battery"]["useful_life_years"] = 8
+    parts = {"bess_contract": (json.dumps(contract), _projection(storage, record)["save"]["contracts_base_token"])}
+    reply = storage.client.post(URL, json=body(storage.client, record, parts, cells=[{"field_id": "project_setup.technical.horizon_years", "value": "8"}]))
+    assert reply.status_code == 200, reply.text[:400]
+    assert not _plan_dates(storage, record).json()["changed"]
+
+
+@pytest.mark.parametrize("typed, said", [({"horizon_years": "26"}, "at most 25 years"), ({"horizon_years": "2.5"}, "years of operation"), ({"horizon_years": "nan"}, "years of operation"),
+                                         ({"horizon_years": "inf"}, "years of operation"), ({"cod_date": "31.12.2030"}, "start of operation"), ({"construction_months": "0"}, "months of building")])
+def test_dates_that_cannot_be_used_are_refused_before_a_calendar_is_made(storage, typed, said):
+    record = storage_project(storage, "Battery bad dates")
+    reply = _plan_dates(storage, record, **typed)
+    assert reply.status_code == 422 and reply.json()["code"] == "BESS_PLAN_DATES_INVALID" and said in reply.json()["message"]
+
+
+def test_a_plan_with_a_price_for_every_hour_is_not_moved_to_other_dates(storage, monkeypatch):
+    """Its hours are never repeated, moved or cut in silence: the ones it does not have are counted, and the change is refused."""
+    from app.v2 import react_bess
+    record = storage_project(storage, "Battery hourly")
+    contract = _dated(storage, record, 6)["contract"]
+    config, first = contract["configuration"], datetime.fromisoformat(contract["configuration"]["start"])
+    stamp = lambda i: (first + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    rows = [{k: v for k, v in row.items() if k != "utc_hour"} for row in config["dispatch"]]
+    config.update(dispatch_mode="EXPLICIT_HOURLY", end=stamp(240), dispatch=[{**rows[i % 24], "timestamp": stamp(i)} for i in range(240)])
+    monkeypatch.setattr(react_bess, "_effective_raw", lambda ws, owner: json.dumps(contract))
+    plan = _plan_dates(storage, record).json()
+    assert plan["mode"] == "hourly" and plan["changed"] and plan["hours"]["kept"] == 240 and plan["added"][0]["start"] == stamp(240)
+    assert plan["hours"]["kept"] + plan["added"][0]["hours"] == plan["hours"]["required"] and "It has 240 of the" in plan["blocked"]
+
+
+def test_planned_stops_outside_the_new_dates_are_not_moved(storage, monkeypatch):
+    from app.v2 import react_bess
+    record = storage_project(storage, "Battery stops")
+    contract = _dated(storage, record, 6)["contract"]
+    end = datetime.fromisoformat(contract["configuration"]["end"])
+    contract["configuration"]["outages"] = [{"start": (end - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%SZ"), "end": (end - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ"), "source_ref": "service"}]
+    monkeypatch.setattr(react_bess, "_effective_raw", lambda ws, owner: json.dumps(contract))
+    assert "planned stops" in _plan_dates(storage, record, horizon_years="4").json()["blocked"]
+    assert not _plan_dates(storage, record, horizon_years="8").json()["blocked"]
 
 
 # ── 552-01, 552-05: the grid of scenarios is part of the new workspace only, and its own route still compares the whole project ──
