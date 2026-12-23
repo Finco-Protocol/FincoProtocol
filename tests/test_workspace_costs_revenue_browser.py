@@ -82,7 +82,9 @@ def test_running_costs_by_year_survive_other_pages_a_lost_reply_and_another_user
     row = cost_years(page)
     assert year_cell(row, 3).locator("input").input_value() == "31"
 
-    # the reply is lost after the server stored it
+    # the reply is lost after the server stored it; a decimal comma and a first year of 1 are stored in another form but are the same values
+    year_cell(row, 4).locator("input").fill("12,5")
+    row.locator("[data-cost-year-box^='f|']").fill("1")
     def lost(route):
         route.fetch()
         route.abort()
@@ -92,7 +94,7 @@ def test_running_costs_by_year_survive_other_pages_a_lost_reply_and_another_user
     page.unroute(YEARS_SAVE)
     page.locator("[data-check-now]").click()
     status(page, "Saved.")
-    assert [r["amount_keur"] for r in doc(record)["overrides"]] == [31.0]
+    assert [r["amount_keur"] for r in doc(record)["overrides"]] == [31.0, 12.5]
 
     # someone else stores another amount for the same year: both are shown and the user chooses
     year_cell(row, 3).locator("input").fill("40")
@@ -109,6 +111,61 @@ def test_running_costs_by_year_survive_other_pages_a_lost_reply_and_another_user
     status(page, "Saved.")
     assert doc(record)["overrides"][0]["amount_keur"] == 40.0
     assert axe_violations(page) == []
+
+
+def test_running_costs_show_the_years_of_operation_and_name_an_amount_after_the_end(opened, live_server):  # noqa: F811
+    context, page, record = opened()
+    horizon = int(float(stored(record)["horizon_years"]))
+    row = cost_years(page)
+    line = row.get_attribute("data-cost-line")
+    assert horizon < 30 and row.locator("[data-cost-cell]").count() == horizon
+
+    # The project was longer when this amount was entered.
+    from app.persistence.db import get_connection
+    snapshot = {**stored(record), "opex_annual_exceptions_json": json.dumps({"schema_version": "opex-annual-exceptions-v1",
+                                                                             "overrides": [{"line_key": line, "year": horizon + 2, "amount_keur": 7}]})}
+    with get_connection() as conn:
+        conn.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps(snapshot), record.project_id)); conn.commit()
+    page.reload()
+    row = cost_years(page)
+    late = page.locator(f"[data-cost-cell='{line}:{horizon + 2}'] input")
+    assert late.input_value() == "7" and row.locator("[data-cost-cell]").count() == horizon + 1
+    year_cell(row, 2).locator("input").fill("9")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    said = page.locator("[data-save-report]").inner_text()
+    assert f"year {horizon + 2}" in said and f"runs for {horizon} years" in said and doc(record)["overrides"][0]["amount_keur"] == 7
+    late.fill("")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved.")
+    assert [(r["year"], r["amount_keur"]) for r in doc(record)["overrides"]] == [(2, 9.0)]
+
+    # The line is switched off on another page: its amounts are named and leave with one click.
+    with get_connection() as conn:
+        conn.execute("UPDATE opex_sub_lines SET is_active=0 WHERE project_id=? AND business_code=?", (record.project_id, line)); conn.commit()
+    page.reload()
+    cost_years(page)
+    assert line in page.locator("[data-cost-years-unused='1']").inner_text()
+    page.locator("[data-cost-years-remove]").click()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved.")
+    assert doc(record) is None and page.locator("[data-cost-years-unused]").count() == 0
+
+
+def test_running_costs_by_year_open_while_another_scenario_is_in_use(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="scenarios")
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    page.locator("#wf-new-scenario").fill("Low")
+    page.locator("button[aria-label='Create scenario']").click()
+    page.wait_for_selector("[data-scenario-column='Low']")
+    if page.locator("button[aria-label='Use scenario Low']").count():
+        page.locator("button[aria-label='Use scenario Low']").click()
+    page.wait_for_function("() => document.querySelector(\"[data-scenario-column='Low']\")?.textContent.includes('in use')")
+    row = cost_years(page)
+    year_cell(row, 2).locator("input").fill("9")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved.")
+    assert year_cell(row, 2).locator("input").input_value() == "9"
 
 
 def curves(context, base, record):
@@ -202,6 +259,8 @@ def test_the_cost_total_counts_every_line_once_and_the_rise_is_visible(opened, l
     for sheet in ("capex", "opex"):
         page.evaluate("s => { location.hash = `inputs/${s}` }", sheet)
         page.wait_for_selector(f"[data-cost-grid='{sheet}'] [data-cost-total='all']")
+        if sheet == "opex":                                                         # the page says what a run does with an empty reserve
+            assert "Not entered. The run adds no reserve." in page.locator("[data-contingency-editor='opex']").inner_text() and exact("reserve") == 0
         page.locator(f"[data-contingency-input='{sheet}']").fill("10")
         page.wait_for_selector("[data-cost-total='typed']")
         assert page.locator("[data-cost-total='all']").count() == 0                 # no old total beside a typed change

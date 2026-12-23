@@ -340,6 +340,17 @@ test('one Save: a missing answer stays open until every part was read again', as
   assert.deepEqual([await verdict('saved', 'saved'), await verdict('saved', 'not_saved'), await verdict('not_saved', 'unknown')], ['saved', 'not_saved', 'unknown']);
 });
 
+test('one Save: one part that cannot be read, or a request that breaks, never leaves an editor waiting', { timeout: 5000 }, async () => {
+  const broken = editor(MARKET, 'Revenue', { saved: async () => { throw new Error('Failed to fetch'); } }), tax = editor(TAX, 'Tax');
+  const report = await One.saveTogether([tax, broken], ['Project'], 'h1', async () => ({ kind: 'saved', hash: 'h2' }));
+  assert.deepEqual([report.kind, report.hash, report.saved, report.open], ['unknown', 'h2', ['Project', 'Tax'], [MARKET]]);
+  assert.deepEqual([tax.log[0][0], broken.log[0][0]], [200, 503]);
+  const both = [editor(TAX, 'Tax'), editor(MARKET, 'Revenue')];
+  const lost = await One.saveTogether(both, [], 'h1', async () => { throw new Error('Failed to fetch'); });
+  assert.deepEqual([lost.kind, lost.open, both.map((e) => e.log[0][0])], ['unknown', ['changes', MARKET, TAX], [503, 503]]);
+  assert.equal(One.inJointSave(TAX), false);
+});
+
 test('one Save: only what the server lists joins; an older server keeps the fixed order', () => {
   assert.equal(One.canJoin(TAX, []), false);
   assert.equal(One.canJoin(TAX, ['interest_tax']), true);
@@ -347,4 +358,15 @@ test('one Save: only what the server lists joins; an older server keeps the fixe
   assert.equal(One.canJoin('capex-profile', ['interest_tax']), false);
   assert.equal(One.canJoin('opex-years', ['interest_tax']), true);
   assert.deepEqual(['cost-contingency-p-capex', 'cost-contingency-p-opex'].map(One.documentOf), ['contingency_capex', 'contingency_opex']);
+});
+
+test("a name somebody typed is never changed or removed from a sentence", () => {
+  assert.equal(Plain.plainWords('Scenario "CAPEX_HIGH_1" was saved with its CAPEX.'), 'Scenario "CAPEX_HIGH_1" was saved with its building cost.');
+  assert.equal(Plain.plainMessage('SCENARIO_NAME_TAKEN: The name "OPEX" is already used by another scenario.').text, 'The name "OPEX" is already used by another scenario.');
+});
+
+test("costs by year: what the server stores in another form is still the same value", () => {
+  assert.equal(Years.sameText("12,5", "12.5"), true);
+  assert.equal(Years.sameText("12,5", "125"), false);
+  assert.deepEqual(Years.asStored({ "f|a": "1", "l|a": "4", "y|a|2": "0", "y|a|3": "" }), { "l|a": "4", "y|a|2": "0" });
 });

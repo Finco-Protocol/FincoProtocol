@@ -61,7 +61,7 @@ export const PeriodSchedule = forwardRef<ScheduleHandle, { view: DebtMetricsView
         <table className="dm-table dm-sched">
           <caption className="sr-only">{say("Period-by-period debt schedule and covenant detail for this committed Run")}</caption>
           <thead>
-            <tr className="dm-yearrow"><th scope="col" className="dm-stick" />{years.map((y, i) => <th key={i} scope="colgroup" colSpan={y.span} className="dm-year">{y.year ?? ""}</th>)}</tr>
+            <tr className="dm-yearrow"><th scope="col" className="dm-stick" aria-label="Year" />{years.map((y, i) => <th key={i} scope="colgroup" colSpan={y.span} className="dm-year">{y.year ?? ""}</th>)}</tr>
             <tr><th scope="col" className="dm-stick">Line</th>
               {periods.map((p) => <th key={p.period_index} scope="col" tabIndex={-1} data-dm-col={p.period_index} className="dm-num dm-colhead">
                 <span>{p.label}</span><span className="dm-sub">{p.date ?? ""}</span></th>)}</tr>

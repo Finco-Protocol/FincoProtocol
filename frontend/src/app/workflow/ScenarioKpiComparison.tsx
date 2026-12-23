@@ -8,6 +8,7 @@
 // A scenario's saved assumptions (the assumption compare above) are a different
 // thing from its committed Run results (this panel).
 
+import { Say } from "../frame/SayText";
 import { useEffect, useState } from "react";
 import { HistoricalRunSelector, ScenarioComparison, fetchInsights, fetchInsightsHistory } from "../insights";
 import type { HistoryPayload, InsightsPayload } from "../insights";
@@ -56,14 +57,14 @@ export function ScenarioKpiComparison({ project }: { project: string }) {
         Compares the results of committed Runs you select, one to three. It does not use the active scenario, runs nothing and calculates nothing
         in the browser. A scenario&rsquo;s saved assumptions (above) are not its committed Run results; a scenario without a committed Run shows none.
       </p>
-      {!history && <p className="fm-info-note" role="status">{error || "Reading committed Run history…"}</p>}
+      {!history && <p className="fm-info-note" role="status">{error || <Say>Reading committed Run history…</Say>}</p>}
       {history && (
         <>
           <HistoricalRunSelector history={history} selected={selected} busy={busy}
             onChange={(ids) => { setSelected(ids); setPayload(null); }}
             onRead={() => setRequest((previous) => ({ ids: [...selected], sequence: (previous?.sequence ?? 0) + 1 }))} />
           {error && <p role="alert" className="fm-info-note">{error}</p>}
-          <div aria-live="polite">{busy ? "Reading selected committed evidence…" : ""}</div>
+          <div aria-live="polite">{busy ? <Say>Reading selected committed evidence…</Say> : ""}</div>
           {matching && payload && <ScenarioComparison payload={payload} />}
         </>
       )}

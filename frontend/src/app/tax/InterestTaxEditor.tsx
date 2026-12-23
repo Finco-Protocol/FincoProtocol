@@ -1,4 +1,5 @@
 import { sendSave } from "../frame/oneSave";
+import { Say } from "../frame/SayText";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RunIdentityLabel } from "../runIdentity";
 import {
@@ -192,7 +193,7 @@ export function HistoricalFinancingTax({ project, run }: { project: string; run:
   }, [project, run]);
   return <details className="rx-card" open>
     <summary>Interest tax, VAT and legal reserve</summary>
-    {savedRun === undefined ? <p role="status">Reading committed Run evidence…</p> : <>
+    {savedRun === undefined ? <p role="status"><Say>Reading committed Run evidence…</Say></p> : <>
       {savedRun && <EvidenceRunIdentity run={savedRun} />}
       <FinancingTaxEvidence evidence={savedRun?.evidence ?? null} />
     </>}

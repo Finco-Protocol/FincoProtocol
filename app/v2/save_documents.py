@@ -347,8 +347,19 @@ def problem_of(key: str, page: str, exc: Exception) -> Problem:
         return Problem(key, page, exc.status_code, str(body.get("code") or fallback), str(body.get("message") or "Not saved."),
                        bool(body.get("reload", exc.status_code == 409)),
                        {k: v for k, v in body.items() if k not in ("ok", "code", "message", "reload")} or None)
+    if isinstance(exc, OverflowError):
+        return Problem(key, page, 422, f"{key.upper()}_NUMBER_TOO_LARGE", "A number is too large to save.")
+    if isinstance(exc, UnicodeError):
+        return Problem(key, page, 422, f"{key.upper()}_TEXT_INVALID", "The text has a character that cannot be saved.")
     if not isinstance(exc, (ValueError, TypeError)):
         raise exc
+    from app.capex_profiles.service import ProfileDocumentError
+    from app.v2.cost_batch_commands import CostBatchConflictError
+    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale
+    from app.workbook.update_service import StaleContentError
+    if isinstance(exc, (StaleContentError, CostBatchConflictError, SaveAllDocumentStale, SaveAllEquityShlStale, ProfileDocumentError)):
+        code = _split(str(exc), "")[0] or str(getattr(exc, "code", "") or fallback)
+        return Problem(key, page, 409, code, "These values were changed elsewhere after this page read them. Nothing was saved.", True)
     from app.v2.react_revenue_curves import _CurvesConflict
     from app.workbook.investor_agreement_service import InvestorAgreementConflict
     from app.workbook.revenue_contracts_service import RevenueContractConflict

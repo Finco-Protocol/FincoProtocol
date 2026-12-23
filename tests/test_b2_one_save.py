@@ -285,6 +285,43 @@ def test_the_same_co2_price_from_two_pages_is_refused(client):
     assert reply.status_code == 422 and reply.json()["problems"][0]["code"] == "SAVE_ALL_SAME_VALUE_TWICE" and everything() == before
 
 
+@pytest.mark.parametrize("field,key", [("revenue.balancing.co2_price_eur_mwh", "co2_curve"), ("revenue.merchant.price_curve_json", "merchant_curve"),
+                                       ("investor.agreement.common_equity", "investors"), ("project_setup.technical.capacity_mw", "capacity")])
+def test_a_field_and_the_document_that_writes_it_are_not_both_accepted(client, field, key):
+    record = project()
+    before = everything()
+    reply = client.post(URL, json=body(client, record, documents(client, record, key), cells=[{"field_id": field, "value": "7"}]))
+    assert reply.status_code == 422 and [(p["document"], p["code"]) for p in reply.json()["problems"]] == [(key, "SAVE_ALL_SAME_VALUE_TWICE")], reply.text[:400]
+    assert everything() == before
+
+
+def test_an_old_version_of_any_part_says_so_in_words_and_asks_to_read_again(client):
+    record = project()
+    before = everything()
+    parts = documents(client, record, "capacity")
+    lines = cost_lines(record, 1)
+    lines[0]["row_version"] = "2001-01-01T00:00:00"
+    old = {"cost_lines": {"cost_lines": lines},
+           "opex_annual_exceptions": {"opex_annual_exceptions_json": "{}", "opex_annual_exceptions_base_token": "old"},
+           "equity_shl": {"equity_shl": {"action": "clear", "base_token": "old"}}}
+    for name, extra in old.items():
+        reply = client.post(URL, json=body(client, record, parts, **extra))
+        problem = next(p for p in reply.json()["problems"] if p["document"] == name)
+        assert reply.status_code == 409 and problem["reload"] is True and problem["message"].startswith("These values were changed elsewhere"), (name, reply.text[:400])
+        assert problem["code"].isupper() and everything() == before
+
+
+def test_a_huge_number_and_a_broken_character_are_refused_in_words(client):
+    record = project()
+    before = everything()
+    for key, value, code in (("co2_curve", {"action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": 10 ** 400}, "CO2_CURVE_NUMBER_TOO_LARGE"),
+                             ("project_name", {"value": "\ud800"}, "PROJECT_NAME_TEXT_INVALID")):
+        token = documents(client, record, "co2_curve")["co2_curve"][1] if key == "co2_curve" else None
+        reply = client.post(URL, json=body(client, record, {key: (value, token)}))
+        assert reply.status_code == 422 and reply.json()["problems"][0]["code"] == code and "codec" not in reply.text, reply.text[:400]
+    assert everything() == before
+
+
 # ── B-23: a fault after each step ──
 
 @pytest.mark.parametrize("key", SOLAR)

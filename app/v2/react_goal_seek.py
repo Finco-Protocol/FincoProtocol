@@ -248,6 +248,8 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
         GoalSeekModelRunError, GoalSeekResult, GoalSeekStatus, make_canonical_evaluator, resolve_metric, solve_tariff_for_metric,
     )
 
+    from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQUITY_KEY, nobody_pays
+
     ws = get_workspace_state(user_id=owner, project_id=record.project_id)
     if ws is None:
         return _fail(404, "WORKSPACE_NOT_FOUND", "Workspace not found.")
@@ -315,7 +317,7 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
             "lower_bound": result.lower_bound, "upper_bound": result.upper_bound,
             "bracket_lower": result.bracket_lower, "bracket_upper": result.bracket_upper,
         },
-        "budgets": _budgets(), "apply": None, "debt": goal_seek_debt(result, evaluator),
+        "budgets": _budgets(), "apply": None, "debt": goal_seek_debt(result, evaluator, nobody=nobody_pays(_pis_draft.snapshot_origin.get(EQUITY_KEY))),
         "provenance": "Every candidate is the original run_project on the saved Working Copy with only the tariff replaced; "
                       "nothing was saved and no Run was recorded.",
     }
@@ -329,13 +331,13 @@ async def react_goal_seek_solve(request: Request, project: str, target_metric: s
     return _json(payload)
 
 
-def goal_seek_debt(result, evaluator) -> dict[str, Any]:
+def goal_seek_debt(result, evaluator, *, nobody: bool = False) -> dict[str, Any]:
     """N-01: the loan of the two runs shown, read from those runs. A tariff that was not evaluated is said to be not available."""
     from app.services.case_debt import basis_of
     from app.v2.output_metric_projection import case_loan
 
     started, solved = (evaluator.output_at(t) for t in (result.started_from_value, result.solved_input_value))
-    return {"basis": basis_of([started, solved]), "started": case_loan(started),
+    return {"basis": basis_of([started, solved], nobody_pays=nobody), "started": case_loan(started),
             "solved": None if result.solved_input_value is None else case_loan(solved)}
 
 

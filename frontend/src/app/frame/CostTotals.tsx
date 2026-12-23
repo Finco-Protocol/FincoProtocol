@@ -14,7 +14,7 @@ export function CostTotals({ sheet, total, typed, saved, show }: {
     <th scope="row">{label}</th><td className="num" data-exact={value}>{show(value)}</td></tr>;
   const table = (rows: ReactNode) => <table className="wsf-table wsf-cost-total" aria-label={sheet === "capex" ? "Total building costs" : "Total running costs"}><tbody>{rows}</tbody></table>;
   const all = sheet === "capex" ? "Total building costs" : "Total running costs, first year";
-  if (typed !== null) return table(row("typed", "Lines as typed. The total is shown again after Save", typed, true));
+  if (typed !== null) return table(row("typed", sheet === "opex" ? "Cost lines as typed, without group amounts. The total is shown again after Save" : "Lines as typed. The total is shown again after Save", typed, true));
   if (total) return table(<>
     {row("lines", sheet === "capex" ? "All lines" : "All lines and group amounts, first year", String(total.lines_keur))}
     {row("reserve", total.reserve_pct !== null ? `Reserve for the unexpected, ${Number(total.reserve_pct.toFixed(4))} % of the row above` : "Reserve for the unexpected", String(total.reserve_keur))}

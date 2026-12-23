@@ -116,7 +116,7 @@ def case_debt(result: Mapping[str, Any]) -> dict[str, Any]:
         if amount is None:
             return out
         payoff, day = repayment.get("payoff_status"), repayment.get("actual_payoff_date")
-        repaid = False if payoff == "NOT_EXTINGUISHED_AT_CONTRACTUAL_MATURITY" else True if payoff in _REPAID and day else None
+        repaid = False if payoff == "NOT_EXTINGUISHED_AT_CONTRACTUAL_MATURITY" else True if payoff in _REPAID and _iso_day(day) else None
         return dict(out, status=DEBT, basis=RECALCULATED if sizing.get("debt_sizing_mode") in _RESIZED_MODES else UNKNOWN, loan_keur=amount,
                     last_repayment_date=day if repaid else None, last_principal_date=_last_principal_date(result), fully_repaid=repaid)
     if status == "UNSUPPORTED_FACILITY_STRUCTURE" and str(evidence.get("reason") or "").startswith("F3_TWO_SENIOR") and amount is not None:
@@ -192,9 +192,13 @@ def _loan_view(output: Optional[Mapping[str, Any]]) -> dict[str, Any]:
             "last_repayment_date": debt["last_repayment_date"]}
 
 
-def basis_of(outputs: Iterable[Optional[Mapping[str, Any]]]) -> dict[str, str]:
+NOBODY_PAYS = ("In this project nobody pays the rest, so a run stops when money is missing. "
+               "These cases do not stop: they are calculated as if share capital paid whatever is missing.")
+
+
+def basis_of(outputs: Iterable[Optional[Mapping[str, Any]]], *, nobody_pays: bool = False) -> dict[str, str]:
     """How the loan was treated, said by the completed cases themselves (not by the inputs)."""
     seen = {(o.get("debt") or {}).get("basis", UNKNOWN) for o in outputs if o is not None and "error" not in o}
     known = seen - {UNKNOWN}
     key = UNKNOWN if not known else MIXED if len(known) > 1 else PARTLY if UNKNOWN in seen else known.pop()
-    return {"key": key, "label": BASIS_TEXT[key][0], "text": BASIS_TEXT[key][1]}
+    return {"key": key, "label": BASIS_TEXT[key][0], "text": f"{BASIS_TEXT[key][1]} {NOBODY_PAYS}" if nobody_pays else BASIS_TEXT[key][1]}

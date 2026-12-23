@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app.workbook.equity_shl_config import GAP_CODE, canonical_json, funding_gap, parse_config
+from app.workbook.equity_shl_config import GAP_CODE, canonical_json, funding_gap, gap_refusal, nobody_pays, parse_config
 from tests.test_finco58_http_save_run_export import _eq_shl_cfg, _get_eq_shl, _post_eq_shl, _project, _run_model, env  # noqa: F401
 
 
@@ -98,15 +98,34 @@ def test_nobody_pays_shows_the_gap_and_refuses_the_run_until_somebody_pays(env):
     assert len(_history(record)) == 2
 
 
-def test_nothing_missing_is_not_a_gap(monkeypatch):
-    from types import SimpleNamespace as Obj
-    from app.services import production_financial_authority as authority
-    for missing, refused in ((0.0, False), (5e-7, False), (0.01, True)):
-        monkeypatch.setattr(authority, "run_clean_production", lambda *a, _m=missing, **k: Obj(
-            g2c_result=Obj(financing_result=Obj(additional_equity_keur=_m))))
-        assert (funding_gap(canonical_json(json.dumps(_nobody())), object(), "Solar") is not None) is refused
+def test_nothing_missing_is_not_a_gap():
+    for missing, refused in ((None, False), (0.0, False), (5e-7, False), (0.01, True)):
+        assert (gap_refusal(missing) is not None) is refused
 
 
-def test_a_choice_nobody_made_is_never_read_as_nobody_and_calculates_nothing():
+def test_a_choice_nobody_made_is_never_read_as_nobody_and_calculates_nothing(monkeypatch):
+    import asyncio
+    from app.runtime import model_execution
+
+    async def never(*args, **kwargs):
+        raise AssertionError("nothing may be calculated")
+    monkeypatch.setattr(model_execution, "run_model_process", never)
     for raw in (None, "", canonical_json(json.dumps(_eq_shl_cfg(mode="EQUITY_ONLY"))), "{broken"):
-        assert funding_gap(raw, object(), "Solar") is None
+        assert not nobody_pays(raw) and asyncio.run(funding_gap(raw, object(), "Solar")) is None
+
+
+def test_the_check_waits_its_turn_like_every_calculation_and_analysis_says_what_it_assumes(env, monkeypatch):  # noqa: F811
+    from app.runtime import model_execution
+    record = _project("solar")
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _nobody()})[0].status_code == 200
+    params, header = {"project": record.project_code, "driver": "opex", "levels": "0,10,20"}, {"X-Finco-React-Request": "1"}
+    text = env.get("/v2/model-react/analysis/sensitivity/strip", params=params, headers=header).json()["debt_basis"]["text"]
+    assert "as if share capital paid whatever is missing" in text
+    assert "nobody pays" not in env.get("/v2/model-react/analysis/sensitivity/strip", headers=header, params={
+        **params, "project": _project("solar").project_code}).json()["debt_basis"]["text"]
+
+    async def busy(*args, **kwargs):
+        raise model_execution.ModelExecutionBusy()
+    monkeypatch.setattr(model_execution, "run_model_process", busy)
+    status, answer = _run_model(env, record.project_code)
+    assert status == 429 and answer["error_code"] == "MODEL_BUSY" and _history(record) == []

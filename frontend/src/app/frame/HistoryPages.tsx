@@ -38,7 +38,7 @@ export function HistoryRuns({ project, freshness, showFunding, reloadKey }: { pr
   if (!runs.length) return <section className="wsf-panel" data-history-runs="0"><h2>Runs</h2><p role="status">There is no run yet. Press Run at the top. Saving does not run the model.</p></section>;
   return <section className="wsf-panel" data-history-runs={runs.length} aria-label="Runs">
     <h2>Runs</h2>
-    <p className="wsf-hint">A saved run never changes. {freshness === "STALE" ? "The inputs changed after the last run. Its download holds the inputs it was run with." : "The last run uses the inputs as they are saved now."}</p>
+    <p className="wsf-hint">A saved run never changes. {freshness === "STALE" ? "The inputs changed after the last run. Its download holds the inputs it was run with." : freshness === "CURRENT" ? "The last run uses the inputs as they are saved now." : "The scenario in use has no run with its saved inputs yet."}</p>
     {message && <p role={message.bad ? "alert" : "status"}>{message.text}</p>}
     <Table label="Saved runs">
       <thead><tr><th scope="col">Run</th><th scope="col">Scenario</th><th scope="col">Open</th><th scope="col">Excel</th></tr></thead>

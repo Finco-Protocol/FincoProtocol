@@ -1,6 +1,6 @@
 // B1d: the Battery page of the new workspace. It edits the draft of the existing battery document (one writer, one version check).
 // Duration and energy returned are shown from the entered values; the proposed hours reach the draft only when the user accepts them.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { amount, type BatteryNumbers, dec, fractionOf, hourName, hoursOf, percentOf, type PlanRow, product, proposePlan, readDay, sameAllDay } from "./batteryPlan";
 
 type Battery = Record<string, string>;
@@ -17,7 +17,7 @@ const LABELS: Record<string, string> = { charge_mw: "Charge", discharge_mw: "Dis
 
 function Box({ label, unit, name, value, onChange, disabled, help }: { label: string; unit: string; name: string; value: string; disabled: boolean; help?: string; onChange?: (v: string) => void }) {
   return <label className="wsf-field"><span>{label}{unit && <small> {unit}</small>}</span>
-    {onChange ? <input type="text" inputMode="decimal" autoComplete="off" value={value} disabled={disabled} data-bess-field={name} aria-label={unit ? `${label} (${unit})` : label}
+    {onChange ? <input type="text" inputMode="decimal" autoComplete="off" value={value} disabled={disabled} data-bess-field={name} aria-invalid={value.trim() !== "" && !dec(value) ? true : undefined} aria-label={unit ? `${label} (${unit})` : label}
       onChange={(e) => onChange(e.target.value)} /> : <output data-bess-field={name}>{value || "—"}</output>}
     {help && <small>{help}</small>}</label>;
 }
@@ -62,12 +62,16 @@ function DayTable({ rows }: { rows: readonly PlanRow[] }) {
   </table></div>;
 }
 
-export function BatteryInputs({ draft, edit, disabled, hourly, years, paste }: { draft: BatteryDraft; edit: Edit; disabled: boolean; hourly: string | null; years: number; paste: React.ReactNode }) {
+export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, onOpenProposal }: { draft: BatteryDraft; edit: Edit; disabled: boolean; hourly: string | null; years: number; paste: React.ReactNode;
+  /** True while prices or cycles are typed and the hours for them are not accepted yet. */
+  onOpenProposal: (open: boolean) => void }) {
   const b = draft.battery, rows = draft.rows;
   const [way, setWay] = useState<"price" | "hours">("price");
   const first = (key: string, none: number) => { const h = rows.findIndex((r) => num(r[key]) > 0); return h < 0 ? none : h; };
   const [ask, setAsk] = useState<{ cycles: string; buy: string; sell: string; chargeFrom: number; sellFrom: number } | null>(null);
   const [note, setNote] = useState("");
+  const proposing = ask !== null;
+  useEffect(() => { onOpenProposal(proposing); }, [proposing, onOpenProposal]);
 
   const day = useMemo(() => (hourly ? null : readDay(b as unknown as BatteryNumbers, rows, years)), [b, rows, years, hourly]);
   const usable = num(b.usable_energy_mwh);
@@ -86,12 +90,12 @@ export function BatteryInputs({ draft, edit, disabled, hourly, years, paste }: {
     return { ...d, battery: next };
   }); };
   const allDay = (key: string, value: string) => edit((d) => ({ ...d, rows: d.rows.map((r) => ({ ...r, [key]: value })) }));
-  const box = (key: string, label: string, unit: string, help?: string) => <Box key={key} label={label} unit={unit} name={key} value={b[key] ?? ""} disabled={disabled} help={help} onChange={(v) => set({ [key]: v })} />;
+  const box = (key: string, label: string, unit: string, help?: string) => <Box key={key} label={label} unit={unit} name={key} value={b[key] ?? ""} disabled={disabled} help={help} onChange={(v) => set({ [key]: v.replace(",", ".") })} />;
   const share = (key: string, label: string, help?: string) => <Percent key={key} label={label} name={key} value={b[key] ?? ""} disabled={disabled} help={help} onChange={(v) => set({ [key]: v })} />;
   const everyHour = (key: string, label: string, unit: string) => {
     const value = sameAllDay(rows, key);
     return value === null ? <div className="wsf-field" key={key}><span>{label}<small> {unit}</small></span><output data-bess-day={key}>Different by hour</output></div>
-      : <Box key={key} label={label} unit={unit} name={`day:${key}`} value={value} disabled={disabled} onChange={(v) => allDay(key, v)} />;
+      : <Box key={key} label={label} unit={unit} name={`day:${key}`} value={value} disabled={disabled} onChange={(v) => allDay(key, v.replace(",", "."))} />;
   };
   const asked = (changes: Partial<typeof now>) => { setNote(""); setAsk({ ...now, ...changes }); };
   const hourPick = (key: "chargeFrom" | "sellFrom", label: string) => <label className="wsf-field"><span>{label}<small> UTC</small></span>

@@ -10,6 +10,7 @@ from app.auth import resolve_request_session, generate_csrf_token, validate_csrf
 from app.persistence.projects_repository import resolve_accessible_project
 from app.ui.protected_reference_service import is_protected_reference
 from app.utils.workbook_flag import require_v2_active
+from app.workbook.bess_config import require_released_hours
 from app.workbook.registry import WORKBOOK
 from app.workbook.workbook_identity import assemble_consistent_for_get, WorkbookIdentityError
 from domain.bess.calendar_v2 import parse_configuration
@@ -102,6 +103,7 @@ async def validate_candidate(request: Request, _: None = Depends(require_v2_acti
         if not form["content_hash"] or identity != form["content_hash"]:
             return _error(409, "BESS_CONTEXT_CHANGED")
         config = parse_configuration(form["configuration"])
+        require_released_hours(config)
         if config.mode is not DispatchMode.FIXED_DAILY_PLAN:
             return _error(422, "BESS_REVIEW_FORM_FIXED_DAILY_ONLY: explicit hourly files remain Python-candidate input")
         if (config.end - config.start).total_seconds() > MAX_REVIEW_HOURS * 3600:

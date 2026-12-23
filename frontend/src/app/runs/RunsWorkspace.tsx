@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useEffect, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { fetchInsightsHistory } from "../insights";
@@ -40,7 +41,7 @@ export function RunsWorkspace({ project, workbookHash }: { project: string; work
     return () => controller.abort();
   }, [project, workbookHash]);
 
-  if (!history) return <p className="rx-boot-loading" role="status" data-runs-loading="true">{error || "Reading the committed Run history…"}</p>;
+  if (!history) return <p className="rx-boot-loading" role="status" data-runs-loading="true">{error || <Say>Reading the committed Run history…</Say>}</p>;
   if (statementsFor) return <div data-runs-workspace="true"><HistoricalStatements project={project} historyId={statementsFor} onBack={() => openStatements("")} /></div>;
   return (
     <div data-runs-workspace="true">

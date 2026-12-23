@@ -50,6 +50,7 @@ export interface SavePart {
 
 const HELD = "Nothing was saved, because another part of the project has to be corrected first. These values are kept.";
 const CHANGED = "The project was changed by someone else. Nothing was saved.";
+const NOT_READ = "The saved values could not be read back.";
 type Waiting = { part: SavePart; answer: (response: Response) => void };
 let batch: { keys: Set<string>; arrived: (waiting: Waiting) => void } | null = null;
 
@@ -62,6 +63,9 @@ const refusal = (part: SavePart, code: string, message: string, reload: boolean,
   const error = detail?.acknowledge ? code : part.coded ? `${code}: ${message}` : message;
   return json({ ok: false, code, message, detail: message, error, reload, ...detail }, reload || detail?.acknowledge ? 409 : 422, part.url);
 };
+
+/** For the editor this is a lost reply: it keeps what was typed and asks for a check. */
+const noAnswer = (part: SavePart): Response => json({ ok: false, code: "UNKNOWN", message: NOT_READ, error: NOT_READ }, 503, part.url);
 
 /** The one way an editor sends its document: into the joint Save when it is part of one, otherwise to its own route as always. */
 export function sendSave(part: SavePart): Promise<Response> {
@@ -113,6 +117,7 @@ type Joinable = Pick<SeparateWriter, "key" | "label" | "save">;
 export function saveTogether(writers: readonly Joinable[], labels: readonly string[], hash: string, send: (joint: JointRequest) => Promise<JointResult>): Promise<TogetherResult> {
   return holdReads(async () => {
     const all = Array.from(new Set([...labels, ...writers.map((w) => w.label)]));
+    const answered = new Set<string>();
     const waiting = new Map<string, Waiting>(), done = new Map<string, StepResult>();
     let wake: () => void = () => undefined;
     batch = { keys: new Set(writers.map((w) => w.key)), arrived: (w) => { waiting.set(w.part.key, w); wake(); } };
@@ -122,7 +127,8 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
     const answer = async (reply: (w: Waiting) => Promise<Response>) => {
       for (const w of [...writers].reverse()) {
         const mine = waiting.get(w.key);
-        if (mine) mine.answer(await reply(mine));
+        if (mine) mine.answer(await reply(mine).catch(() => noAnswer(mine.part)));      // one part that cannot be read never holds the others
+        answered.add(w.key);
         await runs.get(w.key);
       }
     };
@@ -140,7 +146,7 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
         const lost = early.filter((w) => done.get(w.key)?.kind === "unknown").map((w) => w.key);
         return { ...refused(problems[0].message, problems, lost.length ? "unknown" : "refused"), open: lost } as TogetherResult;
       }
-      const outcome = await send(joinFields([...waiting.values()].map((w) => w.part.fields)));
+      const outcome = await send(joinFields([...waiting.values()].map((w) => w.part.fields))).catch((): JointResult => ({ kind: "unknown", message: "We could not confirm the save." }));
       if (outcome.kind === "unknown") {
         await answer(async ({ part }) => json({ ok: false, code: "UNKNOWN", message: outcome.message, error: outcome.message }, 503, part.url));
         return { ...refused(outcome.message, [], "unknown"), open: ["changes", ...stillOpen()] } as TogetherResult;
@@ -165,7 +171,10 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
       if (!open.length) return { kind: "saved", hash: now };
       const notSaved = Array.from(new Set(open.map((w) => w.label)));
       return { kind: "unknown", hash: now, message: messageOf(done.get(open[0].key)), problems: [], saved: all.filter((l) => !notSaved.includes(l)), notSaved, open: stillOpen() };
-    } finally { batch = null; }
+    } finally {
+      batch = null;
+      for (const [key, { part, answer: give }] of waiting) if (!answered.has(key)) give(noAnswer(part));
+    }
   });
 }
 

@@ -56,7 +56,8 @@ from app.v2.cost_batch_commands import (
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
 from app.v2.save_documents import (
-    AFTER_LINES, FIRST, LAST, OWNERS, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of, read_documents, seed_battery_plan,
+    AFTER_LINES, CAPACITY, FIRST, LAST, OWNERS, PROJECT_NAME, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of, read_documents,
+    seed_battery_plan,
 )
 
 MAX_ITEMS = 200                 # cells + lines + (1 if a contracts document)
@@ -280,7 +281,7 @@ class _Parts:
         self._cur.execute("SAVEPOINT save_part")
         try:
             yield
-        except (ValueError, TypeError, HTTPException) as exc:      # anything else is a fault: the whole Save is rolled back at once
+        except (ValueError, TypeError, OverflowError, HTTPException) as exc:      # anything else is a fault: the whole Save is rolled back at once
             self._cur.execute("ROLLBACK TO save_part")
             self._refused.append((key, exc))
         self._cur.execute("RELEASE save_part")
@@ -327,8 +328,24 @@ def _apply_documents(conn: Any, scope: Scope, documents: dict[str, Any], parts: 
                 OWNERS[key].apply(scope, documents[key][0])
 
 
-def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts) -> None:
-    """The CO2 price of the active scenario can be typed on two pages; one Save never decides between them."""
+#: Fields a document of this Save writes itself. Sent as a cell too, one of the two values would be lost without a word.
+_WRITTEN_BY = {
+    "merchant_curve": ("revenue.merchant.price_curve_json",),
+    "co2_curve": ("revenue.balancing.co2_enabled", "revenue.balancing.co2_price_eur_mwh", "revenue.balancing.co2_price_curve_json"),
+    "bess_contract": ("project_setup.bess.configuration",),
+    "investors": ("investor.agreement.common_equity",),
+    "project_name": (PROJECT_NAME,),
+    "capacity": (CAPACITY,),
+}
+
+
+def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = ()) -> None:
+    """One Save never decides between two values of one field: a cell and a document, or the CO2 price typed on two pages."""
+    sent = {field_id for field_id, _value in cells}
+    for key in documents:
+        if sent & set(_WRITTEN_BY.get(key, ())):
+            with parts.part(key):
+                raise SaveAllInvalid("This value was sent twice in one Save. Keep one of the two changes.", "SAVE_ALL_SAME_VALUE_TWICE")
     if "scenarios" in documents and "co2_curve" in documents and any(
             edit["scenario_id"] == scenario_id and "co2" in edit["values"] for edit in documents["scenarios"][0]):
         with parts.part("scenarios"):
@@ -486,7 +503,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                             {"section": "financing", "field_id": _fid, "reload": True})
 
         _verify_documents(conn, scope, documents, parts)
-        _refuse_same_value_twice(documents, data.scenario_id, parts)
+        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells)
         parts.stop_if_refused()             # every version was compared; nothing is written yet
 
         if "bess_contract" in documents and data.cells:
@@ -571,7 +588,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                 _prov = opex_fold_provenance(_active_subs)
                 _allowed_keys = [s.business_code for s in _active_subs]
                 _canonical_ann = validate_and_canonicalize(
-                    keep_active_years(data.opex_annual_exceptions_json, _effective_snap.get(_OPEX_ANN_KEY)),
+                    keep_active_years(data.opex_annual_exceptions_json, _effective_snap.get(_OPEX_ANN_KEY), _allowed_keys),
                     horizon_years=_horizon,
                     allowed_line_keys=_allowed_keys,
                     replaced_canonical_keys=_prov.get("replaced_canonical_keys") or (),

@@ -25,8 +25,7 @@ def parse_native_contract(raw: str) -> NativeBessContract:
     obj = _of_this_method(raw)
     if obj is None:
         return _parse(raw)
-    config = parse_configuration(json.dumps(obj["configuration"], separators=(",", ":"), allow_nan=False))
-    checked = _parse(json.dumps({**obj, "configuration": {**obj["configuration"], "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY}},
-                                allow_nan=False))
+    config = parse_configuration(json.dumps(obj["configuration"], separators=(",", ":")))
+    checked = _parse(json.dumps({**obj, "configuration": {**obj["configuration"], "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY}}))
     document = {**json.loads(checked.canonical_json), "configuration": json.loads(config.canonical_json)}
     return replace(checked, configuration=config, canonical_json=_dumps(document))

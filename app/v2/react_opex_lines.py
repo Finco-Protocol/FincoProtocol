@@ -72,7 +72,7 @@ def build_line_projection(record, ws, owner: str, *, request: Optional[Request] 
     years = int(vm.display_years)
     vm_groups = {g.code: g for g in vm.groups}
 
-    active_sc = get_scenario(ws.active_scenario_id) if ws.active_scenario_id else None
+    active_sc = get_scenario(ws.active_scenario_id, owner) if ws.active_scenario_id else None
     raw_ann = opex_ann_effective_raw(ws.draft_snapshot, active_sc)
     ann_map = parse_opex_ann(raw_ann) if raw_ann else {}
     active_map = parse_active_years(raw_ann)
@@ -196,7 +196,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
         parse_exceptions as parse_opex_ann,
     )
     from app.persistence.projects_repository import resolve_accessible_project
-    from app.persistence.scenarios_repository import get_scenario
+    from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
     from app.persistence.workspace_repository import get_workspace_state
     from app.ui.protected_reference_service import is_protected_reference
     from app.workbook.mutation_csrf import mutation_token
@@ -217,12 +217,21 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
 
     ident = assemble_consistent_for_get(owner, record.project_id, WORKBOOK.version)
     ws_consistent = get_workspace_state(owner, record.project_id) or ws
-    active_sc = get_scenario(ws_consistent.active_scenario_id) if ws_consistent.active_scenario_id else None
+    active_sc = get_scenario(ws_consistent.active_scenario_id, owner) if ws_consistent.active_scenario_id else None
     raw_ann = opex_ann_effective_raw(ws_consistent.draft_snapshot, active_sc)
     ann_map = parse_opex_ann(raw_ann) if raw_ann else {}
+    # The same years of operation the save checks against; the yearly rows of this page always show thirty.
+    effective = ws_consistent.draft_snapshot or {}
+    if active_sc is not None and not active_sc.is_base_case:
+        effective = resolve_scenario_snapshot(effective, active_sc.overrides or {})
+    try:
+        operating_years = int(float(effective.get("horizon_years"))) or None
+    except (TypeError, ValueError):
+        operating_years = None
     return _json({
         "ok": True,
         "editable": True,
+        "operating_years": operating_years,
         "base_token": opex_ann_token(raw_ann),
         "document_schema": SCHEMA_VERSION_ACTIVE_YEARS,       # what a page that sends first and last years writes
         "content_hash": ident.composite_hash,
@@ -310,7 +319,7 @@ async def save_opex_annual_exceptions(request: Request):
         return _json({"ok": False, "code": exc.code, "message": str(exc), **exc.detail}, 422)
 
     ws_after = get_workspace_state(owner, record.project_id)
-    active_sc = get_scenario(ws_after.active_scenario_id) if ws_after and ws_after.active_scenario_id else None
+    active_sc = get_scenario(ws_after.active_scenario_id, owner) if ws_after and ws_after.active_scenario_id else None
     raw_after = opex_ann_effective_raw(ws_after.draft_snapshot if ws_after else {}, active_sc)
     fresh = resolve_runtime_freshness(ws_after, current_composite_hash=res.content_hash) if ws_after else None
     run_state = (

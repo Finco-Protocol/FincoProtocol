@@ -19,7 +19,10 @@ export function draftFrom(overrides: readonly HandAmount[], active: readonly Act
 
 const textOf = (draft: Draft, key: string) => (draft[key] ?? "").trim();
 /** Same amount or year; "12" and "12.0" are one value, empty is only equal to empty. */
-export const sameText = (a: string, b: string) => a.trim() === b.trim() || (a.trim() !== "" && b.trim() !== "" && Number(a) === Number(b));
+export const sameText = (a: string, b: string) => a.trim() === b.trim() || (a.trim() !== "" && b.trim() !== "" && figure(a) === figure(b));
+function figure(text: string): number { const read = readCell({ ...AMOUNT, units: [] }, text.trim(), "typed"); return read.ok ? Number(read.value) : NaN; }
+/** A draft as the server stores it: a first year of 1 says nothing on its own, and a last year alone starts in year 1. */
+export const asStored = (draft: Draft): Draft => Object.fromEntries(Object.entries(draft).filter(([k, v]) => v.trim() !== "" && !(k.startsWith("f|") && Number(v) === 1)));
 
 export const changedKeys = (saved: Draft, draft: Draft): string[] =>
   Array.from(new Set([...Object.keys(saved), ...Object.keys(draft)])).filter((k) => !sameText(textOf(saved, k), textOf(draft, k)));
@@ -47,6 +50,7 @@ const AMOUNT = { id: "amount", label: "Amount", kind: "number" as const, units: 
 export function errorOf(draft: Draft, key: string, horizon: number): string | null {
   const text = textOf(draft, key);
   if (text === "") return null;
+  if (key.startsWith("y|") && Number(key.split("|")[2]) > horizon) return `The project runs for ${horizon} years. Clear this amount.`;
   if (key.startsWith("y|")) { const read = readCell({ ...AMOUNT, units: [] }, text, "typed"); return read.ok ? null : read.message; }
   if (!/^\d{1,3}$/.test(text) || Number(text) < 1 || Number(text) > horizon) return `Use a year of operation from 1 to ${horizon}.`;
   const line = key.slice(2);

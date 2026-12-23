@@ -28,7 +28,7 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
   const payer = owners ? payerOf(owners.draft) : storage ? "CAPITAL" : null;
   const entered = (v: string) => (v.trim() === "" ? "Not entered" : `${v} k€`);
   const row = (key: string, name: string, how: ReactNode, amount: ReactNode) => <tr key={key} data-funding-source={key}><th scope="row">{name}</th><td>{how}</td><td className="num">{amount}</td></tr>;
-  const loan = senior.none ? "Not used" : <>The most the project can repay{senior.cover && <> at a cover of {senior.cover}</>}, and at most {senior.share || "—"} % of the building costs</>;
+  const loan = senior.none ? "Not used" : <>The most the project can repay{senior.cover && <> at a cover of {senior.cover}</>}, and at most {senior.share || "—"} % of all that has to be paid</>;
   const residual = run ? num(run.residual) : null;
   return <section className="wsf-panel" aria-label="Where the money comes from" data-funding-sources={payer ?? "UNKNOWN"}>
     <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Sources of money"><table className="wsf-table">

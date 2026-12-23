@@ -161,3 +161,28 @@ def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server):  #
     assert {d["key"] for d in json.loads(seen[0][1])["workspace_documents"]} == {"merchant_curve", "co2_curve", "scenarios"}
     from tests.test_workspace_scenarios_browser import stored as scenario
     assert scenario(record, "Low")["tariff_eur_mwh"] == 41
+
+
+def test_a_saved_part_that_cannot_be_read_back_is_checked_and_never_blocks_the_page(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="inputs/project")
+    fill_every_page(page)
+    go(page, "revenue")
+    page.locator("[data-co2-toggle]").click()
+    page.locator("[data-co2-enabled-select]").select_option("true")
+    page.locator("[data-co2-scalar-input]").fill("3")
+    curves = "**/v2/model-react/revenue/curves*"
+    cut = []
+
+    def stored_then_cut(route):                          # the server stores everything; the next read of the prices is lost
+        reply = route.fetch()
+        page.route(curves, lambda r: (cut.append(1), r.abort()))
+        route.fulfill(response=reply)
+    page.route(SAVE_ALL, stored_then_cut)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    assert cut and page.locator("[data-frame-save-run]").is_disabled()
+    assert float(stored(record)["rev_co2_price_eur_mwh"]) == 3
+    page.unroute(SAVE_ALL); page.unroute(curves)
+    page.locator("[data-check-now]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
