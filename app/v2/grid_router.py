@@ -414,8 +414,9 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
     from app.v2.save_all_commands import SaveAllRequestIdReused
     if isinstance(refused[0], SaveAllRequestIdReused):
         return answer
+    looked = {"not_stored": True} if getattr(refused[0], "not_stored", False) else {}
     named = bool(problems) and bool(body.workspace_documents or len(problems) > 1)
-    return _json({**json.loads(answer.body), "not_stored": True, **({"problems": [p.public() for p in problems]} if named else {})}, answer.status_code)
+    return _json({**json.loads(answer.body), **looked, **({"problems": [p.public() for p in problems]} if named else {})}, answer.status_code)
 
 
 def _save_all_input(body: SaveAllBody):
@@ -446,6 +447,20 @@ def _save_all_input(body: SaveAllBody):
         workspace_documents=tuple(WorkspaceDocument(key=d.key, value=d.value, base_token=d.base_token) for d in body.workspace_documents))
 
 
+def _solar_document_refusal(body: SaveAllBody, user: Any) -> Optional[JSONResponse]:
+    """The rules of the Solar financing document in a Save, the same for the Save and for the question what became of it."""
+    from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD
+
+    sent = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
+    if len(sent) > 1:                                # only one of them could be read; the other would be lost without a word
+        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
+    if sent and user.is_demo:                        # who may see and write it: never answered from a record
+        return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
+    if sent and "value" not in sent[0].model_fields_set:
+        return _json({"ok": False, "code": "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED"}, 422)
+    return None
+
+
 def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception]) -> JSONResponse:
     # Session-, project- and operation-bound token with its own purpose (the existing bound-token primitive).
     if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
@@ -468,16 +483,9 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
     from app.capex_profiles.runtime import CapexProfileBindingError
     from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
 
-    from app.workbook.solar_financing_draft import FIELD_ID as SOLAR_DRAFT_FIELD
-    solar_docs = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
-    if len(solar_docs) > 1:
-        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
-    if solar_docs and user.is_demo:                  # who may see and write it: never answered from a record
-        return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
-    solar_doc = solar_docs[0] if solar_docs else None
-    if solar_doc is not None and "value" not in solar_doc.model_fields_set:
-        return _json({"ok": False, "code": "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED"}, 422)
-
+    refusal = _solar_document_refusal(body, user)
+    if refusal is not None:
+        return refusal
     data = _save_all_input(body)
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
@@ -575,6 +583,9 @@ async def workbook_save_all_outcome(body: SaveAllBody, request: Request, _: None
     user, record, owner, ws = resolved
     if owner != user.user_id:
         return _json({"ok": False, "code": "OWNER_MISMATCH"}, 403)
+    refusal = _solar_document_refusal(body, user)
+    if refusal is not None:
+        return refusal
     try:
         stored = recorded_outcome(project_record=record, user_id=user.user_id, data=_save_all_input(body))
     except SaveAllRequestIdReused as exc:

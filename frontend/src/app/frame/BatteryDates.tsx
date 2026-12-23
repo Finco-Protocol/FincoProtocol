@@ -24,20 +24,24 @@ export function BatteryDates({ project, contractKey, typed, window: accepted, ba
 }) {
   const [read, setRead] = useState<Read>(null);
   const [again, setAgain] = useState(0);
+  // What an answer belongs to: this project, its saved plan and the typed dates. An answer for anything else is never shown or accepted.
+  const asked = JSON.stringify([project, contractKey, typed]);
   useEffect(() => {
     if (!typed) { setRead(null); return undefined; }
     const controller = new AbortController();
     const wait = setTimeout(() => void (async () => {
       try {
         const response = await fetch(`/v2/model-react/bess/plan-dates?project=${encodeURIComponent(project)}&${typed}`, { credentials: "same-origin", headers: { Accept: "application/json" }, signal: controller.signal });
-        const body = await response.json() as ({ ok: true } & DatesPreview) | { ok: false; message?: string };
-        setRead(body.ok ? { for: typed, preview: body } : { for: typed, problem: body.message || "The new dates could not be compared with the battery plan." });
-      } catch { if (!controller.signal.aborted) setRead({ for: typed, problem: "The new dates could not be compared with the battery plan." }); }
+        const body = await response.json() as ({ ok: true; contract_sha256: string | null } & DatesPreview) | { ok: false; message?: string };
+        if (controller.signal.aborted) return;
+        if (body.ok && (body.contract_sha256 ?? "none") !== contractKey) { setRead({ for: asked, problem: "The saved battery plan was changed elsewhere. Reload the page to compare the dates with it." }); return; }
+        setRead(body.ok ? { for: asked, preview: body } : { for: asked, problem: body.message || "The new dates could not be compared with the battery plan." });
+      } catch { if (!controller.signal.aborted) setRead({ for: asked, problem: "The new dates could not be compared with the battery plan." }); }
     })(), 250);
     return () => { clearTimeout(wait); controller.abort(); };
-  }, [project, typed, contractKey, again]);
+  }, [project, typed, contractKey, asked, again]);
 
-  const current = read?.for === typed ? read : null;
+  const current = read?.for === asked ? read : null;
   const preview = current && "preview" in current ? current.preview : null;
   const made = `${typed}|${contractKey}`, done = accepted !== null && accepted.made === made;
   const open = typed !== "" && !done && (preview === null || preview.changed);

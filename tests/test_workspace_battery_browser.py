@@ -438,6 +438,45 @@ def test_the_example_plan_given_up_before_its_dates_were_accepted_never_blocks_a
     assert contract(code)["configuration"]["end"][:4] == "2030"
 
 
+def test_only_the_answer_for_the_dates_and_the_plan_on_the_page_is_shown(battery):  # noqa: F811
+    """The first question is answered last, and the page could not take it back. Then an answer about another saved plan."""
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    type_years(page, 3)
+    go(page, "tax")
+    losses = page.locator("[data-field-id='tax.assumptions.loss_carryforward_years']:visible")
+    losses.fill("4"); losses.press("Tab")                                     # another field in between: the years after it are a step of their own
+    type_years(page, 4)
+    page.evaluate("""() => { const real = window.fetch; window.lateAnswers = [];
+      window.fetch = (url, init) => !String(url).includes('/bess/plan-dates') ? real(url, init)
+        : new Promise((give) => { real(url, { ...init, signal: undefined }).then((r) => window.lateAnswers.push({ url: String(url), give: () => give(r) })); }); }""")
+    of = "(a) => a.url.includes('horizon_years=' + years)"
+    asked = lambda years: page.wait_for_function(f"(years) => window.lateAnswers.some({of})", arg=years)  # noqa: E731
+    give = lambda years: page.evaluate(f"(years) => window.lateAnswers.filter({of}).forEach((a) => a.give())", years)  # noqa: E731
+    go(page, "battery"); asked(4)
+    page.locator("[data-frame-undo]").click(); asked(3)
+    required = page.locator("[data-dates-row='required']:visible")
+    give(3)
+    expect(required).to_contain_text("2030")
+    give(4)
+    page.wait_for_timeout(300)
+    expect(required).to_contain_text("2030")                                # still the years that are typed
+    expect(page.locator("[data-dates-accept]:visible")).to_be_enabled()
+    page.unroute_all(behavior="ignoreErrors")
+    page.on("dialog", lambda d: d.accept())
+    page.reload(); page.wait_for_selector("[data-battery-limits]")
+
+    def other_plan(route):
+        reply = route.fetch()
+        route.fulfill(response=reply, json={**reply.json(), "contract_sha256": "0" * 64})
+    page.route("**/bess/plan-dates?*", other_plan)
+    type_years(page, 3)
+    go(page, "battery")
+    expect(page.locator("[data-battery-dates='problem']:visible")).to_contain_text("changed elsewhere")
+    expect(page.locator("[data-dates-accept]:visible")).to_have_count(0)
+
+
 def test_an_answer_about_dates_that_comes_after_the_example_was_given_up_changes_nothing(battery):  # noqa: F811
     _, page, code = battery
     held = []
