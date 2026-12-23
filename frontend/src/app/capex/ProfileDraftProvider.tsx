@@ -384,7 +384,7 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
     hash: state.stale ? null : state.baseline?.save.content_hash ?? null,
     // The server saves this plan inside the one Save. A plan that could not be staged there is not finished, or started on an older version.
     joins,
-    refuses: () => problems[0]?.message ?? orphansFirst() ?? (state.stale || (combinedCapable ? "Look at the monthly cost profile again, then save." : null)),
+    refuses: () => problems[0]?.message ?? (state.stale || orphansFirst()) ?? (combinedCapable ? "Look at the monthly cost profile again, then save." : null),
     save: async (): Promise<StepResult> => {
       if (combinedCapable) return { kind: "refused", message: problems[0]?.message ?? "Complete the monthly cost profile, then save again." };
       await save("save");
