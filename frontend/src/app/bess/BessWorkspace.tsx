@@ -212,6 +212,10 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
 
   const readOnly = Boolean(data?.project.read_only);
+  // Without a saved plan the example takes the saved dates by itself; only a plan that is already being made has to follow.
+  const follows = Boolean(data) && !readOnly && (!data?.starting_values || unsaved);
+  // What the comparison last said counts only while there are typed dates and a plan that has to follow them.
+  const datesPending = datesOpen && follows && typedDates !== "";
   const edit = (apply: (d: Draft) => Draft) => { if (lockedRef.current) return; setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
 
   const takeWindow = useCallback((window: PlanWindow | null) => {
@@ -323,8 +327,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }
 
   useSeparateWriter(framed && data ? {
-    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved || datesOpen, hash: latest?.save.content_hash ?? null,
-    refuses: () => (datesOpen ? "The dates of the project changed. On the Battery page, check what that means for the plan and accept it, or undo the dates." : null),
+    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved || datesPending, hash: latest?.save.content_hash ?? null,
+    refuses: () => (datesPending ? "The dates of the project changed. On the Battery page, check what that means for the plan and accept it, or undo the dates." : null),
     save: async () => {
       if (proposing) {
         const text = "The prices or cycles you typed are not in the plan yet. On the Battery page press Use these hours or Keep the present hours.";
@@ -397,8 +401,6 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
 
   if (framed) {
     const inputsOff = readOnly || busy || locked || moved;
-    // Without a saved plan the example takes the saved dates by itself; only a plan that is already being made has to follow.
-    const follows = !readOnly && (!data.starting_values || unsaved);
     const dates = (onProject: boolean) => follows && <BatteryDates project={project} contractKey={data.identity.contract_sha256 ?? "none"} typed={typedDates} window={draft.window ?? null}
       batteryLife={num(draft.battery.useful_life_years ?? "") ?? 0} disabled={inputsOff} onProject={onProject} onAccept={takeWindow} onOpen={setDatesOpen} />;
     return <div id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true">
