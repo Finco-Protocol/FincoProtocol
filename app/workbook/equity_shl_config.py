@@ -402,43 +402,30 @@ def nobody_pays(raw: Any) -> bool:
     return bool(doc) and doc.get("remainder_payer") == "NOBODY"
 
 
-def missing_keur(project_type: str, run_inputs: Any) -> float | None:
-    """Worker: the residual that a Run of these exact inputs would put on share capital; None when they cannot be calculated."""
-    from app.services.production_financial_authority import CleanProductionRunUnavailable, run_clean_production
-
-    try:
-        return float(run_clean_production(run_inputs, "Base", project_type=project_type).g2c_result.financing_result.additional_equity_keur)
-    except (CleanProductionRunUnavailable, ValueError, RuntimeError):
-        return None                                    # the Run fails in the same way right after and gives its own reason
-
-
 def gap_refusal(gap: float | None) -> dict[str, Any] | None:
     if gap is None or gap <= 1e-6:
         return None
     message = (
         f"The sources do not cover the building costs and nobody pays the rest. {gap:,.1f} k€ is missing. "
-        "Add money on Funding or choose who pays the rest. Nothing was run."
+        "Add money on Funding or choose who pays the rest. Nothing was saved."
     )
     return {"code": GAP_CODE, "gap_keur": gap, "message": message}
 
 
-async def funding_gap(raw: Any, run_inputs: Any, project_type: str) -> dict[str, Any] | None:
+def funding_gap(raw: Any, result: Any) -> dict[str, Any] | None:
     """The money nobody pays, when the owner chose that nobody pays the rest; None when the choice is not set or nothing is missing.
 
-    ``run_inputs`` are the final inputs of the Run (cost lines, monthly plan and scenario already applied). The calculation uses the
-    bounded model executor like every other one, so a busy model raises ``ModelExecutionBusy``. Nothing is stored.
+    Reads the residual from the finished calculation of this very Run, before the Run is stored. A result without that figure is
+    refused: it is not known that nothing is missing.
     """
     if not nobody_pays(raw):
         return None
-    from app.runtime.model_execution import ModelExecutionFailed, ModelExecutionTimeout, run_model_process
-    from app.runtime.native_activation import activated, native_result
-
-    try:
-        return gap_refusal(native_result(await run_model_process(activated(missing_keur), project_type, run_inputs)))
-    except (ModelExecutionFailed, ModelExecutionTimeout):
-        # Not finished is not "nothing is missing": the Run right after could succeed and store what this choice forbids.
+    evidence = (result.get("financing_evidence") or {}).get("equity_shl_credit_v1") or {}
+    gap = (evidence.get("equity_shl_terms_evidence") or {}).get("additional_equity_keur")
+    if gap is None:
         return {"code": "FUNDING_CHECK_NOT_FINISHED", "gap_keur": None,
-                "message": "FINCO could not finish the check that the building costs are paid. Nothing was run. Try again."}
+                "message": "FINCO could not check that the building costs are paid. Nothing was saved. Try again."}
+    return gap_refusal(float(gap))
 
 
 def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):

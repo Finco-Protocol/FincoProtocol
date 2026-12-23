@@ -58,7 +58,7 @@ export function classifyRunFailure(code: string | undefined, message: string, re
   }
   if (/FUNDING_GAP_NOBODY_PAYS|nobody pays the rest/.test(text)) {
     return { kind: "FINANCING", retryable: false, links: [FINANCING],
-      guidance: "Nobody is chosen to fund the remainder. Choose who funds it in Financing, or raise the fixed amounts, then Run again. Nothing was calculated or saved." };
+      guidance: "Nobody is chosen to fund the remainder. Choose who funds it in Financing, or raise the fixed amounts, then Run again. Nothing was saved." };
   }
   if (/BESS_RUN_CIT_RATE_NOT_ENTERED/.test(text)) {
     // D2-M (Storage): an explicit corporate income tax rate is required before Run; 0 % is valid. No confirmation is offered for a template default.

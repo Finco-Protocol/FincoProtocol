@@ -103,18 +103,17 @@ def test_nothing_missing_is_not_a_gap():
         assert (gap_refusal(missing) is not None) is refused
 
 
-def test_a_choice_nobody_made_is_never_read_as_nobody_and_calculates_nothing(monkeypatch):
-    import asyncio
-    from app.runtime import model_execution
-
-    async def never(*args, **kwargs):
-        raise AssertionError("nothing may be calculated")
-    monkeypatch.setattr(model_execution, "run_model_process", never)
+def test_a_choice_nobody_made_is_never_read_as_nobody():
+    result = {"financing_evidence": {"equity_shl_credit_v1": {"equity_shl_terms_evidence": {"additional_equity_keur": 50.0}}}}
     for raw in (None, "", canonical_json(json.dumps(_eq_shl_cfg(mode="EQUITY_ONLY"))), "{broken"):
-        assert not nobody_pays(raw) and asyncio.run(funding_gap(raw, object(), "Solar")) is None
+        assert not nobody_pays(raw) and funding_gap(raw, result) is None
+    chosen = canonical_json(json.dumps(_nobody()))
+    assert funding_gap(chosen, result)["gap_keur"] == 50.0
+    for unknown in ({}, {"financing_evidence": None}):                             # not known is not "nothing is missing"
+        assert funding_gap(chosen, unknown)["code"] == "FUNDING_CHECK_NOT_FINISHED"
 
 
-def test_the_check_waits_its_turn_like_every_calculation_and_analysis_says_what_it_assumes(env, monkeypatch):  # noqa: F811
+def test_the_choice_adds_no_calculation_and_analysis_says_what_it_assumes(env, monkeypatch):  # noqa: F811
     from app.runtime import model_execution
     record = _project("solar")
     assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _nobody()})[0].status_code == 200
@@ -124,18 +123,17 @@ def test_the_check_waits_its_turn_like_every_calculation_and_analysis_says_what_
     assert "nobody pays" not in env.get("/v2/model-react/analysis/sensitivity/strip", headers=header, params={
         **params, "project": _project("solar").project_code}).json()["debt_basis"]["text"]
 
-    real = model_execution.run_model_process
+    real, calls = model_execution.run_model_process, []
 
-    async def busy(*args, **kwargs):
-        raise model_execution.ModelExecutionBusy()
-    monkeypatch.setattr(model_execution, "run_model_process", busy)
-    status, answer = _run_model(env, record.project_code)
-    assert status == 429 and answer["error_code"] == "MODEL_BUSY" and _history(record) == []
-
-    async def only_the_check_times_out(fn, *args, **kwargs):
-        if "missing_keur" in repr(fn):
-            raise model_execution.ModelExecutionTimeout()
+    async def counted(fn, *args, **kwargs):
+        calls.append(1)
         return await real(fn, *args, **kwargs)
-    monkeypatch.setattr(model_execution, "run_model_process", only_the_check_times_out)
+    monkeypatch.setattr(model_execution, "run_model_process", counted)
     status, answer = _run_model(env, record.project_code)
-    assert status == 409 and answer["error_code"] == "FUNDING_CHECK_NOT_FINISHED" and _history(record) == []
+    assert (status, answer["error_code"], len(calls)) == (409, GAP_CODE, 1) and _history(record) == []
+
+    async def times_out(*args, **kwargs):
+        raise model_execution.ModelExecutionTimeout()
+    monkeypatch.setattr(model_execution, "run_model_process", times_out)
+    status, answer = _run_model(env, record.project_code)
+    assert status == 409 and answer["outcome"] == "FAILED" and _history(record) == []
