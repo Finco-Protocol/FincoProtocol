@@ -453,7 +453,7 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             _prov = opex_fold_provenance(_active_subs)
             _allowed_keys = [s.business_code for s in _active_subs]
             _canonical_ann = validate_and_canonicalize(
-                keep_active_years(data.opex_annual_exceptions_json, _effective_snap.get(_OPEX_ANN_KEY), _allowed_keys),
+                keep_active_years(data.opex_annual_exceptions_json, _stored_ann, _allowed_keys),
                 horizon_years=_horizon,
                 allowed_line_keys=_allowed_keys,
                 replaced_canonical_keys=_prov.get("replaced_canonical_keys") or (),

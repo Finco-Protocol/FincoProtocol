@@ -124,8 +124,18 @@ def test_the_check_waits_its_turn_like_every_calculation_and_analysis_says_what_
     assert "nobody pays" not in env.get("/v2/model-react/analysis/sensitivity/strip", headers=header, params={
         **params, "project": _project("solar").project_code}).json()["debt_basis"]["text"]
 
+    real = model_execution.run_model_process
+
     async def busy(*args, **kwargs):
         raise model_execution.ModelExecutionBusy()
     monkeypatch.setattr(model_execution, "run_model_process", busy)
     status, answer = _run_model(env, record.project_code)
     assert status == 429 and answer["error_code"] == "MODEL_BUSY" and _history(record) == []
+
+    async def only_the_check_times_out(fn, *args, **kwargs):
+        if "missing_keur" in repr(fn):
+            raise model_execution.ModelExecutionTimeout()
+        return await real(fn, *args, **kwargs)
+    monkeypatch.setattr(model_execution, "run_model_process", only_the_check_times_out)
+    status, answer = _run_model(env, record.project_code)
+    assert status == 409 and answer["error_code"] == "FUNDING_CHECK_NOT_FINISHED" and _history(record) == []

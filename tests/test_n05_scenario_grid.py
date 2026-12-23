@@ -216,6 +216,26 @@ def test_the_comparison_of_inputs_never_calls_a_scenario_run_the_same_inputs(env
     assert other["metrics"][0]["base"] == own["metrics"][0]["base"]                  # it is the base case, and the page says so
 
 
+def test_a_scenario_keeps_the_years_of_a_cost_when_a_page_does_not_send_them(env):  # noqa: F811
+    import uuid
+    record = _project("solar")
+    create(env, record, "Case")
+    select(env, record, column(grid(env, record.project_code), "Case")["id"])
+    editor, lines = (lambda: env.get("/v2/model-react/opex-projection/annual-exceptions/editor", params={"project": record.project_code}).json(),
+                     env.get("/v2/model-react/opex-projection/lines", params={"project": record.project_code}).json())
+    first, second = [line["business_code"] for g in lines["groups"] for line in g["lines"]][:2]
+
+    def send(**document):
+        meta = editor()
+        reply = env.post(meta["endpoint"], json={"project": record.project_code, **{k: meta[k] for k in (
+            "csrf_token", "workbook_version", "content_hash", "scenario_id", "base_token")}, "request_id": uuid.uuid4().hex, **document})
+        assert reply.status_code == 200, reply.text[:400]
+    years = [{"line_key": first, "first_year": 1, "last_year": 5}]
+    send(overrides=[], active_years=years)
+    send(overrides=[{"line_key": second, "year": 2, "amount_keur": 7}])
+    assert editor()["active_years"] == years and editor()["overrides"][0]["amount_keur"] == 7
+
+
 def test_a_certificate_price_that_was_never_entered_is_not_shown_as_zero_and_a_huge_number_is_refused(env):  # noqa: F811
     from app.v2.react_scenario_grid import _co2, _price
     assert _co2({"rev_co2_enabled": "true", "rev_co2_price_eur_mwh": ""}) == (None, "Not entered")

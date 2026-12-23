@@ -436,7 +436,9 @@ async def funding_gap(raw: Any, run_inputs: Any, project_type: str) -> dict[str,
     try:
         return gap_refusal(native_result(await run_model_process(activated(missing_keur), project_type, run_inputs)))
     except (ModelExecutionFailed, ModelExecutionTimeout):
-        return None                                    # as above: the Run has its own answer
+        # Not finished is not "nothing is missing": the Run right after could succeed and store what this choice forbids.
+        return {"code": "FUNDING_CHECK_NOT_FINISHED", "gap_keur": None,
+                "message": "FINCO could not finish the check that the building costs are paid. Nothing was run. Try again."}
 
 
 def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):
