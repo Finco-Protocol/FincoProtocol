@@ -11,7 +11,7 @@ from typing import Any
 
 TERMINAL_CASH_ACTIVATION_ENABLED = False      # cash kept for coming payments
 DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three IRRs
-BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation; a Run also needs financial_engine/bess_calendar.py connected
+BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation
 BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery plan; a separate decision, needs the one above
 
 _TERMINAL_CASH_TECHNOLOGIES = frozenset({"solar", "wind", "generic solar reference", "generic wind reference"})

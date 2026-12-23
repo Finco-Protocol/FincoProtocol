@@ -1,8 +1,7 @@
 """Battery evidence of a Run by the plan's own method of battery hours. The calculation is the one in ``financial_engine/bess.py``.
 
-Not connected to a Run: ``financial_engine/orchestrator.py`` is an approved, hash-protected source and still calls the earlier function,
-which refuses a plan of the new method. Opening BESS_CALENDAR_V2 therefore needs an owner-approved change there: import
-``operating_evidence`` from this module. The tests make that one connection for themselves.
+``financial_engine/orchestrator.py`` asks this module for every battery Run. A plan of the earlier method goes to the earlier function
+as it is, so its figures and evidence do not change. A plan of the new method is refused before the engine while BESS_CALENDAR_V2 is closed.
 """
 import hashlib
 import json

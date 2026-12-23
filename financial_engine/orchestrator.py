@@ -562,7 +562,7 @@ def run_operating_model(inputs: OperatingModelInput) -> ProjectModelResult:
     revenue_notes = ()
     if native_bess:
         import json
-        from financial_engine.bess import operating_evidence, require_native_separation
+        from financial_engine.bess import require_native_separation; from financial_engine.bess_calendar import operating_evidence
         require_native_separation(inputs)
         revenue_notes = operating_evidence(native_bess, periods_meta)
         bess_rows = {row["period_index"]: row for row in map(json.loads, revenue_notes)}
