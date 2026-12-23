@@ -142,6 +142,12 @@ def test_everything_in_one_request_is_saved_once_and_read_back(client, kind):
     history = get_run_history(USER, record.project_id)
     request = body(client, record, documents(client, record), cells=[] if kind == "wind" else CELLS, cost_lines=cost_lines(record), equity_shl=equity(client, record, 11.0 if kind == "solar" else 5.0))
     assert set(workspace(client, record.project_code)["save_all"]["workspace_documents"]) == set(SOLAR)
+    price = 41
+    if kind == "wind":                                               # the open scenario gets 41 in this very Save, and 41 does not repay the loan of this very Save
+        before, refused = everything(), client.post(URL, json=request)
+        assert refused.status_code == 422 and refused.json()["code"] == "SHL_MATURITY_RESIDUAL_FAILS_CLOSED" and everything() == before
+        price, part = 90, next(d for d in request["workspace_documents"] if d["key"] == "scenarios")
+        part["value"] = part["value"].replace('"price": 41', '"price": 90')
     reply = client.post(URL, json=request)
     assert reply.status_code == 200, reply.text[:600]
     answer = reply.json()
@@ -158,7 +164,7 @@ def test_everything_in_one_request_is_saved_once_and_read_back(client, kind):
     replay = get_project_by_id(record.project_id).replay_metadata
     assert read_authority(replay, "capex") == 6 and read_authority(replay, "opex") == 0                    # 0 is stored, not "empty"
     own = next(s for s in list_scenarios(USER, record.project_id) if s.scenario_name == "Low").overrides
-    assert own["tariff_eur_mwh"] == 41 and (len(own) == 1) == (kind == "solar")
+    assert own["tariff_eur_mwh"] == price and (len(own) == 1) == (kind == "solar")
     from app.model_v2.investor_f4 import SNAPSHOT_KEY
     assert json.loads((draft if kind == "solar" else own)[SNAPSHOT_KEY])["agreement_id"] == agreement_document()["agreement_id"]
     assert SNAPSHOT_KEY not in (own if kind == "solar" else draft)
