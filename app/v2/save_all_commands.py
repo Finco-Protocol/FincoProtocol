@@ -345,8 +345,10 @@ _WRITTEN_BY = {
 }
 
 
-def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = ()) -> None:
-    """One Save never decides between two values of one field: a cell and a document, or the CO2 price typed on two pages."""
+def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = (),
+                             fields: Sequence[str] = ()) -> None:
+    """One Save never decides between two values of one field: a cell and a document, or a part of the scenario in use changed on its own page
+    and in the table of scenarios."""
     sent = {field_id for field_id, _value in cells}
     for key in documents:
         if sent & set(_WRITTEN_BY.get(key, ())):
@@ -356,6 +358,12 @@ def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[st
             edit["scenario_id"] == scenario_id and "co2" in edit["values"] for edit in documents["scenarios"][0]):
         with parts.part("scenarios"):
             raise SaveAllInvalid("The CO2 price of this scenario was changed on the Revenue page too. Keep one of the two changes.",
+                                 "SAVE_ALL_SAME_VALUE_TWICE")
+    pages = {"market": "merchant_curve", "contracts": "contracts", "interest": "interest_tax", "shareholder-loan": "equity_shl"}
+    held = {pages[row] for edit in documents.get("scenarios", ([],))[0] if edit["scenario_id"] == scenario_id for row in edit["values"] if row in pages}
+    if held & (set(documents) | set(fields)):
+        with parts.part("scenarios"):
+            raise SaveAllInvalid("The scenario in use was changed on another page and set back to the project's values here. Keep one of the two changes.",
                                  "SAVE_ALL_SAME_VALUE_TWICE")
 
 
@@ -542,7 +550,8 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             with parts.part("cost_lines"):
                 verify_cost_lines_in_tx(cur, project_id, parsed_lines)
         _verify_documents(conn, scope, documents, parts)
-        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells)
+        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells,
+                                 [name for name, sent in (("contracts", data.contracts_json), ("equity_shl", data.equity_shl_action)) if sent is not None])
         parts.stop_if_refused()             # every version was compared; nothing is written yet
 
         if "bess_contract" in documents and data.cells:

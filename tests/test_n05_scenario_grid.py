@@ -376,3 +376,25 @@ def test_a_project_that_cannot_be_read_back_is_told_and_nothing_is_written(env, 
     reply = save(env, body, {"Case": {"price": 41}})
     assert reply.status_code == 422 and "Nothing was saved" in reply.json()["message"]
     assert overrides(record, "Case") == before
+
+
+@pytest.mark.parametrize("row", ["contracts", "interest", "market", "shareholder-loan"])
+def test_a_part_a_scenario_holds_for_itself_can_be_let_go_and_the_project_counts_again(env, row):  # noqa: F811
+    """Null is the only value the table can send for a whole part: it never writes one. Nothing else of the scenario or the project moves."""
+    record = _project("solar")
+    base_draft = dict(get_workspace_state(USER, record.project_id).draft_snapshot)
+    create(env, record, "Case")
+    before = column(grid(env, record.project_code), "Case")["cells"]
+    ROWS[row](env, record)
+    if row != "contracts":
+        assert save(env, grid(env, record.project_code), {"Case": {"co2": 9}}).status_code == 200
+    held, body, history = overrides(record, "Case"), grid(env, record.project_code), get_run_history(USER, record.project_id)
+    assert column(body, "Case")["cells"][row]["own"] and next(r for r in body["rows"] if r["id"] == row)["reset"]
+    for value in (5, "own", False, []):
+        assert save(env, body, {"Case": {row: value}}).status_code == 422 and overrides(record, "Case") == held
+    assert save(env, body, {"Case": {row: None}}).status_code == 200
+    after = column(grid(env, record.project_code), "Case")["cells"]
+    assert after[row] == before[row] and not after[row]["own"]
+    assert overrides(record, "Case") == ({} if row == "contracts" else {k: v for k, v in held.items() if "co2" in k})
+    assert dict(get_workspace_state(USER, record.project_id).draft_snapshot) == base_draft and get_run_history(USER, record.project_id) == history
+    assert save(env, body, {"Case": {row: None}}).status_code == 409                                 # an older page does not repeat it

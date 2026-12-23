@@ -18,7 +18,7 @@ interface Column {
   cells: Record<RowId, Cell>; result: { state: "NOT_RUN" | "CURRENT" | "OLDER_INPUTS"; ran_at: string | null; metrics: Record<string, Metric> };
 }
 interface Grid {
-  ok: true; read_only: string; content_hash: string; rows: Array<{ id: RowId; label: string; unit: string; typed: boolean; page: string }>; columns: Column[];
+  ok: true; read_only: string; content_hash: string; rows: Array<{ id: RowId; label: string; unit: string; typed: boolean; page: string; reset?: boolean }>; columns: Column[];
   metrics: Array<{ key: string; label: string }>; save: { url: string; csrf_token: string; workbook_version: string };
 }
 type Draft = Record<string, string>;
@@ -27,8 +27,11 @@ const cellKey = (scenario: string, row: RowId) => `${scenario}|${row}`;
 const same = (a: string, b: string) => a === b || (a !== "" && b !== "" && Number(a.replace(",", ".")) === Number(b.replace(",", ".")));
 const valid = (v: string) => v === "" || (/^\d+([.,]\d+)?$/.test(v) && Number.isFinite(Number(v.replace(",", "."))));
 
-const draftOf = (g: Grid): Draft => Object.fromEntries(g.columns.filter((c) => !c.is_base).flatMap((c) => g.rows.filter((r) => r.typed && c.cells[r.id].typed)
-  .map((r) => [cellKey(c.id, r.id), c.cells[r.id].value ?? ""])));
+/** A whole part a scenario holds for itself. Emptied, it is the same as the project again after Save. */
+const OWN = "own";
+const letGo = (g: Grid, c: Column, row: RowId) => !c.is_base && c.cells[row].own && Boolean(g.rows.find((r) => r.id === row)?.reset);
+const draftOf = (g: Grid): Draft => Object.fromEntries(g.columns.filter((c) => !c.is_base).flatMap((c) => g.rows.filter((r) => letGo(g, c, r.id) || (r.typed && c.cells[r.id].typed))
+  .map((r) => [cellKey(c.id, r.id), letGo(g, c, r.id) ? OWN : c.cells[r.id].value ?? ""])));
 
 /** The name of a cell for the user. */
 const nameIn = (g: Grid | null, key: string) => { const [id, row] = key.split("|");
@@ -87,7 +90,7 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
     const theirs = draftOf(next), kept = keepTyped(now.current.saved, now.current.draft, theirs, same), before = now.current.grid;
     const typed = Object.keys(kept.values).filter((k) => k in theirs && !same(kept.values[k], theirs[k]));
     const under = accept || !before || !typed.length ? [] : movedUnder(before, next, Array.from(new Set(typed.map((k) => k.split("|")[0]))), onlyOwnSaves(before.content_hash, next.content_hash), kept.clashes);
-    const { saved: had, draft: mine_ } = now.current, gone = Object.keys(mine_).filter((k) => !(k in theirs) && !same(mine_[k], had[k] ?? "")).map((k) => `${nameIn(before, k)}: yours ${mine_[k] || "empty"}`);
+    const { saved: had, draft: mine_ } = now.current, gone = Object.keys(mine_).filter((k) => !(k in theirs) && had[k] !== OWN && !same(mine_[k], had[k] ?? "")).map((k) => `${nameIn(before, k)}: yours ${mine_[k] || "empty"}`);
     setHomeless((h) => Array.from(new Set([...h, ...gone])));
     setFailure(""); setGrid(next); setSaved(theirs);
     setDraft(accept ? theirs : Object.fromEntries(Object.entries(kept.values).filter(([k]) => k in theirs)));
@@ -161,15 +164,19 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
             if (c.is_base) return <td key="base" className="num"><a href={`#${r.page}`}>{cell.text}</a></td>;
             if (r.typed && cell.typed) return <td key={c.id} data-bad={!valid(typed.trim()) || undefined}><input type="text" inputMode="decimal" className="num" data-scenario-cell={`${c.name}|${r.id}`}
               aria-label={`${r.label}, ${c.name}`} placeholder="Same as base" disabled={locked || c.locked !== ""} value={typed} onChange={(e) => { const v = e.target.value; setDraft((d) => ({ ...d, [key]: v })); }} /></td>;
+            if (letGo(grid, c, r.id) && typed === "") return <td key={c.id} data-scenario-cell={`${c.name}|${r.id}`} data-scenario-let-go="true">Same as base after Save{" "}
+              <button type="button" className="fm-btn" disabled={locked} aria-label={`Keep ${r.label.toLowerCase()} of ${c.name}`} onClick={() => setDraft((d) => ({ ...d, [key]: OWN }))}>Keep</button></td>;
             return <td key={c.id} data-scenario-cell={`${c.name}|${r.id}`} className={cell.own ? undefined : "is-same"}>{cell.own ? cell.text : cell.typed || r.id !== "price" ? "Same as base" : cell.text}
-              {c.active && !locked && !c.locked && <> <a href={`#${r.page}`}>Change</a></>}</td>;
+              {c.active && !locked && !c.locked && <> <a href={`#${r.page}`}>Change</a></>}
+              {letGo(grid, c, r.id) && !c.locked && !grid.read_only && <> <button type="button" className="fm-btn" disabled={locked} data-scenario-reset={`${c.name}|${r.id}`}
+                aria-label={`Use the project's ${r.label.toLowerCase()} in ${c.name}`} onClick={() => setDraft((d) => ({ ...d, [key]: "" }))}>Same as base</button></>}</td>;
           })}</tr>)}
           {grid.columns.some((c) => c.other.length > 0) && <tr><th scope="row">What-if change</th>{grid.columns.map((c) => <td key={c.id || "base"}>{c.other.join(", ")}</td>)}</tr>}
           <tr className="wsf-group"><th scope="row">Results of the last run</th>{grid.columns.map((c) => <td key={c.id || "base"} data-scenario-result={`${c.name}|${c.result.state}`}>
             {c.result.state === "NOT_RUN" ? "Not run yet" : c.result.state === "CURRENT" ? "Up to date" : "Out of date"}</td>)}</tr>
           {grid.metrics.map((m) => <tr key={m.key} data-scenario-metric={m.key}><th scope="row">{m.label}</th>{grid.columns.map((c) => <td key={c.id || "base"} className="num">
             {c.result.state === "NOT_RUN" ? "—" : figure(c.result.metrics[m.key])}{c.result.metrics[m.key]?.change && !c.is_base && <small> {c.result.metrics[m.key].change}</small>}</td>)}</tr>)}</tbody></table></div>
-    <p className="wsf-hint">The small figure is the change from base. It is shown only when both results are up to date. A row without a box is changed on its own page while that scenario is in use.</p>
+    <p className="wsf-hint">The small figure is the change from base. It is shown only when both results are up to date. A row without a box is changed on its own page while that scenario is in use; <strong>Same as base</strong> takes the scenario's own version away when you save.</p>
     {notes.map((c) => <p key={c.id} className="wsf-note" data-scenario-locked={c.name}><strong>{c.name}.</strong> {c.locked || c.problem}</p>)}
   </section>;
 }

@@ -891,3 +891,23 @@ def test_a_save_that_changes_no_value_is_still_recorded_once(client):
     stored = everything()
     assert len(stored["save_all_requests"]) == 1 and client.post(OUTCOME, json=request).json()["state"] == "STORED"
     assert client.post(URL, json=request).json()["content_hash"] == first.json()["content_hash"] and everything() == stored
+
+
+def test_a_part_of_the_scenario_in_use_is_not_changed_and_let_go_in_one_save(client):
+    """Tax is typed on its page for the scenario in use while the table of scenarios takes the scenario's own tax away: nobody decides for the user."""
+    from tests.test_n05_scenario_grid import _interest
+    record = project()
+    scenario(client, record, "Case", active=True)
+    _interest(client, record)
+    grid = read(client, "/v2/model-react/scenario-grid", record.project_code)
+    column = next(c for c in grid["columns"] if c["name"] == "Case")
+    assert column["active"] and column["cells"]["interest"]["own"]
+    sent = documents(client, record, "interest_tax", "scenarios")
+    sent["scenarios"] = ({"edits": [{"scenario_id": column["id"], "version": column["version"], "values": {"interest": None}}]}, None)
+    before = everything()
+    reply = client.post(URL, json=body(client, record, sent))
+    assert reply.status_code == 422 and [(p["document"], p["code"]) for p in reply.json()["problems"]] == [("scenarios", "SAVE_ALL_SAME_VALUE_TWICE")], reply.text[:400]
+    assert everything() == before
+    del sent["interest_tax"]
+    assert client.post(URL, json=body(client, record, sent)).status_code == 200
+    assert "interest_tax_config_json" not in next(s for s in list_scenarios(USER, record.project_id) if s.scenario_name == "Case").overrides

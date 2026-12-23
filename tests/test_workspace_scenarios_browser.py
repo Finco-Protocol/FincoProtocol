@@ -269,3 +269,32 @@ def test_a_typed_price_whose_box_is_gone_stays_visible_until_the_user_lets_it_go
     page.locator("[data-scenario-leave]").click()
     left.wait_for(state="detached")
     page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+
+
+def test_a_scenario_goes_back_to_the_projects_own_tax_and_a_removed_one_stays_listed(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Own tax")
+    stage_tax_limit(page)
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    assert "interest_tax_config_json" in stored(record, "Own tax")
+    go(page, "scenarios")
+    before = runs(context, live_server, record)
+    page.locator("[data-scenario-reset='Own tax|interest']").click()
+    status(page, "1 change not saved")
+    page.locator("button[aria-label='Keep interest that lowers the tax of Own tax']").click()                # taken back: nothing to save
+    page.wait_for_function("() => document.querySelector('[data-frame-save]').disabled")
+    page.locator("[data-scenario-reset='Own tax|interest']").click()
+    assert "Same as base after Save" in page.locator("[data-scenario-let-go]").inner_text()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    page.wait_for_selector("[data-scenario-reset]", state="detached")
+    assert stored(record, "Own tax") == {} and runs(context, live_server, record) == before
+    page.locator("button[aria-label='Remove scenario Own tax']").click()
+    page.locator("dialog button, [role='dialog'] button", has_text="Remove scenario").click()
+    page.wait_for_selector("[data-removed-scenarios]")
+    page.locator("[data-removed-scenarios] summary").click()
+    assert "Own tax" in page.locator("[data-removed-scenarios]").inner_text() and page.locator("[data-scenario-column='Own tax']").count() == 0
+    assert axe_violations(page) == []

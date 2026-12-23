@@ -90,7 +90,7 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
         {row("reserve", "Loan reserve at the start", cell(s.reserve?.initial_dsra_funding, true))}
       </tbody></table></div>
       {tight.length > 0 && <><h3>Dates with the lowest cover</h3>
-        <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Dates with the lowest cover"><table className="wsf-table" data-lender-tightest="true"><thead><tr><th scope="col">Period ends</th><th scope="col" data-kind="number">Cover</th><th scope="col" data-kind="number">Cash for the loan, k€</th><th scope="col" data-kind="number">Loan payment, k€</th></tr></thead>
+        <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Dates with the lowest cover"><table className="wsf-table" data-lender-tightest="true"><thead><tr><th scope="col">Period ends</th><th scope="col" data-kind="number">Cover</th><th scope="col" data-kind="number">Cash for the loan</th><th scope="col" data-kind="number">Loan payment</th></tr></thead>
           <tbody>{tight.map((t, i) => <tr key={i}><th scope="row">{dayOf(t.date) ?? "Undated"}</th><td data-kind="number">{cell(t.dscr)}</td><td data-kind="number">{cell(t.base_cfads, true)}</td><td data-kind="number">{cell(t.debt_service, true)}</td></tr>)}</tbody></table></div></>}
       <h3>Checks of the loan</h3>
       {look.length === 0 ? <p data-lender-clear="true">No check of this loan failed. This is not a bank approval.</p>

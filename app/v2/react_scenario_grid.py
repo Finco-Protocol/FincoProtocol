@@ -119,6 +119,10 @@ def _rows(project_type: str) -> list[dict[str, Any]]:
     ]
 
 
+#: Whole parts of the project a scenario can hold for itself, by row. The grid never writes one: it can only let it go, so the project counts again.
+RESET_ROWS: dict[str, tuple[str, ...]] = {"market": (MERCHANT_SNAPSHOT_KEY,), "contracts": (CONTRACTS_KEY,), "interest": (TAX_KEY,), "shareholder-loan": (SHL_KEY,)}
+
+
 def _lock(scenario: ScenarioRecord) -> str:
     if (scenario.replay_metadata or {}).get("action") == Q4_ACTION:
         return "Made by What-if with one checked change. Make a new scenario to try other values."
@@ -242,7 +246,7 @@ def _grid(request: Request, record: Any, owner: str, *, editable: bool) -> dict[
         })
     return {
         "ok": True, "project": {"code": record.project_code}, "read_only": reason, "content_hash": content_hash,
-        "rows": [{k: row[k] for k in ("id", "label", "unit", "typed", "page")} for row in rows], "columns": columns,
+        "rows": [{**{k: row[k] for k in ("id", "label", "unit", "typed", "page")}, "reset": row["id"] in RESET_ROWS} for row in rows], "columns": columns,
         "metrics": [{"key": "project_irr", "label": "Project IRR"}, {"key": "equity_irr", "label": "Equity IRR"}, {"key": "sponsor_irr", "label": "Total sponsor IRR"},
                     {"key": "senior_debt_keur", "label": "Senior loan"}, {"key": "min_dscr", "label": "Lowest cover (DSCR)"}],
         "save": {"url": f"/v2{_PATH}", "workbook_version": WORKBOOK.version,
@@ -274,7 +278,8 @@ def read_edits(edits: Any) -> list[dict[str, Any]]:
     seen = set()
     for edit in edits:
         if (not isinstance(edit, dict) or set(edit) != {"scenario_id", "version", "values"} or not isinstance(edit["scenario_id"], str)
-                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2"} or edit["scenario_id"] in seen):
+                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2", *RESET_ROWS}
+                or any(edit["values"][row] is not None for row in RESET_ROWS if row in edit["values"]) or edit["scenario_id"] in seen):
             raise _refuse(422, "INVALID_REQUEST", "A change does not name a scenario and its values.")
         seen.add(edit["scenario_id"])
     return edits
@@ -310,6 +315,10 @@ def _typed(raw: Any, label: str, scenario: str) -> Optional[float]:
 
 def _apply(overrides: dict[str, Any], values: Mapping[str, Any], draft: Mapping[str, Any], name: str) -> dict[str, Any]:
     changed = dict(overrides)
+    for row, keys in RESET_ROWS.items():       # only ever null: the same as the project
+        if row in values:
+            for key in keys:
+                changed.pop(key, None)
     if "price" in values:
         price = _typed(values["price"], "The contract price", name)
         changed.pop(PRICE_KEY, None)
