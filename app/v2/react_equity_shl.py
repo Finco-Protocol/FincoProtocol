@@ -196,16 +196,20 @@ def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_
     """The owners' money of these inputs. Raises ValueError.
 
     The money is compared with the total in the snapshot. That total does not follow the cost lines, so money that is more than the total
-    is refused only when the lines with their saved payment months, read on the caller's transaction as a Run does, do not show that it fits.
-    Two things are saved and left to the Run, which says why it stops: a loan that the income does not cover, and money that fits the
-    total but not the cost lines, which can be lower."""
+    is refused only when the lines with their saved payment months and costs by year, read on the caller's transaction as a Run does, do
+    not show that it fits.
+    This is not a promise that a Run succeeds. Saved and left to the Run, which says why it stops: a loan that the income does not
+    cover, and anything that fits the total but not the cost lines, which can be lower."""
     from dataclasses import replace
 
     refused, _ = _stack_answer(inputs)
     if refused is None or _loan_stopped(refused):
         return
     if _too_much(refused):
+        from types import SimpleNamespace
+
         from app.capex_profiles.runtime import apply_snapshot_profiles
+        from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
         from app.persistence.db import _LIFECYCLE_TRANSACTION
         from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
         from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
@@ -215,6 +219,8 @@ def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_
             folded = replace(
                 inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
                 opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides))
+            by_year = effective_raw(dict(snapshot), None if overrides is None else SimpleNamespace(is_base_case=False, overrides=overrides))
+            folded = replace(folded, opex=apply_annual_exceptions_to_opex(folded.opex, by_year, horizon_years=folded.info.horizon_years))
             by_lines, fits = _stack_answer(apply_snapshot_profiles(folded, snapshot, project_id=project_id, scenario_overrides=overrides))
         except ValueError as unread:
             by_lines, fits = unread, False
@@ -235,6 +241,21 @@ def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
     _ws_row, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
     own = None if is_base_case or scenario_row is None else overrides
     effective = draft if own is None else resolve_scenario_snapshot(draft, own)
+    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), effective, project_id=project_id, overrides=own)
+
+
+def check_scenario_stack_in_tx(cur: Any, *, owner: str, project_id: str, scenario_id: str) -> None:
+    """The same check for one named scenario, open or not, as it now stands on the caller's transaction. Raises ValueError."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    draft = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)[1]
+    row = cur.execute("SELECT overrides_json FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0 AND is_base_case=0",
+                      (scenario_id, owner, project_id)).fetchone()
+    if row is None:
+        raise _EquityShlConflict("The scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
+    own = json.loads(row["overrides_json"] or "{}")
+    effective = resolve_scenario_snapshot(draft, own)
     _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), effective, project_id=project_id, overrides=own)
 
 

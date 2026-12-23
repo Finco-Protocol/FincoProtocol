@@ -58,7 +58,7 @@ from app.v2.cost_batch_commands import (
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
 from app.v2.save_documents import (
-    AFTER_LINES, CAPACITY, FIRST, OTHER_CASES, OWNERS, PROJECT_NAME, THE_BATTERY, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of,
+    AFTER_LINES, CAPACITY, FIRST, OWNERS, PROJECT_NAME, LAST, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of,
     read_documents, seed_battery_plan,
 )
 
@@ -181,7 +181,8 @@ class SaveAllInput:
         if self.solar_financing_draft is not None:
             body["solar_financing_draft"] = [self.solar_financing_draft, self.solar_financing_base]
         if self.workspace_documents:
-            body["workspace_documents"] = sorted([d.key, d.value, d.base_token] for d in self.workspace_documents)
+            body["workspace_documents"] = sorted(([d.key, d.value, d.base_token] for d in self.workspace_documents),
+                                                 key=lambda d: (d[0], d[1], d[2] is not None, d[2] or ""))
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -290,10 +291,6 @@ class _Parts:
             self._cur.execute("ROLLBACK TO save_part")
             self._refused.append((key, exc))
         self._cur.execute("RELEASE save_part")
-
-    @property
-    def refused(self) -> bool:
-        return bool(self._refused)
 
     def problems(self) -> list[Problem]:
         out: dict[str, Problem] = {}
@@ -665,16 +662,11 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             with parts.part("profile"):
                 from app.capex_profiles.service import save_profiles_in_tx
                 save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
-        _apply_documents(conn, scope, documents, parts, THE_BATTERY)
-        if data.equity_shl_action is not None and not parts.refused:      # with a refused part this would judge another project
-            with parts.part("equity_shl"):
-                from app.v2.react_equity_shl import check_equity_stack_in_tx
-                try:
-                    check_equity_stack_in_tx(cur, owner=user_id, project_id=project_id)
-                except (ValueError, TypeError) as exc:
-                    msg = str(exc)
-                    raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
-        _apply_documents(conn, scope, documents, parts, OTHER_CASES)
+        let_go: dict[str, str] = {}
+        if "scenarios" in documents:
+            from app.v2.react_scenario_grid import owner_terms_let_go_in_tx
+            let_go = owner_terms_let_go_in_tx(cur, owner=user_id, project_id=project_id, edits=documents["scenarios"][0])
+        _apply_documents(conn, scope, documents, parts, LAST)
 
         if solar_text is not None:
             with parts.part("solar_financing_draft"):
@@ -690,6 +682,20 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                         getattr(exc, "code", "SOLAR_DRAFT_CONFLICT"), {"section": "financing", "field_id": solar.FIELD_ID}) from exc
                 cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE user_id=? AND project_id=?",
                             (json.dumps(final_draft, sort_keys=True), user_id, project_id))
+        parts.stop_if_refused()             # with a refused part the checks below would judge another project
+        # Everything is written: the owners' money and loan are judged against exactly what this Save stores, once for each case they changed in.
+        if data.equity_shl_action is not None:
+            with parts.part("equity_shl"):
+                from app.v2.react_equity_shl import check_equity_stack_in_tx
+                try:
+                    check_equity_stack_in_tx(cur, owner=user_id, project_id=project_id)
+                except (ValueError, TypeError) as exc:
+                    msg = str(exc)
+                    raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
+        if let_go:
+            with parts.part("scenarios"):
+                from app.v2.react_scenario_grid import check_owner_terms_in_tx
+                check_owner_terms_in_tx(cur, owner=user_id, project_id=project_id, scenarios=let_go)
         parts.stop_if_refused()
         new_hash = finalize_identity_in_tx(cur, user_id, project_id, ws_row)               # ONE final identity
         cur.execute(

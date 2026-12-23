@@ -404,13 +404,15 @@ class SaveAllBody(BaseModel):
 async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depends(require_v2_active)):
     """Atomic Save All.  One transaction, one CAS, one commit; never runs the model; idempotent by ``request_id``.
 
-    B2: a refusal of a Save with workspace documents names every part that was refused (``problems``)."""
+    B2: a refusal of a Save with workspace documents names every part that was refused (``problems``). ``not_stored`` is only in a
+    refusal of the Save itself, which comes after the record of this request was looked for: a refusal at the door cannot say it."""
     refused: list[Exception] = []
     answer = _save_all_answer(body, request, refused)
     problems = getattr(refused[0], "save_problems", None) or getattr(refused[0], "problems", None) if refused else None
-    if not problems or not (body.workspace_documents or len(problems) > 1):
+    if not refused:
         return answer
-    return _json({**json.loads(answer.body), "problems": [p.public() for p in problems]}, answer.status_code)
+    named = bool(problems) and bool(body.workspace_documents or len(problems) > 1)
+    return _json({**json.loads(answer.body), "not_stored": True, **({"problems": [p.public() for p in problems]} if named else {})}, answer.status_code)
 
 
 def _save_all_input(body: SaveAllBody):
@@ -576,6 +578,9 @@ async def workbook_save_all_outcome(body: SaveAllBody, request: Request, _: None
         return _json({"ok": False, "code": exc.code, "message": str(exc)}, 409)
     except SaveAllInvalid as exc:
         return _json({"ok": False, "code": exc.code, "message": str(exc)}, 422)
+    keys = [d.key for d in body.workspace_documents]
+    if stored is None and len(set(keys)) != len(keys):      # the Save refuses this too, so it can never have been stored
+        return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_DOCUMENT", "message": "A part of the project appears twice in one Save."}, 422)
     answer = {"ok": True, "state": "NOT_STORED" if stored is None else "STORED", "current": _present(owner, record, ws)}
     if stored is not None:
         answer.update(saved=stored.counts, content_hash=stored.content_hash, scenario_id=stored.scenario_id)
