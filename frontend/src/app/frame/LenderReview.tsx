@@ -46,9 +46,13 @@ export function repayment(run: CreditRunView): { last: string | null; contract: 
 const MISSING = "UNSUPPORTED_EVIDENCE_MISSING";
 const tail = (f: CreditFinding) => f.id.split(":").pop() ?? "";
 const OBSERVED_TO_LOOK_AT = new Set(["CD-LOCKUP", "CD-MATURITY"]);
+// NOT_TRIGGERED…: the lowest cover stays above the level at which the loan would be in default.
+const PASSED = new Set(["PASS", "COMPLIANT", "NOT_APPLICABLE", "NOT_TRIGGERED_UNDER_THIS_FLOOR"]);
+/** What the run cannot say about its own checks and those of the loan. A run without a check result is never shown as passed. */
+export const unchecked = (run: CreditRunView, all: CreditFinding[]) => new Set(notHeld(all).map(nameOf)).size + (["PASS", "FAIL", "INCOMPLETE"].includes(String(run.identity.integrity)) ? 0 : 1);
 /** Findings that need a look: anything of the run that did not simply pass. What the run does not hold is listed apart. */
 export const toLookAt = (all: CreditFinding[]) => all.filter((f) => f.classification !== MISSING
-  && (f.status === "OBSERVED" ? OBSERVED_TO_LOOK_AT.has(tail(f)) : !["PASS", "COMPLIANT", "NOT_APPLICABLE"].includes(f.status)));
+  && (f.status === "OBSERVED" ? OBSERVED_TO_LOOK_AT.has(tail(f)) : !PASSED.has(f.status)));
 export const notHeld = (all: CreditFinding[]) => all.filter((f) => f.classification === MISSING);
 const NAME: Record<string, string> = {
   "CD-F2": "The cash does not cover the loan payment in at least one period", "CD-SHORTFALL": "Periods in which the cash does not cover the loan payment",
@@ -93,7 +97,7 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
         <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Dates with the lowest cover"><table className="wsf-table" data-lender-tightest="true"><thead><tr><th scope="col">Period ends</th><th scope="col" data-kind="number">Cover</th><th scope="col" data-kind="number">Cash for the loan</th><th scope="col" data-kind="number">Loan payment</th></tr></thead>
           <tbody>{tight.map((t, i) => <tr key={i}><th scope="row">{dayOf(t.date) ?? "Undated"}</th><td data-kind="number">{cell(t.dscr)}</td><td data-kind="number">{cell(t.base_cfads, true)}</td><td data-kind="number">{cell(t.debt_service, true)}</td></tr>)}</tbody></table></div></>}
       <h3>Checks of the loan</h3>
-      {look.length === 0 ? <p data-lender-clear="true">No check of this loan failed. This is not a bank approval.</p>
+      {look.length === 0 ? <p data-lender-clear="true">No check of this loan failed. {["PASS", "FAIL", "INCOMPLETE"].includes(String(run.identity.integrity)) ? "" : "The main checks of this run could not be read. "}This is not a bank approval.</p>
         : <ul data-lender-findings={look.length}>{look.map((f, i) => <li key={`${f.id}-${i}`} data-finding={tail(f)}><strong>{nameOf(f)}.</strong>{" "}
           {f.actual?.v != null && typeof f.actual.v === "number" && <>This run: {f.actual.d}. </>}{f.threshold?.v != null && <>Limit: {f.threshold.d}. </>}{typeof f.period === "string" && datesIn(f.period) && <>Periods to {datesIn(f.period)}.</>}</li>)}</ul>}
       {unknown.length > 0 && <details><summary>What this run cannot tell ({unknown.length})</summary><ul>{unknown.map((name) => <li key={name}>{name}</li>)}</ul>
@@ -113,7 +117,7 @@ export function RunInsights({ project, snapshotId, reloadKey }: { project: strin
     ["weakest", "Lowest cover", low?.dscr?.v != null ? <>{low.dscr.d} in the period to {dayOf(low.date) ?? "an unknown date"}</> : "Not in this run"],
     ["repaid", "Loan repaid", paid.last && paid.repaid ? <>{paid.last}{paid.early && paid.contract && <>. The contract ends on {paid.contract}</>}</> : run.structure.maturity?.status?.v && paid.contract ? <>Not fully repaid by {paid.contract}</> : "Not in this run"],
   ];
-  cards.push(["checks", "Checks of the loan", look.length ? <a href="#debt-metrics">{look.length} to look at</a> : "None failed"]);
+  cards.push(["checks", "Checks of the loan", look.length ? <a href="#debt-metrics">{look.length} to look at</a> : unchecked(run, findings) ? <a href="#debt-metrics">None failed, {unchecked(run, findings)} could not be checked</a> : "None failed"]);
   return <section className="wsf-panel" data-run-insights={run.identity.history_id} aria-labelledby="wsf-stands-out"><h2 id="wsf-stands-out">What stands out</h2>
     <dl className="wsf-facts">{cards.map(([key, name, text]) => <div key={key} data-insight={key}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
     <p><a href="#debt-metrics">How the loan was set</a></p></section>;

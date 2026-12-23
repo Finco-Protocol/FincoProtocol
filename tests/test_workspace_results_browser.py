@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 
 import pytest
 
@@ -150,7 +151,10 @@ def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, li
     card = lambda key: page.locator(f"[data-insight='{key}'] dd").inner_text()   # noqa: E731
     assert page.locator("[data-run-insights]").get_attribute("data-run-insights") == first["identity"]["history_id"]
     assert first["capacity"]["binding_constraint"]["v"] == "GEARING" and card("set-by") == "The limit on the loan's share of the project"
-    assert card("weakest").startswith(first["capacity"]["tightest"][0]["dscr"]["d"]) and card("checks") == "None failed"
+    assert card("weakest").startswith(first["capacity"]["tightest"][0]["dscr"]["d"])
+    findings = api(context, live_server, f"/v2/model-react/analysis/credit-decision?project={record.project_code}")["data"]["findings"]
+    assert any(f["classification"] == "UNSUPPORTED_EVIDENCE_MISSING" for f in findings)
+    assert re.fullmatch(r"None failed, [1-9]\d* could not be checked", card("checks"))
     tenor = first["structure"]["tenor"]
     assert tenor["last_debt_service_date"]["v"] < tenor["contractual_maturity_date"]["v"] and "The contract ends on 31 Dec" in card("repaid")
 
@@ -216,6 +220,17 @@ def test_the_lenders_view_names_what_failed_and_stays_with_its_run_when_the_inpu
     text = page.locator("[data-finding='CD-SHORTFALL']").inner_text()
     assert "does not cover the loan payment" in text and "0.81x" in text and "1.00x" in text and "31 Dec 2035" in text
     assert "not fully repaid" in page.locator("[data-finding='CD-MATURITY']").inner_text() and page.locator("[data-lender-clear]").count() == 0
+    page.unroute("**/analysis/credit-decision?*")
+
+    # A default level that the lowest cover stays above has passed; a run whose own checks cannot be read has not.
+    met = {**shortfall, "id": f"{run}:CD-EOD", "status": "NOT_TRIGGERED_UNDER_THIS_FLOOR", "classification": "CONTRACTUAL_COVENANT", "period": None}
+    unread = [{**r, "identity": {**r["identity"], "integrity": "UNAVAILABLE"}} for r in body["data"]["runs"]]
+    page.route("**/analysis/credit-decision?*", lambda route: route.fulfill(json={**body, "data": {**body["data"], "runs": unread, "findings": [met]}}))
+    page.reload()
+    assert "main checks of this run could not be read" in page.locator("[data-lender-clear]").inner_text()
+    go(page, "results")
+    page.wait_for_selector("[data-run-insights]")
+    assert page.locator("[data-insight='checks'] dd").inner_text() == "None failed, 1 could not be checked"
     page.unroute("**/analysis/credit-decision?*")
     # The inputs move on without a run: the page says so, and the review is still the one of the run.
     go(page, "funding")
