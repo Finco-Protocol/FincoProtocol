@@ -607,6 +607,95 @@ def test_the_same_request_again_after_somebody_elses_change_gives_what_it_stored
     assert everything() == before
 
 
+def _agree(client, request, first, before):
+    """The repeated request and the read-only question give the same record, and nothing is written."""
+    again, asked = client.post(URL, json=request), client.post(OUTCOME, json=request)
+    assert (again.status_code, asked.status_code) == (200, 200), again.text[:300]
+    again, asked = again.json(), asked.json()
+    assert again["replayed"] is True and asked["state"] == "STORED"
+    for reply in (again, asked):
+        assert (reply["content_hash"], reply["scenario_id"], reply["saved"]) == (first["content_hash"], first["scenario_id"], first["saved"])
+    assert again["current"] == asked["current"] and everything() == before
+
+
+def test_a_stored_plan_by_month_is_still_confirmed_after_its_release_was_closed(client, monkeypatch):
+    """Whether it may be saved today does not change what was saved then."""
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"), **first_save(client, record))
+    first = client.post(URL, json=request).json()
+    assert first["ok"] and first["saved"]["profile"] == 1
+    monkeypatch.setenv("FINCO_SAVE_ALL_PROFILE_ENABLED", "0")
+    before = everything()
+    _agree(client, request, first, before)
+    new = client.post(URL, json={**request, "request_id": "b2-" + uuid.uuid4().hex[:16]})
+    assert new.status_code == 422 and new.json()["code"] == "SAVE_ALL_PROFILE_NOT_ENABLED"
+    changed = client.post(URL, json={**request, "profile_json": request["profile_json"] + " "})
+    assert changed.status_code == 409 and changed.json()["code"] == "SAVE_ALL_REQUEST_ID_REUSED"
+    assert everything() == before
+
+
+@pytest.mark.parametrize("closed", ["workspace", "workbook"])
+def test_a_stored_save_is_confirmed_whatever_was_closed_or_changed_since(client, new_workspace, monkeypatch, closed):
+    record = project()
+    scenario(client, record, "Case")
+    request = body(client, record, documents(client, record, "scenarios", "capacity"))
+    first = client.post(URL, json=request).json()
+    assert first["ok"], first
+    if closed == "workspace":
+        monkeypatch.delenv("FINCO_WORKSPACE_B1", raising=False)
+    elif closed == "workbook":
+        from app.v2 import save_all_commands
+        from app.workbook.update_service import VersionMismatchError
+
+        def newer(version):
+            raise VersionMismatchError("another version")
+        monkeypatch.setattr(save_all_commands, "_check_workbook_version", newer)
+    before = everything()
+    _agree(client, request, first, before)
+    new = client.post(URL, json={**request, "request_id": "b2-" + uuid.uuid4().hex[:16]})
+    assert new.status_code in (403, 409, 422) and everything() == before
+
+
+def test_a_project_closed_for_editing_answers_both_questions_with_the_same_refusal(client):
+    """Access comes before the record: a project nobody may edit any more says so on both addresses."""
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"))
+    assert client.post(URL, json=request).status_code == 200
+    with db.get_connection() as conn:
+        conn.execute("UPDATE projects SET project_role='reference', is_protected=1, project_origin='factory_template' WHERE project_id=?", (record.project_id,))
+        conn.commit()
+    before = everything()
+    assert [client.post(url, json=request).json()["code"] for url in (URL, OUTCOME)] == ["PROTECTED_REFERENCE"] * 2 and everything() == before
+
+
+def test_a_stored_save_is_never_shown_to_another_user_or_without_the_token(client):
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"))
+    assert client.post(URL, json=request).status_code == 200
+    before = everything()
+    stranger = TestClient(client.app, cookies={COOKIE_NAME: create_session_token(user_id="somebody-else", username="x")})
+    for url in (URL, OUTCOME):
+        assert client.post(url, json={**request, "csrf_token": "x"}).status_code == 403
+        assert stranger.post(url, json=request).status_code in (403, 404)
+    assert {k: v for k, v in everything().items() if k == "save_all_requests"} == {"save_all_requests": before["save_all_requests"]}
+
+
+def test_a_request_that_arrives_late_after_a_newer_save_changes_nothing(client):
+    """The answer "not stored" came first, the user saved another value, then the first request still arrived."""
+    record = project()
+    scenario(client, record, "Case")
+    late = body(client, record, documents(client, record, "scenarios"))
+    assert client.post(OUTCOME, json=late).json()["state"] == "NOT_STORED"
+    parts = documents(client, record, "scenarios")
+    parts["scenarios"][0]["edits"][0]["values"] = {"price": 55}
+    newer = body(client, record, parts)
+    assert newer["content_hash"] == late["content_hash"]                       # the scenario is not in use: the project version cannot tell
+    assert client.post(URL, json=newer).status_code == 200
+    before = everything()
+    reply = client.post(URL, json=late)
+    assert reply.status_code == 409 and reply.json()["reload"] is True and everything() == before
+
+
 def test_a_change_of_a_scenario_not_in_use_is_known_although_the_project_version_is_the_same(client):
     record = project()
     scenario(client, record, "Case")

@@ -612,6 +612,38 @@ def test_a_lost_answer_about_a_scenario_not_in_use_is_told_as_it_was(opened, liv
     assert [url for url, _ in seen] == ["workbook/save-all/outcome"]
 
 
+@pytest.mark.parametrize("stored_first", [True, False])
+def test_a_fault_that_answers_in_words_is_not_taken_for_a_refusal(opened, live_server, stored_first):  # noqa: F811
+    """A fault can come after the commit. Its text never decides; the record of the server does."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+
+    def fault(route):
+        if stored_first:
+            route.fetch()
+        route.fulfill(status=500, content_type="application/json", body=json.dumps({"ok": False, "code": "INTERNAL", "message": "Nothing was saved."}))
+    page.route(SAVE_ALL, fault)
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    assert page.locator("[data-frame-run]").count() == 0 or page.locator("[data-frame-run]").is_disabled()
+    page.unroute(SAVE_ALL)
+    page.locator("[data-check-now]").click()
+    if stored_first:
+        page.wait_for_selector("[data-frame-note='ok']")
+        nothing_left(page)
+        assert stored(record) != before
+        assert [url for url, _ in seen] == ["workbook/save-all", "workbook/save-all/outcome"]
+    else:
+        page.wait_for_selector("[data-frame-note='error']:has-text('not saved and is kept')")
+        assert stored(record) == before
+        page.locator("[data-frame-save]").click()
+        nothing_left(page)
+        sent = [json.loads(b) for url, b in seen if url == "workbook/save-all"]
+        assert len(sent) == 2 and sent[0]["request_id"] == sent[1]["request_id"]     # the same request, not a second one
+
+
 @pytest.mark.parametrize("same_part", [True, False])
 def test_a_stored_save_that_someone_changed_afterwards_is_never_called_not_saved(opened, live_server, same_part):  # noqa: F811
     context, page, record = opened(at="inputs/project")

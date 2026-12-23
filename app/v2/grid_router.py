@@ -467,7 +467,7 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
     solar_docs = [d for d in body.document_cells if d.field_id == SOLAR_DRAFT_FIELD]
     if len(solar_docs) > 1:
         return _json({"ok": False, "code": "SAVE_ALL_DUPLICATE_CELL"}, 422)
-    if solar_docs and user.is_demo:
+    if solar_docs and user.is_demo:                  # who may see and write it: never answered from a record
         return _json({"ok": False, "code": "SOLAR_DRAFT_SIGNED_IN_OWNER_REQUIRED"}, 403)
     solar_doc = solar_docs[0] if solar_docs else None
     if solar_doc is not None and "value" not in solar_doc.model_fields_set:

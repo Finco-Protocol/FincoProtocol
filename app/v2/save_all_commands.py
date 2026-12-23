@@ -389,7 +389,13 @@ def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -
 
 
 def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
-    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted."""
+    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted.
+
+    A request that was stored before is answered from its record first: what it stored does not depend on switches, versions or
+    rules that changed since. Only a request without a record goes through them (and is looked up once more under the write lock)."""
+    prior = recorded_outcome(project_record=project_record, user_id=user_id, data=data)
+    if prior is not None:
+        return prior
     from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
     from app.workbook import bess_config
     from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
