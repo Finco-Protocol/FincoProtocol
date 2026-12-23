@@ -9,7 +9,7 @@ interface StCell { v: number | null; text: string; unit: string; neg: boolean }
 interface StColumn { index: number; date: string; label: string; year0: boolean }
 interface StNode { key: string; label: string; depth: number; parent: string | null; kind: string; children: string[]; total: boolean; cells: StCell[] | null; node_id: string }
 interface StView { id: string; columns: StColumn[]; nodes: StNode[] }
-interface StStatement { id: string; title: string; views: { model?: StView; annual?: StView } }
+interface StStatement { id: string; title: string; note?: string; views: { model?: StView; annual?: StView } }
 interface StPayload {
   ok: true; project: { code: string };
   statements: {
@@ -116,6 +116,7 @@ export function HistoricalStatements({ project, historyId, onBack }: { project: 
         return (
           <section key={st.id} className="rcm-fin" data-hist-statement={st.id} aria-labelledby={`hist-st-${st.id}`}>
             <h3 id={`hist-st-${st.id}`} className="rcm-h3">{st.title}</h3>
+            {st.note && <p className="rx-note" data-statement-note={st.id}>{st.note}</p>}
             <Tree key={`${st.id}-${basis}`} view={view} year0={year0} />
           </section>
         );

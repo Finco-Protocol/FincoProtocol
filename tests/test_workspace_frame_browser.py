@@ -88,11 +88,11 @@ def content_hash(context, base, record):
 
 def stage_tax_limit(page):
     go(page, "tax")
-    box = page.get_by_label(re.compile("Annual interest limit"))
+    box = page.locator("[data-tax-interest='limit']")
     box.wait_for()
     box.click()
-    page.get_by_label("Annual EBITDA share (%)").fill("30")
-    page.get_by_label("Annual threshold (kEUR)").fill("3000")
+    page.locator("[data-tax-interest='ebitda']").fill("30")
+    page.locator("[data-tax-interest='threshold']").fill("3000")
 
 
 def add_contract(page, name="ppa", share="100", price="55"):
@@ -303,7 +303,7 @@ def test_a_second_writer_that_fails_is_reported_as_partly_saved(opened, live_ser
     assert report.get_attribute("data-saved") == "Production" and report.get_attribute("data-not-saved") == "Tax"
     status(page, "Partly saved")
     assert saved_text(context, live_server, record) == "1525"
-    assert page.get_by_label(re.compile("Annual interest limit")).is_checked()
+    assert page.locator("[data-tax-interest='limit']").is_checked()
     assert page.locator("[data-frame-header]").get_attribute("data-unsaved") != "0"
     assert runs(context, live_server, record) == []
     page.unroute(TAX_SAVE)
@@ -467,6 +467,13 @@ def test_pages_fit_and_have_no_access_problem(opened, live_server, width):  # no
         page.locator("[data-page-select]").select_option("revenue")
         page.wait_for_selector("[data-frame-page='revenue']")
         assert page.locator("[data-edit-table='contract'] table").count() == 0
+        page.add_style_tag(content="* { font-family: 'DejaVu Sans' !important }")      # a wide font, as on some computers
+        for address in PAGES:
+            page.evaluate("a => { window.location.hash = a; }", address)
+            page.wait_for_function("t => document.querySelector('.wsf-title h1')?.textContent === t", arg=PAGES[address])
+            page.wait_for_load_state("networkidle")
+            page.wait_for_function("() => !document.querySelector('.wsf-page').innerText.includes('Loading')")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), address
 
 
 def test_the_keyboard_alone_changes_saves_and_moves_between_pages(opened, live_server):  # noqa: F811
@@ -500,6 +507,8 @@ def test_only_an_example_project_is_read_only(browser, live_server, frame):  # n
         page.wait_for_selector("[data-frame-header]")
         status(page, "Example project. Read only")
         assert page.locator("[data-frame-save], [data-frame-run], [data-frame-save-run]").count() == 0
+        page.wait_for_selector("[data-production-page]")
+        assert page.locator("input[data-field-id]:visible").count() > 3
         assert page.locator("input[data-field-id]:not([disabled]):visible").count() == 0
     finally:
         context.close()
@@ -661,7 +670,7 @@ def test_tax_terms_continue_after_someone_else_saved_something_else(opened, live
     assert "Save again" in page.locator("[data-save-reason]").inner_text()
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30"
     assert saved_text(context, live_server, record) == "1525"
 
 
@@ -685,9 +694,9 @@ def test_search_does_not_list_a_control_of_a_locked_form(opened, live_server):  
         route.fulfill(response=reply, body=json.dumps({**reply.json(), "editable": False}))
     _, page, _ = opened()
     page.route("**/v2/model-react/tax/interest?*", lock)
-    search(page, "annual interest limit")
+    search(page, "limit the interest")
     page.wait_for_timeout(2500)
-    assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Annual interest limit" in t]
+    assert not [t for t in page.locator("[data-found]").all_inner_texts() if "Limit the interest" in t]
 
 
 def elsewhere(context, base, record, at):
@@ -794,7 +803,7 @@ def test_a_failed_read_keeps_the_page_and_what_is_not_saved(opened, live_server)
     if page.locator("[data-frame-save]").is_enabled():
         page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30" and saved_text(context, live_server, record) == "1525"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30" and saved_text(context, live_server, record) == "1525"
 
 
 def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_server):  # noqa: F811
@@ -802,7 +811,7 @@ def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_serve
     stage_tax_limit(page)
     other = elsewhere(context, live_server, record, "inputs/tax")
     stage_tax_limit(other)
-    other.get_by_label("Annual EBITDA share (%)").fill("20")
+    other.locator("[data-tax-interest='ebitda']").fill("20")
     other.locator("[data-frame-save]").click()
     status(other, "Saved")
     page.route(TAX_SAVE, lambda r: r.abort() if r.request.method == "POST" else r.fallback())
@@ -814,7 +823,7 @@ def test_a_lost_tax_reply_never_hides_what_someone_else_saved(opened, live_serve
     assert "20 %" in page.locator("[data-frame-note]").inner_text()
     page.locator("[data-tax-keep]").click()
     page.wait_for_selector("[data-tax-keep]", state="detached")
-    assert page.get_by_label("Annual EBITDA share (%)").input_value() == "30"
+    assert page.locator("[data-tax-interest='ebitda']").input_value() == "30"
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
 
@@ -919,12 +928,51 @@ def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server
     assert float(sheet_value(context, live_server, record, CAPACITY)) == 61
 
 
+def rename_there(context, base, record, value):
+    other = elsewhere(context, base, record, "inputs/project")
+    set_field(other, NAME, value)
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    other.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+
+
+def test_a_name_made_of_digits_is_not_read_as_a_number(opened, live_server):  # noqa: F811
+    """"001" and "1" are two names. A lost answer is confirmed only by the name that was sent."""
+    context, page, record = opened(at="inputs/project")
+    set_field(page, NAME, "  001 ")
+    page.route("**/v2/workbook/update", lambda r: r.abort())              # never arrives
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]", timeout=30000)
+    page.unroute("**/v2/workbook/update")
+    rename_there(context, live_server, record, "1")
+    page.locator("[data-check-now]").click()
+    page.wait_for_function("() => !document.querySelector('[data-check-now]')")
+    assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "1" and field(page, NAME).input_value() == "  001 "
+    assert sheet_value(context, live_server, record, NAME) == "1"
+    for _ in range(3):
+        if page.locator("[data-keep-mine]").count():
+            page.locator("[data-keep-mine]").click()
+        page.locator("[data-frame-save]").click()
+        page.wait_for_function("() => !document.querySelector('[data-frame-save]').disabled || document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+        page.wait_for_load_state("networkidle")
+        if page.locator("[data-frame-header]").get_attribute("data-unsaved") == "0":
+            break
+    assert sheet_value(context, live_server, record, NAME) == "001"       # stored without the spaces at both ends, and read as saved
+    set_field(page, NAME, "1")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    assert sheet_value(context, live_server, record, NAME) == "1"
+
+
 @pytest.mark.parametrize("read", ["slow", "failed"])
 @pytest.mark.parametrize("field_id,page_id,address,mine,theirs", [
     (GEARING, "funding", "financing", "61", "52"), (CAPACITY, "project", "inputs/project", "61", "52"), (NAME, "project", "inputs/project", "Mine", "Theirs"),
-], ids=["gearing", "capacity", "name"])
+    (NAME, "project", "inputs/project", "Mine", "ORIGINAL IN CAPITALS"),
+], ids=["gearing", "capacity", "name", "name-in-capitals"])
 def test_a_field_outside_the_table_is_never_replaced_unseen(opened, live_server, read, field_id, page_id, address, mine, theirs):  # noqa: F811
     context, page, record = opened(at=address)
+    if theirs == "ORIGINAL IN CAPITALS":                                  # another name, though only the letters' size differs
+        theirs = str(sheet_value(context, live_server, record, field_id)).upper()
     set_field(page, field_id, mine)
     other = elsewhere(context, live_server, record, address)
     set_field(other, field_id, theirs)

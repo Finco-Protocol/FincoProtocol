@@ -56,6 +56,7 @@ _PERIOD_AUDIT_KEYS = (
     "net_after_variable_om_keur", "dc_throughput_mwh", "grid_import_mwh", "grid_export_mwh",
     "opening_energy_mwh", "closing_energy_mwh", "closing_soh", "cumulative_efc", "max_energy_residual_mwh",
 )
+_HOURS_METHOD_KEYS = ("battery_hours_method", "first_hour_utc", "last_hour_utc")      # only a Run that includes the last day
 
 
 def _closed():
@@ -74,7 +75,13 @@ def _starting_contract(snapshot: dict) -> dict:
     horizon = int(snapshot.get("horizon_years") or 25)
     axis = tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
                  if p.is_operation)
-    config = example(axis[0].start_date.isoformat() + "T00:00:00Z", axis[-1].end_date.isoformat() + "T00:00:00Z")
+    from app.workbook import calculation_methods
+    from domain.bess.calendar_v2 import SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, operating_end
+    policy = (SETTLE_THROUGH_PERIOD_END_DAY if calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
+              and calculation_methods.BESS_CALENDAR_V2_FOR_NEW_PROJECTS else SETTLE_BEFORE_PERIOD_END_DAY)
+    config = example(axis[0].start_date.isoformat() + "T00:00:00Z",
+                     operating_end(axis[-1].end_date, policy).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    config["settlement_policy"] = policy
     config["battery"]["useful_life_years"] = horizon
     # The declared project discharge power sizes the generic 1 MW starting document linearly (power and energy keep the duration).
     try:
@@ -125,7 +132,7 @@ def _evidence(ws, effective_raw, *, composite_hash: str) -> dict[str, Any]:
 
     summary = ws.last_runtime_summary or {}
     rows = summary.get("bess_operating_audit") or []
-    periods = [{key: row.get(key) for key in _PERIOD_AUDIT_KEYS} for row in rows if isinstance(row, dict)]
+    periods = [{**{key: row.get(key) for key in _PERIOD_AUDIT_KEYS}, **{key: row[key] for key in _HOURS_METHOD_KEYS if key in row}} for row in rows if isinstance(row, dict)]
     matches = False
     if periods and summary.get("bess_input_contract") and effective_raw:
         try:

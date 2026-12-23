@@ -110,7 +110,7 @@ def save_contracts_in_tx(cur, *, owner, project_id, expected_hash, raw, inherit=
     """
     snapshot_key, canonical = SNAPSHOT_KEY, canonical_json
     if field_id == "project_setup.bess.configuration":
-        from app.workbook.bess_config import SNAPSHOT_KEY as snapshot_key, canonical_json as canonical, ACTIVATION_ENABLED
+        from app.workbook.bess_config import SNAPSHOT_KEY as snapshot_key, writable_json as canonical, ACTIVATION_ENABLED
         if not ACTIVATION_ENABLED:
             raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
     elif field_id != FIELD_ID:

@@ -367,11 +367,11 @@ class WorkbookUpdateService:
                 )
 
         if field_id == "project_setup.bess.configuration":
-            from app.workbook.bess_config import canonical_json, ACTIVATION_ENABLED
+            from app.workbook.bess_config import ACTIVATION_ENABLED, writable_json
             try:
                 if not ACTIVATION_ENABLED:
                     raise ValueError("BESS_FINANCIAL_ACTIVATION_RELEASE_CLOSED")
-                typed = canonical_json(typed)
+                typed = writable_json(typed)
             except ValueError as exc:
                 return FieldValidationResult(field_id, raw_value, None, spec, str(exc), FieldErrorClass.INVALID)
         if field_id == "project_setup.bess.run_confirmation":

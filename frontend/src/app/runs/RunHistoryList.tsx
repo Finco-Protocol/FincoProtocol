@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useMemo, useState } from "react";
 import { runIdentityText } from "../runIdentity";
 import { resultStatus, runStateLabel } from "../productLanguage";
@@ -44,9 +45,9 @@ export function RunHistoryList({ project, history, workbookHash, selected, onSel
 
   return (
     <section className="rx-card" aria-label="Run history" data-run-history-list="true">
-      <h2>Run history <span className="rcm-badge">IMMUTABLE EVIDENCE</span></h2>
+      <h2>Run history <span className="rcm-badge"><Say>IMMUTABLE EVIDENCE</Say></span></h2>
       <p className="rx-note">
-        Committed Runs of this project, newest evidence first. Historical Runs never change; Save and Run are separate. Project results:
+        <Say>Committed Runs of this project, newest evidence first. Historical Runs never change; Save and Run are separate. Project results:</Say>
         {" "}<strong data-working-copy-freshness={history.working_copy.freshness}>{resultStatus(history.working_copy.freshness)}</strong>
         {" · "}<a href="#inputs" data-open-working-copy="true">Open the project inputs</a>.
       </p>
@@ -104,7 +105,7 @@ export function RunHistoryList({ project, history, workbookHash, selected, onSel
         <table className="rcm-table" data-run-history-table="true">
           <thead>
             <tr><th scope="col" className="rcm-left">Compare</th><th scope="col" className="rcm-left">Run</th><th scope="col" className="rcm-left">Scenario</th>
-              <th scope="col" className="rcm-left">State</th><th scope="col" className="rcm-left">Engine</th><th scope="col" className="rcm-left">Provenance</th>
+              <th scope="col" className="rcm-left">State</th><th scope="col" className="rcm-left">Engine</th><th scope="col" className="rcm-left"><Say>Provenance</Say></th>
               <th scope="col" className="rcm-left">Actions</th></tr>
           </thead>
           <tbody>
@@ -126,7 +127,7 @@ export function RunHistoryList({ project, history, workbookHash, selected, onSel
                   </td>
                   <td className="rcm-left">{i.engine_version ?? "unavailable"}<span className="rcm-delta">workbook {i.workbook_version ?? "unavailable"}</span></td>
                   <td className="rcm-left">
-                    <details><summary>Provenance</summary>
+                    <details><summary><Say>Provenance</Say></summary>
                       <dl className="rcm-facts">
                         <div><dt>Run reference</dt><dd>{i.history_id}</dd></div>
                         <div><dt>Run record</dt><dd>{i.snapshot_id}</dd></div>
@@ -143,7 +144,7 @@ export function RunHistoryList({ project, history, workbookHash, selected, onSel
               );
             })}
             {!rows.length && <tr><td colSpan={7} className="rcm-na"><span role="status" data-run-empty="true">
-              {history.history.length ? "No Run matches these filters." : "NOT RUN — no committed Run exists for this project yet."}</span></td></tr>}
+              {history.history.length ? "No Run matches these filters." : <Say>NOT RUN — no committed Run exists for this project yet.</Say>}</span></td></tr>}
           </tbody>
         </table>
       </div>

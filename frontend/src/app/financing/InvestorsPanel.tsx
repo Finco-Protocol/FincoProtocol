@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useFramed } from "../frame/layout";
 import type { StepResult } from "../frame/saveInOrder";
 import { rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
@@ -58,11 +59,12 @@ function Metric({ m }: { m: SponsorMetric }) {
 
 /** Investor & sponsor agreement: typed common-equity holders and actual paid-in capital, saved through the canonical F4 route
  *  (session CSRF, composite-hash CAS, agreement-version CAS); Run-bound evidence and historical Runs are read-only. */
-export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey, onSaved, onFundingMode }: {
+export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey, onSaved, onFundingMode, onOwners }: {
   project: string; reloadKey: number; onSaved: () => void;
   /** A local terms read must not refresh (and possibly overwrite) the separate agreement draft. */
   termsReloadKey?: number;
   onFundingMode?: (mode: import("./equityShlApi").SponsorFundingMode | null) => void;
+  onOwners?: (view: import("../frame/FundingSources").OwnersView | null) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (value: number | null) => reportAmount(value, precision);
@@ -338,9 +340,9 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
       data-investor-scope={data.identity.scope || (isHistorical ? "HISTORICAL" : "CURRENT")}
       aria-labelledby="rcm-inv-title"
     >
-      <p className="fin-eyebrow">02 / Sponsor</p>
-      <h3 id="rcm-inv-title" className="rcm-h3">Sponsor funding</h3>
-      <p className="fin-card-lead">Enter equity separately from shareholder lending. This does not change the Senior loan settings.</p>
+      {!framed && <p className="fin-eyebrow">02 / Sponsor</p>}
+      <h3 id="rcm-inv-title" className="rcm-h3">{framed ? "Money from the owners" : "Sponsor funding"}</h3>
+      {!framed && <p className="fin-card-lead">Enter equity separately from shareholder lending. This does not change the Senior loan settings.</p>}
       {isHistorical && <p className="rx-note" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>}
       {loadingSelection && (
         <p className="rx-note" role="status" data-investor-loading="true">Loading selected Run view…</p>
@@ -382,11 +384,12 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         onApplicable={setEqShlApplicable}
         onShlTimingAuthority={setShlTimingAuthority}
         onFundingMode={onFundingMode}
+        onOwners={onOwners}
       />
 
       {/* Keep the staged policy's dirty registration mounted during a historical peek. */}
       <details className="rcm-advanced" data-fin-target="valuation-policy" data-fin-advanced="true" hidden={isHistorical}>
-        <summary>Advanced sponsor valuation &amp; timing</summary>
+        <summary>{framed ? "Discount rates" : <>Advanced sponsor valuation &amp; timing</>}</summary>
       <ShlPolicyReadOnly
         project={project}
         historical={isHistorical}
@@ -403,7 +406,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
       </details>
 
       {/* F-17: the derived SHL summary is shown only where editable Equity & SHL terms apply (never a phantom SHL summary for Storage). */}
-      {!isHistorical && eqShlApplicable === true && (
+      {!isHistorical && !framed && eqShlApplicable === true && (
         <details className="ux-eq-shl-top rcm-advanced" data-sponsor-summary="true">
           <summary className="rcm-h4">Effective sponsor funding summary <span className="rcm-badge rcm-badge-derived">DERIVED · READ ONLY</span></summary>
           <p className="rx-note" data-shl-readonly="true">Effective sponsor structure and shareholder-loan terms for the current inputs and last Run. Edit capital stack and SHL parameters in the editor above.</p>
@@ -431,7 +434,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         <>
           <details className="rcm-advanced" data-fin-advanced="true" data-fin-target="investors" open={coInvestorsOpen || undefined}
             onToggle={(e) => setCoInvestorsOpen(e.currentTarget.open)}>
-          <summary className="rcm-h4">Co-investors &amp; ownership allocation <small>— advanced · versioned agreement, saved with its own Save</small> <span className="rcm-badge rcm-badge-input">DRAFT</span></summary>
+          <summary className="rcm-h4">{framed ? "Co-investors and their shares" : <>Co-investors &amp; ownership allocation <small>— advanced · versioned agreement, saved with its own Save</small> <span className="rcm-badge rcm-badge-input">DRAFT</span></>}</summary>
           <p className="rx-status rx-status-conflict" role="status" data-investor-workflow-text="true">{data.workflow.text}</p>
           <span className="rcm-badge" data-investor-state={data.state}>{data.state}</span>
       {!isHistorical && data.draft_warning?.incomplete_draft && (
@@ -445,7 +448,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         </p>
       )}
           <p className="rx-note" data-investors-separate-save="true" hidden={framed}>The investor agreement is versioned per scenario and keeps its own Save (and its own version check); it is listed under “Saved separately” in the review and is not written by Save changes.</p>
-          <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> describe funding and must reconcile with legal equity before Run.</p>
+          <p className="rx-note"><strong>Ownership %</strong> allocates results between investors without changing Sources &amp; Uses; <strong>commitments and paid-in capital</strong> <Say>describe funding and must reconcile with legal equity before Run.</Say></p>
           <fieldset className="rcm-fieldset" disabled={disabled}>
             <legend>Agreement &amp; holders</legend>
             <label className="rcm-field">Agreement ID
@@ -518,11 +521,11 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
       )}
 
       <details className="rcm-advanced" data-fin-lastrun="true" open={isHistorical || undefined}>
-      <summary className="rcm-h4">{isHistorical ? "Historical Run evidence" : "Last Run investor evidence & sponsor returns"} <small>— LAST RUN · READ ONLY · full results on Debt overview</small></summary>
+      <summary className="rcm-h4">{framed && !isHistorical ? "What the owners put in and get back, last run" : <>{isHistorical ? "Historical Run evidence" : "Last Run investor evidence & sponsor returns"} <small>— LAST RUN · READ ONLY · full results on Debt overview</small></>}</summary>
       <h4 className="rcm-h4" data-investor-evidence-heading="true">
         {isHistorical
           ? `Historical investor evidence — Run ${histRunLabel}`
-          : `Investor evidence from the ${data.state === "CURRENT" ? "last Run" : "last Run (not the current inputs)"}`}{" "}
+          : framed ? (data.state === "CURRENT" ? "Owners in the last run" : "Owners in the last run. The inputs changed after it") : `Investor evidence from the ${data.state === "CURRENT" ? "last Run" : "last Run (not the current inputs)"}`}{" "}
         <span className="rcm-badge rcm-badge-derived">DERIVED · READ ONLY</span>
       </h4>
       {data.evidence ? (
@@ -541,7 +544,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
           </div>
           <p className="rx-note">Realized MOIC = cumulative net cash distributions ÷ actual paid-in capital; no NAV or total-value multiple. Return of capital is zero under residual-only terms.</p>
         </>
-      ) : <p className="rx-empty" role="status" data-investor-evidence-unavailable="true">{data.unavailable}</p>}
+      ) : <p className="rx-empty" role="status" data-investor-evidence-unavailable="true"><Say>{data.unavailable}</Say></p>}
 
 
       <h4 className="rcm-h4" data-sponsor-returns-heading="true">
@@ -554,14 +557,14 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         <dl className="rcm-facts" data-sponsor-valuation="true">{sponsor.valuation.map((m) => <Metric key={m.label} m={m} />)}</dl>
       )}
       <h4 className="rcm-h4">Not released</h4>
-      <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}>{n}</li>)}</ul>
+      <ul className="rcm-closed" data-investors-closed="true">{data.not_released.map((n) => <li key={n}><Say>{n}</Say></li>)}</ul>
       </details>
 
       {/* The Run History selector is navigation (it switches the panel to a read-only historical Run): it stays at panel level,
           outside the collapsed last-Run evidence. */}
       {data.history && data.history.length > 0 && (
         <details className="rcm-details" data-investor-history="true">
-          <summary>Immutable investor Run History ({data.history.length})</summary>
+          <summary>{framed ? "Owners in earlier runs" : "Immutable investor Run History"} ({data.history.length})</summary>
           {pendingHistoryTarget !== undefined && (
             <div className="rx-status rx-status-conflict" role="alertdialog" aria-label="Unsaved working draft confirmation" data-inv-history-dirty-prompt="true">
               <p>You have unsaved working agreement edits. Switching to a historical Run enters read-only mode.</p>
@@ -910,7 +913,7 @@ function ShlPolicyReadOnly({
               </select>
             </label>
             <ShlTimingNotEffective authority={timingAuthority} policyBasis={draft.basis} />
-            <label className="rcm-field">Project authority label
+            <label className="rcm-field"><Say>Project authority label</Say>
               <input type="text" value={draft.projectAuthority} disabled={fieldsDisabled} data-shl-authority="true" data-shl-project-authority="true" placeholder="FINANCIAL_OWNER:..."
                 onChange={(e) => updateDraft({ projectAuthority: e.target.value })} />
             </label>
@@ -918,7 +921,7 @@ function ShlPolicyReadOnly({
               <input type="text" inputMode="decimal" value={draft.projectRate} disabled={fieldsDisabled} data-shl-project-rate="true" placeholder="Not set"
                 onChange={(e) => updateDraft({ projectRate: e.target.value })} />
             </label>
-            <label className="rcm-field">Sponsor authority label
+            <label className="rcm-field"><Say>Sponsor authority label</Say>
               <input type="text" value={draft.sponsorAuthority} disabled={fieldsDisabled} data-shl-sponsor-authority="true" placeholder="FINANCIAL_OWNER:..."
                 onChange={(e) => updateDraft({ sponsorAuthority: e.target.value })} />
             </label>
@@ -952,7 +955,7 @@ function ShlPolicyReadOnly({
                 <option value="ACTUAL_REPAYMENT">Actual Repayment Profile</option>
               </select>
             </label>
-            <label className="rcm-field">Credit coverage authority label
+            <label className="rcm-field"><Say>Credit coverage authority label</Say>
               <input type="text" value={draft.coverageAuthority} disabled={fieldsDisabled} data-shl-coverage-authority="true" placeholder="FINANCIAL_OWNER:..."
                 onChange={(e) => updateDraft({ coverageAuthority: e.target.value })} />
             </label>

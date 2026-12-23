@@ -28,6 +28,8 @@ export interface ComparePayload {
   columns: CompareColumn[]; rows: CompareRow[]; debt_basis: DebtBasis;
   /** The senior loan of each Run, in column order. */
   loans: CaseDebt[];
+  /** One sentence for each calculation method that only some of the Runs use; absent when they all use the same. */
+  method_differences?: string[];
   cashflow: { axis: string; series: CashflowSeries[]; note: string };
   assumptions: AssumptionDifferences;
   semantics: { read_only: boolean; is_a_run: boolean; basis: string };

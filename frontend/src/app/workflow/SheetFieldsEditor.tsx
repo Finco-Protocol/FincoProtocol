@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchSheetFields, saveWorkbookField } from "../api";
 import { useOptionalChanges } from "../editing/ChangesProvider";
 import { useFramed } from "../frame/layout";
+import { sayNote } from "../frame/say";
 import { editsOfSheet, sectionOfField } from "../editing/fieldSection";
 import type { EditSection } from "../editing/pendingEdits";
 import type { SheetFieldPayload, SheetFieldsPayload } from "../types";
@@ -287,7 +288,7 @@ export function SheetFieldsEditor({ project, sheet, title, onSaved, reloadKey = 
               const shown = splitLabelUnit(field.label, field.unit ?? undefined);
               const error = errors[field.field_id] ?? (framed && staged ? staged.get(sectionOfField(field.field_id), field.field_id)?.error : undefined);
               const reason = delegated ? "" : canEdit ? "" : STRUCTURED_PAYLOAD_FIELDS.has(field.field_id) ? STRUCTURED_REASON : BINDING_REASON[field.binding_label] ?? help.hint ?? "";
-              const detail = [canEdit ? help.hint : "", help.technical].filter(Boolean).join(" ");
+              const detail = [canEdit ? help.hint : "", framed ? sayNote(help.technical ?? "") : help.technical].filter(Boolean).join(" ");
               const errorId = `${id}-error`;
               const reasonId = `${id}-hint`;
               const describedBy = [error ? errorId : "", reason ? reasonId : ""].filter(Boolean).join(" ") || undefined;

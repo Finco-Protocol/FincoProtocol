@@ -50,6 +50,16 @@ export interface StripResult {
   counts: Record<string, number>; run: RunInfo; provenance: string; debt_basis: DebtBasis;
 }
 
+export interface TornadoCase { level: number; label: string; status: "OK" | "FAILED"; reason: string; input: string; values: Record<string, StripValue>; debt: CaseDebt }
+export interface TornadoResult {
+  ok: true; kind: "tornado"; vertical: VerticalInfo;
+  drivers: Array<{ key: string; label: string; unit: string; cases: [TornadoCase, TornadoCase] }>;
+  /** `order`: drivers by the larger of their two changes, ranked by the server; a driver without a result is last. */
+  metrics: Array<{ key: string; label: string; unit: string; base: string; available: boolean; order: string[]; largest: number | null }>;
+  base: { status: string; reason: string; same_inputs_as_last_run: boolean; other_scenario_in_use: string | null; debt: CaseDebt };
+  counts: Record<string, number>; run: RunInfo; provenance: string; debt_basis: DebtBasis;
+}
+
 export interface MatrixCell {
   i: number; j: number; level_a: number; level_b: number; label_a: string; label_b: string;
   status: "OK" | "FAILED" | "UNAVAILABLE"; reason: string; raw: number | null; display: string;

@@ -1,3 +1,5 @@
+import { useSay } from "../frame/say";
+import { useFramed } from "../frame/layout";
 import { RunWord } from "../frame/Words";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-debtmetrics.css";
@@ -30,6 +32,8 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
   const [runId, setRunId] = useState<string | null>(selectedRunFromUrl);
   const [state, setState] = useState<{ payload: DebtMetricsPayload } | { failure: DebtMetricsFailure } | null>(null);
   const [nonce, setNonce] = useState(0);
+  const say = useSay();
+  const framed = useFramed();
   const schedule = useRef<ScheduleHandle>(null);
   const { precision } = useReportPrecision();
 
@@ -59,20 +63,20 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
   // offers the existing read-only views; nothing here edits or recomputes.
   if ("failure" in state) return <div className="dm-root" data-debt-overview-unavailable="true">
     <UnavailableNote message={state.failure.message || "Debt Metrics are unavailable right now. Nothing was changed."} onRetry={() => setNonce((n) => n + 1)} />
-    {onEditFinancing && <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)} onEditFinancing={onEditFinancing} />}
+    {onEditFinancing && !framed && <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)} onEditFinancing={onEditFinancing} />}
   </div>;
   const { payload } = state;
   const run = payload.run;
   if (!run) {
     return <div className="dm-root" data-debt-overview-empty="true">
       <div className="dm-head">
-        <h2 className="dm-title">Debt overview</h2>
-        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit funding inputs</a>}
+        <h2 className="dm-title">{say("Debt overview")}</h2>
+        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>{say("Edit funding inputs")}</a>}
       </div>
       <section data-dm-empty="true" className="dm-card"><h3 className="rcm-h3">Debt Metrics</h3>
-        <p className="rx-empty" role="status">No committed Run yet. Enter and save inputs, then choose <RunWord />. No debt metric is estimated before a Run.</p></section>
-      <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)}
-        onEditFinancing={(group) => onEditFinancing?.(group)} />
+        <p className="rx-empty" role="status">{framed ? "There is no run yet. Press Run at the top." : <>No committed Run yet. Enter and save inputs, then choose <RunWord />. No debt metric is estimated before a Run.</>}</p></section>
+      {!framed && <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)}
+        onEditFinancing={(group) => onEditFinancing?.(group)} />}
     </div>;
   }
   const view = run.debt_metrics;
@@ -82,9 +86,9 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
   return (
     <div className="dm-root" data-debt-metrics="true" data-dm-run={String(run.identity.history_id)} data-dm-state={String(run.identity.state)} data-dm-available={view.available}>
       <div className="dm-head">
-        <h2 className="dm-title">Debt overview</h2>
-        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>Edit funding inputs</a>}
-        <label className="dm-picker">Committed Run
+        <h2 className="dm-title">{say("Debt overview")}</h2>
+        {onEditFinancing && <a className="dm-link" href="#financing" data-dm-edit-financing="true" onClick={(e) => { e.preventDefault(); onEditFinancing("senior"); }}>{say("Edit funding inputs")}</a>}
+        <label className="dm-picker">{say("Committed Run")}
           <select aria-label="Committed Run" value={String(run.identity.history_id)} onChange={(e) => choose(e.target.value)} data-dm-picker="true">
             {payload.history_rows.map((r) => <option key={r.history_id} value={r.history_id}>{r.is_last ? "Last Run · " : ""}{r.ran_at} · {r.scenario}</option>)}
           </select>
@@ -92,12 +96,12 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
       </div>
 
       <ul className="dm-chips" aria-label="Independent outcomes of this Run" data-dm-chips="true">
-        <li className="dm-chip dm-chip-run" data-dm-chip="run"><span className="dm-chip-k">Run</span> {stateText}</li>
-        <li className={`dm-chip dm-chip-int dm-int-${integrity.toLowerCase()}`} data-dm-chip="integrity" data-integrity={integrity}><span className="dm-chip-k">Integrity</span> {integrity === "PASS" ? "PASS" : integrity === "FAIL" ? "FAIL — review before relying on results" : integrity === "INCOMPLETE" ? "INCOMPLETE — some checks could not be evaluated" : "Not available"}</li>
-        <li className="dm-chip dm-chip-credit" data-dm-chip="credit"><span className="dm-chip-k">Credit</span>
+        <li className="dm-chip dm-chip-run" data-dm-chip="run"><span className="dm-chip-k">Run</span> {framed ? (stateText.includes("STALE") ? "The inputs changed after this run" : String(run.identity.state) === "HISTORICAL" ? "Earlier run" : "Up to date") : stateText}</li>
+        <li className={`dm-chip dm-chip-int dm-int-${integrity.toLowerCase()}`} data-dm-chip="integrity" data-integrity={integrity}><span className="dm-chip-k">{framed ? "Model checks" : "Integrity"}</span> {framed && integrity !== "FAIL" ? (integrity === "PASS" ? "Passed" : "Some could not be checked") : integrity === "PASS" ? "PASS" : integrity === "FAIL" ? "FAIL — review before relying on results" : integrity === "INCOMPLETE" ? "INCOMPLETE — some checks could not be evaluated" : "Not available"}</li>
+        {!framed && <li className="dm-chip dm-chip-credit" data-dm-chip="credit"><span className="dm-chip-k">Credit</span>
           <span data-dm-credit="coverage"> Coverage: {label(ev.coverage.status)}</span> ·
           <span data-dm-credit="covenant"> Covenant: {label(ev.covenant.status)}</span> ·
-          <span data-dm-credit="eod" title={MODEL_CONDITION}> Minimum DSCR: {MIN_DSCR_WORD[ev.eod.status] ?? label(ev.eod.status)}</span></li>
+          <span data-dm-credit="eod" title={MODEL_CONDITION}> Minimum DSCR: {MIN_DSCR_WORD[ev.eod.status] ?? label(ev.eod.status)}</span></li>}
       </ul>
       {String(run.identity.state).includes("STALE") && <p className="rx-banner rx-banner-stale" role="status" data-dm-stale="true">STALE — these figures belong to the saved Run; the inputs changed after it. Terms edited since then apply to the next Run only. Save, then Run explicitly to update.</p>}
       {String(run.identity.state) === "HISTORICAL" && <p className="dm-note" role="status" data-dm-historical="true">Historical Run — evaluated against the terms recorded when it was committed, never against today&rsquo;s inputs.</p>}
@@ -105,30 +109,35 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
         <p>A completed calculation does not establish financial viability.</p>
         {run.integrity.failures.length > 0 && <ul>{run.integrity.failures.map((f, i) => <li key={f.id || i}>{f.title || f.id}{f.reason ? `: ${f.reason}` : ""}</li>)}</ul>}</div>}
 
-      {!view.available ? <section className="dm-card" data-dm-unavailable="true"><h3 className="rcm-h3">Debt Metrics unavailable for this Run</h3><p className="dm-na" role="status">{view.reason}</p></section> : <>
-        <TermsPanel view={view} onEditTerms={onEditTerms} />
+      {!view.available ? <section className="dm-card" data-dm-unavailable="true"><h3 className="rcm-h3">Debt Metrics unavailable for this Run</h3><p className="dm-na" role="status">{say(view.reason ?? "")}</p></section> : <>
+        {framed && <KpiRow view={view} />}
+        {!framed && <TermsPanel view={view} onEditTerms={onEditTerms} />}
         <CovenantTable rows={view.covenant_table} onJump={(i) => schedule.current?.jumpTo(i)} />
-        <KpiRow view={view} />
+        {framed && onEditTerms && <p><button type="button" className="dm-link" onClick={onEditTerms} data-dm-edit-terms="true">Change the limits on the Funding page</button></p>}
+        {!framed && <KpiRow view={view} />}
         <div className="dm-two">
           <DscrProfileChart view={view} />
           <ReservesPanel view={view} precision={precision} />
         </div>
-        {view.period_matrix && <PeriodStatusMatrix matrix={view.period_matrix} periods={view.periods} onJump={(i) => schedule.current?.jumpTo(i)} />}
+        {view.period_matrix && !framed && <PeriodStatusMatrix matrix={view.period_matrix} periods={view.periods} onJump={(i) => schedule.current?.jumpTo(i)} />}
         <PeriodSchedule ref={schedule} view={view} precision={precision} runId={String(run.identity.history_id)} />
+        {view.period_matrix && framed && <details><summary>State of every test in each period</summary>
+          <PeriodStatusMatrix matrix={view.period_matrix} periods={view.periods} onJump={(i) => schedule.current?.jumpTo(i)} /></details>}
       </>}
-      <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)}
-        onEditFinancing={(group) => onEditFinancing?.(group)} />
-      <p className="dm-note" data-dm-disclosure="true">{view.basis_note} {payload.disclosure}</p>
+      {!framed && <DebtOverviewEvidence project={project} scenarioId={scenarioId} reloadKey={reloadKey} open={new URLSearchParams(window.location.search).get(DM_SECTION_PARAM)}
+        onEditFinancing={(group) => onEditFinancing?.(group)} />}
+      <p className="dm-note" data-dm-disclosure="true">{framed ? "All figures come from this run. They are not a bank approval." : <>{view.basis_note} {payload.disclosure}</>}</p>
     </div>
   );
 }
 
 function TermsPanel({ view, onEditTerms }: { view: import("./types").DebtMetricsView; onEditTerms?: () => void }) {
   const t = view.contract_terms;
+  const say = useSay();
   const show = (term: { status: string; raw: string | null }) => (term.status === "CONFIGURED" ? `${term.raw}x` : term.status === "INVALID" ? "Invalid value saved" : "Not configured");
   return (
     <section className="dm-card" data-dm-terms="true" aria-labelledby="dm-terms-h">
-      <h3 id="dm-terms-h" className="rcm-h3">Contractual DSCR terms recorded with this Run</h3>
+      <h3 id="dm-terms-h" className="rcm-h3">{say("Contractual DSCR terms recorded with this Run")}</h3>
       {!t.recorded ? <p className="dm-na" role="status" data-dm-terms-unrecorded="true">{t.reason}</p> : null}
       <dl className="dm-terms">
         <div><dt title={MODEL_CONDITION}>Minimum DSCR <span className="dm-tag">Input</span></dt><dd data-dm-term="eod">{t.recorded ? show(t.eod_minimum_dscr) : "Not recorded"}</dd></div>
@@ -136,11 +145,11 @@ function TermsPanel({ view, onEditTerms }: { view: import("./types").DebtMetrics
         <div><dt>Achieved Minimum DSCR <span className="dm-tag dm-tag-result">Run result</span></dt>
           <dd data-dm-term="achieved">{view.kpis.achieved_min_dscr.available ? view.kpis.achieved_min_dscr.display : "Not available"}</dd></div>
       </dl>
-      <p className="dm-note">{t.note} The Senior sizing target and the lock-up threshold are separate controls and are not these terms.{" "}
-        {onEditTerms && <button type="button" className="dm-link" onClick={onEditTerms} data-dm-edit-terms="true">Edit DSCR terms in Inputs → Financing</button>}</p>
-      <p className="dm-note" data-dm-model-condition="true">{MODEL_CONDITION}</p>
-      <details className="dm-more"><summary>Test basis</summary>
-        <ul>{Object.entries(t.test_basis).map(([k, v]) => <li key={k}><strong>{label(k)}:</strong> {v}</li>)}</ul></details>
+      <p className="dm-note">{say(t.note)} {say("The Senior sizing target and the lock-up threshold are separate controls and are not these terms.")}{" "}
+        {onEditTerms && <button type="button" className="dm-link" onClick={onEditTerms} data-dm-edit-terms="true">{say("Edit DSCR terms in Inputs → Financing")}</button>}</p>
+      <p className="dm-note" data-dm-model-condition="true">{say(MODEL_CONDITION)}</p>
+      <details className="dm-more"><summary>{say("Test basis")}</summary>
+        <ul>{Object.entries(t.test_basis).map(([k, v]) => <li key={k}><strong>{label(k)}:</strong> {say(String(v))}</li>)}</ul></details>
     </section>
   );
 }

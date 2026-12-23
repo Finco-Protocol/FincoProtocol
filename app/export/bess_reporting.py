@@ -52,6 +52,7 @@ _AUDIT_COLUMNS = (
     ("closing_soh", "Closing SOH", _RATIO), ("cumulative_efc", "Cumulative cycles", _RATIO),
     ("max_energy_residual_mwh", "Max energy residual MWh", "0.000000000"),
 )
+_HOURS_COLUMNS = (("first_hour_utc", "First working hour (UTC)", None), ("last_hour_utc", "Last working hour (UTC)", None))
 _TOTAL_KEYS = ("hours", "grid_import_mwh", "grid_export_mwh", "dc_throughput_mwh", "gross_sale_revenue_keur",
                "charging_purchase_cost_keur", "auxiliary_purchase_cost_keur", "grid_import_charge_keur",
                "grid_export_charge_keur", "variable_om_keur", "net_after_variable_om_keur")
@@ -166,11 +167,18 @@ def write_bess_sheets(wb: Workbook, ev: RunEvidence) -> list[str]:
     audit_sheet = wb.create_sheet(SHEET_BESS_AUDIT)
     cur = V2._Cursor(audit_sheet, ev, "Storage / BESS operating audit -- per period",
                      "The Run's own persisted audit. Gross sales and every purchase, auxiliary and network cost are shown separately; no spread is netted.")
+    columns = _AUDIT_COLUMNS
+    if any(row.get("battery_hours_method") for row in audit):      # a Run that includes the last day of operation
+        columns = (*_AUDIT_COLUMNS[:3], *_HOURS_COLUMNS, *_AUDIT_COLUMNS[3:])
+        cur.section("Working hours")
+        cur.kv([("Method", audit[0]["battery_hours_method"], "run evidence", "Every day counts, from the first to the last day of operation."),
+                ("First working hour (UTC)", audit[0]["first_hour_utc"], "run evidence", ""),
+                ("Last working hour (UTC)", audit[-1]["last_hour_utc"], "run evidence", "")])
     cur.section("Operating audit by period (kEUR unless stated)")
-    cur.table(tuple(h for _, h, _ in _AUDIT_COLUMNS),
-              [[(row.get(k) if k in ("period_index", "cash_date") else _cell_number(row.get(k))) if row.get(k) is not None else NOT_AVAILABLE
-                for k, _, _ in _AUDIT_COLUMNS] for row in audit],
-              formats={i + 1: fmt for i, (_, _, fmt) in enumerate(_AUDIT_COLUMNS) if fmt})
+    cur.table(tuple(h for _, h, _ in columns),
+              [[(row.get(k) if k in ("period_index", "cash_date", "first_hour_utc", "last_hour_utc") else _cell_number(row.get(k))) if row.get(k) is not None else NOT_AVAILABLE
+                for k, _, _ in columns] for row in audit],
+              formats={i + 1: fmt for i, (_, _, fmt) in enumerate(columns) if fmt})
     complete = {k: all(_dec(row.get(k)) is not None for row in audit) for k in _TOTAL_KEYS}
     totals = {k: (float(sum((_dec(row.get(k)) for row in audit), Decimal(0))) if complete[k] else NOT_AVAILABLE) for k in _TOTAL_KEYS}
     cur.section("Totals (PRESENTATION_ARITHMETIC over the persisted periods above)")

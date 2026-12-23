@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useEffect, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { fetchInsightsHistory } from "../insights";
@@ -6,6 +7,7 @@ import { CreditDecisionPanel } from "../credit/CreditDecisionPanel";
 import { CompareWorkspace } from "./CompareWorkspace";
 import { HistoricalStatements } from "./HistoricalStatements";
 import { RunHistoryList } from "./RunHistoryList";
+import { useFramed } from "../frame/layout";
 import { friendlyMessage } from "../productLanguage";
 
 /** Analysis > Run history & compare (RC-UX B2 / B3).  Read-only over the committed Run History: list, filter, sort, select up to three
@@ -13,6 +15,7 @@ import { friendlyMessage } from "../productLanguage";
 export function RunsWorkspace({ project, workbookHash }: { project: string; workbookHash: string }) {
   const [history, setHistory] = useState<HistoryPayload | null>(null);
   const [error, setError] = useState("");
+  const framed = useFramed();        // the new workspace shows cover, limits and room left on its Debt page
   const [selected, setSelected] = useState<string[]>([]);
   // The earlier Run whose saved statements are open; kept in the URL (`?statements=`) so it can be linked, refreshed and left with Back.
   const [statementsFor, setStatementsFor] = useState(() => new URLSearchParams(window.location.search).get("statements") ?? "");
@@ -38,13 +41,13 @@ export function RunsWorkspace({ project, workbookHash }: { project: string; work
     return () => controller.abort();
   }, [project, workbookHash]);
 
-  if (!history) return <p className="rx-boot-loading" role="status" data-runs-loading="true">{error || "Reading the committed Run history…"}</p>;
+  if (!history) return <p className="rx-boot-loading" role="status" data-runs-loading="true">{error || <Say>Reading the committed Run history…</Say>}</p>;
   if (statementsFor) return <div data-runs-workspace="true"><HistoricalStatements project={project} historyId={statementsFor} onBack={() => openStatements("")} /></div>;
   return (
     <div data-runs-workspace="true">
       <RunHistoryList project={project} history={history} workbookHash={workbookHash} selected={selected} onSelect={setSelected} onOpenStatements={openStatements} />
       <CompareWorkspace project={project} historyIds={selected} workbookHash={workbookHash} onClear={() => setSelected([])} />
-      <CreditDecisionPanel project={project} historyIds={selected} workbookHash={workbookHash} />
+      {!framed && <CreditDecisionPanel project={project} historyIds={selected} workbookHash={workbookHash} />}
     </div>
   );
 }

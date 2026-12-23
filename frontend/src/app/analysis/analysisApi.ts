@@ -2,7 +2,7 @@
 // (a custom header a cross-site page cannot send without a CORS preflight).  The single write — Goal Seek Apply — is a JSON POST
 // with a signed, project-bound token.  Nothing here retries: a busy or ambiguous outcome is shown and the user decides.
 import type {
-  AdapterFailure, GoalSeekApplied, GoalSeekApplyBinding, GoalSeekCatalog, GoalSeekPreview, GoalSeekTargets, MatrixResult, SensitivityCatalog, StripResult,
+  AdapterFailure, GoalSeekApplied, GoalSeekApplyBinding, GoalSeekCatalog, GoalSeekPreview, GoalSeekTargets, MatrixResult, SensitivityCatalog, StripResult, TornadoResult,
 } from "./types";
 
 const BASE = "/v2/model-react/analysis";
@@ -32,6 +32,8 @@ export const fetchSensitivityCatalog = (project: string) =>
 
 export const runStrip = (a: { project: string; driver: string; levels: string; scenarioId: string }, signal?: AbortSignal) =>
   read<StripResult>(`${BASE}/sensitivity/strip?${q({ project: a.project, driver: a.driver, levels: a.levels, scenario_id: a.scenarioId })}`, signal);
+
+export const runTornado = (project: string, signal?: AbortSignal) => read<TornadoResult>(`${BASE}/sensitivity/tornado?${q({ project })}`, signal);
 
 export const runMatrix = (
   a: { project: string; driverA: string; driverB: string; metric: string; grid: string; levelsA: string; levelsB: string; threshold: string; scenarioId: string },

@@ -7,6 +7,7 @@ import { useReportDirty, useReportPending, useSingleFlight, useUnresolvedLock } 
 import { saveCosts, verifyCosts, type BessCosts, type CostDocument, type CostLines, type CostPreview, type CostSave } from "./bessApi";
 
 import { useFramed } from "../frame/layout";
+import { PlainText } from "../frame/PlainText";
 import type { StepResult } from "../frame/saveInOrder";
 import { useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
@@ -81,6 +82,9 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   onSaved: (text: string) => Promise<string | undefined>;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
+  const framed = useFramed();
+  const say = (plain: string, today: string) => (framed ? plain : today);
+  const Title = framed ? "h2" : "h4";
   const periods = costs.construction_periods.length;
   const lockKey = `bess-costs:${project}`;
   const [locked, setLocked] = useUnresolvedLock(lockKey);
@@ -110,8 +114,8 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
       return { kind: "saved", hash };
     } else if (result.kind === "ack") {
       setPendingAck({ preview: result.preview, acknowledge: result.acknowledge, doc }); setReviewed(false);
-      setNote({ tone: "conflict", text: "This changes the cost authority. Review the conversion below and acknowledge it; nothing was saved yet." });
-      return { kind: "refused", message: "Review and confirm the change of the cost basis on the Costs part of the Battery page." };
+      setNote({ tone: "conflict", text: say("This changes which costs the run uses. Compare both below and confirm. Nothing is stored yet.", "This changes the cost authority. Review the conversion below and acknowledge it; nothing was saved yet.") });
+      return { kind: "refused", message: "Review and confirm the change of the cost basis on the Costs page." };
     } else if (result.kind === "refused") {
       setLocked(false); attempted.current = null; setNote({ tone: "error", text: result.message });
       return { kind: "refused", message: result.message };
@@ -149,7 +153,6 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
     }) ?? notNow;
   }
 
-  const framed = useFramed();
   useSeparateWriter(framed ? {
     key: "bess-costs", label: "Battery costs", order: WRITER_ORDER.bessCosts, dirty, hash: token,
     save: () => submit(),
@@ -166,38 +169,37 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
   const capexTotalDraft = useMemo(() => draft.capex.reduce((s, r) => s + (Number(r.amount) || 0), 0), [draft]);
 
   return (
-    <section className="bess-costs" id="bess-costs" tabIndex={-1} aria-labelledby="bess-costs-title" data-bess-costs={costs.mode}
+    <section className={framed ? "wsf-panel bess-costs" : "bess-costs"} id="bess-costs" tabIndex={-1} aria-labelledby="bess-costs-title" data-bess-costs={costs.mode}
              data-bess-costs-state={locked ? "unknown" : busy ? "saving" : dirty ? "dirty" : "clean"}>
-      <h4 id="bess-costs-title">Hard CAPEX and fixed OPEX <span className="bess-badge" data-bess-costs-mode={costs.mode}>
-        {savedItemized ? "Itemized lines (saved)" : "Total-only (saved)"}</span></h4>
-      <p className="bess-note">Candidate in a closed release. Line names are proposed, editable labels, not approved categories.
-        Nothing is defaulted: each used CAPEX line needs your asset class, book life and payment profile. Save does not Run.</p>
-      {!costs.readable && <p className="bess-warn" role="alert">The saved cost document cannot be read ({costs.error}). Runs are refused until it is replaced.</p>}
+      <Title id="bess-costs-title">{say("Building and running costs of the battery", "Hard CAPEX and fixed OPEX")} <span className="bess-badge" data-bess-costs-mode={costs.mode}>
+        {savedItemized ? say("Cost lines are used", "Itemized lines (saved)") : say("Totals are used", "Total-only (saved)")}</span></Title>
+      <p className="bess-note">{say("Give every building cost its kind, its life in years and when it is paid. Nothing is filled in for you.", "Candidate in a closed release. Line names are proposed, editable labels, not approved categories. Nothing is defaulted: each used CAPEX line needs your asset class, book life and payment profile. Save does not Run.")}</p>
+      {!costs.readable && <p className="bess-warn" role="alert">{say("The saved cost lines cannot be read. Enter them again before you run.", `The saved cost document cannot be read (${costs.error}). Runs are refused until it is replaced.`)}</p>}
 
       <dl className="bess-cost-totals" data-bess-cost-totals="true">
-        <dt>Effective hard CAPEX (Working Copy)</dt><dd data-bess-cost-capex={effective?.hard_capex_total_keur ?? ""}>{fmt(effective?.hard_capex_total_keur)} kEUR</dd>
-        <dt>Effective fixed OPEX, year 1</dt><dd>{fmt(effective?.fixed_opex_y1_total_keur)} kEUR/year</dd>
-        <dt>Dispatch-variable costs</dt><dd>Variable O&amp;M {fmt(variableOm, 6)} EUR/DC-MWh, charging and auxiliary energy and grid fees per MWh stay in the battery plan above (not cost lines).</dd>
-        {savedItemized && <><dt>Inactive total-only inputs</dt><dd data-bess-cost-inactive-total={costs.total_only_reference?.hard_capex_total_keur ?? ""}>
-          {fmt(costs.total_only_reference?.hard_capex_total_keur)} kEUR CAPEX, {fmt(costs.total_only_reference?.fixed_opex_y1_total_keur)} kEUR/year OPEX: stored, not used</dd></>}
+        <dt>{say("Building costs in use", "Effective hard CAPEX (Working Copy)")}</dt><dd data-bess-cost-capex={effective?.hard_capex_total_keur ?? ""}>{fmt(effective?.hard_capex_total_keur)} kEUR</dd>
+        <dt>{say("Yearly costs in use, first year", "Effective fixed OPEX, year 1")}</dt><dd>{fmt(effective?.fixed_opex_y1_total_keur)} kEUR/year</dd>
+        <dt>{say("Costs by use", "Dispatch-variable costs")}</dt><dd>{say(`Running cost by use is ${fmt(variableOm, 6)} €/MWh. It, the electricity bought and the grid fees are on the Battery page.`, `Variable O&M ${fmt(variableOm, 6)} EUR/DC-MWh, charging and auxiliary energy and grid fees per MWh stay in the battery plan above (not cost lines).`)}</dd>
+        {savedItemized && <><dt>{say("Totals kept, not used", "Inactive total-only inputs")}</dt><dd data-bess-cost-inactive-total={costs.total_only_reference?.hard_capex_total_keur ?? ""}>
+          {fmt(costs.total_only_reference?.hard_capex_total_keur)} kEUR {say("building", "CAPEX")}, {fmt(costs.total_only_reference?.fixed_opex_y1_total_keur)} kEUR/year {say("running", "OPEX: stored, not used")}</dd></>}
       </dl>
-      {costs.effective_error && <p className="bess-warn" role="note">The Working Copy cannot be resolved yet: {costs.effective_error}</p>}
+      {costs.effective_error && <p className="bess-warn" role="note">{framed ? <PlainText message={costs.effective_error} /> : `The Working Copy cannot be resolved yet: ${costs.effective_error}`}</p>}
 
       <fieldset disabled={disabled} className="bess-fieldset">
-        <legend>Cost authority</legend>
+        <legend>{say("Which costs does the run use?", "Cost authority")}</legend>
         <label><input type="radio" name={`bess-cost-mode-${project}`} checked={!itemized} data-bess-cost-mode="TOTAL_ONLY"
-          onChange={() => edit((d) => ({ ...d, mode: "TOTAL_ONLY" }))} /> Total-only (existing total CAPEX / OPEX inputs; limitation: no categories)</label>{" "}
+          onChange={() => edit((d) => ({ ...d, mode: "TOTAL_ONLY" }))} /> {say("The totals entered below on this page", "Total-only (existing total CAPEX / OPEX inputs; limitation: no categories)")}</label>{" "}
         <label><input type="radio" name={`bess-cost-mode-${project}`} checked={itemized} data-bess-cost-mode="ITEMIZED"
-          onChange={() => edit((d) => ({ ...d, mode: "ITEMIZED" }))} /> Itemized lines below (replace the totals)</label>
+          onChange={() => edit((d) => ({ ...d, mode: "ITEMIZED" }))} /> {say("These cost lines. They replace the totals", "Itemized lines below (replace the totals)")}</label>
       </fieldset>
 
       <details className="bess-cost-details" open={itemized || savedItemized}>
-        <summary>{itemized ? "Itemized lines (used when saved)" : "Itemized lines (prepared, not used while total-only)"} · draft CAPEX {fmt(capexTotalDraft)} kEUR</summary>
+        <summary>{framed ? `Cost lines${itemized ? "" : " (not used while the totals are used)"}, building costs ${fmt(capexTotalDraft)} k€` : <>{itemized ? "Itemized lines (used when saved)" : "Itemized lines (prepared, not used while total-only)"} · draft CAPEX {fmt(capexTotalDraft)} kEUR</>}</summary>
         <fieldset disabled={disabled} className="bess-fieldset">
-          <legend>Hard CAPEX lines (kEUR; payment % per construction period, total 100 %)</legend>
+          <legend>{say("Building costs. The payments of one line add up to 100 %", "Hard CAPEX lines (kEUR; payment % per construction period, total 100 %)")}</legend>
           <div className="bess-table-scroll"><table className="bess-table bess-cost-table" data-bess-cost-capex-table="true">
-            <thead><tr><th scope="col">Line</th><th scope="col">Amount <small>kEUR</small></th><th scope="col">Treatment</th>
-              <th scope="col">Asset class</th><th scope="col">Book life <small>years</small></th>
+            <thead><tr><th scope="col">Line</th><th scope="col">Amount <small>kEUR</small></th><th scope="col">{say("Written off", "Treatment")}</th>
+              <th scope="col">{say("Kind", "Asset class")}</th><th scope="col">{say("Life", "Book life")} <small>years</small></th>
               {costs.construction_periods.map((p) => <th key={p.index} scope="col">P{p.index} %<small> {p.start}…{p.end}</small></th>)}
               <th scope="col">Note</th></tr></thead>
             <tbody>{draft.capex.map((r, i) => <tr key={r.id} data-bess-cost-row={r.id}>
@@ -207,8 +209,8 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
                 onChange={(e) => edit((d) => ({ ...d, capex: d.capex.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)) }))} /></td>
               <td><select value={r.treatment} aria-label={`${r.label} depreciation treatment`} data-bess-cost-treatment={r.id}
                 onChange={(e) => edit((d) => ({ ...d, capex: d.capex.map((x, j) => (j === i ? { ...x, treatment: e.target.value } : x)) }))}>
-                <option value="">choose…</option><option value="DEPRECIABLE">Depreciable</option>
-                <option value="NON_DEPRECIABLE">Non-depreciable (not supported)</option></select></td>
+                <option value="">choose…</option><option value="DEPRECIABLE">{say("Over its life", "Depreciable")}</option>
+                <option value="NON_DEPRECIABLE">{say("Never (not available)", "Non-depreciable (not supported)")}</option></select></td>
               <td><select value={r.assetClass} aria-label={`${r.label} asset class`} data-bess-cost-class={r.id}
                 onChange={(e) => edit((d) => ({ ...d, capex: d.capex.map((x, j) => (j === i ? { ...x, assetClass: e.target.value } : x)) }))}>
                 <option value="">choose…</option>{costs.asset_classes.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></td>
@@ -224,9 +226,9 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
           {draft.capex.some((r) => r.profile.length !== periods) && <p className="bess-warn" role="note">A saved payment profile does not match the current {periods} construction periods. It is never rescaled: re-enter it.</p>}
         </fieldset>
         <fieldset disabled={disabled} className="bess-fieldset">
-          <legend>Fixed OPEX lines (kEUR per year, year 1; annual indexation %)</legend>
+          <legend>{say("Yearly costs. The rise applies from the second year", "Fixed OPEX lines (kEUR per year, year 1; annual indexation %)")}</legend>
           <div className="bess-table-scroll"><table className="bess-table bess-cost-table" data-bess-cost-opex-table="true">
-            <thead><tr><th scope="col">Line</th><th scope="col">Year 1 <small>kEUR/year</small></th><th scope="col">Indexation <small>%/year</small></th><th scope="col">Note</th></tr></thead>
+            <thead><tr><th scope="col">Line</th><th scope="col">Year 1 <small>kEUR/year</small></th><th scope="col">{say("Yearly rise", "Indexation")} <small>%/year</small></th><th scope="col">Note</th></tr></thead>
             <tbody>{draft.opex.map((r, i) => <tr key={r.id} data-bess-cost-row={r.id}>
               <th scope="row"><input value={r.label} aria-label={`Fixed OPEX line ${i + 1} label`}
                 onChange={(e) => edit((d) => ({ ...d, opex: d.opex.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) }))} /></th>
@@ -239,19 +241,20 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
             </tr>)}</tbody>
           </table></div>
         </fieldset>
+        {framed ? <p className="bess-note">Each payment falls into the building period you give it. The life is used for the books and for the profit tax alike.</p> : <>
         <p className="bess-note">{costs.timing_disclosure}</p>
-        <p className="bess-note">{costs.tax_life_disclosure}</p>
+        <p className="bess-note">{costs.tax_life_disclosure}</p></>}
       </details>
 
       {pendingAck && <div className="bess-warn" role="alert" data-bess-cost-ack="true">
-        <p><strong>Conversion {pendingAck.preview.from_mode} → {pendingAck.preview.to_mode}.</strong> Hard CAPEX {fmt(pendingAck.preview.old.hard_capex_total_keur)} → {fmt(pendingAck.preview.new.hard_capex_total_keur)} kEUR
-          (difference {fmt(pendingAck.preview.difference.hard_capex_keur)} kEUR); fixed OPEX year 1 {fmt(pendingAck.preview.old.fixed_opex_y1_total_keur)} → {fmt(pendingAck.preview.new.fixed_opex_y1_total_keur)} kEUR/year.</p>
+        <p><strong>{framed ? `The run will use ${pendingAck.preview.to_mode === "ITEMIZED" ? "the cost lines" : "the totals"}.` : `Conversion ${pendingAck.preview.from_mode} → ${pendingAck.preview.to_mode}.`}</strong> {say("Building costs", "Hard CAPEX")} {fmt(pendingAck.preview.old.hard_capex_total_keur)} → {fmt(pendingAck.preview.new.hard_capex_total_keur)} kEUR
+          (difference {fmt(pendingAck.preview.difference.hard_capex_keur)} kEUR); {say("yearly costs", "fixed OPEX")} year 1 {fmt(pendingAck.preview.old.fixed_opex_y1_total_keur)} → {fmt(pendingAck.preview.new.fixed_opex_y1_total_keur)} kEUR/year.</p>
         <LinesSummary lines={pendingAck.preview.old.lines} caption="Before (currently effective)" />
         <LinesSummary lines={pendingAck.preview.new.lines} caption="After (effective once saved)" />
-        <ul>{pendingAck.preview.notes.map((n) => <li key={n}>{n}</li>)}</ul>
-        <label><input type="checkbox" checked={reviewed} disabled={busy || locked} data-bess-cost-ack-check="true" onChange={(e) => setReviewed(e.target.checked)} /> I reviewed this conversion (old total, new total, difference, timing and depreciation)</label>{" "}
+        {!framed && <ul>{pendingAck.preview.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+        <label><input type="checkbox" checked={reviewed} disabled={busy || locked} data-bess-cost-ack-check="true" onChange={(e) => setReviewed(e.target.checked)} /> {say("I compared the amounts, the payments and the lives", "I reviewed this conversion (old total, new total, difference, timing and depreciation)")}</label>{" "}
         <button type="button" className="fm-btn fm-btn-primary" disabled={!reviewed || busy || locked} data-bess-cost-ack-save="true"
-          onClick={() => void submit(pendingAck.acknowledge)}>Save with this conversion</button>{" "}
+          onClick={() => void submit(pendingAck.acknowledge)}>{say("Use these costs", "Save with this conversion")}</button>{" "}
         <button type="button" className="fm-btn" disabled={busy} onClick={() => { setPendingAck(null); setNote(null); }}>Cancel</button>
       </div>}
 
@@ -261,18 +264,18 @@ export function BessCostEditor({ project, costs, variableOm, readOnly, blocked, 
         {locked && <>{" "}<button type="button" className="fm-btn" disabled={busy} onClick={() => void reconcile()} data-bess-cost-verify="true">Check saved state</button></>}
         {blocked && !readOnly && <span className="bess-note">Save or discard the battery input changes above first.</span>}
         {dirty && <span className="bess-note" role="status">Unsaved cost changes</span>}
-        {note && <span className={note.tone === "ok" ? "bess-ok" : "bess-err"} role={note.tone === "ok" ? "status" : "alert"} data-bess-cost-note={note.tone}>{note.text}</span>}
+        {note && <span className={note.tone === "ok" ? "bess-ok" : "bess-err"} role={note.tone === "ok" ? "status" : "alert"} data-bess-cost-note={note.tone}>{framed && note.tone !== "ok" ? <PlainText message={note.text} /> : framed ? "Saved." : note.text}</span>}
       </div>
 
       <details className="bess-cost-details" data-bess-cost-last-run={last ? last.mode : "none"}>
-        <summary>Last Run cost lines {last ? `(${last.mode === "ITEMIZED" ? "itemized" : "total-only"}, the Run's own record)` : "(no Run yet)"}</summary>
+        <summary>{framed ? "Costs of the last run" : "Last Run cost lines"} {framed ? "" : last ? `(${last.mode === "ITEMIZED" ? "itemized" : "total-only"}, the Run's own record)` : "(no Run yet)"}</summary>
         {last ? <>
-          <p className="bess-note">{fmt(last.hard_capex_total_keur)} kEUR hard CAPEX, {fmt(last.fixed_opex_y1_total_keur)} kEUR/year fixed OPEX. {last.limitation ?? ""} This is the committed Run, not the current draft.</p>
-          <LinesSummary lines={last} caption="Lines used by the Last Run" />
+          <p className="bess-note">{fmt(last.hard_capex_total_keur)} kEUR {say("building costs", "hard CAPEX")}, {fmt(last.fixed_opex_y1_total_keur)} kEUR/year {say("yearly costs", "fixed OPEX")}. {say("These are the costs of that run, not the ones you edit now.", `${last.limitation ?? ""} This is the committed Run, not the current draft.`)}</p>
+          <LinesSummary lines={last} caption={say("Costs used by the last run", "Lines used by the Last Run")} />
         </> : <p className="bess-note">No Run yet: nothing is estimated here.</p>}
       </details>
-      <details className="bess-cost-details"><summary>Not cost lines (to avoid double counting)</summary>
-        <ul>{costs.excluded.map((x) => <li key={x.cost}>{x.cost}: {x.where}</li>)}</ul></details>
+      {!framed && <details className="bess-cost-details"><summary>Not cost lines (to avoid double counting)</summary>
+        <ul>{costs.excluded.map((x) => <li key={x.cost}>{x.cost}: {x.where}</li>)}</ul></details>}
     </section>
   );
 }

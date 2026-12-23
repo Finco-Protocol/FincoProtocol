@@ -6,6 +6,11 @@ import { BessStructureEditor } from "./BessStructureEditor";
 import { BessCostEditor } from "./BessCostEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import { useFramed } from "../frame/layout";
+import { BatteryFunding } from "../frame/BatteryFunding";
+import { BatteryInputs } from "../frame/BatteryInputs";
+import { yearsBetween } from "../frame/batteryPlan";
+import type { PageId } from "../frame/pages";
+import { PlainText } from "../frame/PlainText";
 import type { StepResult } from "../frame/saveInOrder";
 import { type CheckResult, isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 import "./bess.css";
@@ -34,6 +39,12 @@ const EVIDENCE_COLUMNS: Array<[string, string]> = [
   ["cumulative_efc", "Cumulative cycles"], ["max_energy_residual_mwh", "Max energy residual MWh"],
 ];
 
+const RUN_COLUMNS: Array<[string, string]> = [
+  ["gross_sale_revenue_keur", "Sales, k€"], ["charging_purchase_cost_keur", "Bought for charging, k€"], ["auxiliary_purchase_cost_keur", "Own use, k€"],
+  ["grid_import_charge_keur", "Fees when buying, k€"], ["grid_export_charge_keur", "Fees when selling, k€"], ["variable_om_keur", "Running cost by use, k€"],
+  ["net_after_variable_om_keur", "Left before yearly costs, k€"], ["grid_import_mwh", "Bought, MWh"], ["grid_export_mwh", "Sold, MWh"], ["closing_soh", "Capacity left, %"], ["cumulative_efc", "Full cycles so far"],
+];
+
 type Draft = { battery: Record<string, string>; rows: Array<Record<string, string>>; rowMeta: Array<Record<string, unknown>>; variableOm: string; sourceRef: string };
 
 function toDraft(contract: BessContract): Draft {
@@ -55,6 +66,8 @@ function sameStorageInputs(a: BessProjection, b: BessProjection): boolean {
   return isSameIdentity(a, b) && a.identity.contract_sha256 === b.identity.contract_sha256
     && JSON.stringify(a.costs?.document ?? null) === JSON.stringify(b.costs?.document ?? null);
 }
+/** "2034-07-13T23:00:00Z" as "2034-07-13 23:00". */
+const hourText = (value: unknown) => String(value ?? "—").replace("T", " ").replace(/:00Z$/, "");
 const costKey = (p: BessProjection) => `${p.identity.project}|${p.identity.scenario_id}|${p.costs?.construction_periods.length}|${JSON.stringify(p.costs?.document ?? null)}`;
 
 function num(text: string): number | null {
@@ -111,7 +124,10 @@ function fmt(value: unknown, key = ""): string {
 
 type Notice = { tone: "ok" | "error" | "conflict"; text: string };
 
-export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable }: { project: string; reloadKey: number; onSaved: () => void; onAvailable?: (available: boolean) => void }) {
+export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable, page = "battery" }: {
+  /** New workspace: the page on screen. The battery document, its costs and its funding are parts of three pages but one editor. */
+  page?: PageId;
+  project: string; reloadKey: number; onSaved: () => void; onAvailable?: (available: boolean) => void }) {
   // `data` is the projection the DRAFT was started from (its CAS/base tokens, contract and evidence stay pinned to it).
   // `latest` is the newest projection read; it is NEVER adopted while the draft is dirty or a Save outcome is unresolved.
   const [data, setData] = useState<BessProjection | null>(null);
@@ -126,11 +142,13 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [status, setStatus] = useState<Notice | null>(null);
   const [paste, setPaste] = useState("");
   const [ack, setAck] = useState(false);
+  const [resets, setResets] = useState(0);
+  const [proposing, setProposing] = useState(false);      // new workspace: typed prices whose hours are not accepted yet
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
   const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
   const framed = useFramed();
   // New workspace: reviewed starting values are a change to save, although no value was typed.
-  const unsaved = dirty || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
+  const unsaved = dirty || (framed && proposing) || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
   const dirtyRef = useRef(false); dirtyRef.current = unsaved || costDirty;
   const lockedRef = useRef(false); lockedRef.current = locked;
   const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
@@ -207,7 +225,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     if (!data || !draft || busy || locked || moved) return notNow;
     let built: ReturnType<typeof fromDraft>;
     try { built = fromDraft(data.contract, draft); } catch (e) { built = { error: (e as Error).message }; }
-    if ("error" in built) { setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
+    if ("error" in built) { if (framed) built = { error: built.error.replace(/^Discharge power:/, "Power:").replace(/^Usable DC energy:/, "Usable energy:") }; setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
     const submitted = built.contract;
     const base = data;
     setBusy(true); setStatus(null);
@@ -290,6 +308,11 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   useSeparateWriter(framed && data ? {
     key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved, hash: latest?.save.content_hash ?? null,
     save: async () => {
+      if (proposing) {
+        const text = "The prices or cycles you typed are not in the plan yet. On the Battery page press Use these hours or Keep the present hours.";
+        setStatus({ tone: "error", text });
+        return { kind: "refused", message: text };
+      }
       if (data.starting_values && !ack) {
         const text = "Confirm on the Battery page that you reviewed the starting values, then save.";
         setStatus({ tone: "error", text });
@@ -326,9 +349,67 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }
 
   const periods = useMemo(() => data?.evidence.periods ?? [], [data]);
+  const lastDayIncluded = periods.some((p) => p.battery_hours_method === "BESS_CALENDAR_V2");
   if (state === "closed") return null;
+  if (framed && !["battery", "costs", "funding"].includes(page) && (state !== "ok" || !data || !draft)) return null;
   if (state === "loading") return <p className="rx-boot-loading" role="status">Loading the Storage inputs…</p>;
   if (state === "error" || !data || !draft) return <div className="rx-banner" role="alert"><p>{message}</p><button type="button" className="fm-btn" data-bess-retry-read="true" onClick={() => { setState("loading"); void load(true); }}>Try again</button></div>;
+
+  const discard = () => { setResets((n) => n + 1); setProposing(false); dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); };
+  const costEditor = data.costs && (
+    <BessCostEditor key={framed ? costKey(data) : `${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
+      variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={(dirty && !framed) || locked || moved}
+      onDirtyChange={setCostDirty}
+      token={latest?.save.content_hash ?? null}
+      onSaved={async (text) => {
+        setCostDirty(false); setStatus({ tone: "ok", text });
+        if (!framed) { onSaved(); void load(true); return undefined; }
+        // Clean here: the battery draft was saved before the cost lines, or was never open.
+        if (dirtyRef.current && unsaved) await load(false); else await load(true);
+        const hash = dataRef.current?.save.content_hash;
+        rememberOwnSave(hash); onSaved();
+        return hash;
+      }} />);
+  const pasteBox = <details className="bess-paste"><summary>{framed ? "Paste 24 rows from Excel" : "Paste 24 rows from Excel / CSV"}</summary>
+    <p className="bess-note">{framed ? "One row for each hour from 00:00 UTC, with the columns in the order of the table. Nothing is stored until you press Save."
+      : `One line per UTC hour 0-23, columns in this order: ${DISPATCH_COLUMNS.map((c) => `${c[1]} (${c[2]})`).join(", ")}. Nothing is saved until you press Save.`}</p>
+    <textarea value={paste} rows={6} aria-label="Paste dispatch rows" onChange={(e) => setPaste(e.target.value)} />
+    <button type="button" className="fm-btn" onClick={applyPaste} disabled={!paste.trim()}>{framed ? "Put into the table" : "Apply paste to table"}</button>
+  </details>;
+
+  if (framed) {
+    const inputsOff = readOnly || busy || locked || moved;
+    return <div id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true">
+      <div hidden={page !== "battery"} data-search-page="battery">
+        {data.starting_values && !readOnly && <p className="wsf-panel" role="status" data-bess-starting="true">These are example numbers, not prices from the market. Nothing is stored yet. Check them, change what is different, and tick the box at the end.</p>}
+        {(moved || locked) && <div className="wsf-alert" role="alert" data-bess-reconcile="true">
+          <p>{locked ? "We could not confirm the last save." : "Someone else changed the battery after you started. Nothing was replaced."} Your values stay here.</p>
+          {locked && unchanged && <><button type="button" className="fm-btn" data-bess-recheck="true" disabled={busy} onClick={() => void recheck()}>Check again</button>{" "}
+            <button type="button" className="fm-btn" data-bess-unlock="true" disabled={busy} onClick={unlockForRetry}>Change and save again</button>{" "}</>}
+          <button type="button" className="fm-btn" data-bess-discard="true" onClick={discard}>Use the saved values</button></div>}
+        <BatteryInputs key={`${resets}|${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
+          hourly={hourly ? `${(data.contract.configuration.dispatch ?? []).length} hours` : null}
+          years={yearsBetween(data.contract.configuration.start, data.contract.configuration.end)} paste={pasteBox} onOpenProposal={setProposing} />
+        {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I checked these hours and prices. Every day uses this plan.</label>}
+        {status && status.tone !== "ok" && <div className="wsf-alert" role="alert" data-bess-status={status.tone}><PlainText message={status.text} /></div>}
+        <details className="wsf-panel"><summary><strong>What a battery project can do</strong></summary>
+          <ul><li>One battery on the grid that buys, stores and sells electricity by your own plan. FINCO does not predict prices and does not look for the best hours.</li>
+            <li>Money comes from a senior loan with share capital, or from share capital only. A shareholder loan is not available.</li>
+            <li>One project can run for at most {data.run_inputs?.envelope?.max_horizon_years ?? 25} years. Only one battery run is calculated at a time; another one waits until you try again.</li>
+            <li>Not available: prices below zero, adding or replacing batteries during operation, energy in the battery at the start or the end, contracts for fixed payments, and a battery together with solar or wind.</li></ul></details>
+        <details className="wsf-panel" data-bess-evidence={data.evidence.present ? "present" : "absent"}><summary><strong>What the last run did with the battery</strong></summary>
+          {otherScenarioRun && <p data-bess-other-scenario="true">The last run belongs to another scenario.</p>}
+          {runStale && <p data-bess-stale="true">The inputs changed after this run.</p>}
+          {!data.evidence.present ? <p>No run yet.</p> : <div className="wsf-scroll" role="region" aria-label="Battery by period" tabIndex={0}><table className="wsf-table" data-bess-evidence-table="true">
+            <thead><tr><th scope="col">Period to</th><th scope="col" data-kind="number">Hours</th>{lastDayIncluded && <><th scope="col">First hour (UTC)</th><th scope="col">Last hour (UTC)</th></>}{RUN_COLUMNS.map(([k, l]) => <th key={k} scope="col" data-kind="number">{l}</th>)}</tr></thead>
+            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td data-kind="number">{fmt(p.hours)}</td>{lastDayIncluded && <><td>{hourText(p.first_hour_utc)}</td><td>{hourText(p.last_hour_utc)}</td></>}
+              {RUN_COLUMNS.map(([k]) => <td key={k} data-kind="number">{fmt(k === "closing_soh" && p[k] != null ? Number(p[k]) * 100 : p[k])}</td>)}</tr>)}</tbody></table></div>}
+        </details>
+      </div>
+      <div hidden={page !== "costs"} data-search-page="costs">{costEditor}</div>
+      <div hidden={page !== "funding"} data-search-page="funding">{data.run_inputs && <BatteryFunding project={project} inputs={data.run_inputs} disabled={readOnly || !data.structure_save} />}</div>
+    </div>;
+  }
 
   return (
     <section className="rx-card bess-panel" id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true" aria-label="Storage battery and dispatch inputs">
@@ -378,11 +459,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
                 aria-label={`Hour ${draft.rowMeta[i].utc_hour} ${label} (${unit})`}
                 onChange={(e) => edit((d) => ({ ...d, rows: d.rows.map((r, j) => (j === i ? { ...r, [key]: e.target.value } : r)) }))} /></td>)}</tr>)}</tbody>
           </table></div>
-          <details className="bess-paste"><summary>Paste 24 rows from Excel / CSV</summary>
-            <p className="bess-note">One line per UTC hour 0-23, columns in this order: {DISPATCH_COLUMNS.map((c) => `${c[1]} (${c[2]})`).join(", ")}. Nothing is saved until you press Save.</p>
-            <textarea value={paste} rows={6} aria-label="Paste dispatch rows" onChange={(e) => setPaste(e.target.value)} />
-            <button type="button" className="fm-btn" onClick={applyPaste} disabled={!paste.trim()}>Apply paste to table</button>
-          </details></>}
+          {pasteBox}</>}
       </fieldset>
 
       <div className="bess-actions">
@@ -392,21 +469,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {status && <span className={status.tone === "ok" ? "bess-ok" : "bess-err"} role={status.tone === "ok" ? "status" : "alert"} data-bess-status={status.tone}>{status.text}</span>}
       </div>
 
-      {data.costs && (
-        <BessCostEditor key={framed ? costKey(data) : `${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
-          variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={(dirty && !framed) || locked || moved}
-          onDirtyChange={setCostDirty}
-          token={latest?.save.content_hash ?? null}
-          onSaved={async (text) => {
-            setCostDirty(false); setStatus({ tone: "ok", text });
-            if (!framed) { onSaved(); void load(true); return undefined; }
-            // Clean here: the battery draft was saved before the cost lines, or was never open.
-            if (dirtyRef.current && unsaved) await load(false); else await load(true);
-            const hash = dataRef.current?.save.content_hash;
-            rememberOwnSave(hash); onSaved();
-            return hash;
-          }} />
-      )}
+      {costEditor}
       {data.run_inputs && (
         <section className="bess-run-inputs" aria-label="Storage financing structure and tax used by Run" data-bess-run-inputs="true"
                  data-bess-financing-mode={data.run_inputs.financing_mode}>
@@ -442,8 +505,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         {otherScenarioRun && <p className="bess-warn" role="note" data-bess-other-scenario="true">This Last Run belongs to a different scenario ({evidence?.last_run_scenario_id ?? "Base Case"}) than the inputs shown. It is historical evidence, not the result of these inputs.</p>}
         {contractDiffers && !runStale && <p className="bess-note" data-bess-contract-differs="true">The battery contract recorded by this Run differs from the contract shown. Workbook freshness is {evidence?.freshness}.</p>}
         {!data.evidence.present ? <p className="bess-note">No Run yet. Results appear only after a Run; nothing is estimated here.</p> : <div className="bess-table-scroll" role="region" aria-label="Storage dispatch evidence by period" tabIndex={0}>
-          <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
-            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>
+          <table className="bess-table" data-bess-evidence-table="true"><thead><tr><th scope="col">Period</th><th scope="col">Hours</th>{lastDayIncluded && <><th scope="col">First hour (UTC)</th><th scope="col">Last hour (UTC)</th></>}{EVIDENCE_COLUMNS.map(([k, l]) => <th key={k} scope="col">{l}</th>)}</tr></thead>
+            <tbody>{periods.map((p) => <tr key={String(p.period_index)}><th scope="row">{String(p.cash_date ?? p.period_index)}</th><td>{fmt(p.hours)}</td>{lastDayIncluded && <><td>{hourText(p.first_hour_utc)}</td><td>{hourText(p.last_hour_utc)}</td></>}
               {EVIDENCE_COLUMNS.map(([k]) => <td key={k} title={String(p[k] ?? "")}>{fmt(p[k], k)}</td>)}</tr>)}</tbody></table></div>}
         <p className="bess-note">The STALE badge is the canonical workbook freshness (inputs, costs, financing, scenario and Storage contract); the contract-only comparison is shown separately.</p>
         <p className="bess-note">EBITDA, CFADS, debt service, IRR and checks are in Results / Statements / Debt metrics from the same Run. Gross sales and every purchase/auxiliary/network cost are shown separately; no spread is netted.</p>

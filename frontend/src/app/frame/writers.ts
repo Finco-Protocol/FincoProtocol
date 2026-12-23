@@ -22,7 +22,7 @@ export interface SeparateWriter {
 
 /** Fixed order of the separate writers, after the combined save. */
 export const WRITER_ORDER = {
-  singleFields: 1, interestTax: 10, merchantCurve: 20, co2Curve: 21, contracts: 25, costProfile: 30, contingency: 35, bessContract: 40, bessCosts: 50, investors: 60,
+  singleFields: 1, interestTax: 10, merchantCurve: 20, co2Curve: 21, contracts: 25, costProfile: 30, contingency: 35, costYears: 36, bessContract: 40, bessCosts: 50, scenarios: 55, investors: 60,
 } as const;
 
 const writers = new Map<string, () => SeparateWriter>();
@@ -44,12 +44,30 @@ export const dirtyWriters = (): SeparateWriter[] =>
 
 // Versions produced by this page's own confirmed saves. An editor with an open draft may move to such a version without asking:
 // the change was made here. Any other new version keeps today's "changed elsewhere" stop.
-const own = new Set<string>();
+// Each is kept with the version it was made from: the newest version alone does not say that nothing of someone else lies in between.
+const own = new Map<string, Set<string>>();
+let from: string | null = null;
+/** The next own save starts from this version; the server refuses it when the project is at another one. `null`: not known. */
+export const startOwnSave = (hash: string | null) => { from = hash; };
 let ordered = false;
 /** Set with the frame: only its ordered Save moves open drafts to a version saved by this page. */
-export const setOrderedSave = (on: boolean) => { ordered = on; own.clear(); };
-export const rememberOwnSave = (hash: string | null | undefined) => { if (ordered && hash) own.add(hash); };
+export const setOrderedSave = (on: boolean) => { ordered = on; from = null; own.clear(); };
+export const rememberOwnSave = (hash: string | null | undefined) => {
+  if (!ordered || !hash) return;
+  const starts = own.get(hash) ?? new Set<string>();
+  if (from !== null) starts.add(from);
+  own.set(hash, starts);
+};
 export const isOwnSave = (hash: string | null | undefined): boolean => Boolean(hash && own.has(hash));
+/** Do only own saves lead from the version `held` to `hash`? */
+export function onlyOwnSaves(held: string, hash: string): boolean {
+  const seen = new Set<string>(), next = [hash];
+  for (let at = next.pop(); at !== undefined; at = next.pop()) {
+    if (at === held) return true;
+    if (!seen.has(at)) { seen.add(at); next.push(...own.get(at) ?? []); }
+  }
+  return false;
+}
 
 // The combined save lives with the pending changes; the header calls it through this handle.
 export interface CombinedSave {

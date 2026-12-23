@@ -1,3 +1,4 @@
+import { useSay } from "../frame/say";
 import { WeakestPeriodEvidence } from "./WeakestPeriodEvidence";
 import type { DebtMetricsView, DmKpi } from "./types";
 
@@ -6,6 +7,7 @@ const ORDER: Array<keyof DebtMetricsView["kpis"]> = ["achieved_min_dscr", "avera
 /** Compact KPI strip.  Every tile states its basis; a value the Run did not persist reads "Not available" with the reason — never 0. */
 export function KpiRow({ view }: { view: DebtMetricsView }) {
   const terms = view.contract_terms;
+  const say = useSay();
   const requirement = (key: string): string[] => {
     if (key !== "achieved_min_dscr" || !terms.recorded) return [];
     const out: string[] = [];
@@ -15,7 +17,7 @@ export function KpiRow({ view }: { view: DebtMetricsView }) {
   };
   return (
     <section className="dm-card" data-dm-kpis="true" aria-labelledby="dm-kpi-h">
-      <h3 id="dm-kpi-h" className="rcm-h3">Key debt metrics</h3>
+      <h3 id="dm-kpi-h" className="rcm-h3">{say("Key debt metrics")}</h3>
       <dl className="dm-kpis">
         {ORDER.map((key) => {
           const k: DmKpi | undefined = view.kpis[key];
@@ -29,8 +31,8 @@ export function KpiRow({ view }: { view: DebtMetricsView }) {
               {key === "achieved_min_dscr" && k.period && <dd className="dm-sub">in {k.period.date ?? `P${k.period.period_index}`}</dd>}
               <dd className="dm-sub" title={k.basis}>
                 {k.available
-                  ? `${k.basis}${typeof k.min_rolling_llcr === "number" ? ` · min rolling ${k.min_rolling_llcr.toFixed(2)}x` : ""}${typeof k.min_rolling_plcr === "number" ? ` · min rolling ${k.min_rolling_plcr.toFixed(2)}x` : ""}${typeof (k.valid_observation_count ?? k.observation_count) === "number" ? ` · ${k.valid_observation_count ?? k.observation_count} observations` : ""}`
-                  : k.reason || k.basis}
+                  ? `${say(k.basis)}${typeof k.min_rolling_llcr === "number" ? ` · min rolling ${k.min_rolling_llcr.toFixed(2)}x` : ""}${typeof k.min_rolling_plcr === "number" ? ` · min rolling ${k.min_rolling_plcr.toFixed(2)}x` : ""}${typeof (k.valid_observation_count ?? k.observation_count) === "number" ? ` · ${k.valid_observation_count ?? k.observation_count} observations` : ""}`
+                  : say(k.reason || k.basis)}
               </dd>
             </div>
           );

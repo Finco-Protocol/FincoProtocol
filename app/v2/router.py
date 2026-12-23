@@ -3601,6 +3601,19 @@ async def v2_workbook_run(
             return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
         return _ri_failure
 
+    # The owner chose that nobody pays the rest: a residual in this result is a gap, and the Run is refused before anything is stored.
+    from app.workbook.equity_shl_config import SNAPSHOT_KEY as _eq_key, funding_gap as _funding_gap
+    _eq_overrides = _scenario_overrides_for_fold or {}
+    _gap = _funding_gap(_eq_overrides[_eq_key] if _eq_key in _eq_overrides else pis_draft.snapshot_origin.get(_eq_key), result)
+    if _gap is not None:
+        _refused = _ri.refuse_funding(_ri_reservation, _ri_decision.intent, _gap) if _ri_decision is not None else None
+        if _refused is None and not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _gap["code"], "gap_keur": _gap["gap_keur"],
+                                 "message": _gap["message"], "section": "financing"},
+                                status_code=409, headers={"Cache-Control": "no-store"})
+        _gap_response = _htmx_error(_gap["message"], ws) if is_htmx else _non_htmx_error(_gap["message"])
+        return _gap_response if _refused is None else _run_intent_response(request, _refused, is_htmx, project, existing=_gap_response)
+
     # ── Step 11b: enrich runtime_summary with derivation evidence ────────────── #
     # result["kpis"] is the raw engine KPI dict.  Derivation evidence is a
     # separate top-level key produced by _build_runtime_derivation_evidence.

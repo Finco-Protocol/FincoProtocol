@@ -10,6 +10,7 @@ import {
 } from "../../app/units";
 
 import { reportCell as formatStatementCell } from "../../app/reportFormatting";
+import { Say } from "../../app/frame/SayText";
 import { useReportPrecision } from "../../app/ReportPrecision";
 
 type SheetId = StatementSheetId;
@@ -599,8 +600,8 @@ export default function StatementWorkbook({ onSheetChange, onExplain, snapshot, 
         </section>
         {dataOrigin === "canonical-run"
           ? <footer className="fm-sw-footnote" data-statement-notes="true">
-            <span><strong>{displayedSheet.title}:</strong> {activeSheet.note || "As saved by the Run."}</span>
-            {activeSheet.unavailable && activeSheet.unavailable.length > 0 && <span>Not available in this Run: {activeSheet.unavailable.join(", ")}</span>}
+            <span><strong>{displayedSheet.title}:</strong> <Say>{activeSheet.note || "As saved by the Run."}</Say></span>
+            {activeSheet.unavailable && activeSheet.unavailable.length > 0 && <span>Not available in this Run: <Say>{activeSheet.unavailable.join(", ")}</Say></span>}
           </footer>
           : <footer className="fm-sw-footnote">
           <span><strong>Example coverage:</strong> selected statement lines and periods only; this is not a complete model time series.</span>

@@ -52,6 +52,13 @@ _TOP_KEYS = frozenset({
     "shl",
 })
 
+# Only beside EQUITY_ONLY, and absent from every document that does not use them (stored bytes and hashes stay as they were):
+#   kept_shl         terms of a removed shareholder loan, kept for later; checked like live terms, never applied to a Run
+#   remainder_payer  "NOBODY": the named sources must cover the project; a gap is shown and the Run is refused
+_OPTIONAL_KEYS = frozenset({"kept_shl", "remainder_payer"})
+GAP_CODE = "FUNDING_GAP_NOBODY_PAYS"
+GAP_UNCHECKED_CODE = "FUNDING_CHECK_NOT_FINISHED"
+
 _SHL_REQUIRED_KEYS = frozenset({
     "annual_coupon_pct",
     "day_count_convention",
@@ -106,6 +113,81 @@ def _strict_int(value: Any, *, name: str) -> int:
     return value
 
 
+def _parse_shl_terms(shl_raw: Any) -> dict[str, Any]:
+    if not isinstance(shl_raw, dict):
+        raise ValueError("EQUITY_SHL_TERMS_REQUIRED: shl terms object is required for SHARE_CAPITAL_THEN_SHL")
+    if not _SHL_REQUIRED_KEYS <= set(shl_raw) or set(shl_raw) - _SHL_ALLOWED_KEYS:
+        raise ValueError("EQUITY_SHL_SECTION_KEYS_INVALID: missing or unexpected shl keys")
+
+    coupon_pct = _strict_non_neg_float(shl_raw["annual_coupon_pct"], name="shl.annual_coupon_pct", max_value=100.0)
+    dcc = shl_raw["day_count_convention"]
+    if not isinstance(dcc, str) or dcc not in _VALID_DAY_COUNTS:
+        raise ValueError(f"EQUITY_SHL_DAY_COUNT_INVALID: {dcc!r}")
+
+    pik_enabled = _strict_bool(shl_raw["construction_pik_enabled"], name="shl.construction_pik_enabled")
+    if "construction_interest_payment_mode" in shl_raw:
+        pm = shl_raw["construction_interest_payment_mode"]
+        if pm is not None:
+            if not isinstance(pm, str):
+                raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: invalid construction interest payment mode")
+            if pik_enabled and pm != "PIK":
+                raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: only PIK or COD-start accrual is supported during construction")
+            if not pik_enabled and pm != "NONE":
+                raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: construction cash-pay interest is not supported; disable PIK for COD-start accrual")
+
+    con_method = shl_raw["construction_interest_method"]
+    if not isinstance(con_method, str) or con_method not in _VALID_CONSTRUCTION_METHODS:
+        raise ValueError(f"EQUITY_SHL_CONSTRUCTION_METHOD_INVALID: {con_method!r}")
+    if not pik_enabled and con_method != "SIMPLE":
+        raise ValueError("EQUITY_SHL_CONSTRUCTION_METHOD_CONFLICT: construction_interest_method must be SIMPLE when construction_pik_enabled is false")
+
+    repay = shl_raw["repayment_method"]
+    if not isinstance(repay, str) or repay not in _VALID_REPAYMENT_METHODS:
+        raise ValueError(f"EQUITY_SHL_REPAYMENT_METHOD_INVALID: {repay!r}")
+
+    priority = shl_raw["priority"]
+    if not isinstance(priority, str) or priority not in _VALID_PRIORITIES:
+        raise ValueError(f"SHL_PRIORITY_UNSUPPORTED: only SUBORDINATED_AFTER_SENIOR priority is supported, got {priority!r}")
+
+    timing_basis = shl_raw["timing_basis"]
+    if not isinstance(timing_basis, str) or timing_basis not in _VALID_TIMING_BASES:
+        raise ValueError(f"EQUITY_SHL_TIMING_BASIS_INVALID: {timing_basis!r}")
+
+    elig_raw = shl_raw["principal_eligibility_start_period"]
+    mat_raw = shl_raw["maturity_period_index"]
+    if timing_basis == "COD_RELATIVE":
+        if elig_raw is not None or mat_raw is not None:
+            raise ValueError(
+                "SHL_TIMING_CONFLICTING_INDICES: explicit period indices must be null under COD_RELATIVE timing"
+            )
+        elig_idx = None
+        mat_idx = None
+    else:
+        elig_idx = _strict_int(elig_raw, name="shl.principal_eligibility_start_period")
+        mat_idx = _strict_int(mat_raw, name="shl.maturity_period_index")
+        if elig_idx < 1 or mat_idx < elig_idx:
+            raise ValueError(
+                f"SHL_MATURITY_BEFORE_ELIGIBILITY: maturity ({mat_idx}) must be >= repayment start ({elig_idx})"
+            )
+        if repay == "BULLET" and elig_idx != mat_idx:
+            raise ValueError(
+                "SHL_BULLET_START_MUST_EQUAL_MATURITY: for BULLET repayment under ABSOLUTE_INDEX, repayment start must equal maturity"
+            )
+
+    shl_norm = {
+        "annual_coupon_pct": coupon_pct,
+        "day_count_convention": dcc,
+        "construction_pik_enabled": pik_enabled,
+        "construction_interest_method": con_method,
+        "repayment_method": repay,
+        "priority": priority,
+        "timing_basis": timing_basis,
+        "principal_eligibility_start_period": elig_idx,
+        "maturity_period_index": mat_idx,
+    }
+    return shl_norm
+
+
 def parse_config(raw: Any) -> dict[str, Any] | None:
     """Validate and normalize ``equity_shl_config_json`` without inventing defaults."""
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
@@ -119,7 +201,7 @@ def parse_config(raw: Any) -> dict[str, Any] | None:
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError(f"EQUITY_SHL_INVALID_JSON: {exc}") from exc
 
-    if not isinstance(doc, dict) or set(doc) != _TOP_KEYS:
+    if not isinstance(doc, dict) or not _TOP_KEYS <= set(doc) or set(doc) - _TOP_KEYS - _OPTIONAL_KEYS:
         raise ValueError("EQUITY_SHL_KEYS_INVALID: missing or unexpected top-level keys")
     if doc["schema_version"] != VERSION:
         raise ValueError(f"EQUITY_SHL_VERSION_INVALID: expected {VERSION}")
@@ -139,84 +221,23 @@ def parse_config(raw: Any) -> dict[str, Any] | None:
         raise ValueError(f"EQUITY_SHL_TIMING_POLICY_INVALID: {timing_pol!r}")
 
     shl_raw = doc["shl"]
-    shl_norm: dict[str, Any] | None = None
+    extra: dict[str, Any] = {}
     if mode == "EQUITY_ONLY":
         if shl_raw is not None:
             raise ValueError(
                 "EQUITY_SHL_CONFLICTING_SHL_TERMS: shl terms must be null when sponsor_funding_mode is EQUITY_ONLY"
             )
+        shl_norm: dict[str, Any] | None = None
+        if "kept_shl" in doc:
+            extra["kept_shl"] = _parse_shl_terms(doc["kept_shl"])
+        if "remainder_payer" in doc:
+            if doc["remainder_payer"] != "NOBODY":
+                raise ValueError("EQUITY_SHL_REMAINDER_PAYER_INVALID: only 'NOBODY' can be stored")
+            extra["remainder_payer"] = "NOBODY"
     else:
-        if not isinstance(shl_raw, dict):
-            raise ValueError("EQUITY_SHL_TERMS_REQUIRED: shl terms object is required for SHARE_CAPITAL_THEN_SHL")
-        if not _SHL_REQUIRED_KEYS <= set(shl_raw) or set(shl_raw) - _SHL_ALLOWED_KEYS:
-            raise ValueError("EQUITY_SHL_SECTION_KEYS_INVALID: missing or unexpected shl keys")
-
-        coupon_pct = _strict_non_neg_float(shl_raw["annual_coupon_pct"], name="shl.annual_coupon_pct", max_value=100.0)
-        dcc = shl_raw["day_count_convention"]
-        if not isinstance(dcc, str) or dcc not in _VALID_DAY_COUNTS:
-            raise ValueError(f"EQUITY_SHL_DAY_COUNT_INVALID: {dcc!r}")
-
-        pik_enabled = _strict_bool(shl_raw["construction_pik_enabled"], name="shl.construction_pik_enabled")
-        if "construction_interest_payment_mode" in shl_raw:
-            pm = shl_raw["construction_interest_payment_mode"]
-            if pm is not None:
-                if not isinstance(pm, str):
-                    raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: invalid construction interest payment mode")
-                if pik_enabled and pm != "PIK":
-                    raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: only PIK or COD-start accrual is supported during construction")
-                if not pik_enabled and pm != "NONE":
-                    raise ValueError("SHL_CONSTRUCTION_CASH_PAY_UNSUPPORTED: construction cash-pay interest is not supported; disable PIK for COD-start accrual")
-
-        con_method = shl_raw["construction_interest_method"]
-        if not isinstance(con_method, str) or con_method not in _VALID_CONSTRUCTION_METHODS:
-            raise ValueError(f"EQUITY_SHL_CONSTRUCTION_METHOD_INVALID: {con_method!r}")
-        if not pik_enabled and con_method != "SIMPLE":
-            raise ValueError("EQUITY_SHL_CONSTRUCTION_METHOD_CONFLICT: construction_interest_method must be SIMPLE when construction_pik_enabled is false")
-
-        repay = shl_raw["repayment_method"]
-        if not isinstance(repay, str) or repay not in _VALID_REPAYMENT_METHODS:
-            raise ValueError(f"EQUITY_SHL_REPAYMENT_METHOD_INVALID: {repay!r}")
-
-        priority = shl_raw["priority"]
-        if not isinstance(priority, str) or priority not in _VALID_PRIORITIES:
-            raise ValueError(f"SHL_PRIORITY_UNSUPPORTED: only SUBORDINATED_AFTER_SENIOR priority is supported, got {priority!r}")
-
-        timing_basis = shl_raw["timing_basis"]
-        if not isinstance(timing_basis, str) or timing_basis not in _VALID_TIMING_BASES:
-            raise ValueError(f"EQUITY_SHL_TIMING_BASIS_INVALID: {timing_basis!r}")
-
-        elig_raw = shl_raw["principal_eligibility_start_period"]
-        mat_raw = shl_raw["maturity_period_index"]
-        if timing_basis == "COD_RELATIVE":
-            if elig_raw is not None or mat_raw is not None:
-                raise ValueError(
-                    "SHL_TIMING_CONFLICTING_INDICES: explicit period indices must be null under COD_RELATIVE timing"
-                )
-            elig_idx = None
-            mat_idx = None
-        else:
-            elig_idx = _strict_int(elig_raw, name="shl.principal_eligibility_start_period")
-            mat_idx = _strict_int(mat_raw, name="shl.maturity_period_index")
-            if elig_idx < 1 or mat_idx < elig_idx:
-                raise ValueError(
-                    f"SHL_MATURITY_BEFORE_ELIGIBILITY: maturity ({mat_idx}) must be >= repayment start ({elig_idx})"
-                )
-            if repay == "BULLET" and elig_idx != mat_idx:
-                raise ValueError(
-                    "SHL_BULLET_START_MUST_EQUAL_MATURITY: for BULLET repayment under ABSOLUTE_INDEX, repayment start must equal maturity"
-                )
-
-        shl_norm = {
-            "annual_coupon_pct": coupon_pct,
-            "day_count_convention": dcc,
-            "construction_pik_enabled": pik_enabled,
-            "construction_interest_method": con_method,
-            "repayment_method": repay,
-            "priority": priority,
-            "timing_basis": timing_basis,
-            "principal_eligibility_start_period": elig_idx,
-            "maturity_period_index": mat_idx,
-        }
+        if _OPTIONAL_KEYS & set(doc):
+            raise ValueError("EQUITY_SHL_KEYS_INVALID: kept terms and 'nobody pays' apply only without a shareholder loan")
+        shl_norm = _parse_shl_terms(shl_raw)
 
     return {
         "schema_version": VERSION,
@@ -228,6 +249,7 @@ def parse_config(raw: Any) -> dict[str, Any] | None:
         "other_equity_before_shl_keur": other_equity,
         "sponsor_funding_timing_policy": timing_pol,
         "shl": shl_norm,
+        **extra,
     }
 
 
@@ -370,6 +392,50 @@ def validate_effective_financing_stack(pi: Any) -> None:
                 f"EQUITY_SHL_EXCESS_FUNDING: fixed equity and prior sources exceed Total Project Uses ({msg})."
             ) from exc
         raise
+
+
+def nobody_pays(raw: Any) -> bool:
+    """The owner chose that nobody pays the rest. An unreadable document is refused by the Run with its own reason."""
+    try:
+        doc = parse_config(raw)
+    except ValueError:
+        return False
+    return bool(doc) and doc.get("remainder_payer") == "NOBODY"
+
+
+def gap_refusal(gap: float | None) -> dict[str, Any] | None:
+    if gap is None or gap <= 1e-6:
+        return None
+    message = (                        # kept in the ledger only as the amount: the same amount always gives the same sentence
+        f"The sources do not cover the building costs and nobody pays the rest. {gap:,.1f} k€ is missing. "
+        "Add money on Funding or choose who pays the rest. Nothing was saved."
+    )
+    return {"code": GAP_CODE, "gap_keur": gap, "message": message}
+
+
+def funding_gap(raw: Any, result: Any) -> dict[str, Any] | None:
+    """The money nobody pays, when the owner chose that nobody pays the rest; None when the choice is not set or nothing is missing.
+
+    Reads the residual from the finished calculation of this very Run, before the Run is stored. A result without that figure is
+    refused: it is not known that nothing is missing.
+    """
+    if not nobody_pays(raw):
+        return None
+    evidence = (result.get("financing_evidence") or {}).get("equity_shl_credit_v1") or {}
+    gap = (evidence.get("equity_shl_terms_evidence") or {}).get("additional_equity_keur")
+    if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(gap):
+        return refusal_of(GAP_UNCHECKED_CODE, None)
+    return gap_refusal(float(gap))
+
+
+def refusal_of(code: str | None, gap_keur: float | None) -> dict[str, Any] | None:
+    """The refusal a Run recorded, from what the ledger keeps of it; None for every other kind of failure."""
+    if code == GAP_CODE and gap_keur is not None:
+        return gap_refusal(gap_keur)
+    if code == GAP_UNCHECKED_CODE:
+        return {"code": GAP_UNCHECKED_CODE, "gap_keur": None,
+                "message": "FINCO could not check that the building costs are paid. Nothing was saved. Try again."}
+    return None
 
 
 def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):
@@ -581,6 +647,7 @@ def _last_run_equity_shl_summary(ws: Any) -> dict[str, Any]:
         "pure_equity_keur": su.get("share_capital_and_other_equity_keur"),
         "share_capital_keur": terms.get("share_capital_keur"),
         "share_premium_keur": terms.get("share_premium_keur"),
+        "other_equity_keur": terms.get("other_equity_funding_before_shl_keur"),
         "additional_equity_keur": terms.get("additional_equity_keur"),
         "derived_shl_cash_keur": su.get("shareholder_loan_cash_keur", terms.get("derived_shl_cash_principal_keur")),
         "shl_construction_pik_keur": terms.get("shl_construction_pik_keur"),
@@ -729,6 +796,9 @@ def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> d
             parse_error = str(exc)
 
     config_doc = _doc_from_project_inputs(effective_pi)
+    if raw_cfg and not parse_error:
+        stored = parse_config(raw_cfg) or {}
+        config_doc.update({key: stored[key] for key in _OPTIONAL_KEYS if key in stored})
     has_base_cfg = bool(str(draft.get(SNAPSHOT_KEY) or "").strip())
     overridden_in_scenario = (not is_base_case) and (SNAPSHOT_KEY in scenario_overrides)
     if overridden_in_scenario:

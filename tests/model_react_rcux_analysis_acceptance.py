@@ -237,6 +237,7 @@ def test_rcux_compare_projects_compares_only_my_projects_and_marks_an_unrun_proj
     page.locator("[data-compare-projects-cta='true']").click()
     page.wait_for_selector("[data-compare-projects='true']", timeout=60000)
     assert page.url.endswith("#compare-projects")
+    page.wait_for_selector("[data-compare-picker='true']", timeout=60000)               # the page opens first, its list is read after that
     picks = [e.get_attribute("data-compare-pick") for e in page.locator("[data-compare-pick]").all()]
     assert sorted(picks) == sorted([record.project_code, other.project_code])                  # no template appears as a project
     page.locator(f"[data-compare-pick='{record.project_code}']").check()

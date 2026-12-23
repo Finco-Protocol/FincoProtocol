@@ -10,6 +10,7 @@
 import type { StageInput, PendingEdit } from "../editing/pendingEdits";
 import type {
   EquityShlConfigDoc,
+  EquityShlShlDoc,
   EquityShlProjection,
   ShlConstructionInterestMethod,
   ShlDayCountConvention,
@@ -33,6 +34,10 @@ export interface EquityShlDraft {
   timingBasis: ShlTimingBasis;
   principalEligibilityStartPeriod: string;
   maturityPeriodIndex: string;
+  /** Without a shareholder loan: keep its terms in the document (B1c). */
+  keepShlTerms: boolean;
+  /** Without a shareholder loan: nobody pays the rest (B1c). */
+  nobodyPays: boolean;
 }
 
 export const EMPTY_DRAFT: EquityShlDraft = {
@@ -49,12 +54,14 @@ export const EMPTY_DRAFT: EquityShlDraft = {
   timingBasis: "COD_RELATIVE",
   principalEligibilityStartPeriod: "",
   maturityPeriodIndex: "",
+  keepShlTerms: false,
+  nobodyPays: false,
 };
 
 export function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
   const cfg = proj?.config;
   if (!cfg) return { ...EMPTY_DRAFT };
-  const shl = cfg.shl;
+  const shl = cfg.shl ?? cfg.kept_shl;
   const cal = proj?.calendar;
   const startPeriod =
     shl?.principal_eligibility_start_period ?? cal?.default_cod_relative_start_index ?? null;
@@ -75,6 +82,8 @@ export function draftFromProjection(proj: EquityShlProjection | null): EquityShl
     timingBasis: shl?.timing_basis ?? "COD_RELATIVE",
     principalEligibilityStartPeriod: startPeriod !== null ? String(startPeriod) : "",
     maturityPeriodIndex: matPeriod !== null ? String(matPeriod) : "",
+    keepShlTerms: Boolean(cfg.kept_shl),
+    nobodyPays: cfg.remainder_payer === "NOBODY",
   };
 }
 
@@ -125,7 +134,7 @@ export function buildConfigDoc(
   const otherEq = parseNonNegNumber(draft.otherEquityBeforeShlKeur, "Other Committed Equity (kEUR)");
   if (!otherEq.ok) return otherEq;
 
-  if (draft.sponsorFundingMode === "EQUITY_ONLY") {
+  if (draft.sponsorFundingMode === "EQUITY_ONLY" && !draft.keepShlTerms) {
     return {
       ok: true,
       doc: {
@@ -138,6 +147,7 @@ export function buildConfigDoc(
         other_equity_before_shl_keur: otherEq.value,
         sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
         shl: null,
+        ...(draft.nobodyPays ? { remainder_payer: "NOBODY" as const } : {}),
       },
     };
   }
@@ -162,30 +172,34 @@ export function buildConfigDoc(
     matIdx = matParsed.value;
   }
 
+  const terms: EquityShlShlDoc = {
+    annual_coupon_pct: coupon.value,
+    day_count_convention: draft.dayCountConvention,
+    construction_pik_enabled: draft.constructionPikEnabled,
+    construction_interest_method: draft.constructionPikEnabled
+      ? draft.constructionInterestMethod
+      : "SIMPLE",
+    repayment_method: draft.repaymentMethod,
+    priority: "SUBORDINATED_AFTER_SENIOR",
+    timing_basis: draft.timingBasis,
+    principal_eligibility_start_period: startIdx,
+    maturity_period_index: matIdx,
+  };
+  const live = draft.sponsorFundingMode === "SHARE_CAPITAL_THEN_SHL";
   return {
     ok: true,
     doc: {
       schema_version: "EQUITY_SHL_CONFIG_V1",
       amount_unit: "kEUR",
       rate_unit: "human_percent_v1",
-      sponsor_funding_mode: "SHARE_CAPITAL_THEN_SHL",
+      sponsor_funding_mode: draft.sponsorFundingMode,
       share_capital_keur: sc.value,
       share_premium_keur: sp.value,
       other_equity_before_shl_keur: otherEq.value,
       sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
-      shl: {
-        annual_coupon_pct: coupon.value,
-        day_count_convention: draft.dayCountConvention,
-        construction_pik_enabled: draft.constructionPikEnabled,
-        construction_interest_method: draft.constructionPikEnabled
-          ? draft.constructionInterestMethod
-          : "SIMPLE",
-        repayment_method: draft.repaymentMethod,
-        priority: "SUBORDINATED_AFTER_SENIOR",
-        timing_basis: draft.timingBasis,
-        principal_eligibility_start_period: startIdx,
-        maturity_period_index: matIdx,
-      },
+      shl: live ? terms : null,
+      ...(live ? {} : { kept_shl: terms }),
+      ...(!live && draft.nobodyPays ? { remainder_payer: "NOBODY" as const } : {}),
     },
   };
 }
@@ -206,6 +220,8 @@ export const EQUITY_FIELDS: readonly FieldMeta[] = [
   { key: "sponsorFundingMode", label: "Sponsor funding", unit: "", options: {
     SHARE_CAPITAL_THEN_SHL: "Share capital, then shareholder loan (SHL) for the rest",
     EQUITY_ONLY: "Sponsor equity only, no shareholder loan (Senior debt unchanged)" } },
+  { key: "nobodyPays", label: "Who pays the rest", unit: "", options: { false: "The owners", true: "Nobody: the run shows the gap and stops" } },
+  { key: "keepShlTerms", label: "Shareholder loan terms", unit: "", options: { false: "Not kept", true: "Kept for later" } },
   { key: "shareCapitalKeur", label: "Share capital", unit: "kEUR" },
   { key: "sharePremiumKeur", label: "Share premium", unit: "kEUR" },
   { key: "otherEquityBeforeShlKeur", label: "Other committed equity before SHL", unit: "kEUR" },
@@ -231,7 +247,8 @@ const display = (meta: FieldMeta, code: string): string => (meta.options ? meta.
 
 /** Whether a term is part of the document for this draft (inactive SHL terms are never staged or sent). */
 export function fieldApplies(meta: FieldMeta, draft: EquityShlDraft): boolean {
-  if (meta.shl && draft.sponsorFundingMode !== "SHARE_CAPITAL_THEN_SHL") return false;
+  if ((meta.key === "nobodyPays" || meta.key === "keepShlTerms") && draft.sponsorFundingMode !== "EQUITY_ONLY") return false;
+  if (meta.shl && draft.sponsorFundingMode !== "SHARE_CAPITAL_THEN_SHL" && !draft.keepShlTerms) return false;
   if (meta.absolute && draft.timingBasis !== "ABSOLUTE_INDEX") return false;
   if (meta.pik && !draft.constructionPikEnabled) return false;
   return true;
@@ -284,7 +301,7 @@ export function equityStageInputs(baseline: EquityShlDraft, draft: EquityShlDraf
     out.push({ section: EQUITY_SECTION, key: meta.key, label: meta.label, unit: meta.unit,
       baseline: was === "" ? "" : display(meta, was), value: now === "" ? "" : display(meta, now), canonical: now, error });
   }
-  if (draft.sponsorFundingMode === "EQUITY_ONLY" && ctx.discard) {
+  if (draft.sponsorFundingMode === "EQUITY_ONLY" && !draft.keepShlTerms && ctx.discard) {
     out.push({ section: EQUITY_SECTION, key: CONFIRM_KEY, label: "Remove the saved shareholder-loan terms", unit: "", baseline: "",
       value: ctx.confirmed ? "Confirmed" : "Not confirmed", canonical: ctx.confirmed ? "true" : "false",
       error: ctx.confirmed ? undefined
@@ -304,7 +321,7 @@ export function draftFromEdits(baseline: EquityShlDraft, edits: readonly Pending
     if (e.key === CONFIRM_KEY) { confirmed = v === "true"; continue; }
     if (!(e.key in draft)) continue;
     const key = e.key as DraftKey;
-    (draft as unknown as Record<string, unknown>)[key] = key === "constructionPikEnabled" ? v === "true" : v;
+    (draft as unknown as Record<string, unknown>)[key] = ["constructionPikEnabled", "keepShlTerms", "nobodyPays"].includes(key) ? v === "true" : v;
   }
   return { draft, confirmed, action };
 }
@@ -325,7 +342,7 @@ export function buildEquityShlSection(documentJson: string | undefined, edits: r
   if (mine.some((e) => e.error)) return { ok: false, reason: "Fix the highlighted Equity & SHL values first." };
   const { draft, confirmed, action } = draftFromEdits(doc.baseline, mine);
   if (action !== "save") return { ok: true, section: { action, config_json: null } };
-  if (draft.sponsorFundingMode === "EQUITY_ONLY" && doc.discard && !confirmed) {
+  if (draft.sponsorFundingMode === "EQUITY_ONLY" && !draft.keepShlTerms && doc.discard && !confirmed) {
     return { ok: false, reason: "Saving equity only removes the saved shareholder-loan terms. Tick the confirmation on the Financing page first. Nothing was saved." };
   }
   const built = buildConfigDoc(draft);

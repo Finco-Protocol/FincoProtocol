@@ -63,6 +63,8 @@ class Decision:
     snapshot_id: str | None = None
     error_code: str | None = None
     message: str = ""
+    #: Set only when nobody pays the rest and money is missing.
+    refusal: Mapping[str, Any] | None = None
 
     @property
     def terminal(self) -> bool:
@@ -81,6 +83,25 @@ _MESSAGES = {
 }
 
 
+def _funding_refusal(row: Reservation, intent: SubmittedIntent) -> Decision | None:
+    """The Run stopped because nobody pays the rest: the same reason and amount every time this Run is asked for."""
+    from app.workbook.equity_shl_config import refusal_of
+
+    refusal = refusal_of(row.error_code, row.gap_keur)
+    return None if refusal is None else Decision("REFUSED", intent, error_code=refusal["code"], message=refusal["message"], refusal=refusal)
+
+
+def refuse_funding(reservation: Reservation | None, intent: SubmittedIntent, refusal: Mapping[str, Any]) -> Decision:
+    """Record that refusal as the end of this Run, and answer with what was recorded."""
+    if reservation is not None:
+        try:
+            _fail(reservation, refusal["code"], gap_keur=refusal["gap_keur"])
+            _log.warning("run intent refused reference=%s code=%s", reservation.reservation_id[:8], refusal["code"])
+        except RunIntentError:
+            pass                                          # ownership lost: the ledger keeps what the other holder writes
+    return Decision("REFUSED", intent, error_code=refusal["code"], message=refusal["message"], refusal=refusal)
+
+
 def _decide_existing(row: Reservation, intent: SubmittedIntent) -> Decision:
     if row.state == "COMMITTED":
         entry = None
@@ -94,6 +115,8 @@ def _decide_existing(row: Reservation, intent: SubmittedIntent) -> Decision:
         return Decision("REPLAYED", intent, history_id=entry.history_id, snapshot_id=entry.runtime_snapshot_id,
                         message=_MESSAGES["REPLAYED"])
     if row.state == "FAILED":
+        if (refused := _funding_refusal(row, intent)) is not None:
+            return refused
         return Decision("FAILED", intent, error_code=row.error_code, message=_MESSAGES["FAILED"])
     # RESERVED / RUNNING.  An expired lease needs the approved fenced recovery: fail closed.
     from app.persistence.run_intent_repository import _now  # shared DB clock
@@ -279,6 +302,8 @@ def payload(decision: Decision, outcome: str | None = None) -> dict[str, Any]:
             "run_intent_id": decision.intent.run_intent_id if decision.intent else None,
             "history_id": decision.history_id, "runtime_snapshot_id": decision.snapshot_id,
             "error_code": decision.error_code, "message": decision.message}
+    if decision.refusal is not None:
+        body.update(gap_keur=decision.refusal["gap_keur"], section="financing")
     if kind == "FAILED" and decision.intent is not None and not body["message"]:
         # The failure THIS request just recorded: its user-safe reason and the ledger reference (never anything for another request).
         try:

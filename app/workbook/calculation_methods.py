@@ -10,8 +10,9 @@ from collections.abc import Mapping
 from typing import Any
 
 TERMINAL_CASH_ACTIVATION_ENABLED = False      # cash kept for coming payments
-DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three IRRs (not built yet)
-BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation (not built yet)
+DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three IRRs
+BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation; a Run also needs financial_engine/bess_calendar.py connected
+BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery plan; a separate decision, needs the one above
 
 _TERMINAL_CASH_TECHNOLOGIES = frozenset({"solar", "wind", "generic solar reference", "generic wind reference"})
 
@@ -28,11 +29,24 @@ def terminal_cash_policy(project_type: Any):
     return TerminalCashPolicy()
 
 
+def return_dates_policy():
+    """The engine request for one set of IRR dates when the method is released, otherwise ``None``."""
+    if not DATED_RETURNS_ACTIVATION_ENABLED:
+        return None
+    from financial_engine.dated_returns import ReturnDatesPolicy
+    return ReturnDatesPolicy()
+
+
 def identity_methods(scalar_snapshot: Mapping[str, Any]) -> dict[str, str]:
     """Method ids that belong to the input identity of a workbook; empty while every method is the present one."""
     policy = terminal_cash_policy(scalar_snapshot.get("project_type"))
-    return {} if policy is None else {"cash_for_coming_payments": policy.method_id}
+    methods = {} if policy is None else {"cash_for_coming_payments": policy.method_id}
+    dates = return_dates_policy()
+    if dates is not None:
+        methods["return_dates"] = dates.method_id
+    return methods
 
 
 __all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED", "BESS_CALENDAR_V2_ACTIVATION_ENABLED",
-           "identity_methods", "terminal_cash_policy"]
+           "BESS_CALENDAR_V2_FOR_NEW_PROJECTS",
+           "identity_methods", "return_dates_policy", "terminal_cash_policy"]

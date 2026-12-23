@@ -1,3 +1,5 @@
+import { useFramed } from "../frame/layout";
+import { useSay } from "../frame/say";
 import { useEffect, useRef, useState } from "react";
 import { FriendlyError } from "../productLanguage";
 import { showKeur } from "../costAmounts";
@@ -44,6 +46,8 @@ async function load(project: string, signal: AbortSignal): Promise<RunProjection
 }
 
 export function OpexRunProjection({ project, reloadKey }: { project: string; reloadKey: number }) {
+  const framed = useFramed();
+  const say = useSay();
   const [unit] = useCostUnit();
   const { precision } = useReportPrecision();
   const cell = (v: number | null | undefined) => (v === null || v === undefined || Number.isNaN(v) ? "—" : showKeur(v, unit, precision));
@@ -80,20 +84,20 @@ export function OpexRunProjection({ project, reloadKey }: { project: string; rel
   }
   return (
     <section className="rx-card rcm-analysis" data-opex-run="ready" aria-label="Last-Run OPEX">
-      <h3>Last Run — all-in OPEX by period</h3>
+      <h3>{say("Last Run — all-in OPEX by period")}</h3>
       {data.status === "NOT_RUN" ? (
-        <p className="rx-note" data-opex-run="not_run">Not available: this project has no committed Run yet. Last-Run OPEX is shown only from a committed immutable Run — no estimate is made from the working copy.</p>
+        <p className="rx-note" data-opex-run="not_run">{say("Not available: this project has no committed Run yet. Last-Run OPEX is shown only from a committed immutable Run — no estimate is made from the working copy.")}</p>
       ) : data.status === "OPEX_STATEMENT_UNAVAILABLE" ? (
-        <p className="rx-note" data-opex-run="unavailable">Not available: the committed Run's evidence does not carry operating-expense periods. Nothing is invented in its place.</p>
+        <p className="rx-note" data-opex-run="unavailable">{say("Not available: the committed Run's evidence does not carry operating-expense periods. Nothing is invented in its place.")}</p>
       ) : (
         <>
           <dl className="rcm-facts" data-opex-run-identity="true">
-            <div><dt>Run</dt><dd>{data.run?.history_id}</dd></div>
+            {!framed && <div><dt>Run</dt><dd>{data.run?.history_id}</dd></div>}
             <div><dt>Ran at</dt><dd>{data.run?.ran_at}</dd></div>
             <div><dt>Scenario</dt><dd>{data.run?.scenario_name ?? data.run?.scenario_id ?? "—"}</dd></div>
-            <div><dt>Freshness</dt><dd data-opex-run-freshness={data.freshness.state}>{data.freshness.state}{stale ? " — inputs changed after this Run; save and Run again to refresh" : ""}</dd></div>
+            <div><dt>Freshness</dt><dd data-opex-run-freshness={data.freshness.state}>{framed ? (stale ? "Out of date. The inputs changed after this run." : "Up to date") : <>{data.freshness.state}{stale ? " — inputs changed after this Run; save and Run again to refresh" : ""}</>}</dd></div>
           </dl>
-          <p className="rx-note">{data.basis}</p>
+          <p className="rx-note">{framed ? "All running costs of the last run, before tax. 0 while building; the first and last operating year may be shorter." : data.basis}</p>
           <div className="rcm-scroll" tabIndex={0} role="region" aria-label="Last-Run OPEX by period">
             <table className="fm-table rcux-opex-proj" data-opex-run-table="true">
               <thead><tr><th scope="col">Period</th><th scope="col">Period end</th><th scope="col" className="fm-num">All-in OPEX ({unit})</th></tr></thead>

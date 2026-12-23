@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { DebtBasisNote } from "../analysis/LoanInCases";
 import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount, dedicatedPrecision, reportCell, reportDelta } from "../reportFormatting";
@@ -53,7 +54,7 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
 
   if (historyIds.length < 2) {
     return <section className="rx-card" data-compare-state="IDLE"><h2>Compare Runs</h2>
-      <p className="rx-empty" role="status">Select two or three committed Runs in the history above to compare them. The first selected Run is the reference.</p></section>;
+      <p className="rx-empty" role="status"><Say>Select two or three committed Runs in the history above to compare them. The first selected Run is the reference.</Say></p></section>;
   }
 
   const exportRows = (p: ComparePayload): string[][] => [
@@ -82,6 +83,7 @@ export function CompareWorkspace({ project, historyIds, workbookHash, onClear }:
             <button type="button" className="rx-button rx-button-secondary" data-copy-table="true" onClick={() => void copyTsv(exportRows(payload))}>Copy table</button>
             <button type="button" className="rx-button rx-button-secondary" data-download-csv="true" onClick={() => downloadCsv("run-comparison.csv", exportRows(payload))}>Download CSV</button>
           </div>
+          {payload.method_differences?.map((text) => <p key={text} className="rx-banner rx-banner-stale" role="status" data-method-difference="true">{text}</p>)}
           <p className="rcm-scroll-hint" aria-hidden="true">Swipe or scroll sideways for more columns →</p>
           <div className="rcm-scroll" tabIndex={0} role="region" aria-label="KPI comparison (scrolls horizontally)">
             <table className="rcm-table" data-compare-table="true">

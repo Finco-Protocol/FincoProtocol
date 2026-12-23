@@ -1,8 +1,10 @@
+import { useSay } from "../frame/say";
 import { useState, type ReactNode } from "react";
 import "../../styles/rcm-analysis.css";
 import { GoalSeekPanel } from "./GoalSeekPanel";
 import { SensitivityPanel } from "./SensitivityPanel";
 import { RunsWorkspace } from "../runs/RunsWorkspace";
+import { TornadoPanel } from "./TornadoPanel";
 import { WhatIfPanel } from "../whatif/WhatIfPanel";
 
 export type AnalysisTool = "overview" | "sensitivity" | "goal-seek" | "whatif" | "runs";
@@ -25,6 +27,7 @@ export function AnalysisTools({ project, protectedReference, workbookHash, onApp
   project: string; protectedReference: boolean; workbookHash: string; onApplied: () => void; overview: ReactNode;
 }) {
   const [tool, setTool] = useState<AnalysisTool>(toolFromUrl);
+  const say = useSay();
 
   function choose(next: AnalysisTool) {
     setTool(next);
@@ -43,14 +46,14 @@ export function AnalysisTools({ project, protectedReference, workbookHash, onApp
                     const i = TOOLS.findIndex((x) => x.id === tool);
                     if (e.key === "ArrowRight") { e.preventDefault(); choose(TOOLS[(i + 1) % TOOLS.length].id); }
                     if (e.key === "ArrowLeft") { e.preventDefault(); choose(TOOLS[(i + TOOLS.length - 1) % TOOLS.length].id); }
-                  }}>{t.label}</button>
+                  }}>{say(t.label)}</button>
         ))}
       </div>
       <div id="rcm-tool-panel" role="tabpanel" aria-labelledby={`rcm-tab-${tool}`}>
         {tool === "overview" && overview}
         {tool === "sensitivity" && (protectedReference
           ? <section className="rx-card" data-sensitivity-state="PROTECTED"><h2>Sensitivity analysis</h2><p className="rx-empty" role="status" data-sensitivity-unavailable="true">Templates are read-only. Start a project from this template to run a sensitivity analysis.</p></section>
-          : <SensitivityPanel project={project} workbookHash={workbookHash} />)}
+          : <><TornadoPanel project={project} workbookHash={workbookHash} /><SensitivityPanel project={project} workbookHash={workbookHash} /></>)}
         {tool === "goal-seek" && (protectedReference
           ? <section className="rx-card" data-goal-seek-state="PROTECTED"><h2>Goal Seek — tender pricing</h2><p className="rx-empty" role="status" data-goal-seek-unavailable="true">Templates are read-only. Start a project from this template to solve a tariff.</p></section>
           : <GoalSeekPanel project={project} workbookHash={workbookHash} onApplied={onApplied} />)}

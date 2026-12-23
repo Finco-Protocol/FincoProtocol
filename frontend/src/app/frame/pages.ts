@@ -65,7 +65,7 @@ const PROJECT_PAGE_FIELDS = new Set(["capacity_mw", "cod_date", "construction_mo
 
 /** The page that shows a field. Also used to link a refused value to its page. */
 export function pageOfField(fieldId: string, technology: string): PageId {
-  if (fieldId.startsWith("project_setup.bess.")) return "battery";
+  if (fieldId.startsWith("project_setup.bess.")) return "funding";      // how a battery is funded; its other parts have no field of their own
   if (fieldId.startsWith("project_setup.technical.") && !PROJECT_PAGE_FIELDS.has(fieldId)) return isStorage(technology) ? "battery" : "production";
   if (fieldId.startsWith("project_setup.")) return "project";
   if (fieldId.startsWith("revenue.")) return isStorage(technology) ? "battery" : "revenue";

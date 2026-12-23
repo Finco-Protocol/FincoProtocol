@@ -1,3 +1,5 @@
+import { useFramed } from "../frame/layout";
+import { useSay } from "../frame/say";
 import { forwardRef, useImperativeHandle, useMemo, useRef } from "react";
 import { reportAmount } from "../reportFormatting";
 import { formatRatio, scheduleCsv } from "./format";
@@ -9,6 +11,8 @@ export interface ScheduleHandle { jumpTo: (periodIndex: number) => void }
  *  keyboard focus; amounts follow the shared report precision, ratios keep their own precision. */
 export const PeriodSchedule = forwardRef<ScheduleHandle, { view: DebtMetricsView; precision: number; runId: string }>(function PeriodSchedule({ view, precision, runId }, ref) {
   const wrap = useRef<HTMLDivElement>(null);
+  const framed = useFramed();
+  const say = useSay();
   const periods = view.periods;
   const th = view.series.thresholds;
   const refs = useMemo(() => [1, th.eod_x, th.contractual_x].filter((v): v is number => typeof v === "number"), [th]);
@@ -49,15 +53,15 @@ export const PeriodSchedule = forwardRef<ScheduleHandle, { view: DebtMetricsView
   return (
     <section className="dm-card" data-dm-schedule="true" aria-labelledby="dm-sched-h">
       <div className="dm-card-head">
-        <h3 id="dm-sched-h" className="rcm-h3">Debt schedule &amp; covenant detail</h3>
-        <button type="button" className="rcm-btn dm-export" onClick={download} data-dm-export="csv">Export CSV (raw values)</button>
+        <h3 id="dm-sched-h" className="rcm-h3">{say("Debt schedule & covenant detail")}</h3>
+        <button type="button" className="rcm-btn dm-export" onClick={download} data-dm-export="csv">{say("Export CSV (raw values)")}</button>
       </div>
-      <p className="dm-note">Period columns follow the Run&rsquo;s committed calendar ({view.axis.frequency.toLowerCase()}, {periods.length} periods). Amounts in kEUR; ratios in x. “n/a” means the Run did not persist the value.</p>
+      <p className="dm-note">{framed ? "Amounts in kEUR, cover in x. n/a means the run has no value there." : <>Period columns follow the Run&rsquo;s committed calendar ({view.axis.frequency.toLowerCase()}, {periods.length} periods). Amounts in kEUR; ratios in x. “n/a” means the Run did not persist the value.</>}</p>
       <div className="dm-scroll dm-sched-wrap" ref={wrap} role="region" tabIndex={0} aria-label="Debt schedule, scroll horizontally" data-dm-sched-scroll="true">
         <table className="dm-table dm-sched">
-          <caption className="sr-only">Period-by-period debt schedule and covenant detail for this committed Run</caption>
+          <caption className="sr-only">{say("Period-by-period debt schedule and covenant detail for this committed Run")}</caption>
           <thead>
-            <tr className="dm-yearrow"><th scope="col" className="dm-stick" />{years.map((y, i) => <th key={i} scope="colgroup" colSpan={y.span} className="dm-year">{y.year ?? ""}</th>)}</tr>
+            <tr className="dm-yearrow"><th scope="col" className="dm-stick" aria-label="Year" />{years.map((y, i) => <th key={i} scope="colgroup" colSpan={y.span} className="dm-year">{y.year ?? ""}</th>)}</tr>
             <tr><th scope="col" className="dm-stick">Line</th>
               {periods.map((p) => <th key={p.period_index} scope="col" tabIndex={-1} data-dm-col={p.period_index} className="dm-num dm-colhead">
                 <span>{p.label}</span><span className="dm-sub">{p.date ?? ""}</span></th>)}</tr>

@@ -1,5 +1,6 @@
 import { RunWord, SaveWord } from "../../frame/Words";
 import { useFramed } from "../../frame/layout";
+import { FundingSources, type OwnersView } from "../../frame/FundingSources";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchSheetFields, fetchWorkspace } from "../../api";
 import { useOptionalChanges } from "../../editing/ChangesProvider";
@@ -62,6 +63,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const [sponsorReload, setSponsorReload] = useState(0);
   const [sponsorSelection, setSponsorSelection] = useState<{ project: string; scenarioId: string | null; mode: SponsorFundingMode | null } | null>(null);
   const reportSponsor = useCallback((mode: SponsorFundingMode | null) => setSponsorSelection({ project, scenarioId, mode }), [project, scenarioId]);
+  const [owners, setOwners] = useState<{ project: string; scenarioId: string | null; view: OwnersView | null } | null>(null);
+  const reportOwners = useCallback((view: OwnersView | null) => setOwners({ project, scenarioId, view }), [project, scenarioId]);
   const generation = useRef(0), live = useRef(true);
   const storeRef = useRef(store); storeRef.current = store;
   useEffect(() => {
@@ -163,7 +166,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     const pending = edits.filter(e => fs.some(f => f.field_id === e.key));
     return <fieldset key={block.id} data-financing-block={advanced ? undefined : block.id} data-financing-advanced-block={advanced ? block.id : undefined}
       data-state={pending.some(e => e.conflict || e.error) ? "error" : pending.length ? "dirty" : "clean"} disabled={refreshing || !store}>
-      <legend>{block.id === "repayment" ? (advanced ? "Covenants & credit tests" : "Tenor & sizing target") : block.label}
+      <legend>{framed && !advanced ? (block.id === "terms" ? "Size and interest" : "Years and cover") : block.id === "repayment" ? (advanced ? "Covenants & credit tests" : "Tenor & sizing target") : block.label}
         {pending.length ? <small role="status"> {pending.length} staged</small> : null}</legend>
       <div className="pr3b2-rows" role="group">{fs.map(f => {
         const e = store?.get("financing", f.field_id), persisted = String(f.value ?? "");
@@ -210,19 +213,27 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     target.querySelector<HTMLElement>("summary")?.focus();
   }
 
+  const typed = (id: string) => String(store?.get("financing", id)?.value ?? fields.fields.find(f => f.field_id === id)?.value ?? "");
+  const storage = String(w.project.project_type ?? "").toLowerCase() === "storage";
+  const noLoan = storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
   return <section className="fin-workflow" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
-    <FinancingFundingSummary sourcesUses={studio.sources_uses}
+    {framed && <FundingSources studio={studio} storage={storage} loading={refreshing} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
+      owners={owners?.project === project && owners.scenarioId === scenarioId ? owners.view : null}
+      senior={{ none: noLoan, share: typed("debt.senior.gearing_pct"), cover: typed("debt.senior.target_dscr"),
+        method: activePair ? "Two loans with fixed amounts" : (studio.bankability.config?.sizing_mode || studio.bankability.mode) === "gearing_cap" ? `The loan share: at most ${typed("debt.senior.gearing_pct") || "—"} % of the building costs` : "" }} />}
+    {!framed && <FinancingFundingSummary sourcesUses={studio.sources_uses}
       workingChanges={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
       sizingAssumption={bankStaged ? "A lender change is staged; saved policy shown below" : sizing}
-      sponsorAssumption={safeSponsorLabel} />
-    <div className="fin-workflow-status" data-financing-save-hint="true">
+      sponsorAssumption={safeSponsorLabel} />}
+    {framed && notice && <p className="wsf-alert" role="alert">{notice}</p>}
+    {!framed && <div className="fin-workflow-status" data-financing-save-hint="true">
       <p role="status"><strong>{financingEdits.length ? `${financingEdits.length} staged for review`
         : studio.freshness === "STALE" ? "Saved inputs · Run to update results" : "Saved inputs"}</strong>
         <span>Use <strong><SaveWord /></strong> in the top bar to review and save both cards together. <strong><RunWord /></strong> is separate.</span></p>
       <button type="button" className="fm-btn" data-fin-reload-saved="true" disabled={loading}
         title="Read the latest saved terms without discarding staged edits." onClick={reloadSavedValues}>Reload saved values</button>
       {notice && <p className="fin-workflow-read-error" role="alert">{notice}</p>}
-    </div>
+    </div>}
     {hasSavedDraft && <div className="fin-draft-warning" data-financing-run-blocked="true" role="status">
       <strong>Draft only · Run is blocked for this Solar Base case</strong>
       <p>The existing lenders have not been replaced. Remove the saved draft and save to run the existing financing.</p>
@@ -230,22 +241,23 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
     </div>}
     <div className="fin-basic-grid" data-financing-basic="true">
       <section id={FINANCING_GROUP_ID.senior} tabIndex={-1} className="fin-group fin-basic-card pr3b2" data-fin-group="senior" aria-label="Senior loan">
-        <p className="fin-eyebrow">01 / Lender</p>
+        {!framed && <p className="fin-eyebrow">01 / Lender</p>}
         <h3>Senior loan</h3>
-        <p className="fin-card-lead">Gearing is a limit, not the amount borrowed. The sizing target is not the achieved debt-service coverage or a covenant.</p>
-        <p className="fin-authority" data-fin-senior-sizing="true"><strong>{sizing}</strong>
+        {framed ? <p className="fin-card-lead">The loan share is a limit, not the amount borrowed.</p>
+          : <p className="fin-card-lead">Gearing is a limit, not the amount borrowed. The sizing target is not the achieved debt-service coverage or a covenant.</p>}
+        <p className="fin-authority" data-fin-senior-sizing="true" hidden={framed}><strong>{sizing}</strong>
           {amortization && !activePair && <span> · Repayment: {amortization.replace(/_/g, " ")}</span>}</p>
         {renderBlocks(fields.fields.filter(f => BASIC_SENIOR.has(f.field_id)))}
         {activePair && <p className="rcm-callout" data-multisenior-active-notice="true">
           <strong>Two saved Senior facilities are active.</strong> Their terms own rates, fees, repayment and maturity. An unchanged commitment is not proof of an unchanged service schedule.</p>}
       </section>
-      <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label={framed ? "Sponsor" : "Sponsor funding"}>
+      <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label={framed ? "Owners" : "Sponsor funding"}>
         <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey} termsReloadKey={reloadKey + sponsorReload} onSaved={onSaved}
-          onFundingMode={reportSponsor} />
+          onFundingMode={reportSponsor} onOwners={framed ? reportOwners : undefined} />
       </section>
     </div>
     <details className="fin-advanced pr3b2" data-financing-advanced="true">
-      <summary>Advanced lender settings and facility availability</summary>
+      <summary>{framed ? "Loan details" : "Advanced lender settings and facility availability"}</summary>
       <p className="pr3b2-note">Existing saved settings remain in force when this section is closed. Editable lender settings use the same <SaveWord />.</p>
       {renderBlocks(advancedScalars, true)}
       {!activePair && <details className="pr3b2-bank" data-fin-target="bankability" data-fin-advanced="true">

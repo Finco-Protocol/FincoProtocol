@@ -18,7 +18,8 @@ from typing import Any
 
 from domain.bess.contracts import BessInputError, _unique, exact, number, text
 from finco_core.inputs._models import AssetClass, PeriodFrequency, ProjectInputs, TechnicalParams
-from finco_core.inputs.bess_native import NativeBessTechnicalParams, parse_native_contract
+from finco_core.inputs.bess_calendar import parse_native_contract
+from finco_core.inputs.bess_native import NativeBessTechnicalParams
 from finco_core.inputs.senior_rate_schedule import SeniorDayCountConvention, SeniorRateMode
 
 SCHEMA = "BESS02_EXPLICIT_STANDALONE_CANDIDATE_V1"
@@ -204,6 +205,11 @@ def prepare_candidate(project_inputs: ProjectInputs, native_json: str, declarati
     contract = parse_native_contract(native_json)
     declaration = _declaration(declaration_json)
     config, battery = contract.configuration, contract.configuration.battery
+    from app.workbook.bess_config import require_released_hours
+    try:
+        require_released_hours(config)
+    except ValueError as exc:
+        raise BessStandaloneCandidateError(str(exc)) from exc
     native_hash = hashlib.sha256(contract.canonical_json.encode()).hexdigest()
     if declaration["base_inputs_sha256"] != base_hash or declaration["native_inputs_sha256"] != native_hash:
         raise BessStandaloneCandidateError("BESS02_DECLARATION_BINDING_MISMATCH")
@@ -259,10 +265,12 @@ def prepare_candidate(project_inputs: ProjectInputs, native_json: str, declarati
     from financial_engine.adapters.project_inputs import from_project_inputs
     from financial_engine.orchestrator import _build_period_engine
     operating = tuple(p for p in _build_period_engine(from_project_inputs(candidate_inputs)).periods() if p.is_operation)
-    if not operating or config.start.date() != operating[0].start_date or config.end.date() != operating[-1].end_date:
+    from domain.bess.calendar_v2 import operating_end, operating_windows, policy_of
+    if (not operating or config.start.date() != operating[0].start_date
+            or config.end != operating_end(operating[-1].end_date, policy_of(config))):
         raise BessStandaloneCandidateError("BESS_FINANCE_AXIS")
-    axis = tuple((p.index, p.start_date.isoformat(), p.end_date.isoformat(), (p.end_date - p.start_date).days * 24)
-                 for p in operating)
+    axis = tuple((p.index, a.date().isoformat(), b.date().isoformat(), int((b - a).total_seconds() // 3600))
+                 for p, (a, b) in zip(operating, operating_windows(operating, policy_of(config))))
     if sum(row[3] for row in axis) != int((config.end - config.start).total_seconds() // 3600):
         raise BessStandaloneCandidateError("BESS_FINANCE_AXIS")
     return StandaloneCandidate(candidate_inputs, native_hash, base_hash,

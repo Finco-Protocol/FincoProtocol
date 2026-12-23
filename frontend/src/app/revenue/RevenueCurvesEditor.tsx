@@ -10,6 +10,7 @@ import {
 } from "../workflow/workflowShared";
 import { keepTyped, type Values } from "../frame/keepTyped";
 import { useFramed } from "../frame/layout";
+import { PricePaste } from "../frame/PricePaste";
 import type { StepResult } from "../frame/saveInOrder";
 import { type CheckResult, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "../frame/writers";
 
@@ -623,7 +624,7 @@ export function RevenueCurvesEditor({
         <div className="wf-curves-badges">
           {curves.freshness && (
             <span className="wf-class" data-curves-freshness={curves.freshness.state}>
-              Last Run: {curves.freshness.state}
+              {framed ? (curves.freshness.state === "CURRENT" ? "Used in the last run" : curves.freshness.state === "NOT_RUN" ? "Not run yet" : "Changed after the last run") : <>Last Run: {curves.freshness.state}</>}
             </span>
           )}
           {(merchantDirty > 0 || co2Dirty > 0) && (
@@ -650,6 +651,15 @@ export function RevenueCurvesEditor({
       )}
 
       <StatusNote status={status} />
+      {framed && ((merchantPasteOpen && !merchantLocked) || (co2PasteOpen && !co2Locked)) && <PricePaste only={merchantPasteOpen ? "merchant" : "co2"}
+        years={{ merchant: merchantLocked ? [] : requiredMerchantYears, co2: allOperatingYears }} now={{ merchant: merchantDraft, co2: co2Schedule }}
+        onCancel={() => { setMerchantPasteOpen(false); setCo2PasteOpen(false); }}
+        onApply={(values) => {
+          if (values.merchant) { setMerchantDraft((prev) => ({ ...prev, ...values.merchant })); setMerchantOpen(true); }
+          if (values.co2) { setCo2Mode("annual_schedule"); setCo2Schedule((prev) => ({ ...prev, ...values.co2 })); }
+          setMerchantPasteOpen(false); setCo2PasteOpen(false);
+          setStatus({ tone: "ok", text: "The prices are entered and not saved yet." });
+        }} />}
 
       {curves.last_run?.available && curves.last_run.totals && (
         <div className="wf-curves-lastrun-bar" data-curves-lastrun-summary="true">
@@ -697,7 +707,7 @@ export function RevenueCurvesEditor({
                   data-merchant-paste-toggle="true"
                   onClick={() => { setMerchantPasteOpen((v) => !v); setMerchantPasteError(null); }}
                 >
-                  {merchantPasteOpen ? "Close paste" : "Paste TSV / CSV"}
+                  {framed ? "Paste from Excel" : merchantPasteOpen ? "Close paste" : "Paste TSV / CSV"}
                 </button>
               )}
               {!merchantLocked && merchantDirty > 0 && (
@@ -777,7 +787,7 @@ export function RevenueCurvesEditor({
             </div>
           )}
 
-          {merchantPasteOpen && !merchantLocked && (
+          {!framed && merchantPasteOpen && !merchantLocked && (
             <div className="wf-curves-paste" data-merchant-paste-box="true">
               <label htmlFor="merchant-paste-input" className="wf-hint">
                 Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {requiredMerchantYears.length} required years). Formulas are rejected.
@@ -1034,12 +1044,12 @@ export function RevenueCurvesEditor({
                     data-co2-paste-toggle="true"
                     onClick={() => { setCo2PasteOpen((v) => !v); setCo2PasteError(null); }}
                   >
-                    {co2PasteOpen ? "Close paste" : "Paste CO2 TSV / CSV"}
+                    {framed ? "Paste from Excel" : co2PasteOpen ? "Close paste" : "Paste CO2 TSV / CSV"}
                   </button>
                 )}
               </div>
 
-              {co2PasteOpen && !co2Locked && (
+              {!framed && co2PasteOpen && !co2Locked && (
                 <div className="wf-curves-paste" data-co2-paste-box="true">
                   <label htmlFor="co2-paste-input" className="wf-hint">
                     Paste from Excel (2 columns <code>Year&lt;TAB&gt;EUR/MWh</code> or 1 column covering all {allOperatingYears.length} operating years). Formulas are rejected.

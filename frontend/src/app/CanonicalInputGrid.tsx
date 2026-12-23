@@ -105,6 +105,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
     return Object.fromEntries(store.edits.filter((e) => SCALAR_SECTIONS.includes(e.section) && rowByCodeEarly.has(e.key)).map((e) => [e.key, e.value]));
   }, [store, rowByCodeEarly]);
   const framed = useFramed();
+  const named = (label: string) => (framed ? plain(label).replace(/ \(JSON\)$/, "") : plain(label));
   const drafts: Draft = store ? storeDrafts : localDrafts;
   const rowByCode = useMemo(() => new Map(rows.map((r) => [r.field_id || r.code, r])), [rows]);
   const setDrafts = (update: Draft | ((prev: Draft) => Draft)) => {
@@ -374,7 +375,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                           data-delegated-to={delegatedTiming ? "construction-timing" : undefined}
                           hidden={isLegacyReference(row) && !showLegacy && !q && staged === undefined} data-legacy-reference={isLegacyReference(row) || undefined}
                           className={activeCode === rowKey ? "rx-active" : undefined}>
-                        <th scope="row" className="rx-rowhead">{plain(row.label)}</th>
+                        <th scope="row" className="rx-rowhead">{named(row.label)}</th>
                         <td>
                           {editableRow ? (
                             <input
@@ -387,7 +388,7 @@ export function CanonicalInputGrid({ payload, busy, onSave, onReconcile, query =
                               readOnly={locked}
                               aria-readonly={locked || undefined}
                               data-locked={locked ? "true" : "false"}
-                              aria-label={labelWithUnit(plain(row.label), row.unit)}
+                              aria-label={labelWithUnit(named(row.label), row.unit)}
                               data-field-id={row.field_id}
                               data-grid-cell={row.field_id || row.code}
                               ref={(el) => {

@@ -95,6 +95,17 @@ def _scenario_lock(scenario):
     return None
 
 
+def _with_other_deductions(evidence):
+    """The step between the interest and the taxable profit, per tax year, from the same Run's own figures (nothing is stored)."""
+    years = ((evidence or {}).get("interest") or {}).get("tax_years")
+    if not years:
+        return evidence
+    parts = ("ebitda_keur", "allowed_aggregate_interest_keur", "taxable_income_before_losses_keur")
+    rows = [{**row, "other_deductions_keur": row[parts[0]] - row[parts[1]] - row[parts[2]]
+             if all(isinstance(row.get(name), (int, float)) for name in parts) else None} for row in years]
+    return {**evidence, "interest": {**evidence["interest"], "tax_years": rows}}
+
+
 def _read_projection(workspace, effective, overrides, *, record, content_hash, request, editable, scenario):
     tax = _effective_tax(effective)
     draft = workspace.draft_snapshot
@@ -128,11 +139,13 @@ def _read_projection(workspace, effective, overrides, *, record, content_hash, r
             "atad_ebitda_pct": tax.atad_ebitda_limit * 100 if tax.atad_enabled else None,
             "atad_annual_threshold_keur": tax.atad_min_interest_keur if tax.atad_enabled else None,
         },
+        # What a Run takes now, whether it was typed or comes from the template (an empty input is not zero).
+        "rates": {"cit_rate_pct": round(float(tax.corporate_rate) * 100.0, 10), "loss_years": int(tax.loss_carryforward_years)},
         "run": {
             "snapshot_id": run_id,
             "scenario_name": run_identity.get("scenario_name") or None,
             "stale": freshness.is_stale,
-            "evidence": run,
+            "evidence": _with_other_deductions(run),
         } if run_id else None,
         "save": {
             "workbook_version": WORKBOOK.version,
@@ -186,7 +199,7 @@ def get_interest_tax_run(request: Request, project: str, run: str):
         "ok": True,
         "snapshot_id": entry.runtime_snapshot_id,
         "scenario_name": entry.active_scenario_name or None,
-        "evidence": evidence,
+        "evidence": _with_other_deductions(evidence),
     })
 
 

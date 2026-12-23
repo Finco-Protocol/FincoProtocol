@@ -22,6 +22,8 @@ _TAB_LABELS = {d.tab_id: d.label for d in DESTINATIONS}
 # own persisted values; ("group:<name>", ...) is a header with no value.  Parent/child is an accounting definition
 # (EBIT = revenues - opex - depreciation, ...) used only to organise the display: no figure is derived from it.
 _P = lambda key, *children: (key, tuple(children))  # noqa: E731
+_EQUITY_KINDS = ("SHARE_CAPITAL", "SHARE_PREMIUM", "OTHER_COMMITTED_EQUITY", "ADDITIONAL_EQUITY", "DIVIDENDS")
+
 TREES: dict[str, tuple] = {
     "pnl": (
         _P("net_income_keur",
@@ -58,6 +60,13 @@ TREES: dict[str, tuple] = {
         _P("payment_keur"), _P("closing_cash_keur"),
         _P("group:After operation", _P("total_cash_keur"), _P("net_cit_payable_keur"), _P("balance_check_keur")),
     ),
+    # Only a Run made with one set of IRR dates carries this statement.
+    "return_dates": tuple(
+        _P(f"{series}_net_keur", *(_P(f"{series}_{kind.lower()}") for kind in kinds))
+        for series, kinds in (
+            ("project", ("BUILDING_COSTS", "DEVELOPER_COSTS", "OPERATING_CASH", "PROJECT_TAX")),
+            ("equity", _EQUITY_KINDS),
+            ("sponsor", (*_EQUITY_KINDS, "SHAREHOLDER_LOAN_PAID_IN", "SHAREHOLDER_LOAN_INTEREST", "SHAREHOLDER_LOAN_REPAYMENT")))),
 }
 
 # row key -> destination tab.  Absent => no one-to-one input: read-only Run provenance is offered instead.
@@ -201,6 +210,8 @@ def build_statement_drilldown(statements: Sequence[Mapping[str, Any]], *, multis
         if spec is None or not table.get("available"):
             continue
         entry: dict[str, Any] = {"id": sid, "title": table["title"], "views": {}}
+        if sid == "return_dates":      # says how closely the model knows the dates of the building costs
+            entry["note"] = table["note"]
         for basis, source in (("model", table), ("annual", table.get("annual") or {})):
             if not source or not source.get("available"):
                 continue

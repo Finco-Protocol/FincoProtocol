@@ -1,7 +1,6 @@
 // B1a: the header of the new workspace. One count, one sentence, one Save. It holds no project value and calculates nothing:
 // Save calls the existing server writers in a fixed order, Run is the existing Run control.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BessRunConfirmation } from "../bess/BessRunConfirmation";
 import { useChanges } from "../editing/ChangesProvider";
 import { ReportPrecisionControl } from "../ReportPrecision";
 import { RunFailureNotice } from "../RunFailureNotice";
@@ -11,12 +10,14 @@ import { describeDirtyKey, StatusNote, useDirtyTotal } from "../workflow/workflo
 import type { WorkspaceDestination } from "../workspaceNavigation";
 import type { ConfirmedRun } from "../workspaceExtensions";
 import { ThemeSelector } from "../../finco/_shared/ThemeSelector";
+import { BatteryCheck } from "./BatteryCheck";
 import { changeCount, outsideList } from "./count";
 import { FrameSearch } from "./FrameSearch";
+import { PlainText } from "./PlainText";
 import { pageDestination, pageLabel, pageOf, pageOfEdit, pagesFor, type PageId } from "./pages";
 import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep } from "./saveInOrder";
 import { isSingleField } from "../editing/SingleFieldWriter";
-import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter } from "./writers";
+import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter, startOwnSave } from "./writers";
 
 const WAIT_MS = 15000;
 const CHANGED = "The project changed while saving. Check the values, then save again.";
@@ -28,6 +29,12 @@ async function until(ready: () => boolean, ms: number): Promise<boolean> {
     await new Promise((r) => window.setTimeout(r, 40));
   }
   return true;
+}
+
+/** Every version that `save` produces was made from `hash`. */
+async function fromVersion<T>(hash: string | null, save: () => Promise<T>): Promise<T> {
+  startOwnSave(hash);
+  try { return await save(); } finally { startOwnSave(null); }
 }
 
 const isTextBox = (el: EventTarget | null) => el instanceof HTMLElement
@@ -49,6 +56,8 @@ export interface FrameHeaderProps {
   financingRunBlock?: WorkspacePayload["financing_run_block"];
   onRan: (run: ConfirmedRun) => Promise<void>;
   onReload: () => void;
+  /** Something was stored outside the ordered save: read the project again, without a page reload. */
+  onStored: () => void;
   /** The page may not be changed while a save is on its way or not confirmed: the reply speaks for exactly the values that were sent. */
   onLock: (locked: boolean) => void;
   onNavigate: (destination: WorkspaceDestination) => void;
@@ -102,14 +111,14 @@ export function FrameHeader(props: FrameHeaderProps) {
       if (together.length > 0) {
         steps.push({
           key: "changes", labels: together.map((e) => pageLabel(pageOfEdit(e, technology))), ready: async () => null,
-          save: async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." },
+          save: () => fromVersion(live.current.contentHash, async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." }),
         });
       }
       for (const writer of dirtyWriters()) {
         steps.push({
           key: writer.key, labels: [writer.label],
           ready: async (hash) => await until(() => !live.current.refreshing && separateWriter(writer.key)?.hash === hash, WAIT_MS) ? null : CHANGED,
-          save: async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` },
+          save: () => fromVersion(separateWriter(writer.key)?.hash ?? null, async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` }),
         });
       }
       const covered = new Set([...steps.map((s) => s.key), "revenue-curves"]);
@@ -273,7 +282,7 @@ export function FrameHeader(props: FrameHeaderProps) {
         {!protectedReference && runBlock && count > 0 && <p id="wsf-run-why" className="fm-sr-only">{runBlock}</p>}
         {report && report.kind !== "saved" && (
           <div className="wsf-alert" role="alert" data-save-report={report.kind} data-saved={report.saved.join(",")} data-not-saved={report.notSaved.join(",")}>
-            <strong>{reportText(report)}</strong> {report.message !== "" && <span data-save-reason="true">{report.message} </span>}
+            <strong>{reportText(report)}</strong> {report.message !== "" && <span data-save-reason="true"><PlainText message={report.message} /> </span>}
             {report.kind === "refused" && <span>Your changes are kept and nothing was run. </span>}
             {refusedPages.map((p) => <a key={p.id} href={`#${p.parts[0].destination}`} data-save-link={p.id}>Open {p.label}</a>)}
             {report.kind === "unknown" && <button type="button" className="fm-btn" data-check-now="true" disabled={checking} onClick={() => void checkNow()}>{checking ? "Checking…" : "Check now"}</button>}
@@ -284,13 +293,13 @@ export function FrameHeader(props: FrameHeaderProps) {
             {canKeep && <>Saved now: {firstFault.conflict?.serverValue || "empty"}. <button type="button" className="fm-btn" data-keep-mine="true" onClick={keepFault}>Keep {firstFault.value || "empty"}</button>{" "}</>}
             <a href={`#${pageDestination(faultPage)}`} data-save-link={faultPage}>Open {pageLabel(faultPage)}</a>
           </div>)}
-        {note && note.text !== "Not saved." && <p className={note.tone === "ok" ? "wsf-ok" : "wsf-alert"} role={note.tone === "ok" ? "status" : "alert"} data-frame-note={note.tone}>{note.text}</p>}
-        <StatusNote status={control.status} />
-        {control.failure && <RunFailureNotice code={control.failure.code} message={control.failure.message} reasonCode={control.failure.reasonCode} locator={control.failure.locator} />}
-        {control.failure?.bessConfirmation && technology.toLowerCase() === "storage" && <BessRunConfirmation
+        {note && note.text !== "Not saved." && <p className={note.tone === "ok" ? "wsf-ok" : "wsf-alert"} role={note.tone === "ok" ? "status" : "alert"} data-frame-note={note.tone}><PlainText message={note.text} /></p>}
+        {!control.failure && <StatusNote status={control.status} />}
+        {control.failure?.bessConfirmation && technology.toLowerCase() === "storage" ? <BatteryCheck
           key={`${project}|${control.failure.bessConfirmation.scope}|${control.failure.bessConfirmation.digest}|${control.failure.bessConfirmation.content_hash}`}
-          project={project} offer={control.failure.bessConfirmation}
-          onSaved={(text) => { control.setFailure(null); control.setStatus({ tone: "ok", text }); props.onReload(); }} />}
+          project={project} offer={control.failure.bessConfirmation} blocked={count > 0 || busy} onCancel={() => control.setFailure(null)}
+          onConfirmed={(hash) => { control.setFailure(null); props.onStored(); setRunWhen({ hash, until: Date.now() + WAIT_MS }); }} />
+          : control.failure && <RunFailureNotice code={control.failure.code} message={control.failure.message} reasonCode={control.failure.reasonCode} locator={control.failure.locator} />}
         {control.resuming && !protectedReference && control.contract && !busy && (
           <p className="wsf-alert"><span>The last Run was not confirmed. Asking for its result does not calculate again. </span>
             <button type="button" className="fm-btn" data-wf-resume="true" onClick={() => void control.run(true)}>Check the last Run</button></p>)}

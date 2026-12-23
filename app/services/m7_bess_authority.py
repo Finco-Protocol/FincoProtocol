@@ -5,7 +5,8 @@ from decimal import Decimal
 
 from domain.bess.contracts import BessConfiguration, BessInputError
 from domain.bess.dispatch import BatteryResult
-from domain.bess.settlement import FinancialPeriodProposal, aggregate_to_financial_periods
+from domain.bess.calendar_v2 import aggregate_to_financial_periods, policy_of
+from domain.bess.settlement import FinancialPeriodProposal
 
 ACTIVATION_ENABLED = False
 
@@ -54,7 +55,7 @@ def propose_financial_handoff(project_inputs, config: BessConfiguration, result:
     try:
         engine = PeriodEngine(info.financial_close, info.construction_months, info.horizon_years, 0,
             frequency=info.period_frequency, cod_date=info.cod_date, period_axis_convention=info.period_axis_convention.value)
-        proposed = aggregate_to_financial_periods(result, engine.periods())
+        proposed = aggregate_to_financial_periods(result, engine.periods(), settlement_policy=policy_of(config))
     except ValueError as exc:
         blockers.append("BESS_CANONICAL_AXIS_UNAVAILABLE: " + str(exc))
     from app.services.production_financial_authority import classify_production_authority

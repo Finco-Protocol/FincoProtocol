@@ -1,8 +1,13 @@
+import { PRODUCTION_FIELDS, ProductionPage } from "./frame/ProductionPage";
 import { RunWord } from "./frame/Words";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import StatementWorkbook from "../finco/_workbook/StatementWorkbook";
 import { Shell } from "../finco/_shared/FincoShell";
 import { AnalysisTools } from "./analysis/AnalysisTools";
+import { HistoryCertificate, HistoryChecks, HistoryRuns } from "./frame/HistoryPages";
+import { OverviewLastRun } from "./frame/OverviewLastRun";
+import { ScenarioGrid } from "./frame/ScenarioGrid";
+import { TornadoPanel } from "./analysis/TornadoPanel";
 import { FinancingStudio } from "./financing/FinancingStudio";
 import { workspaceHeading } from "./adapters";
 import { fetchInputs, fetchStatements, fetchWorkspace } from "./api";
@@ -699,35 +704,35 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                 const page = pageOf(destination, technology);
                 const on = (...pages: PageId[]) => pages.includes(page);
                 const pagePayload: InputsPayload = { ...gridPayload, grid: { ...gridPayload.grid, sections: gridPayload.grid.sections.map((sec) => ({ ...sec,
-                  categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && CURVE_EDITOR_FIELDS.has(row.field_id))
+                  categories: sec.categories.map((cat) => ({ ...cat, rows: cat.rows.filter((row) => !(ledgerTechnology && (CURVE_EDITOR_FIELDS.has(row.field_id) || PRODUCTION_FIELDS.has(row.field_id)))
                     && (row.field_id ? pageOfField(row.field_id, technology) : pageOfGridSection(sec.section_id, technology)) === page) })).filter((cat) => cat.rows.length > 0) }))
                   .filter((sec) => sec.categories.length > 0) } };
-                const grid = pagePayload.grid.sections.length > 0;
+                // The Tax page of these projects shows its two rates itself; everywhere else the table does.
+                const taxRows = pagePayload.grid.sections.flatMap((sec) => sec.categories.flatMap((cat) => cat.rows)).filter((row) => row.field_id.startsWith("tax."));
+                const grid = pagePayload.grid.sections.length > 0 && !(ledgerTechnology && page === "tax");
                 return <div className="wsf-inputs" data-inputs-page={page}>
                   {bench && <div hidden={!onBench || (isStorageProject && bessActive)} data-cost-workbench-host={onBench ? "visible" : "hidden"}>
                     <CostWorkbench project={project} sheet={bench.sheet} view={bench.view} protectedReference={protectedReference}
                       reloadKey={dataVersion} query="" scenarioName={workspace.workbook.scenario_name || "Base Case"} onMutated={afterMutation} onNavigate={navigateTo} /></div>}
-                  {on("costs") && isStorageProject && bessActive && <p className="rx-card" data-storage-cost-pointer="true">Battery costs are on the <a href="#inputs/technical">Battery</a> page.</p>}
                   {ledgerTechnology && <div id="wf-inputs-revenue" hidden={!on("revenue")} data-search-page="revenue" tabIndex={-1}>
                     {revenuePayload && <PpaContractsEditor project={project} protectedReference={protectedReference} contracts={revenuePayload.contracts} save={revenuePayload.save}
                       coverageBasis={coverageBasis} refreshing={revenueVersion !== dataVersion} onSaved={afterMutation} />}
                     <RevenueCurvesEditor project={project} protectedReference={protectedReference} reloadKey={dataVersion} onSaved={afterMutation} />
                   </div>}
-                  <div id="wf-inputs-setup" hidden={!on("project", "production", "battery")} tabIndex={-1}>
+                  {ledgerTechnology && on("production") && <ProductionPage key={project} data={projectFields} disabled={busy} />}
+                  <div id="wf-inputs-setup" hidden={!on("project", "production", "battery") || (ledgerTechnology && on("production"))} tabIndex={-1}>
                     <SheetFieldsEditor project={project} sheet="project_setup" title={pageLabel(page)} reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
-                      showField={pageFilter(on("project", "production", "battery") ? page : "project", technology)} onProjection={setProjectFields} />
+                      showField={pageFilter(on("project", "production", "battery") && !(ledgerTechnology && page === "production") ? page : "project", technology)} onProjection={setProjectFields} />
                     <div className="rx-card" id="wf-inputs-timing" data-timing-section="true" data-search-page="project" hidden={!on("project")}>
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
-                  {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} /></div>}
-                  {isStorageProject && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE") &&
-                    <div hidden={!on("battery")} data-search-page="battery"><BessWorkspace project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} /></div>}
+                  {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} rateRows={taxRows} /></div>}
                   {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
                     <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
                   <div id="wf-inputs-grid" hidden={!grid} tabIndex={-1}>
-                    <CanonicalInputGrid payload={pagePayload} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
-                  {on("tax") && !grid && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
+                    <CanonicalInputGrid payload={grid ? pagePayload : { ...pagePayload, grid: { ...pagePayload.grid, sections: [] } }} busy={busy} onSave={saveCells} onReconcile={reconcileInputs} onFocusRow={setFocusInfo} /></div>
+                  {on("tax") && !grid && taxRows.length === 0 && <p role="status" data-tax-navigation-fallback="true">This project has no tax inputs here.</p>}
                   <details className="rx-card" id="wf-inputs-import" hidden={!on("project")} data-inputs-import="true" open={importOpen}
                     onToggle={(event) => setImportOpen((event.currentTarget as HTMLDetailsElement).open)}>
                     <summary>Import from Excel / CSV</summary>
@@ -825,13 +830,14 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const financingBlock = () => (
           <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />
         );
-  const scenariosBlock = () => (
+  const scenariosBlock = () => (<>
+          {framed && <ScenarioGrid project={project} reloadKey={`${dataVersion}|${scopeEpoch}|${workspace.workbook.composite_hash}`} onSaved={afterMutation} />}
           <ScenarioWorkspace project={project} freshness={workspace.freshness.state}
             onScenarioChanged={onScenarioChanged} onDataChanged={afterMutation} />
-        );
+        </>);
   const resultBlocks = () => <>
-        {section === "diagnostics" && <DiagnosticsView project={project} />}
-        {section === "trust" && <TrustView project={project} />}
+        {!framed && section === "diagnostics" && <DiagnosticsView project={project} />}
+        {!framed && section === "trust" && <TrustView project={project} />}
         {section === "statements" && runRefresh === "idle" && (
           statements
             ? statementsConflict
@@ -861,10 +867,12 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             ? statementsConflict
             ? <StatementIdentityConflict workspace={workspace} statements={statements} />
             : <div data-results-view="true" data-results-state={statements.state}>
-              <div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
-              <VerticalScopeBanner vertical={workspace.vertical} />
-              <FinancialResults payload={statements} page="results" />
-              {framed ? <p><a href="#history">All Runs and downloads are in History</a></p> : <>
+              {!framed && <><div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
+              <VerticalScopeBanner vertical={workspace.vertical} /></>}
+              <FinancialResults payload={statements} page="results" compare={framed && !workspace.project.protected_reference && ["solar", "wind", "data_center"].includes(workspace.vertical?.key ?? "")
+                ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null} />
+              {framed && <VerticalScopeBanner vertical={workspace.vertical} />}
+              {framed ? <p><a href="#history">All runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />
               <ModelExportView project={project} freshness={workspace.freshness.state} /></>}
             </div>
@@ -880,15 +888,15 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               ? <StatementIdentityConflict workspace={workspace} statements={statements} />
               : <>
                 <VerticalScopeBanner vertical={workspace.vertical} />
-                <p className="rx-note" data-analysis-scope="last-run">
+                {!framed && <p className="rx-note" data-analysis-scope="last-run">
                   Charts below show the project&rsquo;s Last Run. Credit intelligence further down reads only the committed Runs you select explicitly.
-                </p>
+                </p>}
                 <FinancialResults payload={statements} page="analysis" />
               </>
               : <p className="rx-boot-loading" role="status">Loading the analysis…</p>}
-            <div data-financial-insights="true">
+            {!framed && <div data-financial-insights="true">
               <FinancialInsights project={project} />
-            </div>
+            </div>}
           </div>
             )} />
         )}
@@ -910,7 +918,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
             workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy || readFailed} reconciliationBlocked={runRefresh !== "idle"}
-            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onLock={setHeld} onNavigate={navigateTo}
+            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
             {extensions?.renderChanges?.(extensionContext)}
@@ -921,13 +929,16 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
             <div className="wsv2-content" id="wsv2-content" data-held={held || undefined} {...(held ? { inert: "" } : {})}>
               <div key={`scope-${scopeEpoch}`} data-scope-epoch={scopeEpoch}>
                 {section === "overview" && <OverviewToFix workspace={workspace} inputs={displayedInputs} onNavigate={navigateTo} />}
-                {overviewBlock()}
+                {section === "overview" && <OverviewLastRun workspace={workspace} statements={statementsConflict ? null : statements} />}
+                {(seen.inputs || seen.financing) && technology.trim().toLowerCase() === "storage" && (workspace.vertical?.runnable === true || workspace.vertical?.registry_status === "LIVE")
+                  && <BessWorkspace page={here} project={project} reloadKey={dataVersion} onSaved={afterMutation} onAvailable={setBessActive} />}
                 {seen.inputs && <div hidden={section !== "inputs"}>{inputsBlock()}</div>}
                 {seen.financing && <div hidden={section !== "financing"} data-search-page="funding">{financingBlock()}</div>}
                 {section === "debt-metrics" && debtBlock()}
                 {resultBlocks()}
-                {section === "history" && <><RunsView project={project} showFinancingTax={["solar", "wind"].includes(technology.toLowerCase())} />
-                  <ModelExportView project={project} freshness={workspace.freshness.state} /></>}
+                {section === "history" && <HistoryRuns project={project} freshness={workspace.freshness.state} reloadKey={dataVersion} showFunding={["solar", "wind"].includes(technology.toLowerCase())} />}
+                {section === "diagnostics" && <HistoryChecks project={project} reloadKey={dataVersion} />}
+                {section === "trust" && <HistoryCertificate project={project} reloadKey={dataVersion} />}
               </div>
               <div key="scenarios">{section === "scenarios" && scenariosBlock()}</div>
             </div>

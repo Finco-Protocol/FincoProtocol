@@ -1,3 +1,4 @@
+import { Say } from "../frame/SayText";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { FinancingStudioPayload, SolarFinancingDraftTerms } from "./types";
 import "./solarLayeredReview.css";
@@ -237,11 +238,11 @@ export function SolarLayeredReview({studio, stale, onStage, stagedDraft, stageCo
             ["gearing","Maximum combined lender gearing (%)"],
             ["equity","Committed additional equity (kEUR)"],
             ["haircut","Optional fixed PPA haircut (%)"],
-          ] as const).map(([field,label]) => <label key={field}>{label}
+          ] as const).map(([field,label]) => <label key={field}><Say>{label}</Say>
             <input required={field !== "haircut"} inputMode={field === "life" ? "numeric" : "decimal"} value={choices[field]}
               onChange={e => { clear();setChoices({...choices,[field]:e.target.value}); }} /></label>)}
         </div>
-        <p>Enter committed additional equity explicitly, including zero if intended. Equity must be callable when each window needs it. Leave the haircut blank for the base case only.</p>
+        <p><Say>Enter committed additional equity explicitly, including zero if intended. Equity must be callable when each window needs it. Leave the haircut blank for the base case only.</Say></p>
         <div className="solar-review-actions">
           <button type="submit" className="fm-btn" disabled={pending || stale}>{pending ? "Checking preview…" : "Calculate preview"}</button>
           {onStage && <button type="button" className="fm-btn fm-btn-primary" disabled={pending || stale}

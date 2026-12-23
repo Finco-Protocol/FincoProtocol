@@ -7,6 +7,10 @@ Policy contract (authorized FINCO38 scope):
 - Absent year inherits the otherwise applicable escalated base.
 - Explicit ``0.0`` is distinct from missing and valid (non-negative cost contract).
 - Deletion / omission of an entry restores inheritance.
+- A line may have a first and a last year. It costs nothing in the other years, also when the project life is made longer
+  later. The years are kept apart from the hand-entered amounts: those are never rewritten, are not used outside the
+  chosen years, and count again as soon as the years are removed. Such a document has its own version, so that a reader
+  that does not know it refuses it instead of charging the cost in every year.
 - Never writes to derived contingency (B.13), driver-owned DC/EV electricity (B.08),
   or scalar groups shadowed by active sub-lines (#479/#480 guard preserved).
 """
@@ -20,6 +24,8 @@ from typing import Any, Iterable, Sequence
 
 SNAPSHOT_KEY = "opex_annual_exceptions_json"
 SCHEMA_VERSION = "opex-annual-exceptions-v1"
+SCHEMA_VERSION_ACTIVE_YEARS = "opex-annual-exceptions-v2"
+_SCHEMAS = (SCHEMA_VERSION, SCHEMA_VERSION_ACTIVE_YEARS)
 MAX_OVERRIDES = 2000
 
 
@@ -60,7 +66,7 @@ def parse_exceptions(raw_json: str | None) -> dict[str, dict[int, float]]:
         raise OpexAnnualExceptionError("OPEX_ANNUAL_JSON_INVALID", f"Malformed JSON: {exc}") from exc
     if not isinstance(doc, dict):
         raise OpexAnnualExceptionError("OPEX_ANNUAL_SCHEMA_INVALID", "Document must be a JSON object")
-    if doc.get("schema_version") != SCHEMA_VERSION:
+    if doc.get("schema_version") not in _SCHEMAS:
         raise OpexAnnualExceptionError(
             "OPEX_ANNUAL_SCHEMA_UNSUPPORTED",
             f"Unsupported schema_version: {doc.get('schema_version')!r}",
@@ -102,6 +108,53 @@ def parse_exceptions(raw_json: str | None) -> dict[str, dict[int, float]]:
     return out
 
 
+def _active_years_rows(rows: Any) -> dict[str, tuple[int, int | None]]:
+    if not isinstance(rows, list) or len(rows) > MAX_OVERRIDES:
+        raise OpexAnnualExceptionError("OPEX_ANNUAL_SCHEMA_INVALID", "'active_years' must be a short list")
+    out: dict[str, tuple[int, int | None]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"line_key", "first_year", "last_year"}:
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_ROW_INVALID", "Active years need a line, a first year and a last year")
+        key, first, last = str(row.get("line_key") or "").strip(), row.get("first_year"), row.get("last_year")
+        if not key:
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_LINE_INVALID", "line_key is required")
+        if key in out:
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_DUPLICATE_ENTRY", f"Active years are given twice for line {key!r}")
+        years = (first,) if last is None else (first, last)
+        if any(isinstance(y, bool) or not isinstance(y, int) or y < 1 for y in years) or (last is not None and last < first):
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_ACTIVE_YEARS_INVALID", f"Line {key!r}: the last year cannot be before the first year")
+        out[key] = (first, last)
+    return out
+
+
+def parse_active_years(raw_json: str | None) -> dict[str, tuple[int, int | None]]:
+    """``{line_key: (first year, last year)}``; no last year means to the end of operation."""
+    parse_exceptions(raw_json)
+    text = (raw_json or "").strip()
+    return _active_years_rows(json.loads(text).get("active_years", [])) if text else {}
+
+
+def outside(years: tuple[int, int | None] | None, year: int) -> bool:
+    """True when the line costs nothing in this year of operation."""
+    return years is not None and (year < years[0] or (years[1] is not None and year > years[1]))
+
+
+def keep_active_years(payload_json: str, stored_json: str | None, lines: Iterable[str] | None = None) -> str:
+    """A page that does not know the first and last years sends none. That is not a request to remove them.
+
+    Only years of ``lines`` that are still used are added back: a line switched off later must not block the save of another line."""
+    used = None if lines is None else set(lines)
+    kept = {k: v for k, v in parse_active_years(stored_json).items() if used is None or k in used}
+    try:
+        doc = json.loads(payload_json) if payload_json.strip() else {"overrides": []}
+    except ValueError:
+        return payload_json      # refused by the validator with its own message
+    if not kept or not isinstance(doc, dict) or "active_years" in doc:
+        return payload_json
+    return json.dumps({**doc, "schema_version": SCHEMA_VERSION_ACTIVE_YEARS, "active_years": [
+        {"line_key": k, "first_year": a, "last_year": b} for k, (a, b) in sorted(kept.items())]}, sort_keys=True)
+
+
 def validate_and_canonicalize(
     payload: dict | str | None,
     *,
@@ -132,7 +185,7 @@ def validate_and_canonicalize(
     if not isinstance(doc, dict):
         raise OpexAnnualExceptionError("OPEX_ANNUAL_SCHEMA_INVALID", "Payload must be a JSON object")
     schema_ver = doc.get("schema_version", SCHEMA_VERSION)
-    if schema_ver != SCHEMA_VERSION:
+    if schema_ver not in _SCHEMAS:
         raise OpexAnnualExceptionError(
             "OPEX_ANNUAL_SCHEMA_UNSUPPORTED",
             f"Unsupported schema_version: {schema_ver!r}",
@@ -151,14 +204,7 @@ def validate_and_canonicalize(
     tech_norm = (project_type or "").strip().lower()
     is_driver_b08_tech = tech_norm in ("data center", "data_center", "ev charging", "ev_charging")
 
-    seen: set[tuple[str, int]] = set()
-    canonical_rows: list[dict[str, Any]] = []
-    for row in raw_rows:
-        if not isinstance(row, dict):
-            raise OpexAnnualExceptionError("OPEX_ANNUAL_ROW_INVALID", "Each override must be an object")
-        line_key = str(row.get("line_key") or "").strip()
-        if not line_key:
-            raise OpexAnnualExceptionError("OPEX_ANNUAL_LINE_INVALID", "line_key is required")
+    def check_line(line_key: str) -> None:
         if line_key == "B.13" or line_key.startswith("B.13.") or "contingenc" in line_key.lower():
             raise OpexAnnualExceptionError(
                 "OPEX_ANNUAL_DERIVED_LINE_UNSUPPORTED",
@@ -179,6 +225,24 @@ def validate_and_canonicalize(
                 "OPEX_ANNUAL_LINE_UNKNOWN",
                 f"Unknown or inactive canonical OPEX line {line_key!r}",
             )
+
+    active = _active_years_rows(doc.get("active_years", []))
+    for line_key, (first, last) in active.items():
+        check_line(line_key)
+        if first > int(horizon_years) or (last is not None and last > int(horizon_years)):
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_YEAR_INVALID",
+                                           f"Line {line_key!r}: use years of operation from 1 to {int(horizon_years)}")
+    active = {k: v for k, v in active.items() if v != (1, None)}      # every year: nothing to store
+
+    seen: set[tuple[str, int]] = set()
+    canonical_rows: list[dict[str, Any]] = []
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_ROW_INVALID", "Each override must be an object")
+        line_key = str(row.get("line_key") or "").strip()
+        if not line_key:
+            raise OpexAnnualExceptionError("OPEX_ANNUAL_LINE_INVALID", "line_key is required")
+        check_line(line_key)
 
         yr = row.get("year")
         if isinstance(yr, bool) or not isinstance(yr, int) or yr < 1 or yr > int(horizon_years):
@@ -209,11 +273,12 @@ def validate_and_canonicalize(
         seen.add(pair)
         canonical_rows.append({"amount_keur": amt_f, "line_key": line_key, "year": yr})
 
-    if not canonical_rows:
+    if not canonical_rows and not active:
         return ""
     canonical_rows.sort(key=lambda r: (r["line_key"], r["year"]))
+    years = {"active_years": [{"line_key": k, "first_year": a, "last_year": b} for k, (a, b) in sorted(active.items())]} if active else {}
     return json.dumps(
-        {"overrides": canonical_rows, "schema_version": SCHEMA_VERSION},
+        {"overrides": canonical_rows, "schema_version": SCHEMA_VERSION_ACTIVE_YEARS if active else SCHEMA_VERSION, **years},
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -232,13 +297,15 @@ def apply_annual_exceptions_to_opex(
     Fails closed if an override targets a non-existent or derived percentage item,
     or a year beyond ``horizon_years``.
     """
-    parsed = parse_exceptions(raw_json)
-    if not parsed:
+    parsed, active = parse_exceptions(raw_json), parse_active_years(raw_json)
+    if not parsed and not active:
         return tuple(opex_items)
+    if active and horizon_years is None:
+        raise OpexAnnualExceptionError("OPEX_ANNUAL_HORIZON_UNRESOLVED", "The years of operation are needed for a cost with a first and a last year")
 
     item_names = {item.name for item in opex_items}
     pct_names = {item.name for item in opex_items if getattr(item, "percentage_of_opex", 0.0) > 0.0}
-    for line_key, yr_map in parsed.items():
+    for line_key, yr_map in {**{k: {} for k in active}, **parsed}.items():
         if line_key in pct_names:
             raise OpexAnnualExceptionError(
                 "OPEX_ANNUAL_DERIVED_LINE_UNSUPPORTED",
@@ -259,7 +326,9 @@ def apply_annual_exceptions_to_opex(
 
     result = []
     for item in opex_items:
-        yr_map = parsed.get(item.name)
+        yr_map = dict(parsed.get(item.name) or {})
+        if item.name in active:
+            yr_map.update({y: 0.0 for y in range(1, int(horizon_years) + 1) if outside(active[item.name], y)})
         if yr_map:
             overrides_tuple = tuple(sorted(yr_map.items()))
             result.append(dataclasses.replace(item, annual_overrides=overrides_tuple))

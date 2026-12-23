@@ -1,3 +1,6 @@
+import { useFramed } from "../frame/layout";
+import { WhoPays } from "../frame/WhoPays";
+import type { OwnersView } from "../frame/FundingSources";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportAmount } from "../reportFormatting";
 import { useReportPrecision } from "../ReportPrecision";
@@ -38,6 +41,7 @@ export function EquityShlEditor({
   onApplicable,
   onShlTimingAuthority,
   onFundingMode,
+  onOwners,
 }: {
   project: string;
   reloadKey: number;
@@ -52,7 +56,10 @@ export function EquityShlEditor({
   onShlTimingAuthority?: (authority: ShlTimingAuthority | null) => void;
   /** Working sponsor choice only, never a funded amount. Null while its scope cannot be verified. */
   onFundingMode?: (mode: SponsorFundingMode | null) => void;
+  /** New workspace: the terms as entered now, for the table of sources. Null while unknown. */
+  onOwners?: (view: OwnersView | null) => void;
 }) {
+  const framed = useFramed();
   const { precision } = useReportPrecision();
   const money = (v: number | null | undefined) => (v == null ? "—" : reportAmount(v, precision));
   const store = useOptionalChanges();
@@ -122,6 +129,10 @@ export function EquityShlEditor({
   useEffect(() => {
     onFundingMode?.(visibleMode);
   }, [onFundingMode, visibleMode]);
+  const lastRunTerms = projData?.last_run;
+  useEffect(() => {
+    onOwners?.(!historical && projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms } : null);
+  }, [onOwners, draft, historical, projData, lastRunTerms]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
   const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
     if (!store || !identity || !payload) return;
@@ -204,6 +215,27 @@ export function EquityShlEditor({
     restage(authoredOn, { confirmed: false, action: next });
   };
 
+  if (framed) {
+    const problems = EQUITY_FIELDS.map((m) => errorOf(m.key)).filter((x): x is string => !!x);
+    const scenario = scope && !scope.is_base_case;
+    return <div data-equity-shl-panel="ready" data-equity-shl-state={projData.authority_state}>
+      {scenario && <p>Terms of scenario <strong>{scope.label}</strong>{scope.overridden_in_scenario ? "" : ", the same as base until you change them"}.</p>}
+      {!sameVersion && !protectedRef && <p className="wsf-alert" role="status" data-eqshl-version="true">The project was saved in the meantime. Reload the page before you change these terms.</p>}
+      {movedUnderneath && <p className="wsf-alert" role="alert" data-eqshl-moved="true">These terms were changed elsewhere after you typed yours. Undo your changes and enter them again.</p>}
+      {action !== "save" && <p className="wsf-alert" role="status" data-eqshl-action-staged={action}>{action === "clear" ? "The template's terms will be used after you save." : "The base terms will be used after you save."}</p>}
+      {parseError && <p className="wsf-alert" role="alert">The stored terms cannot be read. Use the template's terms, save, and enter them again.</p>}
+      <div data-equity-shl-editor="true">
+        <WhoPays draft={draft} saved={authoredOn} disabled={disabled} update={updateDraft} periods={opPeriods} />
+        {problems.length > 0 && <ul className="wsf-problems" role="alert" data-eqshl-problems="true">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+        <div className="wsf-actions">
+          {dirty && <button type="button" className="fm-btn" data-eqshl-discard="true" onClick={() => store?.revertSection(EQUITY_SECTION)}>Undo these changes</button>}
+          {Boolean(projData.raw_json || parseError) && <button type="button" className="fm-btn" disabled={protectedRef || !store || !sameVersion || action === "clear"} data-eqshl-clear="true" onClick={() => stageAction("clear")}>Use the template&apos;s terms</button>}
+          {Boolean(scenario && scope.overridden_in_scenario) && <button type="button" className="fm-btn" disabled={protectedRef || !store || !sameVersion || action === "inherit"} data-eqshl-inherit="true" onClick={() => stageAction("inherit")}>Same as base</button>}
+        </div>
+      </div>
+    </div>;
+  }
+
   return (
     <div className="ux-eq-shl-top" data-equity-shl-panel="ready" data-equity-shl-state={projData.authority_state}>
       <p className="fin-authority">
@@ -248,7 +280,9 @@ export function EquityShlEditor({
             </select>
           </label>
           <p className="rx-note fin-sponsor-choice" data-sponsor-residual-policy={draft.sponsorFundingMode}>
-            {draft.sponsorFundingMode === "EQUITY_ONLY"
+            {draft.sponsorFundingMode === "EQUITY_ONLY" && draft.nobodyPays
+              ? "Nobody is chosen to fund the remainder: a Run is refused while an amount is missing."
+              : draft.sponsorFundingMode === "EQUITY_ONLY"
               ? "The model calculates the remaining sponsor funding as equity. No shareholder loan is drawn; Senior debt is unchanged."
               : "The model allocates the remaining sponsor funding to a shareholder loan after the equity below. That loan is not legal equity or an entered commitment."}
           </p>
@@ -305,7 +339,7 @@ export function EquityShlEditor({
           <p className="rx-note">Changing the sponsor choice does not make the project debt-free.</p>
         )}
 
-        {draft.sponsorFundingMode === "EQUITY_ONLY" && discard && (
+        {draft.sponsorFundingMode === "EQUITY_ONLY" && discard && !draft.keepShlTerms && (
           <label className="rx-note" style={{ display: "block", marginTop: "0.4rem" }} data-eqshl-discard-confirm="true">
             <input type="checkbox" checked={confirmed} disabled={disabled}
                    onChange={(e) => restage(draft, { confirmed: e.target.checked, action: "save" })} data-eqshl-field="confirm_discard_shl_terms" />{" "}
@@ -314,7 +348,7 @@ export function EquityShlEditor({
           </label>
         )}
 
-        {draft.sponsorFundingMode === "SHARE_CAPITAL_THEN_SHL" && projData.config?.sponsor_funding_mode === "EQUITY_ONLY" && (
+        {draft.sponsorFundingMode === "SHARE_CAPITAL_THEN_SHL" && projData.config?.sponsor_funding_mode === "EQUITY_ONLY" && !projData.config.kept_shl && (
           <p className="rx-note" style={{ marginTop: "0.4rem" }} data-eqshl-shl-terms-not-saved="true">
             No shareholder-loan terms are saved for this scope (equity only was saved). Enter and check every SHL term below;
             nothing is restored from earlier settings and the coupon has no default.
