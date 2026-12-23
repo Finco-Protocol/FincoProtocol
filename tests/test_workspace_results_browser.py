@@ -132,3 +132,68 @@ def test_one_click_compares_seven_inputs_and_an_old_comparison_says_so(opened, l
     page.locator("[data-tornado-cancel]").click()
     page.wait_for_selector("[data-tornado-error='CANCELLED']")
     assert page.locator("[data-tornado-run]").is_enabled() and page.locator("[data-tornado-result]").count() == 0
+
+
+def review(context, base, record, run=""):
+    return api(context, base, f"/v2/model-react/analysis/credit-decision?project={record.project_code}{f'&run={run}' if run else ''}")["data"]
+
+
+def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, live_server):  # noqa: F811
+    """Results and Debt show what the present layout's credit panel shows, for the same saved run; an earlier run keeps its own."""
+    from app.persistence.run_history_repository import get_run_history
+    context, page, record = opened("solar")
+    go(page, "results")
+    assert page.locator("[data-run-insights]").count() == 0                       # nothing before a run
+    run_it(page)
+    first = review(context, live_server, record)["runs"][0]
+    page.wait_for_selector("[data-run-insights]")
+    card = lambda key: page.locator(f"[data-insight='{key}'] dd").inner_text()   # noqa: E731
+    assert page.locator("[data-run-insights]").get_attribute("data-run-insights") == first["identity"]["history_id"]
+    assert first["capacity"]["binding_constraint"]["v"] == "GEARING" and card("set-by") == "The limit on the loan's share of the project"
+    assert card("weakest").startswith(first["capacity"]["tightest"][0]["dscr"]["d"]) and card("checks") == "None failed"
+    tenor = first["structure"]["tenor"]
+    assert tenor["last_debt_service_date"]["v"] < tenor["contractual_maturity_date"]["v"] and "The contract ends on 31 Dec" in card("repaid")
+
+    go(page, "debt")
+    page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
+    row = lambda key, n=1: page.locator(f"[data-lender-row='{key}'] > *").nth(n).inner_text()   # noqa: E731
+    number = lambda text: float(text.split()[0].replace(",", ""))                              # noqa: E731
+    assert number(row("amount")) == pytest.approx(first["structure"]["commitment"]["v"], abs=0.51)
+    assert number(row("by-cover")) == pytest.approx(first["capacity"]["dscr_debt_capacity"]["v"], abs=0.51)
+    assert number(row("by-share")) == pytest.approx(first["capacity"]["gearing_debt_capacity"]["v"], abs=0.51)
+    assert row("cover") == first["capacity"]["min_dscr"]["d"] and first["capacity"]["target_dscr"]["d"] in row("cover", 2)
+    assert row("llcr") == "Not in this run" and "Repaid before the end of the contract: 31 Dec" in row("repaid", 2)      # missing is not zero
+    assert number(row("left")) == 0 and page.locator("[data-lender-tightest] tbody tr").count() == len(first["capacity"]["tightest"])
+    assert page.locator("[data-lender-clear]").count() == 1 and page.locator("[data-lender-findings]").count() == 0
+    unknown = page.locator("[data-lender-review] details", has_text="What this run cannot tell")
+    unknown.locator("summary").click()
+    assert "Cover over the loan's life (LLCR)" in unknown.inner_text() and "not passed and not failed" in unknown.inner_text()
+    # Limits a lender might ask for are compared with this run only; nothing is stored or run.
+    before = len(get_run_history(record.user_id, record.project_id))
+    page.locator("[data-lender-limits] > summary").click()
+    page.locator("[data-headroom-input='min_dscr']").fill("1.30")
+    page.locator("[data-headroom-evaluate]").click()
+    page.wait_for_selector("[data-headroom-metric='min_dscr']")
+    assert page.locator("[data-headroom-run]").get_attribute("data-headroom-run") == first["identity"]["history_id"]
+    assert len(get_run_history(record.user_id, record.project_id)) == before
+    assert axe_violations(page) == [], axe_violations(page)
+    if os.environ.get("FINCO_SHOTS"):
+        page.screenshot(path=f"{os.environ['FINCO_SHOTS']}/lender-solar.png", full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    # A second run with a target cover that sets the amount: the first run, chosen again, still says what it said.
+    go(page, "funding")
+    page.evaluate("document.querySelectorAll('.wsf-page details').forEach((d) => { d.open = true })")
+    page.locator("[data-field-id='debt.senior.target_dscr']").fill("2.4")
+    page.locator("[data-frame-save-run]").click()
+    status(page, "Results are up to date", 90000)
+    go(page, "debt")
+    second = review(context, live_server, record)["runs"][0]
+    assert second["capacity"]["binding_constraint"]["v"] == "DSCR"
+    page.wait_for_selector(f"[data-lender-review='{second['identity']['history_id']}']")
+    assert "The cover the lender asks for" in row("amount", 2)
+    page.locator("[data-dm-picker]").select_option(first["identity"]["history_id"])
+    page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
+    assert "share of the project" in row("amount", 2) and number(row("amount")) == pytest.approx(first["structure"]["commitment"]["v"], abs=0.51)

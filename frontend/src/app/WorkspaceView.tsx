@@ -30,6 +30,7 @@ import { CapexProfileDraftProvider, useCapexProfileDraft } from "./capex/Profile
 import { CostWorkbench } from "./CostWorkbench";
 import { InputsCostCards } from "./InputsCostCards";
 import { FinancialInsights } from "./insights";
+import { RunInsights } from "./frame/LenderReview";
 import { InputsJumpNav, SaveScopeGuide, type InputsJump } from "./InputsGuide";
 import { InputsOverview, InputsRail, type FocusedField } from "./InputsOverview";
 import { ImportWorkspace } from "./importer/ImportWorkspace";
@@ -874,6 +875,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <VerticalScopeBanner vertical={workspace.vertical} /></>}
               <FinancialResults payload={statements} page="results" compare={framed && !workspace.project.protected_reference && ["solar", "wind", "data_center"].includes(workspace.vertical?.key ?? "")
                 ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null} />
+              {framed && !workspace.project.protected_reference && <RunInsights project={project} snapshotId={statements.state === "NOT_RUN" || statements.state === "UNAVAILABLE" ? null : statements.status.runId} reloadKey={dataVersion} />}
               {framed && <VerticalScopeBanner vertical={workspace.vertical} />}
               {framed ? <p><a href="#history">All runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import "../../styles/rcm-credit.css";
+import { useFramed } from "../frame/layout";
 import { fetchCreditDecision, fetchHeadroom, type HeadroomPayload } from "./api";
 import type { CreditCell, CreditData, CreditFinding, CreditPayload, CreditRunView, Dict } from "./types";
 import { debtMetricsHref, prepareDebtMetrics } from "../debtmetrics/debtMetricsLink";
@@ -280,7 +281,8 @@ const THRESHOLDS: ReadonlyArray<{ metric: string; label: string; hint: string }>
 const num4 = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-GB", { maximumFractionDigits: 4 }) : "Not available");
 
 /** Hypothetical lender thresholds against the saved Runs.  Thresholds live only in this form and the request: nothing is saved, solved or run. */
-function Headroom({ project, historyIds }: { project: string; historyIds: string[] }) {
+export function Headroom({ project, historyIds }: { project: string; historyIds: string[] }) {
+  const framed = useFramed();
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<HeadroomPayload | null>(null);
@@ -296,8 +298,8 @@ function Headroom({ project, historyIds }: { project: string; historyIds: string
   const runs = (result?.data?.runs ?? []) as Dict[];
   return (
     <section className="cd-section" data-credit-section="headroom" aria-labelledby="cd-h-h">
-      <h3 className="rcm-h3" id="cd-h-h">Covenant headroom <small>hypothetical thresholds — not contractual compliance or approval</small></h3>
-      <p className="cd-note">Type the thresholds a lender might propose. FINCO measures every period of the saved Run against them. Nothing you type here is saved, and the model is not run.</p>
+      <h3 className="rcm-h3" id="cd-h-h">{framed ? "Room left under other limits" : <>Covenant headroom <small>hypothetical thresholds — not contractual compliance or approval</small></>}</h3>
+      <p className="cd-note">{framed ? "Enter limits a lender might ask for. Each period of this run is compared with them. Nothing is saved and nothing is run." : "Type the thresholds a lender might propose. FINCO measures every period of the saved Run against them. Nothing you type here is saved, and the model is not run."}</p>
       <form className="rcm-controls" data-headroom-form="true" onSubmit={(e) => { e.preventDefault(); void evaluate(); }}>
         {THRESHOLDS.map((t) => (
           <label key={t.metric}>{t.label}
@@ -305,7 +307,7 @@ function Headroom({ project, historyIds }: { project: string; historyIds: string
                    onChange={(e) => setInputs((current) => ({ ...current, [t.metric]: e.target.value }))} />
           </label>
         ))}
-        <button type="submit" className="rx-button" data-headroom-evaluate="true" disabled={busy || !any}>{busy ? "Evaluating…" : "Evaluate headroom"}</button>
+        <button type="submit" className="rx-button" data-headroom-evaluate="true" disabled={busy || !any}>{framed ? (busy ? "Comparing…" : "Compare") : busy ? "Evaluating…" : "Evaluate headroom"}</button>
       </form>
       {error && <p className="rx-empty" role="alert" data-headroom-error="true">{error}</p>}
       {result && !result.data && <p className="rx-empty" role="status">No saved Run to evaluate.</p>}
