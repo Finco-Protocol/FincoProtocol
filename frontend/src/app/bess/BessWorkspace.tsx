@@ -81,7 +81,12 @@ function num(text: string): number | null {
   return Number.isFinite(v) ? v : null;
 }
 
+/** What is typed as a contract, or what is wrong with it. It never throws: it is also asked while the page is drawn. */
 function fromDraft(base: BessContract, draft: Draft): { contract: BessContract } | { error: string } {
+  try { return readDraft(base, draft); } catch (e) { return { error: (e as Error).message }; }
+}
+
+function readDraft(base: BessContract, draft: Draft): { contract: BessContract } | { error: string } {
   const battery: Record<string, number> = {};
   for (const [key, label] of BATTERY_FIELDS) {
     const v = num(draft.battery[key] ?? "");
@@ -244,8 +249,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
 
   async function runSave(): Promise<StepResult> {
     if (!data || !draft || busy || locked || moved) return notNow;
-    let built: ReturnType<typeof fromDraft>;
-    try { built = fromDraft(data.contract, draft); } catch (e) { built = { error: (e as Error).message }; }
+    let built = fromDraft(data.contract, draft);
     if ("error" in built) { if (framed) built = { error: built.error.replace(/^Discharge power:/, "Power:").replace(/^Usable DC energy:/, "Usable energy:") }; setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
     const submitted = built.contract;
     const base = data;

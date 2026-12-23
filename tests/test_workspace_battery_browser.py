@@ -473,3 +473,31 @@ def test_an_answer_about_dates_that_comes_after_the_example_was_given_up_changes
     page.locator("[data-dates-accept]:visible").click()
     save(page)
     assert stored_years(code) == 4 and contract(code)["configuration"]["end"][:4] == "2031"
+
+
+def test_an_empty_hour_never_takes_the_page_down_when_the_years_or_the_tick_change(battery):  # noqa: F811
+    _, page, code = battery
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.locator("[data-bess-ack]").check()
+    type_years(page, 3)
+    go(page, "battery")
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-battery-way='hours']").check()
+    price = page.locator("[data-bess-cell='20:sell_price_eur_mwh']")
+    price.fill("")
+    type_years(page, 4)                                                       # the dates accepted for three years go, everything typed stays
+    expect(page.locator("[data-battery-dates-note]")).to_be_visible()
+    go(page, "battery")
+    expect(price).to_have_value("")
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-bess-ack]").uncheck()
+    expect(page.locator("[data-dates-accept]:visible")).to_be_visible()
+    page.locator("[data-bess-ack]").check()
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert contract(code) is None and stored_years(code) == 2 and errors == []
+    price.fill("111")
+    save(page)
+    assert stored_years(code) == 4 and contract(code)["configuration"]["dispatch"][20]["sell_price_eur_mwh"] == 111 and errors == []
