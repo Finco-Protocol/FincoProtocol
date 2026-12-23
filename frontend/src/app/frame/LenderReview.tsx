@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { fetchCreditDecision } from "../credit/api";
 import { Headroom } from "../credit/CreditDecisionPanel";
 import type { CreditCell, CreditFinding, CreditPayload, CreditRunView } from "../credit/types";
-import { debtMetricsHref, prepareDebtMetrics } from "../debtmetrics/debtMetricsLink";
+import { debtMetricsRunLink } from "../debtmetrics/debtMetricsLink";
 import { reportMetric } from "../reportFormatting";
 import { useReportPrecision } from "../ReportPrecision";
 import { PlainText } from "./PlainText";
@@ -113,7 +113,7 @@ export function RunInsights({ project, snapshotId, reloadKey }: { project: strin
   const { read, run } = useLenderReview(project, null, reloadKey, Boolean(snapshotId));
   if (!snapshotId || !read || !("payload" in read) || !run || run.identity.snapshot_id !== snapshotId || !read.payload.data) return null;
   // Debt keeps the run that was chosen there last, so the link names the run these four things are about.
-  const ofThisRun = (text: ReactNode) => <a href={debtMetricsHref()} onClick={(event) => prepareDebtMetrics(event, run.identity.history_id)}>{text}</a>;
+  const ofThisRun = (text: ReactNode) => <a {...debtMetricsRunLink(run.identity.history_id)}>{text}</a>;
   const findings = read.payload.data.findings, look = toLookAt(findings), paid = repayment(run), low = (run.capacity.tightest ?? [])[0];
   const cards: Array<[string, string, ReactNode]> = noLoan(run) ? [["loan", "Senior loan", "This run has none."]] : [
     ["set-by", "What set the loan", setBy(run) ?? "The run does not say."],

@@ -202,7 +202,8 @@ def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, li
     page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
     assert "share of the project" in row("amount", 2) and number(row("amount")) == pytest.approx(first["structure"]["commitment"]["v"], abs=0.51)
 
-    # Results speaks about the last run: its links open that run on Debt, whichever run was looked at there before.
+    # Results speaks about the last run: its links open that run on Debt, whichever run was looked at there before, without reading the page anew.
+    page.evaluate("window.samePage = true")
     for link in ("[data-insight='checks'] a", "[data-run-insights] > p a"):
         page.locator("[data-dm-picker]").select_option(first["identity"]["history_id"])
         page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
@@ -215,6 +216,17 @@ def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, li
         page.wait_for_selector("[data-run-insights]")
         go(page, "debt")
         page.wait_for_selector(f"[data-lender-review='{second['identity']['history_id']}']")
+    assert page.evaluate("window.samePage") is True
+    page.locator("[data-dm-picker]").select_option(first["identity"]["history_id"])      # the same in a new tab, and this page stays as it is
+    page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
+    go(page, "results")
+    for link in ("[data-insight='checks'] a", "[data-run-insights] > p a"):
+        with context.expect_page() as other:
+            page.locator(link).click(modifiers=["Control"])
+        other.value.wait_for_selector(f"[data-lender-review='{second['identity']['history_id']}']", timeout=30000)
+        other.value.close()
+    go(page, "debt")
+    page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
 
     # A limit that has to stay below, one that has to stay above, and one this run says nothing about.
     share = first["structure"]["gearing"]["v"] if first["structure"].get("gearing") else 0.7

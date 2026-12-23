@@ -455,6 +455,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     // The read layer handles these same-scope transitions in React. Its own
     // callback selects only the existing Financing views; no writer is left.
     if (anchor.getAttribute("data-financing-read-link") === "true" && anchor.closest('[data-financing-read-layer="true"]')) return;
+    if (anchor.hasAttribute("data-debt-run-link")) return;      // its own click makes it a hash link of this page before it is followed
     if (anchor.hasAttribute("data-nav-my-projects") || anchor.hasAttribute("data-nav-new-project-workspace")) return;
     event.preventDefault();
     event.stopPropagation();

@@ -281,7 +281,7 @@ const THRESHOLDS: ReadonlyArray<{ metric: string; label: string; hint: string }>
 const num4 = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-GB", { maximumFractionDigits: 4 }) : "Not available");
 
 /** "None" only when every period was compared. A breach without a date, and a check that could not be made in full, say so. */
-export const firstBreach = (c: Dict): string => (c.first_breach ? String(c.first_breach) : c.breach_count ? "Not dated"
+export const firstBreach = (c: Dict): string => (c.first_breach ? `${c.first_breach}${c.complete === false ? " (not every period could be compared)" : ""}` : c.breach_count ? "Not dated"
   : c.state === "NOT_APPLICABLE" ? "Does not apply" : c.complete === true ? "None" : "Not known");
 
 /** Hypothetical lender thresholds against the saved Runs.  Thresholds live only in this form and the request: nothing is saved, solved or run. */

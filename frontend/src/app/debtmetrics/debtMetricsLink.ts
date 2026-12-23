@@ -22,6 +22,23 @@ export function prepareDebtMetrics(event: { button: number; metaKey: boolean; ct
   window.history.replaceState(null, "", `${window.location.pathname}${debtMetricsSearch(runId, window.location.search)}${window.location.hash}`);
 }
 
+/** A link to Debt that names its run also in a new tab, by the middle button or when it is copied. A plain click stays in this document:
+ *  the link becomes the usual hash-only one before the browser follows it. */
+export const debtMetricsRunLink = (runId: string) => {
+  const own = `${debtMetricsSearch(runId, window.location.search)}${debtMetricsHref()}`;
+  return {
+    href: own,
+    "data-debt-run-link": "true",
+    onClick: (event: Parameters<typeof prepareDebtMetrics>[0] & { currentTarget: HTMLAnchorElement }) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      prepareDebtMetrics(event, runId);
+      const link = event.currentTarget;
+      link.setAttribute("href", debtMetricsHref());
+      setTimeout(() => link.setAttribute("href", own));
+    },
+  };
+};
+
 export function selectedRunFromUrl(): string | null {
   if (typeof window === "undefined") return null;
   const value = new URLSearchParams(window.location.search).get(RUN_PARAM);
