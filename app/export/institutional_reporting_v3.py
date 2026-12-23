@@ -278,7 +278,8 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
          ", ".join(str(r["period_index"]) for r in sz.get("limiting_rows") or []) or (None if not sz else "none (gearing sets the amount)"),
          src + ".sizing.limiting_rows",
          "Rows where the DSCR budget covers interest only (no amortisation headroom)", None),
-        ("Cover used for the repayment plan / basis" if method else "Sizing DSCR target / basis", ds.get("target_dscr"), src + ".dscr.sizing",
+        ("Cover used for the repayment plan / basis" if method else "Sizing DSCR target / basis",
+         method.get("cover_used") if method else ds.get("target_dscr"), src + (".repayment_method" if method else ".dscr.sizing"),
          (f"{ds.get('basis') or NOT_AVAILABLE}; merchant dispatch plan (no production-yield scenario applies)" if _is_bess(cur.ev)
           else f"{ds.get('basis') or NOT_AVAILABLE}; requested yield scenario {ds.get('production_yield_scenario_requested') or NOT_AVAILABLE}"), None),
         ("Minimum realised sizing-case DSCR", number(ds.get("min_realised_dscr")), src + ".dscr.sizing", ds.get("definition") or "", None),

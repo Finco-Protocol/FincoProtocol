@@ -116,3 +116,16 @@ def test_the_agreed_loan_analysis_keeps_the_same_cover_plan(env, opened, monkeyp
     assert zero["outcome"] == "PAID_ON_TIME" and lower["summary"]["min_dscr"] < zero["summary"]["min_dscr"]
     for case in (zero, lower):
         assert {p["period"]: p["due_keur"] for p in case["periods"] if p["due_keur"]} == pytest.approx({i: v for i, v in due.items() if v}, abs=1e-6)
+
+
+def test_excel_shows_one_cover_used_when_the_lender_asks_for_a_cover_by_period(env, opened):  # noqa: F811
+    record = env.create("solar")
+    assert save(env, record, config(repayment="same_cover_full_term", targets=[1.6 - i / 100 for i in range(30)])).status_code == 200
+    ws, _ = run(env, record)
+    method = ws.last_runtime_summary["financing_evidence"]["senior_debt_evidence"]["repayment_method"]
+    assert (method["required_cover"], method["required_cover_highest"]) == pytest.approx((1.31, 1.6))
+    file = post_valid_mutation(env.client, "/v2/workbook/export", data={"project": record.project_code})
+    rows = {row[0]: row for row in load_workbook(BytesIO(file.content))["Lender_Overview"].iter_rows(values_only=True)}
+    for name in ("Cover used for the repayment plan", "Cover used for the repayment plan / basis"):
+        assert rows[name][1] == pytest.approx(method["cover_used"]), name
+    assert f"highest {method['cover_used_highest']:.4f}" in str(rows["Cover used for the repayment plan"])
