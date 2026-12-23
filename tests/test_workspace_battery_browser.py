@@ -455,6 +455,11 @@ def test_an_answer_about_dates_that_comes_after_the_example_was_given_up_changes
         except Exception:                                                     # the page took the question back itself
             pass
     page.unroute("**/bess/plan-dates?*")
+    page.locator("[data-bess-ack]").check()                                   # its dates accepted, and then not taken after all
+    page.locator("[data-dates-accept]:visible").click()
+    expect(page.locator("[data-dates-undo]:visible")).to_be_visible()
+    page.locator("[data-bess-ack]").uncheck()
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
     save(page)
     assert stored_years(code) == 3 and contract(code) is None
     page.locator("[data-bess-ack]").check()                                   # taken again, with yet other years: asked again, and taken back

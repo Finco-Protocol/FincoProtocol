@@ -416,7 +416,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
         <BatteryInputs key={`${resets}|${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
           hourly={hourly ? `${(data.contract.configuration.dispatch ?? []).length} hours` : null}
           years={yearsBetween((draft.window ?? data.contract.configuration).start, (draft.window ?? data.contract.configuration).end)} paste={pasteBox} onOpenProposal={setProposing} />
-        {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I checked these hours and prices. Every day uses this plan.</label>}
+        {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true"
+          onChange={(e) => { setAck(e.target.checked); if (!e.target.checked) takeWindow(null); /* not taken: nor are the dates accepted for it */ }} /> I checked these hours and prices. Every day uses this plan.</label>}
         {status && status.tone !== "ok" && <div className="wsf-alert" role="alert" data-bess-status={status.tone}><PlainText message={status.text} /></div>}
         <details className="wsf-panel"><summary><strong>What a battery project can do</strong></summary>
           <ul><li>One battery on the grid that buys, stores and sells electricity by your own plan. FINCO does not predict prices and does not look for the best hours.</li>
