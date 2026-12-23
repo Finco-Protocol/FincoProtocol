@@ -480,18 +480,22 @@ def test_a_lost_answer_about_the_payment_plan_is_settled(opened, live_server, ar
 
 def test_a_plan_of_a_cost_no_longer_used_is_removed_by_the_one_save_after_the_user_agreed(opened, live_server):  # noqa: F811
     from app.persistence.db import get_cursor
+    from app.persistence.capex_sub_lines import create_sub_line, soft_delete_sub_line
     context, page, record = opened(at="inputs/project")
+    with get_cursor() as cur:
+        gone = [create_sub_line(cur, project_id=record.project_id, parent_category_code="C.02", label=label, amount_keur=50.0) for label in ("Stays", "Goes")][1]
+    page.reload()
+    page.wait_for_selector("[data-frame-header]")
     stage_plan(page)
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
     nothing_left(page)
     assert "The plan is saved" in page.locator("[data-capex-status]").inner_text() and "Save at the top" in page.locator("[data-pr2b-draft-state]").inner_text()
     plan = f"/v2/model-react/capex/profiles?project={record.project_code}"
-    planned = api(context, live_server, plan)["saved"]["rows"]
+    rows = api(context, live_server, plan)["saved"]["rows"]
+    assert any(gone.sub_line_id in k or gone.business_code in k for k in rows), rows
     with get_cursor() as cur:
-        gone = next(r["sub_line_id"] for r in cur.execute("SELECT sub_line_id FROM capex_sub_lines WHERE project_id=? AND is_active=1", (record.project_id,)).fetchall()
-                    if any(r["sub_line_id"] in key for key in planned))
-        cur.execute("UPDATE capex_sub_lines SET is_active=0 WHERE sub_line_id=?", (gone,))
+        assert soft_delete_sub_line(cur, project_id=record.project_id, sub_line_id=gone.sub_line_id)
     page.reload()
     page.wait_for_selector("[data-frame-header]")
     stage_tax_limit(page)
@@ -506,7 +510,7 @@ def test_a_plan_of_a_cost_no_longer_used_is_removed_by_the_one_save_after_the_us
     status(page, "Saved. Not run yet")
     nothing_left(page)
     rows = api(context, live_server, plan)["saved"]["rows"]
-    assert [url for url, _ in seen] == ["workbook/save-all"] and not any(gone in key for key in rows) and {r["shape"] for r in rows.values()} == {"BACK_LOADED"}
+    assert [url for url, _ in seen] == ["workbook/save-all"] and not any(gone.sub_line_id in k or gone.business_code in k for k in rows) and {r["shape"] for r in rows.values()} == {"BACK_LOADED"}
 
 
 def test_a_question_that_hangs_is_asked_again_by_the_next_press(early):  # noqa: F811

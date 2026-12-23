@@ -138,6 +138,7 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
   const orphanKey = JSON.stringify([project, orphans]);
   const [agreed, setAgreed] = useState("");
   const orphansAgreed = agreed === orphanKey;
+  useEffect(() => { if (data && !orphans.length) setAgreed(""); }, [data, orphans.length]);      // agreed once, for one Save
   const change = (key: string, patch: Partial<ProfileDraftRow>) => {
     if (!editable(key)) return;
     previewAbort.current?.abort(); ++previewTicket.current;

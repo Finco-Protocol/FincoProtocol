@@ -148,7 +148,7 @@ def _same_project(cursor, owner: str, project_id: str, workspace: WorkspaceState
     """The saved project, its lines and the scenario in use are exactly those the page read. The version of a scenario cannot tell: its
     inherited values change with the project while its own document stays the same."""
     now = _hash(cursor, owner, project_id, dict(workspace.draft_snapshot or {}), workspace.active_scenario_id, workspace.active_scenario_name)
-    if not hmac.compare_digest(now.encode(), content_hash.encode()):
+    if not hmac.compare_digest(now.encode(), content_hash.encode("utf-8", "surrogatepass")):
         raise _refuse(409, "PROJECT_CHANGED", "The project was changed elsewhere. Your values are still here. Look at them and save again.", reload=True)
 
 
@@ -406,4 +406,6 @@ async def save_scenario_grid(request: Request):
             content_hash, saved = apply_in_tx(cursor, owner=owner, project_id=record.project_id, edits=body["edits"])
     except HTTPException as exc:
         return _json(exc.detail if isinstance(exc.detail, dict) else {"ok": False, "code": "REFUSED", "message": str(exc.detail)}, exc.status_code)
+    except WorkbookIdentityError:
+        return _json({"ok": False, "code": "SCENARIOS_UNAVAILABLE", "message": "The saved project could not be read. Nothing was saved."}, 422)
     return _json({"ok": True, "content_hash": content_hash, "saved": saved})

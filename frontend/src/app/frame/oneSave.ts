@@ -1,7 +1,7 @@
 // B2: the one Save. Every open editor still checks its own values, sends its own document and reads it back; during a joint Save the
 // documents are collected here and travel in ONE request, which the server stores completely or not at all. Each editor then gets the
 // answer for its own part in the shape its own route gives. No React and no network here; without a joint Save nothing changes.
-import type { CheckResult, SeparateWriter } from "./writers";
+import { startOwnSave, type CheckResult, type SeparateWriter } from "./writers";
 import type { StepResult } from "./saveInOrder";
 
 /** One document of the request: a workspace document, or one of the three documents that have their own field there. */
@@ -199,13 +199,14 @@ const messageOf = (result: StepResult | undefined): string => (result && result.
 /** `earlier`: what parts already answered in a check that another part did not finish; they are never asked twice.
  *  After a missing answer: the request itself comes first, then every part reads the saved state. When the server's record says that the
  *  request was stored, a part that no longer holds its values was changed after that. It is not "not saved", and its draft is kept. */
-export function checkTogether(checks: ReadonlyArray<() => Promise<CheckResult>>, earlier: readonly CheckResult[] = [], onResult: (index: number, result: CheckResult) => void = () => undefined): Promise<CheckResult> {
+export function checkTogether(checks: ReadonlyArray<() => Promise<CheckResult>>, earlier: readonly CheckResult[] = [], onResult: (index: number, result: CheckResult) => void = () => undefined, from: string | null = null): Promise<CheckResult> {
   if (checks.length === 1 && earlier.length === 0) return checks[0]();
   return holdReads(async () => {
     const results: CheckResult[] = [...earlier];
     for (const [index, check] of checks.entries()) {
       const record = results.find(isRecord);
-      const result = record ? await only(record.hash ?? null, check) : await check();
+      startOwnSave(record ? from : null);            // the stored request was accepted only on the version it was sent from
+      const result = await (record ? only(record.hash ?? null, check) : check()).finally(() => startOwnSave(null));
       onResult(index, result); results.push(result);
     }
     if (results.some(isRecord) && !results.some((r) => r.kind === "unknown")) {

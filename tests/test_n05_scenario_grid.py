@@ -313,6 +313,8 @@ def test_the_saved_project_must_be_named_and_a_wrong_name_is_refused(env):  # no
     for wrong in ("0" * 64, body["content_hash"].upper() + "x", "ž"):
         reply = env.post(URL, json={**payload, "content_hash": wrong})
         assert reply.status_code == 409 and reply.json()["code"] == "PROJECT_CHANGED", wrong
+    half = env.post(URL, content=json.dumps({**payload, "content_hash": "\ud800"}), headers={"Content-Type": "application/json"})      # half a character
+    assert half.status_code == 409 and half.json()["code"] == "PROJECT_CHANGED"
     assert stored_state(record) == before
 
 
@@ -358,3 +360,19 @@ def test_the_grid_is_part_of_the_new_workspace_for_reading_and_for_saving(env, n
     assert stored_state(record) == before
     create(env, record, "B")                                                                         # today's scenario pages work as before
     assert {s.scenario_name for s in list_scenarios(USER, record.project_id)} >= {"A", "B"}
+
+
+def test_a_project_that_cannot_be_read_back_is_told_and_nothing_is_written(env, monkeypatch):  # noqa: F811
+    from app.v2 import react_scenario_grid as module
+    from app.workbook.workbook_identity import WorkbookIdentityError
+    record = _project("solar")
+    create(env, record, "Case")
+    body = grid(env, record.project_code)
+
+    def damaged(*args, **kwargs):
+        raise WorkbookIdentityError("damaged")
+    before = overrides(record, "Case")
+    monkeypatch.setattr(module, "assemble_transactional", damaged)
+    reply = save(env, body, {"Case": {"price": 41}})
+    assert reply.status_code == 422 and "Nothing was saved" in reply.json()["message"]
+    assert overrides(record, "Case") == before

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from app.persistence.scenarios_repository import list_scenarios
 from tests.model_react_mvp_acceptance import runs
-from tests.test_workspace_frame_browser import HOURS, axe_violations, elsewhere, frame, go, opened, saved_text, set_field, status  # noqa: F401
+from tests.test_workspace_frame_browser import HOURS, add_contract, axe_violations, elsewhere, frame, go, opened, saved_text, set_field, stage_tax_limit, status  # noqa: F401
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
 
 
@@ -212,3 +214,58 @@ def test_a_scenario_changed_elsewhere_between_two_steps_of_one_save_is_not_overw
     page.wait_for_selector("[data-save-report='refused']")
     assert "Case: co2 certificate price changed" in page.locator("[data-scenario-clash]").inner_text()
     assert stored(record, "Case") == theirs and cell(page, "Case", "price").input_value() == "40"
+
+
+def test_a_save_made_here_does_not_hide_what_someone_else_changed_before_it(opened, live_server):  # noqa: F811
+    """The newest version of the project is ours, but it was made on theirs. The table still says what they changed."""
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    stage_tax_limit(page)
+    go(page, "scenarios")
+    cell(page, "Case", "co2").fill("3")
+    _base_price(page, record, 77)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    if page.locator("[data-scenario-clash]").count() == 0:
+        page.locator("[data-frame-save]").click()                                                     # the tax terms are stored now, on top of the new price
+    page.wait_for_selector("[data-scenario-clash]")
+    assert "Base, contract price: was " in page.locator("[data-scenario-clash]").inner_text() and "now 77" in page.locator("[data-scenario-clash]").inner_text()
+    assert "rev_co2_price_eur_mwh" not in stored(record, "Case") and cell(page, "Case", "co2").input_value() == "3"
+    page.wait_for_function("() => !document.querySelector('[data-frame-save]').disabled")
+    page.locator("[data-scenario-mine]").click()
+    page.locator("[data-frame-save]").click()
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")
+    assert stored(record, "Case")["rev_co2_price_eur_mwh"] == "3.0"
+
+
+@pytest.mark.parametrize("why", ["contract", "removed"])
+def test_a_typed_price_whose_box_is_gone_stays_visible_until_the_user_lets_it_go(opened, live_server, why):  # noqa: F811
+    from app.persistence.scenarios_repository import archive_scenario
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    if why == "removed":
+        new_scenario(page, "In use")
+    cell(page, "Case", "price").fill("40")
+    if why == "contract":
+        other = elsewhere(context, live_server, record, "inputs/revenue")
+        add_contract(other, share="100", price="61")
+        other.locator("[data-frame-save]").click()
+        status(other, "Saved")
+    else:
+        archive_scenario(record.user_id, next(s for s in list_scenarios(record.user_id, record.project_id) if s.scenario_name == "Case").scenario_id)
+    page.locator("[data-frame-save]").click()
+    left = page.locator("[data-scenario-homeless]")
+    left.wait_for()
+    assert "Case, contract price: yours 40" in left.inner_text()
+    assert all("tariff_eur_mwh" not in (s.overrides or {}) for s in list_scenarios(record.user_id, record.project_id))
+    page.wait_for_selector("[data-save-report='refused']")
+    assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "1"
+    page.locator("[data-frame-save]").click()                                                         # it is not forgotten by another press
+    page.wait_for_function("() => document.querySelector('[data-save-report]')?.textContent.includes('no box in the table')")
+    page.locator("[data-scenario-leave]").click()
+    left.wait_for(state="detached")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '0'")

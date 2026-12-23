@@ -19,7 +19,7 @@ import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep
 import { offeredBy, planText, type SavePlan, type SaveSupport } from "./capability";
 import { canJoin, checkTogether, saveTogether } from "./oneSave";
 import { isSingleField } from "../editing/SingleFieldWriter";
-import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter, type CheckResult } from "./writers";
+import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter, startOwnSave, type CheckResult } from "./writers";
 
 const WAIT_MS = 15000;
 /** The battery costs are an editor of the Costs page. */
@@ -33,6 +33,12 @@ async function until(ready: () => boolean, ms: number): Promise<boolean> {
     await new Promise((r) => window.setTimeout(r, 40));
   }
   return true;
+}
+
+/** Every version that `save` produces was made from `hash`. */
+async function fromVersion<T>(hash: string | null, save: () => Promise<T>): Promise<T> {
+  startOwnSave(hash);
+  try { return await save(); } finally { startOwnSave(null); }
 }
 
 const isTextBox = (el: EventTarget | null) => el instanceof HTMLElement
@@ -79,7 +85,7 @@ export function FrameHeader(props: FrameHeaderProps) {
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [report, setReport] = useState<SaveReport | null>(null);
-  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The parts of a joint Save that are still open, and the page of each. */ parts?: string[]; labels?: Record<string, string>;
+  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The version a joint Save was sent from. */ from?: string; /** The parts of a joint Save that are still open, and the page of each. */ parts?: string[]; labels?: Record<string, string>;
     /** Parts that already answered while another one could not be read. Their editors may have moved on, so they are not asked again. */ settled?: Record<string, CheckResult> } | null>(null);
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
@@ -159,10 +165,10 @@ export function FrameHeader(props: FrameHeaderProps) {
       const steps: SaveStep[] = apart.map((writer) => ({
         key: writer.key, labels: [writer.label],
         ready: async (hash) => await until(() => !live.current.refreshing && separateWriter(writer.key)?.hash === hash, WAIT_MS) ? null : CHANGED,
-        save: async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` },
+        save: () => fromVersion(separateWriter(writer.key)?.hash ?? null, async () => await separateWriter(writer.key)?.save() ?? { kind: "refused", message: `Open ${writer.label} and save again.` }),
       }));
       if (changesApart) steps.unshift({ key: "changes", labels, ready: async () => null,
-        save: async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." } });
+        save: () => fromVersion(live.current.contentHash, async () => await combinedSave()?.save() ?? { kind: "refused", message: "The changes cannot be saved now." }) });
       if (!steps.length && !joint.length) { stop(`Not saved: ${unfinished.join(", ")}. Finish or cancel it on its page.`); return; }
       if (text !== null && told.current !== text) { told.current = text; setNotice(text); stop("Not saved yet. Read how these changes are saved, then press Save again."); return; }
       // An editor that already knows it would refuse stops the whole Save, not only the steps after it.
@@ -179,12 +185,13 @@ export function FrameHeader(props: FrameHeaderProps) {
         // The project may have been read again meanwhile. What was decided above holds only for the answer it was decided from.
         if (supportNow() !== support) { stop("Not saved. The project was read again meanwhile. Your changes are kept. Save again."); return; }
         const now = joint.map((w) => separateWriter(w.key) ?? w);
-        const done = await saveTogether(now, labels, live.current.contentHash,
-          async (request) => await combinedSave()?.save(request) ?? { kind: "refused", message: "The changes cannot be saved now." });
+        const sentFrom = live.current.contentHash;
+        const done = await fromVersion(sentFrom, () => saveTogether(now, labels, sentFrom,
+          async (request) => await combinedSave()?.save(request) ?? { kind: "refused", message: "The changes cannot be saved now." }));
         if (done.kind !== "saved") {
           const notSaved = Array.from(new Set([...done.notSaved, ...steps.flatMap((s) => s.labels)]));
           setReport({ ...done, stoppedAt: "together", notSaved });
-          if (done.kind === "unknown") setUnknown({ key: "together", parts: done.open, pages: done.notSaved, labels: Object.fromEntries(now.map((w) => [w.key, w.label])) });
+          if (done.kind === "unknown") setUnknown({ key: "together", from: sentFrom, parts: done.open, pages: done.notSaved, labels: Object.fromEntries(now.map((w) => [w.key, w.label])) });
           return;
         }
         start = { hash: done.hash, saved: Array.from(new Set([...labels, ...now.map((w) => w.label)])) };
@@ -241,7 +248,7 @@ export function FrameHeader(props: FrameHeaderProps) {
     setChecking(true); setNote(null);
     try {
       const result = await checkTogether(parts.map((part) => () => (part as NonNullable<typeof part>).check()), Object.values(settled),
-        (i, one) => { if (one.kind !== "unknown") settled[keys[i]] = one; });
+        (i, one) => { if (one.kind !== "unknown") settled[keys[i]] = one; }, unknown.from ?? null);
       if (result.kind === "unknown") { setUnknown({ ...unknown, settled }); setNote({ text: `Not confirmed yet. ${result.message}`, tone: "error" }); return; }
       setUnknown(null); setReport(null);
       // Stored, and some values are different again: their pages are named, because the user's own values wait there.
