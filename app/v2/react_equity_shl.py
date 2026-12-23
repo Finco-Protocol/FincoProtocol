@@ -149,20 +149,63 @@ def verify_equity_shl_token_in_tx(cur: Any, *, owner: str, project_id: str, base
         raise _EquityShlConflict(msg_tok, code=tok_code) from exc
 
 
-def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
-    """The financing stack of the open case, as it now stands on the caller's transaction. Raises ValueError.
+_LOAN_NOT_COVERED = "DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED"
+_TOO_MUCH_MONEY = "EQUITY_SHL_EXCESS_FUNDING"
 
-    A bank loan that the income does not cover is not a fault of the owners' terms: it is saved, and the Run says why it stops."""
+
+def _check_stack(cur: Any, inputs: Any, *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
+    """The owners' money of these inputs. Raises ValueError.
+
+    * A bank loan that the income does not cover is not a fault of the owners' terms: it is saved, and the Run says why it stops. The
+      money itself is then still compared with the costs, without the loan reserve that stopped the calculation.
+    * The total in the snapshot does not follow the cost lines. Before money is refused as more than the costs, it is compared with the
+      lines, as a Run does, read on the caller's transaction."""
+    from dataclasses import replace
+
+    def check(candidate: Any) -> None:
+        try:
+            validate_effective_financing_stack(candidate)
+        except ValueError as exc:
+            if not str(exc).startswith(_LOAN_NOT_COVERED):
+                raise
+            try:
+                validate_effective_financing_stack(replace(candidate, financing=replace(candidate.financing, dsra_months=0)))
+            except ValueError as other:
+                if str(other).startswith(_TOO_MUCH_MONEY):
+                    raise
+
+    try:
+        check(inputs)
+    except ValueError as refused:
+        if not str(refused).startswith(_TOO_MUCH_MONEY):
+            raise
+        from app.persistence.db import _LIFECYCLE_TRANSACTION
+        from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+        from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+
+        token = _LIFECYCLE_TRANSACTION.set(cur.connection)
+        try:
+            check(replace(inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
+                          opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides)))
+        except ValueError as other:
+            if str(other).startswith(_TOO_MUCH_MONEY):
+                raise refused from None
+            if str(other).startswith(("SHL_", "GENERIC_SHL_", "EQUITY_SHL_")):
+                raise                                 # the money fits the lines; its terms do not
+            # Anything else is not about the owners' money: the Run says why it stops.
+        finally:
+            _LIFECYCLE_TRANSACTION.reset(token)
+
+
+def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
+    """The financing stack of the open case, as it now stands on the caller's transaction. Raises ValueError."""
     from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.workbook.input_set import ProjectInputSet
 
     _ws_row, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
-    effective = draft if is_base_case or scenario_row is None else resolve_scenario_snapshot(draft, overrides)
-    try:
-        validate_effective_financing_stack(ProjectInputSet.from_snapshot(effective).to_projectinputs())
-    except ValueError as exc:
-        if not str(exc).startswith("DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED"):
-            raise
+    own = None if is_base_case or scenario_row is None else overrides
+    effective = draft if own is None else resolve_scenario_snapshot(draft, own)
+    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), project_id=project_id, overrides=own)
 
 
 def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any, check_stack: bool = True) -> dict[str, Any]:
@@ -201,7 +244,7 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
         effective = resolve_scenario_snapshot(draft, new_overrides)
         pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
         if check_stack:
-            validate_effective_financing_stack(pi_eff)
+            _check_stack(cur, pi_eff, project_id=project_id, overrides=new_overrides)
         cur.execute(
             "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
             (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
@@ -215,7 +258,7 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
     pis_new = ProjectInputSet.from_snapshot(new_draft)
     pi_eff = pis_new.to_projectinputs()
     if check_stack:
-        validate_effective_financing_stack(pi_eff)
+        _check_stack(cur, pi_eff, project_id=project_id, overrides=None)
     draft = pis_new.to_snapshot()
     cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
                 (_to_json(draft), _now_utc().isoformat(), owner, project_id))
