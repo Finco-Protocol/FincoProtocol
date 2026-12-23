@@ -107,8 +107,9 @@ def test_every_refused_part_is_listed_with_its_page(opened, live_server):  # noq
     nothing_left(page)
 
 
+@pytest.mark.parametrize("wait", [False, True])
 @pytest.mark.parametrize("arrived", [True, False])
-def test_a_lost_reply_is_checked_once_for_all_parts(opened, live_server, arrived):  # noqa: F811
+def test_a_lost_reply_is_checked_once_for_all_parts(opened, live_server, arrived, wait):  # noqa: F811
     context, page, record = opened(at="inputs/project")
     fill_every_page(page)
     before = content_hash(context, live_server, record)
@@ -122,6 +123,9 @@ def test_a_lost_reply_is_checked_once_for_all_parts(opened, live_server, arrived
     page.wait_for_selector("[data-check-now]")
     assert page.locator("[data-frame-save-run]").is_disabled()
     page.unroute(SAVE_ALL)
+    if wait:                     # a user takes a moment; the project may be read again before the answer is checked
+        page.wait_for_timeout(2500)
+        page.locator("[data-ppa-editor='empty']").wait_for(state="detached" if arrived else "attached")
     page.locator("[data-check-now]").click()
     if arrived:
         status(page, "Saved. Not run yet")
@@ -137,7 +141,8 @@ def test_a_lost_reply_is_checked_once_for_all_parts(opened, live_server, arrived
     assert float(draft["capacity_mw"]) == 61 and json.loads(draft["interest_tax_config_json"])["atad_ebitda_pct"] == 30
 
 
-def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server):  # noqa: F811
+@pytest.mark.parametrize("lost", [False, True])
+def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server, lost):  # noqa: F811
     context, page, record = opened()
     from tests.test_workspace_scenarios_browser import cell, new_scenario
     go(page, "scenarios")
@@ -154,10 +159,17 @@ def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server):  #
     page.locator("[data-co2-enabled-select]").select_option("true")
     page.locator("[data-co2-scalar-input]").fill("3")
     seen = writes(page)
+    if lost:                     # stored, the answer is lost, and the user checks a moment later
+        page.route(SAVE_ALL, lambda route: (route.fetch(), route.abort()))
     page.locator("[data-frame-save]").click()
+    if lost:
+        page.wait_for_selector("[data-check-now]")
+        page.unroute(SAVE_ALL)
+        page.wait_for_timeout(2500)
+        page.locator("[data-check-now]").click()
     status(page, "Saved. Not run yet")
     nothing_left(page)
-    assert [url for url, _ in seen] == ["workbook/save-all"]
+    assert [url for url, _ in seen] == ["workbook/save-all"] * (2 if lost else 1)       # the check repeats the same request, which the server recognises
     assert {d["key"] for d in json.loads(seen[0][1])["workspace_documents"]} == {"merchant_curve", "co2_curve", "scenarios"}
     from tests.test_workspace_scenarios_browser import stored as scenario
     assert scenario(record, "Low")["tariff_eur_mwh"] == 41

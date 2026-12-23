@@ -333,6 +333,7 @@ _WRITTEN_BY = {
     "merchant_curve": ("revenue.merchant.price_curve_json",),
     "co2_curve": ("revenue.balancing.co2_enabled", "revenue.balancing.co2_price_eur_mwh", "revenue.balancing.co2_price_curve_json"),
     "bess_contract": ("project_setup.bess.configuration",),
+    "bess_costs": ("project_setup.bess.cost_items",),
     "investors": ("investor.agreement.common_equity",),
     "project_name": (PROJECT_NAME,),
     "capacity": (CAPACITY,),

@@ -78,7 +78,7 @@ export function FrameHeader(props: FrameHeaderProps) {
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [report, setReport] = useState<SaveReport | null>(null);
-  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The parts of a joint Save that are still open. */ parts?: string[] } | null>(null);
+  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The parts of a joint Save that are still open, and the page of each. */ parts?: string[]; labels?: Record<string, string> } | null>(null);
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [runWhen, setRunWhen] = useState<{ hash: string; until: number } | null>(null);
@@ -139,7 +139,7 @@ export function FrameHeader(props: FrameHeaderProps) {
         if (done.kind !== "saved") {
           const notSaved = Array.from(new Set([...done.notSaved, ...steps.flatMap((s) => s.labels)]));
           setReport({ ...done, stoppedAt: "together", notSaved });
-          if (done.kind === "unknown") setUnknown({ key: "together", parts: done.open, pages: done.notSaved });
+          if (done.kind === "unknown") setUnknown({ key: "together", parts: done.open, pages: done.notSaved, labels: Object.fromEntries(now.map((w) => [w.key, w.label])) });
           return;
         }
         start = { hash: done.hash, saved: Array.from(new Set([...jointLabels, ...now.map((w) => w.label)])) };
@@ -188,8 +188,10 @@ export function FrameHeader(props: FrameHeaderProps) {
 
   const checkNow = async () => {
     if (!unknown || checking) return;
-    const parts = (unknown.parts ?? [unknown.key]).map((key) => (key === "changes" ? combinedSave() : separateWriter(key)));
-    if (parts.some((part) => !part)) { setNote({ text: `Open ${unknown.pages[0] ?? "the page"} and check again.`, tone: "error" }); return; }
+    const keys = unknown.parts ?? [unknown.key];
+    const parts = keys.map((key) => (key === "changes" ? combinedSave() : separateWriter(key)));
+    const missing = keys.find((_, i) => !parts[i]);
+    if (missing !== undefined) { setNote({ text: `Open ${unknown.labels?.[missing] ?? unknown.pages[0] ?? "the page"} and check again.`, tone: "error" }); return; }
     setChecking(true); setNote(null);
     try {
       const result = await checkTogether(parts.map((part) => () => (part as NonNullable<typeof part>).check()));
