@@ -770,6 +770,101 @@ def test_a_stored_save_is_confirmed_whatever_was_closed_or_changed_since(client,
     assert new.status_code in (403, 409, 422) and everything() == before
 
 
+def _another_worker_in_between(monkeypatch, client, request, rule, first_look):
+    """Worker B looks for the record and finds none. Only then worker A stores the same request. After that the rule is closed for B."""
+    from app.v2 import save_all_commands as commands
+    looked, stored, replies, real = threading.Event(), threading.Event(), {}, getattr(commands, rule)
+    is_b = threading.local()
+
+    def slow_b(*args, **kwargs):
+        if not getattr(is_b, "yes", False):
+            return real(*args, **kwargs)
+        looked.set()
+        assert stored.wait(30)
+        return first_look(*args, **kwargs)
+    monkeypatch.setattr(commands, rule, slow_b)
+
+    def worker_b():
+        is_b.yes = True
+        try:
+            data, record = request
+            replies["b"] = commands.save_all(project_record=record, user_id=USER, data=data)
+        except Exception as exc:  # noqa: BLE001
+            replies["b"] = exc
+        finally:
+            looked.set()
+    b = threading.Thread(target=worker_b)
+    b.start()
+    assert looked.wait(30)
+    data, record = request
+    replies["a"] = commands.save_all(project_record=record, user_id=USER, data=data)
+    stored.set()
+    b.join(60)
+    assert not b.is_alive()
+    return replies
+
+
+def _refused(*_args, **_kwargs):
+    from app.workbook.update_service import VersionMismatchError
+    raise VersionMismatchError("another version")
+
+
+@pytest.mark.parametrize("rule", ["_check_workbook_version", "read_documents"])
+def test_a_refusal_never_says_not_stored_when_another_worker_stored_the_same_request_meanwhile(client, monkeypatch, rule):
+    from app.v2.grid_router import SaveAllBody, _save_all_input
+    record = project()
+    data = _save_all_input(SaveAllBody(**body(client, record, documents(client, record, "capacity"))))
+    replies = _another_worker_in_between(monkeypatch, client, (data, record), rule, _refused)
+    a, b = replies["a"], replies["b"]
+    assert not isinstance(b, Exception), b
+    assert (a.replayed, b.replayed) == (False, True) and (b.content_hash, b.counts, b.scenario_id) == (a.content_hash, a.counts, a.scenario_id)
+    assert len(everything()["save_all_requests"]) == 1
+
+
+def test_a_rule_closed_after_the_first_check_stores_nothing_and_says_so(client, monkeypatch):
+    from app.v2 import save_all_commands as commands
+    record, calls, real = project(), [], commands._check_workbook_version
+    request, before = body(client, record, documents(client, record, "capacity")), everything()
+
+    def closes(version):
+        calls.append(version)
+        return real(version) if len(calls) == 1 else _refused()
+    monkeypatch.setattr(commands, "_check_workbook_version", closes)
+    reply = client.post(URL, json=request)
+    assert len(calls) == 2 and 400 <= reply.status_code < 500 and reply.json()["not_stored"] is True and everything() == before
+
+
+def test_a_refusal_says_not_stored_only_after_the_record_was_looked_for_a_last_time(client, monkeypatch):
+    from app.v2 import save_all_commands as commands
+    record = project()
+    request = body(client, record, documents(client, record, "capacity"))
+    monkeypatch.setattr(commands, "_check_workbook_version", _refused)
+    assert client.post(URL, json=request).json()["not_stored"] is True
+    looks, real = [], commands.recorded_outcome
+
+    def second_look_fails(**kwargs):
+        looks.append(1)
+        if len(looks) > 1:
+            raise ValueError("the record could not be read")
+        return real(**kwargs)
+    monkeypatch.setattr(commands, "recorded_outcome", second_look_fails)
+    reply = client.post(URL, json=request)
+    assert len(looks) == 2 and "not_stored" not in reply.json()
+
+
+def test_the_question_what_became_of_a_save_refuses_the_same_solar_document_twice(client):
+    """The Save refuses it, so an answer about the first of the two would be about a request that nobody could send."""
+    from app.workbook.solar_financing_draft import FIELD_ID
+    record = project()
+    page = workspace(client, record.project_code)
+    one = {"field_id": FIELD_ID, "value": "", "base": ""}
+    base, before = body(client, record, {}), everything()
+    for cells, code in (([one, {**one, "value": "{}"}], "SAVE_ALL_DUPLICATE_CELL"), ([{"field_id": FIELD_ID, "base": ""}], "SOLAR_DRAFT_EXPLICIT_VALUE_REQUIRED")):
+        replies = [client.post(url, json={**base, "document_cells": cells}) for url in (URL, OUTCOME)]
+        assert [(r.status_code, r.json()["code"]) for r in replies] == [(422, code)] * 2 and "not_stored" not in replies[0].json()
+    assert page and everything() == before
+
+
 def test_a_project_closed_for_editing_answers_both_questions_with_the_same_refusal(client):
     """Access comes before the record: a project nobody may edit any more says so on both addresses."""
     record = project()
@@ -824,6 +919,23 @@ def test_a_change_of_a_scenario_not_in_use_is_known_although_the_project_version
     asked = client.post(OUTCOME, json=request).json()
     assert asked["state"] == "STORED" and asked["content_hash"] == request["content_hash"]
     assert client.post(URL, json=request).json()["replayed"] is True and everything() == after
+
+
+def test_a_change_in_a_scenario_that_is_not_in_use_leaves_the_results_up_to_date_and_a_change_in_use_does_not(client):
+    """The figures on the page belong to the case that was run. Another case does not make them older; the versions of that case still guard it."""
+    from tests.run_clone_csrf import post_valid_csrf
+    record = project()
+    scenario(client, record, "Case")
+    page = workspace(client, record.project_code)["workbook"]
+    post_valid_csrf(client, "/v2/workbook/run", headers={"HX-Request": "true"}, data={
+        "project": record.project_code, "workbook_version": page["version"], "content_hash": page["composite_hash"], "scenario_id": page["scenario_id"] or ""})
+    state = lambda: workspace(client, record.project_code)["freshness"]["state"]  # noqa: E731
+    assert state() == "CURRENT"
+    old = body(client, record, documents(client, record, "scenarios"))
+    assert client.post(URL, json=old).json()["run_state"] == state() == "CURRENT"
+    late = client.post(URL, json={**old, "request_id": "b2-" + uuid.uuid4().hex[:16]})
+    assert late.status_code == 409 and late.json()["reload"] is True              # the version of the scenario itself still refuses an older page
+    assert client.post(URL, json=body(client, record, documents(client, record, "capacity"))).json()["run_state"] == state() == "STALE"
 
 
 def test_asking_what_became_of_a_save_needs_the_same_request_token_and_owner_and_never_writes(client):

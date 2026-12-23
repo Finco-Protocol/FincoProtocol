@@ -400,23 +400,20 @@ def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -
         conn.close()
 
 
-def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
-    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted.
-
-    A request that was stored before is answered from its record first: what it stored does not depend on switches, versions or
-    rules that changed since. Only a request without a record goes through them (and is looked up once more under the write lock)."""
-    prior = recorded_outcome(project_record=project_record, user_id=user_id, data=data)
-    if prior is not None:
-        return prior
-    from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
+def _still_open(project_record: Any, data: SaveAllInput) -> Any:
+    """The rules that can be closed or changed while a request is under way. The Storage refusal is given back, the others are raised."""
     from app.workbook import bess_config
-    from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
-
     storage_refusal = bess_config.storage_edit_refusal(project_record)
     if storage_refusal is None:
         _capex_project_allows(project_record)
         _opex_project_allows(project_record)
     _check_workbook_version(data.workbook_version)
+    return storage_refusal
+
+
+def _checked_before_the_lock(project_record: Any, data: SaveAllInput) -> tuple[Any, ...]:
+    """Everything that is checked without the write lock: rules, shape and the reading of the documents. Reads only."""
+    _still_open(project_record, data)
     parsed_lines = _validate_shape(data)
     documents = read_documents(project_record, data.workspace_documents)
     from app.workbook import solar_financing_draft as solar
@@ -428,9 +425,6 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         except (solar.SolarDraftError, SolarReviewError) as exc:
             raise SaveAllInvalid(str(exc), exc.code, {"section": "financing", "field_id": solar.FIELD_ID}) from exc
 
-    project_id: str = project_record.project_id
-    body = data.canonical_body()
-    body_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
     counts = {"cells": len(data.cells), "contracts": 1 if data.contracts_json is not None else 0, "cost_lines": len(data.cost_lines)}
     if solar_text is not None:
         counts["solar_financing_draft"] = 1
@@ -452,17 +446,48 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         except ValueError as exc:
             raise SaveAllInvalid(f"The Equity & SHL document is not valid JSON: {exc}", "EQUITY_SHL_INVALID_JSON", {"section": "equity_shl"}) from exc
 
+    return parsed_lines, documents, solar_text, equity_config, counts
+
+
+def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
+    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted.
+
+    A request that was stored before is answered from its record first: what it stored does not depend on switches, versions or
+    rules that changed since. Only a request without a record goes through them, and its record is looked up once more under the
+    write lock. That also holds for a refusal before the lock: the same request may have been stored in the meantime by another worker
+    that read the earlier rules. ``not_stored`` is set on a refusal only after that last look."""
+    prior = recorded_outcome(project_record=project_record, user_id=user_id, data=data)
+    if prior is not None:
+        return prior
+    from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
+    from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
+    from app.workbook import solar_financing_draft as solar
+    try:
+        parsed_lines, documents, solar_text, equity_config, counts = _checked_before_the_lock(project_record, data)
+    except Exception as exc:
+        prior = recorded_outcome(project_record=project_record, user_id=user_id, data=data)
+        if prior is not None:
+            return prior
+        exc.not_stored = True
+        raise
+    project_id: str = project_record.project_id
+    body_sha = hashlib.sha256(data.canonical_body().encode("utf-8")).hexdigest()
+
     conn = get_connection()
     conn.execute("BEGIN EXCLUSIVE")
     cur = conn.cursor()
     parts = _Parts(cur)
     scope = Scope(cur=cur, record=project_record, owner=user_id)
+    looked = False
     try:
         prior = _recorded(cur, user_id, project_id, data, body_sha)
         if prior is not None:
             conn.execute("ROLLBACK")          # read-only replay: nothing to commit
             return prior
+        looked = True
 
+        # Read again here, so that nothing is stored under a rule that was closed after the first check.
+        storage_refusal = _still_open(project_record, data)
         if storage_refusal:
             raise SaveAllInvalid(storage_refusal.message, storage_refusal.code)
 
@@ -707,11 +732,13 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
              json.dumps({"content_hash": new_hash, "counts": counts, "scenario_id": data.scenario_id}, sort_keys=True), _now_utc().isoformat()))
         conn.execute("COMMIT")
         return SaveAllResult(content_hash=new_hash, counts=counts, scenario_id=data.scenario_id)
-    except Exception:
+    except Exception as exc:
         try:
             conn.execute("ROLLBACK")
         except Exception:
             pass
+        if looked:
+            exc.not_stored = True
         raise
     finally:
         cur.close()
