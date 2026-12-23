@@ -191,6 +191,8 @@ def check_tax_fallback(browser, base):
         assert "not available in this project's input grid" in expect_text.inner_text()
         assert page.locator('[data-grid-section="tax-assumptions"]').count() == 0
         assert page.locator('[data-input-grid]').is_visible()
+        page.wait_for_load_state('networkidle')              # the page may read the inputs again: its answer is still being made here
         assert not errors, errors
     finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
