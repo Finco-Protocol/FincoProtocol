@@ -345,3 +345,28 @@ def test_new_projects_start_with_the_present_method_until_that_is_decided(opened
     monkeypatch.setattr(methods, "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", True)
     then = react_bess._starting_contract(snapshot)["configuration"]
     assert (then["settlement_policy"], then["end"]) == (SETTLE_THROUGH_PERIOD_END_DAY, "2034-07-01T00:00:00Z")
+
+
+@pytest.mark.usefixtures("stage3_artifacts")
+@pytest.mark.parametrize("included", [False, True], ids=["earlier-hours", "last-day-included"])
+@pytest.mark.parametrize("arm", ["v10", "v11"])
+def test_a_battery_run_is_the_same_with_the_native_kernels(opened, monkeypatch, included, arm):
+    """The hours come from Python in both; what the kernels calculate from them must not differ in one bit."""
+    from financial_engine.native_v10.config import NativeConfig
+    from financial_engine.native_v11.config import Stage3Config
+    from tests.native_v10_support import evidence_of
+    from tests.test_finco39_dated_native_parity import _run_production_arm
+    from tests.test_m7_bess_canonical_finance import candidate
+    project, raw = candidate(monkeypatch)
+    if included:
+        project = bess_config.apply_config(project, bess_config.with_last_day(json.dumps(raw)))
+    off10, off11 = NativeConfig(mode="off"), Stage3Config(mode="off")
+    v10, v11 = (NativeConfig(mode="candidate", stage2_experimental=True), off11) if arm == "v10" else (off10, Stage3Config(mode="candidate"))
+    python, before10, before11 = _run_production_arm(project, "storage", off10, off11)
+    native, used10, used11 = _run_production_arm(project, "storage", v10, v11)
+    assert before10["native_solves"] == before11["native_models"] == 0
+    assert (used10["native_solves"] if arm == "v10" else used11["native_models"]) > 0, (used10, used11)
+    assert evidence_of(native) == evidence_of(python)
+    notes = [n for e in python.g2c_result.financing_result.project_model_result.provenance.derivation_evidence for n in e.notes if "bess_native_hourly_v1" in n]
+    hours = {r["period_index"]: r["hours"] for r in map(json.loads, notes)}.values()
+    assert sum(hours) == (731 if included else 730) * 24
