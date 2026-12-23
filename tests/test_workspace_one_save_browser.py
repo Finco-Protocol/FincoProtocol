@@ -506,6 +506,14 @@ def test_a_plan_of_a_cost_no_longer_used_is_removed_by_the_one_save_after_the_us
     assert "no longer used" in page.locator("[data-wf-dialog]").inner_text() and seen == [] and stored(record) == before
     page.get_by_role("button", name="Remove with the next Save").click()
     assert seen == []                                                          # agreeing stores nothing by itself
+    stage_plan(page, "FRONT_LOADED")                                           # the plan is taken back: the agreement goes with it
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved === '1'")
+    stage_plan(page, "BACK_LOADED")
+    page.wait_for_function("() => document.querySelector('[data-frame-header]').dataset.unsaved !== '1'")
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-wf-dialog]").wait_for()
+    assert seen == [] and stored(record) == before
+    page.get_by_role("button", name="Remove with the next Save").click()
     page.locator("[data-frame-save]").click()
     status(page, "Saved. Not run yet")
     nothing_left(page)

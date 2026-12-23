@@ -135,10 +135,10 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
   const editable = (key: string) => Boolean(data?.items.some(i => i.item_key === key) && !readOnly);
   const problems = data ? keys.flatMap(key => rowProblems(state.draft[key] ?? emptyProfileRow(), data.months, data.shapes).map(message => ({ key, message }))) : [];
   const orphans = data ? [...new Set([...Object.keys(data.saved.rows), ...Object.keys(state.draft).filter(k => state.draft[k]?.shape)])].filter(k => !keys.includes(k)) : [];
-  const orphanKey = JSON.stringify([project, orphans]);
+  const orphanKey = JSON.stringify([project, orphans.map(k => [k, data?.saved.rows[k] ?? null])]);
   const [agreed, setAgreed] = useState("");
   const orphansAgreed = agreed === orphanKey;
-  useEffect(() => { if (data && !orphans.length) setAgreed(""); }, [data, orphans.length]);      // agreed once, for one Save
+  useEffect(() => { if (!dirtyCount) setAgreed(""); }, [dirtyCount]);      // agreed for these changes only: saved, taken back or discarded, it is asked again
   const change = (key: string, patch: Partial<ProfileDraftRow>) => {
     if (!editable(key)) return;
     previewAbort.current?.abort(); ++previewTicket.current;
@@ -229,7 +229,12 @@ function useController(project: string, reloadKey = 0, onSaved?: () => void) {
       submitted.current = null;
       if (outcome.moved !== undefined) {      // the one Save: nothing was stored, and the draft goes on from the saved plan if that is still the same
         update(v => ({ ...v, busy: "", status: { tone: "error", text: outcome.message } }));
-        const now = await load();              // also tells whether the plan may still travel with the others
+        if (!outcome.moved) {                 // only whether the plan may still travel with the others; the draft and its version stay as they are
+          const next = await fetchCapexProfiles(submission.project).catch(() => null);
+          if (next?.ok) update(v => (v.data && scopeOf(v.data) === scopeOf(next) && v.data.save.content_hash === next.save.content_hash ? { ...v, data: next } : v));
+          return;
+        }
+        const now = await load();
         if (now && scopeOf(now) === submission.scope && sameProfileDocument(now.saved.rows, baseline.saved.rows)) update(v => ({ ...v, baseline: now, stale: "", plan: null }));
         return;
       }
