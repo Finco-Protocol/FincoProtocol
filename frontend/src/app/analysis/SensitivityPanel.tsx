@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
 import { fetchSensitivityCatalog, runMatrix, runStrip } from "./analysisApi";
+import { AgreedLoanPanel } from "./AgreedLoanPanel";
 import { DebtBasisNote, MatrixLoanTable, TREATMENT_COLUMNS, treatmentCells } from "./LoanInCases";
 import { TierNote, downloadCsv, copyTsv } from "./shared";
 import type { AdapterFailure, DriverInfo, MatrixResult, SensitivityCatalog, StripResult } from "./types";
@@ -98,6 +99,8 @@ export function SensitivityPanel({ project, workbookHash }: { project: string; w
   const outdated = Boolean(active && workbookHash && !workbookHash.startsWith(active.basis_hash));
 
   return (
+    <>
+    {catalog.agreed_loan && <AgreedLoanPanel key={project} project={project} />}
     <section className="rx-card rcm-analysis" data-sensitivity-panel="true" aria-labelledby="rcm-sens-title">
       <h2 id="rcm-sens-title">Sensitivity analysis <span className="rcm-badge" data-ephemeral-badge="true">NOT A RUN · NOT SAVED</span></h2>
       <TierNote vertical={catalog.vertical} />
@@ -189,6 +192,7 @@ export function SensitivityPanel({ project, workbookHash }: { project: string; w
         </div>
       )}
     </section>
+    </>
   );
 }
 

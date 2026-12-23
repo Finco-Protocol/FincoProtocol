@@ -13,6 +13,7 @@ TERMINAL_CASH_ACTIVATION_ENABLED = False      # cash kept for coming payments
 DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three IRRs
 BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation; a Run also needs financial_engine/bess_calendar.py connected
 BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery plan; a separate decision, needs the one above
+AGREED_LOAN_STRESS_ACTIVATION_ENABLED = False # the loan of a saved Run under other prices or costs; an analysis, never part of a Run
 
 _TERMINAL_CASH_TECHNOLOGIES = frozenset({"solar", "wind", "generic solar reference", "generic wind reference"})
 
@@ -37,6 +38,11 @@ def return_dates_policy():
     return ReturnDatesPolicy()
 
 
+def agreed_loan_stress_available(project_type: Any) -> bool:
+    """Whether the agreed-loan analysis is offered for this project. It changes no Run, so it is not part of any identity."""
+    return AGREED_LOAN_STRESS_ACTIVATION_ENABLED and _covers(project_type)
+
+
 def identity_methods(scalar_snapshot: Mapping[str, Any]) -> dict[str, str]:
     """Method ids that belong to the input identity of a workbook; empty while every method is the present one."""
     policy = terminal_cash_policy(scalar_snapshot.get("project_type"))
@@ -48,5 +54,5 @@ def identity_methods(scalar_snapshot: Mapping[str, Any]) -> dict[str, str]:
 
 
 __all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED", "BESS_CALENDAR_V2_ACTIVATION_ENABLED",
-           "BESS_CALENDAR_V2_FOR_NEW_PROJECTS",
+           "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", "agreed_loan_stress_available",
            "identity_methods", "return_dates_policy", "terminal_cash_policy"]

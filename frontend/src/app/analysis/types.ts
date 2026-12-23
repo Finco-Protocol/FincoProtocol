@@ -13,6 +13,8 @@ export interface MetricInfo { key: string; label: string; unit: string; fmt: str
 
 export interface SensitivityCatalog {
   ok: true;
+  /** Present only when the server offers the agreed-loan analysis for this project. */
+  agreed_loan?: true;
   vertical: VerticalInfo;
   drivers: DriverInfo[];
   metrics: MetricInfo[];
@@ -115,3 +117,28 @@ export interface GoalSeekApplied {
 
 /** A typed refusal from any adapter: nothing was written unless `code` is an UNKNOWN outcome. */
 export interface AdapterFailure { ok: false; code: string; message?: string; status: number }
+
+/** The loan of one saved Run under other prices or costs. Every figure and sentence is the server's text. */
+export interface AgreedLoanChoices {
+  ok: true;
+  runs: { history_id: string; ran_at: string; scenario: string }[];
+  drivers: { key: string; label: string; default_levels: number[] }[];
+  limits: { max_cases: number; max_change_pct: number };
+  assumptions: string[];
+}
+
+export interface AgreedLoanResult {
+  ok: true;
+  run: { history_id: string; ran_at: string; scenario: string; evidence_digest: string };
+  driver: { key: string; label: string };
+  levels: number[];
+  result: { method: string };
+  result_digest: string;
+  view: {
+    loan: [string, string][];
+    cases: { name: string; ok: boolean; complete: boolean; outcome: string; message: string | null }[];
+    rows: { key: string; label: string; values: string[] }[];
+    period_columns: string[];
+    periods: string[][][];
+  };
+}

@@ -152,6 +152,9 @@ def _locked_inputs(base_inputs, changed_inputs):
     """The Run's own inputs with revenue and operating cost replaced. Any other difference is refused."""
     if changed_inputs is None:
         return base_inputs
+    for f in dataclasses.fields(base_inputs):
+        if f.name not in ("revenue", "opex") and getattr(base_inputs, f.name) != getattr(changed_inputs, f.name):
+            _refuse("AGREED_LOAN_CHANGE_NOT_SUPPORTED", f"{f.name} also differs; only price and operating cost may change")
     return dataclasses.replace(base_inputs, revenue=changed_inputs.revenue, opex=changed_inputs.opex)
 
 

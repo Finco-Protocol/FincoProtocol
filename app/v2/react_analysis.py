@@ -99,8 +99,9 @@ async def react_sensitivity_catalog(request: Request, project: str):
     from app.v2.sensitivity_matrix_projection import GRID_SIZES, MAX_CELLS, drivers_for, supported_metrics
 
     metrics = supported_metrics()
+    from app.workbook.calculation_methods import agreed_loan_stress_available
     return _json({
-        "ok": True, "vertical": _vertical_json(record),
+        "ok": True, "vertical": _vertical_json(record), **({"agreed_loan": True} if agreed_loan_stress_available(record.project_type) else {}),
         "drivers": [_driver_json(d) for d in drivers_for(vertical)],
         "metrics": metrics, "strip_columns": [k for k in STRIP_COLUMNS if any(m["key"] == k for m in metrics)],
         "limits": {"strip_points": 5, "grid_sizes": list(GRID_SIZES), "max_cells": MAX_CELLS,
@@ -403,3 +404,8 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
     return value
+
+
+from app.v2.react_agreed_loan import router as _agreed_loan_router  # noqa: E402 - it reads this module's helpers
+
+router.include_router(_agreed_loan_router)

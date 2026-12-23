@@ -2,7 +2,7 @@
 // (a custom header a cross-site page cannot send without a CORS preflight).  The single write — Goal Seek Apply — is a JSON POST
 // with a signed, project-bound token.  Nothing here retries: a busy or ambiguous outcome is shown and the user decides.
 import type {
-  AdapterFailure, GoalSeekApplied, GoalSeekApplyBinding, GoalSeekCatalog, GoalSeekPreview, GoalSeekTargets, MatrixResult, SensitivityCatalog, StripResult, TornadoResult,
+  AdapterFailure, AgreedLoanChoices, AgreedLoanResult, GoalSeekApplied, GoalSeekApplyBinding, GoalSeekCatalog, GoalSeekPreview, GoalSeekTargets, MatrixResult, SensitivityCatalog, StripResult, TornadoResult,
 } from "./types";
 
 const BASE = "/v2/model-react/analysis";
@@ -32,6 +32,30 @@ export const fetchSensitivityCatalog = (project: string) =>
 
 export const runStrip = (a: { project: string; driver: string; levels: string; scenarioId: string }, signal?: AbortSignal) =>
   read<StripResult>(`${BASE}/sensitivity/strip?${q({ project: a.project, driver: a.driver, levels: a.levels, scenario_id: a.scenarioId })}`, signal);
+
+const agreedLoanQuery = (a: { project: string; run: string; driver: string; levels: string }) => q({ ...a });
+
+export const fetchAgreedLoanChoices = (project: string) => read<AgreedLoanChoices>(`${BASE}/agreed-loan/runs?${q({ project })}`);
+
+export const runAgreedLoan = (a: { project: string; run: string; driver: string; levels: string }, signal?: AbortSignal) =>
+  read<AgreedLoanResult>(`${BASE}/agreed-loan?${agreedLoanQuery(a)}`, signal);
+
+/** The same request as an Excel file. The server calculates it again and its digest must be the one on the screen. */
+export async function downloadAgreedLoan(a: { project: string; run: string; driver: string; levels: string }, digest: string): Promise<string | null> {
+  const response = await fetch(`${BASE}/agreed-loan/export?${agreedLoanQuery(a)}`, { credentials: "same-origin", headers: HEADERS }).catch(() => null);
+  if (!response) return "The FINCO Model server is unreachable. No file was made.";
+  if (!response.ok) return ((await response.json().catch(() => null)) as { message?: string } | null)?.message ?? "The file could not be made.";
+  if (response.headers.get("x-finco-result-digest") !== digest) return "The result has changed since it was shown. Calculate again, then download.";
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "agreed-loan.xlsx";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return null;
+}
 
 export const runTornado = (project: string, signal?: AbortSignal) => read<TornadoResult>(`${BASE}/sensitivity/tornado?${q({ project })}`, signal);
 
