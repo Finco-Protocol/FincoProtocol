@@ -230,6 +230,62 @@ def test_a_changed_case_agrees_with_an_independent_replay(name, driver, level):
             (mine["cfads"], mine["owed"], mine["reserve"], mine["used"], mine["held"], mine["loan"], mine["owners"], mine["equity"]), abs=1e-5)
 
 
+def _bullet(project, **change):
+    from finco_core.inputs._models import SHLRepaymentMethod
+    return _fin(project, share_capital_keur=7000.0, clean_shl_repayment_method=SHLRepaymentMethod.BULLET, **change)
+
+
+@pytest.mark.parametrize("level,late", [(-5.0, False), (-10.0, True), (-25.0, True)])
+@pytest.mark.parametrize("maturity", [40, 44])
+def test_a_short_shareholder_loan_is_repaid_before_anything_goes_to_equity(maturity, level, late):
+    """One repayment date. What is missing on it is repaid from the next cash, and only then equity is paid. No cash disappears."""
+    clean = run_clean_production(_bullet(pf.create_generic_solar_reference(), shl_maturity_period_index=maturity), project_type="solar")
+    run, inputs = clean.g2c_result, clean.project_inputs
+    require_run_reproduced(run_agreed_loan_case(run, inputs), run)
+    case = run_agreed_loan_case(run, inputs, changed_inputs=changed_inputs(inputs, "price", level))
+    owners = [o for o in case.owners if not o.is_construction]
+    for r, o in zip(case.rows, owners, strict=True):
+        assert o.loan_interest_received_keur + o.loan_principal_received_keur + o.distribution_keur == pytest.approx(r.available_to_owners_keur)
+        assert o.period_index < maturity or o.loan_closing_keur == 0 or o.distribution_keur == 0
+    before = {p.period_index: p.ebitda_keur for p in run.financing_result.project_model_result.periods}
+    own = replay(run, inputs, {row[0]: row[2] - row[3] - before[row[0]] for row in case.operating}, bullet=maturity)
+    for r, o, mine in zip(case.rows, owners, own, strict=True):
+        assert (r.cfads_keur, r.overdue_closing_keur, o.loan_closing_keur, o.distribution_keur) == pytest.approx(
+            (mine["cfads"], mine["owed"], mine["loan"], mine["equity"]), abs=1e-5)
+    if late:
+        assert case.owner_loan_late_keur > 1 and "OWNER_LOAN" in case.problems and not case.is_complete
+
+
+def test_a_run_whose_own_shareholder_loan_is_short_is_refused():
+    clean = run_clean_production(_bullet(pf.create_generic_solar_reference(), shl_maturity_period_index=36), project_type="solar")
+    with pytest.raises(AgreedLoanError, match="AGREED_LOAN_OWNER_LOAN_SHORT_IN_RUN"):
+        run_agreed_loan_case(clean.g2c_result, clean.project_inputs)
+
+
+def test_two_loans_in_a_whole_project_share_what_there_is():
+    run, inputs = _run("solar-two-loans-grace-fees")
+    case = run_agreed_loan_case(run, inputs, changed_inputs=changed_inputs(inputs, "price", -88.0))
+    short = [r for r in case.rows if r.unpaid_this_period_keur > 0]
+    assert short and case.problems[0] == "BANK_LOAN"
+    seen = 0
+    for r in short:
+        for due, paid in (("interest_due_keur", "interest_paid_keur"), ("principal_due_keur", "principal_paid_keur")):
+            parts = [(getattr(f, due), getattr(f, paid)) for f in r.facilities if getattr(f, due) > 0]
+            if len(parts) == 2:
+                assert parts[0][1] / parts[0][0] == pytest.approx(parts[1][1] / parts[1][0])
+                seen += 0 < parts[0][1] < parts[0][0]
+    assert seen
+
+
+def test_cash_that_exactly_covers_what_is_due_pays_it():
+    rng = random.Random(5)
+    for _ in range(3000):
+        loans = [AgreedFacility(f"L{n}", p, (1,), (i,), (p,)) for n in range(rng.randint(1, 3))
+                 for i, p in [(rng.uniform(1, 900), rng.uniform(1, 4000))]]
+        cash = sum(f.interest_due_keur[0] + f.principal_due_keur[0] for f in loans)
+        assert outcome_of(pay_agreed_loan([CashPeriod(1, date(2030, 6, 30), cash, 0.0)], loans)) is LoanOutcome.PAID_ON_TIME
+
+
 def test_the_loan_stays_as_agreed_and_the_run_is_not_changed():
     run, inputs = _run("solar")
     senior = run.financing_result.project_model_result.senior_debt

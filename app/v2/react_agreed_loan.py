@@ -24,6 +24,8 @@ ASSUMPTIONS = (
     "The reserve pays only the bank. It is not released to the owners while the bank is owed anything.",
     "Late amounts carry no interest and no penalty. This is an assumption of this analysis, not a term of the loan.",
     "The owners do not add money. They receive nothing while something is owed, the reserve is short or cover is below the payout limit.",
+    "A shareholder loan that is short on its repayment date is repaid from later cash before anything is paid to equity.",
+    "Loan interest is deducted from tax in the period in which it is due, also when it is paid late or not at all.",
     "Cover (DSCR) is the cash of the period divided by what is due in it, whether or not it was paid.",
 )
 
@@ -46,16 +48,19 @@ async def react_agreed_loan_runs(request: Request, project: str):
     if refused is not None:
         return refused
     from app.persistence.run_history_repository import RunHistoryError, get_run_history
-    from app.services.agreed_loan_service import DRIVERS, MAX_CASES, MAX_CHANGE_PCT
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services.agreed_loan_service import DRIVERS, MAX_CASES, MAX_CHANGE_PCT, inputs_are_kept
     from app.v2.react_analysis import _fail, _json
 
     try:
         entries = get_run_history(owner, record.project_id, limit=RUN_LIMIT)
+        ws = get_workspace_state(user_id=owner, project_id=record.project_id)
     except RunHistoryError:
         return _fail(422, "RUN_HISTORY_UNAVAILABLE", "The saved Runs of this project cannot be read.")
     return _json({
         "ok": True,
-        "runs": [{"history_id": e.history_id, "ran_at": e.ran_at, "scenario": e.active_scenario_name or "Base Case"} for e in entries],
+        "runs": [{"history_id": e.history_id, "ran_at": e.ran_at, "scenario": e.active_scenario_name or "Base Case",
+                  "usable": ws is not None and inputs_are_kept(ws, owner, e)} for e in entries],
         "drivers": [{"key": k, "label": d["label"], "default_levels": list(d["levels"])} for k, d in DRIVERS.items()],
         "limits": {"max_cases": MAX_CASES, "max_change_pct": MAX_CHANGE_PCT}, "assumptions": list(ASSUMPTIONS),
     })

@@ -48,7 +48,7 @@ def test_the_panel_shows_the_figures_of_the_server_and_the_file_has_the_same(liv
     view = body["view"]
     for row in view["rows"]:
         assert panel.locator(f"[data-agreed-loan-row='{row['key']}'] td").all_inner_texts() == row["values"]
-    assert "Failed case." in panel.locator("[data-agreed-loan-outcome='2']").inner_text()
+    assert "Failed case: bank loan paid late or not fully." in panel.locator("[data-agreed-loan-outcome='2']").inner_text()
     assert "Failed case." not in panel.locator("[data-agreed-loan-outcome='0']").inner_text()
     assert panel.locator("[data-agreed-loan-periods='true'] tbody tr").count() == len(view["periods"][2])
     assert "AGREED_LOAN_STRESS_V1" in panel.inner_text()

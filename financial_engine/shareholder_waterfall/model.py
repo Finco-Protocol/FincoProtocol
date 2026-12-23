@@ -459,74 +459,6 @@ def _require_interest_not_displaced(da_info, gate_info, gross_by_idx, cash_inter
                 f"period {idx}; the loan terms do not allow it to be added to the loan")
 
 
-def shl_input_for_waterfall(
-    project_inputs: ProjectInputs, model_result: ProjectModelResult, financing: ProjectFinancingResult,
-    senior_last_period_index: int | None,
-) -> object | None:
-    """The shareholder-loan terms and dated draws that the cash waterfall settles; ``None`` when there are none."""
-    dynamic_limitation = getattr(
-        project_inputs.tax, "interest_limitation_policy", None
-    )
-    shl_model_input = (
-        financing.shareholder_loan_model_input
-        if dynamic_limitation is not None and dynamic_limitation.enabled
-        else None
-    )
-    if shl_model_input is None:
-        shl_model_input = _build_shareholder_loan_model_input_from_project_inputs(
-            project_inputs,
-            model_result.periods,
-            senior_debt_maturity_period_index=senior_last_period_index,
-        )
-        _fin_shl_in = getattr(financing, "shareholder_loan_model_input", None)
-        if (shl_model_input is not None and _fin_shl_in is not None
-                and getattr(_fin_shl_in, "construction_periods_override", None) is not None):
-            # D-6 OD-1 B: one dated SHL construction contract. The financing authority's model input carries
-            # the draw schedule of its LAST SOLVER ITERATE; after convergence the authority rebuilds the
-            # final dated draws from the converged SHL principal and books them as the per-period sponsor
-            # SHL cash contributions of its construction funding (verbatim pass-through), from which it
-            # also accrues its construction PIK. Bind the waterfall to those FINAL draws (same periods,
-            # day-count fractions and end dates), so the SHL schedule, the construction funding / balance
-            # sheet and the dated PIK share one principal - no solver residual, no rescaling, no plug.
-            _override = tuple(_fin_shl_in.construction_periods_override)
-            _post = _fin_shl_in.post_construction_principal_contribution_keur
-            _funding_rows = tuple(getattr(getattr(financing, "construction_funding", None), "periods", ()) or ())
-            _tail = _override[len(_funding_rows):]
-            if len(_funding_rows) > len(_override) or any(row.draw_keur != 0.0 for row in _tail):
-                # Never fall back silently to the solver-iterate draws.
-                raise ValueError(
-                    "WATERFALL_SHL_FINAL_DRAWS_UNBINDABLE: construction funding has "
-                    f"{len(_funding_rows)} period(s) for {len(_override)} SHL construction period(s)")
-            # Final draws: the funding contributions, then the authority's explicit zero tail (PR9 typed
-            # periods beyond the funded construction rows carry 0.0 draws).
-            _final_draws = tuple(float(r.sponsor_shl_cash_contribution_keur) for r in _funding_rows) + tuple(
-                0.0 for _ in _tail)
-            _override = tuple(dataclasses.replace(row, draw_keur=draw)
-                              for row, draw in zip(_override, _final_draws))
-            from finco_core.inputs._models import SponsorFundingTimingPolicy as _TimingPolicy
-            if (_fin_shl_in.construction_period_end_dates_override is not None
-                    and getattr(project_inputs.financing, "sponsor_funding_timing_policy", None)
-                    == _TimingPolicy.PRO_RATA_CONSTRUCTION):
-                # Typed PRO_RATA: the authority's final post-construction principal, same expression over
-                # the same final draws (whatever its last iterate held).
-                _post = max(0.0, financing.derived_shl_cash_principal_keur - sum(_final_draws))
-            else:
-                _post = 0.0          # every other path: the authority's final post-construction principal
-            shl_model_input = dataclasses.replace(
-                shl_model_input,
-                construction_periods_override=_override,
-                construction_period_end_dates_override=_fin_shl_in.construction_period_end_dates_override,
-                post_construction_principal_contribution_keur=_post,
-            )
-    if shl_model_input is not None:
-        if abs(shl_model_input.initial_principal_keur - financing.derived_shl_cash_principal_keur) > 1e-4:
-            shl_model_input = dataclasses.replace(
-                shl_model_input,
-                initial_principal_keur=financing.derived_shl_cash_principal_keur,
-            )
-    return shl_model_input
-
-
 def run_project_shareholder_waterfall_model(
     project_inputs: ProjectInputs,
     *,
@@ -1104,8 +1036,66 @@ def run_project_shareholder_waterfall_model(
         shl_repayment_mode: ShlRepaymentMode | None = None
         gated_shl_schedule = None
         if has_shl:
-            shl_model_input = shl_input_for_waterfall(project_inputs, model_result, financing, senior_last_period_index)
+            dynamic_limitation = getattr(
+                project_inputs.tax, "interest_limitation_policy", None
+            )
+            shl_model_input = (
+                financing.shareholder_loan_model_input
+                if dynamic_limitation is not None and dynamic_limitation.enabled
+                else None
+            )
+            if shl_model_input is None:
+                shl_model_input = _build_shareholder_loan_model_input_from_project_inputs(
+                    project_inputs,
+                    model_result.periods,
+                    senior_debt_maturity_period_index=senior_last_period_index,
+                )
+                _fin_shl_in = getattr(financing, "shareholder_loan_model_input", None)
+                if (shl_model_input is not None and _fin_shl_in is not None
+                        and getattr(_fin_shl_in, "construction_periods_override", None) is not None):
+                    # D-6 OD-1 B: one dated SHL construction contract. The financing authority's model input carries
+                    # the draw schedule of its LAST SOLVER ITERATE; after convergence the authority rebuilds the
+                    # final dated draws from the converged SHL principal and books them as the per-period sponsor
+                    # SHL cash contributions of its construction funding (verbatim pass-through), from which it
+                    # also accrues its construction PIK. Bind the waterfall to those FINAL draws (same periods,
+                    # day-count fractions and end dates), so the SHL schedule, the construction funding / balance
+                    # sheet and the dated PIK share one principal - no solver residual, no rescaling, no plug.
+                    _override = tuple(_fin_shl_in.construction_periods_override)
+                    _post = _fin_shl_in.post_construction_principal_contribution_keur
+                    _funding_rows = tuple(getattr(getattr(financing, "construction_funding", None), "periods", ()) or ())
+                    _tail = _override[len(_funding_rows):]
+                    if len(_funding_rows) > len(_override) or any(row.draw_keur != 0.0 for row in _tail):
+                        # Never fall back silently to the solver-iterate draws.
+                        raise ValueError(
+                            "WATERFALL_SHL_FINAL_DRAWS_UNBINDABLE: construction funding has "
+                            f"{len(_funding_rows)} period(s) for {len(_override)} SHL construction period(s)")
+                    # Final draws: the funding contributions, then the authority's explicit zero tail (PR9 typed
+                    # periods beyond the funded construction rows carry 0.0 draws).
+                    _final_draws = tuple(float(r.sponsor_shl_cash_contribution_keur) for r in _funding_rows) + tuple(
+                        0.0 for _ in _tail)
+                    _override = tuple(dataclasses.replace(row, draw_keur=draw)
+                                      for row, draw in zip(_override, _final_draws))
+                    from finco_core.inputs._models import SponsorFundingTimingPolicy as _TimingPolicy
+                    if (_fin_shl_in.construction_period_end_dates_override is not None
+                            and getattr(project_inputs.financing, "sponsor_funding_timing_policy", None)
+                            == _TimingPolicy.PRO_RATA_CONSTRUCTION):
+                        # Typed PRO_RATA: the authority's final post-construction principal, same expression over
+                        # the same final draws (whatever its last iterate held).
+                        _post = max(0.0, financing.derived_shl_cash_principal_keur - sum(_final_draws))
+                    else:
+                        _post = 0.0          # every other path: the authority's final post-construction principal
+                    shl_model_input = dataclasses.replace(
+                        shl_model_input,
+                        construction_periods_override=_override,
+                        construction_period_end_dates_override=_fin_shl_in.construction_period_end_dates_override,
+                        post_construction_principal_contribution_keur=_post,
+                    )
             if shl_model_input is not None:
+                if abs(shl_model_input.initial_principal_keur - financing.derived_shl_cash_principal_keur) > 1e-4:
+                    shl_model_input = dataclasses.replace(
+                        shl_model_input,
+                        initial_principal_keur=financing.derived_shl_cash_principal_keur,
+                    )
                 shl_maturity_idx = shl_model_input.maturity_period_index
                 shl_repayment_mode = shl_model_input.repayment_mode
 

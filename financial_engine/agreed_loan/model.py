@@ -19,6 +19,7 @@ from financial_engine.agreed_loan.contracts import (
     CashPeriod,
     LoanOutcome,
 )
+from financial_engine.agreed_loan.owner_loan import owner_loan_of_run, repay_late_balance
 from financial_engine.agreed_loan.waterfall import outcome_of, pay_agreed_loan
 
 ZERO_CHANGE_TOLERANCE_KEUR = 1e-6
@@ -39,7 +40,6 @@ class OwnerPeriod:
     loan_principal_received_keur: float
     loan_closing_keur: float
     distribution_keur: float
-    kept_for_unpaid_owner_loan_keur: float
 
 
 @dataclass(frozen=True)
@@ -64,13 +64,18 @@ class AgreedLoanCase:
     operating_shortfall_at_end_keur: float
     reserve_used_keur: float
     tax_after_last_period_keur: float
-    owner_loan_unpaid_keur: float
+    owner_loan_late_keur: float                # what the shareholder loan still owed on its own last date
+    owner_loan_unpaid_at_end_keur: float
     last_contracted_due_date: date | None
     settled_date: date | None                  # when nothing was owed any more, after the first late payment
-    is_complete: bool
+    problems: tuple[str, ...]                  # what stayed unpaid or was paid late: BANK_LOAN, OPERATION, TAX, OWNER_LOAN
     project_irr: float | None
     equity_irr: float | None
     sponsor_irr: float | None
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.problems
 
 
 def _refuse(code: str, detail: str) -> None:
@@ -172,8 +177,6 @@ def run_agreed_loan_case(run, base_inputs, *, changed_inputs=None, policy: Agree
     from financial_engine.inputs import CapitalisationGateEquityInput
     from financial_engine.orchestrator import _build_dynamic_interest_limitation_state, _merge_financing_tax_input
     from financial_engine.project_returns.model import _project_return
-    from financial_engine.shareholder_waterfall.model import shl_input_for_waterfall
-    from financial_engine.shl.contracts import ShlRepaymentMode
     from financial_engine.shl.production import compute_shareholder_loan_schedules
     from financial_engine.sponsor_returns.model import compute_gated_sponsor_return_metrics
     from financial_engine.tax.engine import calculate_tax
@@ -199,9 +202,11 @@ def run_agreed_loan_case(run, base_inputs, *, changed_inputs=None, policy: Agree
 
     owner_loan = None
     if financing.derived_shl_cash_principal_keur > 0.0:
-        owner_loan = shl_input_for_waterfall(base_inputs, model, financing, last_due)
+        owner_loan = owner_loan_of_run(base_inputs, model, financing, last_due)
         if owner_loan is None:
             _refuse("AGREED_LOAN_RUN_NOT_REPRODUCED", "the terms of the shareholder loan are missing")
+        if any(w.actual_shl_closing_balance_keur > _CLOSED for w in run.waterfall_periods if w.period_index == owner_loan.maturity_period_index):
+            _refuse("AGREED_LOAN_OWNER_LOAN_SHORT_IN_RUN", "the shareholder loan is not repaid by its date in the Run itself")
 
     tax_base = build_tax_contract_from_project_inputs(inputs, complete_financing_interest_will_be_injected=True)
     dynamic = getattr(tax_base.policy, "interest_limitation_policy", None)
@@ -230,8 +235,9 @@ def run_agreed_loan_case(run, base_inputs, *, changed_inputs=None, policy: Agree
         if owner_loan is None and equity_in is None:
             break
         to_owners = {r.period_index: r.available_to_owners_keur for r in rows}
-        new_schedule = None if owner_loan is None else compute_shareholder_loan_schedules(
-            periods, owner_loan, [to_owners.get(p.period_index, 0.0) for p in periods], diagnostics=None, enforce_maturity_residual=False)
+        new_schedule = None if owner_loan is None else repay_late_balance(compute_shareholder_loan_schedules(
+            periods, owner_loan, [to_owners.get(p.period_index, 0.0) for p in periods], diagnostics=None, enforce_maturity_residual=False),
+            owner_loan, to_owners)
         new_state = limitation(new_schedule, tax)
         moved = 0.0 if new_schedule is None else max(
             max(abs(a - b) for a, b in zip(getattr(schedule, n), getattr(new_schedule, n)))
@@ -247,32 +253,23 @@ def run_agreed_loan_case(run, base_inputs, *, changed_inputs=None, policy: Agree
     by_period = {} if schedule is None else {
         i: (gi, pr, cl) for i, gi, pr, cl in zip(schedule.period_indices, schedule.shl_cash_interest_keur, schedule.shl_principal_keur,
                                                  schedule.shl_closing_keur)}
-    bullet = owner_loan is not None and owner_loan.repayment_mode == ShlRepaymentMode.BULLET
     available = {r.period_index: r.available_to_owners_keur for r in rows}
     owners: list[OwnerPeriod] = []
-    kept, unpaid_owner_loan = 0.0, 0.0
-    owner_loan_failed = False
+    late_owner_loan = 0.0
     for w in run.waterfall_periods:
         if w.is_construction:
             owners.append(OwnerPeriod(
                 w.period_index, w.cashflow_date, True,
                 w.share_capital_contribution_keur + w.share_premium_contribution_keur + w.other_committed_equity_contribution_keur
-                + w.additional_equity_contribution_keur, w.shl_cash_contribution_keur, 0.0, 0.0, 0.0, 0.0, 0.0))
+                + w.additional_equity_contribution_keur, w.shl_cash_contribution_keur, 0.0, 0.0, 0.0, 0.0))
             continue
         interest, principal, closing = by_period.get(w.period_index, (0.0, 0.0, 0.0))
         rest = available[w.period_index] - interest - principal
         if rest < -_CLOSED:
             _refuse("AGREED_LOAN_CASH_NOT_CONSERVED", f"period {w.period_index}: the shareholder loan was paid more than was available")
-        rest = max(0.0, rest)
-        if owner_loan_failed:              # an owner loan that missed its only payment date has no agreed terms any more: the cash stays
-            kept, rest = kept + rest, 0.0
         if owner_loan is not None and w.period_index == owner_loan.maturity_period_index and closing > _CLOSED:
-            unpaid_owner_loan = closing
-            if bullet:
-                owner_loan_failed = True
-                if last_due is not None and last_due > w.period_index:
-                    _refuse("AGREED_LOAN_OWNER_LOAN_FAILS_FIRST", "the shareholder loan is not repaid on its date while the bank loan still runs")
-        owners.append(OwnerPeriod(w.period_index, w.cashflow_date, False, 0.0, 0.0, interest, principal, closing, rest, kept))
+            late_owner_loan = closing
+        owners.append(OwnerPeriod(w.period_index, w.cashflow_date, False, 0.0, 0.0, interest, principal, closing, max(0.0, rest)))
 
     dates = [o.cash_date for o in owners]
     equity = [o.distribution_keur - o.equity_paid_in_keur for o in owners]
@@ -303,9 +300,11 @@ def run_agreed_loan_case(run, base_inputs, *, changed_inputs=None, policy: Agree
         overdue_at_last_due_date_keur=at_last.overdue_closing_keur if at_last else 0.0, overdue_at_end_keur=rows[-1].overdue_closing_keur,
         operating_shortfall_at_end_keur=rows[-1].operating_shortfall_closing_keur,
         reserve_used_keur=sum(r.reserve_used_for_loan_keur for r in rows), tax_after_last_period_keur=late_tax,
-        owner_loan_unpaid_keur=unpaid_owner_loan, last_contracted_due_date=at_last.period_end if at_last else None, settled_date=settled,
-        is_complete=(not unpaid and all(r.operating_shortfall_closing_keur == 0.0 for r in rows) and unpaid_owner_loan == 0.0
-                     and abs(late_tax) <= _CLOSED),
+        owner_loan_late_keur=late_owner_loan,
+        owner_loan_unpaid_at_end_keur=owners[-1].loan_closing_keur if owners[-1].loan_closing_keur > _CLOSED else 0.0, last_contracted_due_date=at_last.period_end if at_last else None, settled_date=settled,
+        problems=tuple(name for name, found in (
+            ("BANK_LOAN", bool(unpaid)), ("OPERATION", any(r.operating_shortfall_closing_keur > 0.0 for r in rows)),
+            ("TAX", abs(late_tax) > _CLOSED), ("OWNER_LOAN", late_owner_loan > 0.0)) if found),
         project_irr=project.project_xirr, equity_irr=metrics[0], sponsor_irr=metrics[4])
 
 

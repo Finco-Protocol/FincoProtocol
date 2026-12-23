@@ -106,6 +106,58 @@ def test_a_saved_change_does_not_reach_the_loan_and_an_older_run_is_refused(env,
     assert (refused.status_code, refused.json()["code"]) == (422, "AGREED_LOAN_INPUTS_NOT_KEPT")
 
 
+def _scenario(env, record, name, overrides):  # noqa: F811
+    from app.persistence.scenarios_repository import list_scenarios, update_scenario_overrides
+    from tests.model_mutation_csrf import post_valid_mutation
+    assert post_valid_mutation(env.client, "/v2/workbook/scenarios/create", headers={"HX-Request": "true"},
+                               data={"project": record.project_code, "scenario_name": name}).status_code == 200
+    scenario = next(s for s in list_scenarios("decision-user", record.project_id) if s.scenario_name == name)
+    assert post_valid_mutation(env.client, "/v2/workbook/scenarios/select", headers={"HX-Request": "true"},
+                               data={"project": record.project_code, "scenario_id": scenario.scenario_id}).status_code == 200
+    if overrides:
+        assert update_scenario_overrides("decision-user", scenario.scenario_id, overrides)
+    return scenario
+
+
+def test_a_scenario_run_uses_the_inputs_of_that_run(env, opened):  # noqa: F811
+    from app.persistence.scenarios_repository import archive_scenario, update_scenario_overrides
+    record = env.create("solar")
+    run(env, record)
+    scenario = _scenario(env, record, "Lower price", {"tariff_eur_mwh": 52.0})
+    run(env, record)
+    listed = _get(env, record, "/runs").json()["runs"]
+    fresh = next(r for r in listed if r["scenario"] == "Lower price")
+    assert fresh["usable"]
+    answer = _get(env, record, run=fresh["history_id"], levels="0,-10")
+    assert answer.status_code == 200, answer.text[:400]
+    evidence = next(e for e in history(record) if e.history_id == fresh["history_id"]).integrity_evidence
+    zero = answer.json()["result"]["cases"][0]["summary"]
+    assert zero["sponsor_irr"] == pytest.approx(evidence["sponsor"]["reported"]["total_sponsor_xirr"], abs=1e-9)
+    # the scenario is changed, or put away: its Run keeps results only
+    for change in (lambda: update_scenario_overrides("decision-user", scenario.scenario_id, {"tariff_eur_mwh": 50.0}),
+                   lambda: archive_scenario("decision-user", scenario.scenario_id)):
+        assert change()
+        refused = _get(env, record, run=fresh["history_id"], levels="0,-10")
+        assert (refused.status_code, refused.json()["code"]) == (422, "AGREED_LOAN_INPUTS_NOT_KEPT")
+        assert not next(r for r in _get(env, record, "/runs").json()["runs"] if r["history_id"] == fresh["history_id"])["usable"]
+
+
+def test_an_input_that_shows_only_in_a_changed_case_is_not_taken_from_another_state(env, opened):  # noqa: F811
+    """The years for which losses can be used change nothing in this Run, only in a weak case. Its stored figures cannot show the difference."""
+    from dataclasses import replace
+    from app.persistence.workspace_repository import get_workspace_state
+    from app.services.agreed_loan_service import AgreedLoanRefusal, load_saved_run
+    record = env.create("solar")
+    run(env, record)
+    ws, entry = get_workspace_state("decision-user", record.project_id), history(record)[0]
+    assert load_saved_run(record=record, owner="decision-user", ws=ws, history_id=entry.history_id)
+    other = replace(ws, last_runtime_snapshot={**ws.last_runtime_snapshot, "tax_loss_carryforward_years": "25"})
+    assert other.last_runtime_snapshot != ws.last_runtime_snapshot
+    with pytest.raises(AgreedLoanRefusal) as failure:
+        load_saved_run(record=record, owner="decision-user", ws=other, history_id=entry.history_id)
+    assert failure.value.code == "AGREED_LOAN_INPUTS_NOT_KEPT"
+
+
 def test_a_run_with_a_changed_record_is_refused(env, opened):  # noqa: F811
     record = env.create("solar")
     run(env, record)

@@ -121,7 +121,7 @@ export interface AdapterFailure { ok: false; code: string; message?: string; sta
 /** The loan of one saved Run under other prices or costs. Every figure and sentence is the server's text. */
 export interface AgreedLoanChoices {
   ok: true;
-  runs: { history_id: string; ran_at: string; scenario: string }[];
+  runs: { history_id: string; ran_at: string; scenario: string; usable: boolean }[];
   drivers: { key: string; label: string; default_levels: number[] }[];
   limits: { max_cases: number; max_change_pct: number };
   assumptions: string[];
@@ -136,7 +136,7 @@ export interface AgreedLoanResult {
   result_digest: string;
   view: {
     loan: [string, string][];
-    cases: { name: string; ok: boolean; complete: boolean; outcome: string; message: string | null }[];
+    cases: { name: string; ok: boolean; complete: boolean; outcome: string; failed: string | null; message: string | null }[];
     rows: { key: string; label: string; values: string[] }[];
     period_columns: string[];
     periods: string[][][];

@@ -44,8 +44,7 @@ _SENTENCES = {
     "AGREED_LOAN_JUNIOR_NOT_SUPPORTED": "This Run has a junior loan. The analysis does not cover that yet.",
     "AGREED_LOAN_RESERVE_FACILITY_NOT_SUPPORTED": "This Run uses a reserve facility instead of a cash reserve. The analysis does not cover that yet.",
     "AGREED_LOAN_SCHEDULE_INCOMPLETE": "This Run does not contain a complete repayment plan, so its loan cannot be used.",
-    "AGREED_LOAN_OWNER_LOAN_FAILS_FIRST": "In this case the shareholder loan is not repaid on its date while the bank loan still runs. "
-                                          "The terms for that are not known.",
+    "AGREED_LOAN_OWNER_LOAN_SHORT_IN_RUN": "In this Run the shareholder loan is not repaid by its date. Correct that and run the project again.",
     "AGREED_LOAN_NOT_SETTLED": "Tax and the shareholder loan did not settle in this case.",
 }
 
@@ -137,12 +136,14 @@ def _case_json(case: Any, driver: str, level: float) -> dict[str, Any]:
     operating = {row[0]: row for row in case.operating}
     return {
         "status": "OK", "driver": driver, "level": level, "outcome": case.outcome.value, "complete": case.is_complete,
+        "problems": list(case.problems),
         "summary": {
             "min_dscr": case.min_dscr, "min_dscr_date": day(case.min_dscr_date), "average_dscr": case.average_dscr,
             "first_unpaid_date": day(case.first_unpaid_date), "highest_overdue_keur": case.highest_overdue_keur,
             "overdue_at_last_due_date_keur": case.overdue_at_last_due_date_keur, "overdue_at_end_keur": case.overdue_at_end_keur,
             "reserve_used_keur": case.reserve_used_keur, "operating_shortfall_at_end_keur": case.operating_shortfall_at_end_keur,
-            "tax_after_last_period_keur": case.tax_after_last_period_keur, "owner_loan_unpaid_keur": case.owner_loan_unpaid_keur,
+            "tax_after_last_period_keur": case.tax_after_last_period_keur, "owner_loan_late_keur": case.owner_loan_late_keur,
+            "owner_loan_unpaid_at_end_keur": case.owner_loan_unpaid_at_end_keur,
             "settled_date": day(case.settled_date), "project_irr": case.project_irr, "equity_irr": case.equity_irr,
             "sponsor_irr": case.sponsor_irr,
         },
@@ -161,7 +162,6 @@ def _case_json(case: Any, driver: str, level: float) -> dict[str, Any]:
             "owner_loan_principal_keur": owners[r.period_index].loan_principal_received_keur,
             "owner_loan_closing_keur": owners[r.period_index].loan_closing_keur,
             "distribution_keur": owners[r.period_index].distribution_keur,
-            "kept_for_owner_loan_keur": owners[r.period_index].kept_for_unpaid_owner_loan_keur,
             "facilities": [{
                 "id": f.facility_id, "interest_due_keur": f.interest_due_keur, "principal_due_keur": f.principal_due_keur,
                 "interest_paid_keur": f.interest_paid_keur, "principal_paid_keur": f.principal_paid_keur,
@@ -242,34 +242,61 @@ class SavedRun:
     inputs: Any
 
 
-def _is_base_case(owner: str, scenario_id: str) -> bool:
-    from app.persistence.scenarios_repository import get_scenario
+NOT_KEPT = "The inputs of this Run are not kept, only its results. Choose the last Run, or run the project again."
 
-    scenario = get_scenario(scenario_id, owner)
-    return scenario is not None and bool(scenario.is_base_case)
+
+def _as_run(ws: Any, entry: Any) -> Any:
+    """The workspace as it was for that Run: the kept input snapshot with the Run's scenario."""
+    return replace(ws, draft_snapshot=ws.last_runtime_snapshot, active_scenario_id=entry.last_runtime_scenario_id,
+                   active_scenario_name=entry.active_scenario_name)
+
+
+def inputs_are_kept(ws: Any, owner: str, entry: Any) -> bool:
+    """True when the kept snapshot, today's cost lines and today's scenario still have the identity stored with the Run."""
+    from app.workbook.workbook_identity import assemble_for_workspace
+
+    if not ws.last_runtime_snapshot or not entry.composite_hash:
+        return False
+    identity = assemble_for_workspace(_as_run(ws, entry), user_id=owner, project_id=ws.project_id, workbook_version="")
+    return identity.composite_hash == entry.composite_hash
 
 
 def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
+    """The engine inputs of the Run, built in the order in which the Run builds them (``app/v2/router.py``, steps 7 to 10)."""
+    from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
     from app.persistence.projects_repository import get_reference_by_template_source
+    from app.persistence.scenarios_repository import get_scenario
     from app.services import on08_shl_index_authority as on08
     from app.services import sensitivity_matrix as svc
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
     from app.services.reference_seed_service import get_reference_inputs
-    from app.v2.sensitivity_matrix_projection import MatrixRequestError, vertical_key
+    from app.v2.sensitivity_matrix_projection import vertical_key
+    from app.workbook.developer_economics_config import SNAPSHOT_KEY as DEVELOPER_KEY, apply_config as apply_developer
+    from app.workbook.scenario_override_authority import resolve_effective_scenario_inputs
     from app.workbook.service import WorkbookService
 
-    last = ws.last_runtime_snapshot_id == entry.runtime_snapshot_id
-    if entry.last_runtime_scenario_id and not (last and _is_base_case(owner, entry.last_runtime_scenario_id)):
-        try:
-            basis = svc.resolve_basis(workspace_owner=owner, project_record=record, ws=ws, scenario_id=entry.last_runtime_scenario_id)
-        except MatrixRequestError as exc:
-            raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", "The scenario of this Run is not available any more.") from exc
-    else:
-        same = last or (entry.composite_hash and entry.composite_hash == getattr(ws, "last_runtime_composite_hash", None))
-        if not same or not ws.last_runtime_snapshot:
-            raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT",
-                                    "The inputs of this Run are not kept, only its results. Choose the last Run, or run the project again.")
-        basis = svc.Basis(WorkbookService.build_input_set(ws.last_runtime_snapshot), record.project_id, None, "base", "Base Case", None)
-    pi, pis, _ = svc.pre_financing_inputs(basis, [])
+    if not inputs_are_kept(ws, owner, entry):
+        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
+    pis = WorkbookService.build_draft_input_set_from_workspace(_as_run(ws, entry))
+    pi = WorkbookService.to_projectinputs(pis)
+    scenario = None
+    if entry.last_runtime_scenario_id:
+        scenario = get_scenario(scenario_id=entry.last_runtime_scenario_id, user_id=owner)
+        if scenario is None or scenario.archived or scenario.project_id != record.project_id:
+            raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", "The scenario of this Run is not available any more.")
+        pi, _binding = resolve_effective_scenario_inputs(pis, pi, project_id=record.project_id, sc_rec=scenario)
+    own = None if scenario is None or scenario.is_base_case else scenario
+    overrides = None if own is None else own.overrides
+    pi = replace(pi, capex=apply_user_sub_lines_replacing_base(pi.capex, project_id=record.project_id, scenario_overrides=overrides),
+                 opex=apply_user_sub_lines_to_opex(pi.opex, project_id=record.project_id, scenario_overrides=overrides))
+    yearly = effective_raw(pis.snapshot_origin, scenario)
+    if yearly:
+        pi = replace(pi, opex=apply_annual_exceptions_to_opex(pi.opex, yearly, horizon_years=pi.info.horizon_years))
+    if own is not None and (own.overrides or {}).get(DEVELOPER_KEY):
+        pi = apply_developer(pi, own.overrides[DEVELOPER_KEY])
+    basis = svc.Basis(pis, record.project_id, overrides, "base" if own is None else own.scenario_id, entry.active_scenario_name or "Base Case",
+                      entry.last_runtime_scenario_id)
     pi = svc.materialise_financing(basis, pi, pis)
     generic = record.template_source in ("generic_solar_reference", "generic_wind_reference")
     reference = get_reference_by_template_source(record.template_source) if generic else None
@@ -278,6 +305,8 @@ def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
         runtime_project_key=svc.RUNTIME_KEYS[vertical_key(record.project_type)], canonical_reference=reference,
         factory_reference_inputs=get_reference_inputs(record.template_source) if reference is not None else None,
         grid_last_provider=on08.effective_grid_last_index)
+    if not inputs_are_kept(ws, owner, entry):              # a cost line or the scenario was changed while the inputs were read
+        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
     return pi
 
 

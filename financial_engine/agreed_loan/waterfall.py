@@ -30,6 +30,7 @@ from financial_engine.agreed_loan.contracts import (
 
 CONSERVATION_TOLERANCE_KEUR = 1e-6
 RESERVE_TOLERANCE_KEUR = 1e-9
+ROUNDING_KEUR = 1e-9                  # a remainder this small is rounding of the additions, not an unpaid amount
 
 
 class _Purse:
@@ -53,7 +54,7 @@ def _share(purses: Sequence[_Purse], claims: list[float]) -> tuple[list[float], 
         paid = purse.pay(left)
         taken.append(paid)
         left -= paid
-    if left <= 0.0:
+    if left <= ROUNDING_KEUR:
         return list(claims), taken                 # exactly, so that a full payment leaves no rounding behind
     paid_total = sum(taken)
     return [paid_total * c / total for c in claims], taken

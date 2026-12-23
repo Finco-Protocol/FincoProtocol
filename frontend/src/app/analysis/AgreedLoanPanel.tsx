@@ -20,12 +20,20 @@ export function AgreedLoanPanel({ project }: { project: string }) {
       if (!live) return;
       if (!offered.ok) { setError(offered.message ?? "The saved Runs could not be read."); return; }
       setChoices(offered);
-      setRun(offered.runs[0]?.history_id ?? "");
+      setRun(offered.runs.find((r) => r.usable)?.history_id ?? "");
       setDriver(offered.drivers[0].key);
       setLevels(offered.drivers[0].default_levels.join(", "));
     });
     return () => { live = false; abort.current?.abort(); };
   }, [project]);
+
+  /** A Run made while this page is open changes which Runs can be used. */
+  async function readRuns() {
+    const offered = await fetchAgreedLoanChoices(project);
+    if (!offered.ok) return;
+    setChoices(offered);
+    setRun((old) => (offered.runs.find((r) => r.history_id === old && r.usable) ?? offered.runs.find((r) => r.usable))?.history_id ?? "");
+  }
 
   if (!choices) return error ? <section className="rx-card"><p className="rx-status rx-status-conflict" role="alert">{error}</p></section> : null;
 
@@ -38,7 +46,10 @@ export function AgreedLoanPanel({ project }: { project: string }) {
     if (abort.current !== controller) return;
     setBusy(false);
     if (answer.ok) { setShown({ asked, result: answer }); setOpen(answer.view.cases.length - 1); }
-    else setError(answer.message ?? "The analysis could not be completed. Nothing was changed.");
+    else {
+      void readRuns();
+      setError(answer.message ?? "The analysis could not be completed. Nothing was changed.");
+    }
   }
 
   async function download() {
@@ -60,8 +71,8 @@ export function AgreedLoanPanel({ project }: { project: string }) {
       {choices.runs.length === 0 ? <p className="rx-empty" role="status">Run the project first. This analysis needs a saved Run.</p> : (
         <form className="rcm-controls" onSubmit={(e) => { e.preventDefault(); void calculate(); }} data-agreed-loan-form="true">
           <label className="rcm-field">Take the loan from
-            <select value={run} data-agreed-loan-run="true" onChange={(e) => setRun(e.target.value)}>
-              {choices.runs.map((r, i) => <option key={r.history_id} value={r.history_id}>{r.ran_at.slice(0, 16).replace("T", " ")} · {r.scenario}{i === 0 ? " · last Run" : ""}</option>)}
+            <select value={run} data-agreed-loan-run="true" onFocus={() => void readRuns()} onChange={(e) => setRun(e.target.value)}>
+              {choices.runs.map((r, i) => <option key={r.history_id} value={r.history_id} disabled={!r.usable}>{r.ran_at.slice(0, 16).replace("T", " ")} · {r.scenario}{i === 0 ? " · last Run" : ""}{r.usable ? "" : " · inputs not kept"}</option>)}
             </select>
           </label>
           <label className="rcm-field">What changes
@@ -91,9 +102,9 @@ export function AgreedLoanPanel({ project }: { project: string }) {
             <table className="rcm-table" data-agreed-loan-table="true">
               <thead><tr><th scope="col" className="rcm-sticky">Case</th>{view.cases.map((c) => <th scope="col" key={c.name}>{c.name}</th>)}</tr></thead>
               <tbody>
-                <tr><th scope="row" className="rcm-sticky">Result</th>
+                <tr><th scope="row" className="rcm-sticky">Bank loan</th>
                   {view.cases.map((c, i) => <td key={i} data-agreed-loan-outcome={i}>
-                    {c.outcome}{c.ok && !c.complete && <span className="rcm-delta"><strong>Failed case.</strong> The returns below do not mean the project works.</span>}
+                    {c.outcome}{c.failed && <span className="rcm-delta"><strong>{c.failed}.</strong> The returns below do not mean the project works.</span>}
                     {c.message && <span className="rcm-delta">{c.message}</span>}</td>)}</tr>
                 {view.rows.map((row) => (
                   <tr key={row.key} data-agreed-loan-row={row.key}><th scope="row" className="rcm-sticky">{row.label}</th>

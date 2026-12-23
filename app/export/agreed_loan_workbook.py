@@ -18,6 +18,8 @@ OUTCOMES = {
     "LATE_THEN_SETTLED": "Paid late, settled before the last date", "SETTLED_AFTER_MATURITY": "Paid late, settled after the last date",
     "UNPAID": "Not fully paid",
 }
+PROBLEMS = {"BANK_LOAN": "bank loan paid late or not fully", "OPERATION": "operating shortfall", "TAX": "tax due after the last period",
+            "OWNER_LOAN": "shareholder loan not repaid by its date"}
 BLOCKS = {"LOAN_OVERDUE": "Loan overdue", "OPERATING_SHORTFALL": "Operating shortfall", "RESERVE_BELOW_TARGET": "Reserve below target",
           "COVER_BELOW_LIMIT": "Cover below the payout limit"}
 SUMMARY = (
@@ -28,7 +30,8 @@ SUMMARY = (
     ("Overdue at the end", "overdue_at_end_keur", KEUR_FORMAT),
     ("Operating shortfall at the end", "operating_shortfall_at_end_keur", KEUR_FORMAT),
     ("Tax due after the last period", "tax_after_last_period_keur", KEUR_FORMAT),
-    ("Shareholder loan not repaid by its date", "owner_loan_unpaid_keur", KEUR_FORMAT),
+    ("Shareholder loan not repaid by its date", "owner_loan_late_keur", KEUR_FORMAT),
+    ("Shareholder loan unpaid at the end", "owner_loan_unpaid_at_end_keur", KEUR_FORMAT),
     ("Project IRR", "project_irr", _PCT), ("Equity IRR", "equity_irr", _PCT), ("Total sponsor IRR", "sponsor_irr", _PCT),
 )
 PERIOD = (
@@ -50,6 +53,10 @@ LOAN = (
     ("Late principal paid", "late_principal_paid_keur"), ("Interest overdue", "overdue_interest_keur"),
     ("Principal overdue", "overdue_principal_keur"), ("Principal not yet due", "not_yet_due_keur"),
 )
+
+
+def failed_text(case: Mapping[str, Any]) -> str:
+    return "Failed case: " + ", ".join(PROBLEMS[p] for p in case["problems"])
 
 
 def case_name(level: float) -> str:
@@ -82,7 +89,7 @@ def screen_view(payload: Mapping[str, Any]) -> dict[str, Any]:
                  ["Cover limit for payouts", "Not specified" if limit is None else _text(limit, _COVER)],
                  ["Interest on late amounts", _text(payload["result"]["default_interest_rate"], _PCT) + " (assumption)"]],
         "cases": [{"name": case_name(c["level"]), "ok": c["status"] == "OK", "complete": c.get("complete", False),
-                   "outcome": OUTCOMES[c["outcome"]] if c["status"] == "OK" else "Not calculated", "message": c.get("message")} for c in cases],
+                   "outcome": OUTCOMES[c["outcome"]] if c["status"] == "OK" else "Not calculated", "failed": failed_text(c) if c.get("problems") else None, "message": c.get("message")} for c in cases],
         "rows": [{"key": key, "label": label + (" (kEUR)" if fmt == KEUR_FORMAT else ""),
                   "values": [_text(c["summary"][key], fmt) if c["status"] == "OK" else "—" for c in cases]} for label, key, fmt in SUMMARY],
         "period_columns": [label + (" (kEUR)" if fmt == KEUR_FORMAT else "") for label, _key, fmt in columns],
@@ -135,14 +142,14 @@ def build_agreed_loan_workbook(project_name: str, payload: Mapping[str, Any]) ->
         _put(ws, row, 2, value, fmt).alignment = Alignment(horizontal="left")
     row = len(facts) + 4
     _header(ws, row, ["Case", *(case_name(c["level"]) for c in cases)])
-    ws.cell(row + 1, 1, "Result")
+    ws.cell(row + 1, 1, "Bank loan")
     ws.cell(row + 2, 1, "Returns")
     for column, case in enumerate(cases, 2):
         if case["status"] != "OK":
             ws.cell(row + 1, column, f"Not calculated: {case['message']}").fill = _FAILED
             continue
         cell = ws.cell(row + 1, column, OUTCOMES[case["outcome"]])
-        note = ws.cell(row + 2, column, "Complete" if case["complete"] else "Failed case: something stays unpaid or is paid late")
+        note = ws.cell(row + 2, column, "Complete" if case["complete"] else failed_text(case))
         if not case["complete"]:
             cell.fill = note.fill = _FAILED
     for offset, (label, key, fmt) in enumerate(SUMMARY, 3):
