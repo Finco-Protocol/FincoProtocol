@@ -24,6 +24,9 @@ BINDS = {
     # RC-M React Goal Seek: the same fold -> apply_snapshot_profiles -> engine order as the Legacy route, proven effective and equal to it in
     # tests/test_model_react_rcm_capex_profile_v1.py (profile changes the solve; React == Legacy on a profiled Working Copy)
     "app/v2/react_goal_seek.py": "apply_snapshot_profiles",
+    # Owners' money against the cost lines before a Save: proven in tests/test_b2_one_save.py (the months reach the check; months that
+    # cannot be bound leave the refusal in place)
+    "app/v2/react_equity_shl.py": "apply_snapshot_profiles",
     # Fixed Solar preview owns its financing dates, not the monthly CAPEX profile. The refusal is tested below.
     "app/v2/solar_stack_review.py": "SOLAR_REVIEW_CAPEX_PROFILES_UNSUPPORTED",
 }

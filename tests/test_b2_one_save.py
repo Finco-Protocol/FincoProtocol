@@ -1090,6 +1090,35 @@ def test_money_that_fits_the_cost_lines_is_saved_also_when_the_loan_is_not_cover
     assert saved.status_code == 200, saved.text[:400]
 
 
+def test_owner_money_is_compared_with_the_lines_in_their_saved_payment_months(client, monkeypatch):
+    """The months of payment set the interest while building, so they are part of the costs the money is compared with."""
+    from app.capex_profiles import runtime
+    from app.v2 import react_equity_shl
+    from tests.test_d7_save_all_profile_atomic import _doc
+    record = project()
+    lines = [{**line, "amount_keur": repr((float(line["amount_keur"]) - 7) * 2)} for line in cost_lines(record, 99)]
+    plan = read(client, "/v2/model-react/capex/profiles", record.project_code)
+    months = {"profile_json": _doc(plan["items"][0]["item_key"], "BACK_LOADED"), "profile_base_token": plan["save"]["save_all_combined"]["profile_base_token"]}
+    checked, check = [], react_equity_shl.validate_effective_financing_stack
+    monkeypatch.setattr(react_equity_shl, "validate_effective_financing_stack", lambda pi: (checked.append(pi), check(pi))[1])
+    request = lambda capital: body(client, record, {}, cost_lines=lines, **months, equity_shl={                    # noqa: E731
+        **(part := equity(client, record)), "config_json": json.dumps({**json.loads(part["config_json"]), "share_capital_keur": capital})})
+    before = everything()
+    assert client.post(URL, json=request(50000)).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
+    total, by_lines = checked
+    assert total.financing.construction_financing is None and by_lines.financing.construction_financing is not None
+    first = {i.code: i.payment_weights for i in by_lines.financing.construction_financing.capex_items}
+    assert any(w[-1] > w[0] for w in first.values())                                      # the late payments are in the check
+    # months that cannot be bound show nothing about the money: it stays refused
+    with monkeypatch.context() as m:
+        def unbound(*a, **k):
+            raise runtime.CapexProfileBindingError("CAPEX_PROFILE_LEAF_UNKNOWN", "x")
+        m.setattr(runtime, "apply_snapshot_profiles", unbound)
+        assert client.post(URL, json=request(4900)).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
+    saved = client.post(URL, json=request(4900))
+    assert saved.status_code == 200, saved.text[:400]
+
+
 def test_a_run_with_owner_money_above_the_cost_lines_says_so(client):
     """The new example has lines below its total: such money is saved, and the Run names the reason."""
     from tests.run_clone_csrf import post_valid_csrf

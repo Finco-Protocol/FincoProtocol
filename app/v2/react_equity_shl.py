@@ -192,11 +192,11 @@ def _too_much(error: Exception | None) -> bool:
     return str(error or "").startswith(_TOO_MUCH_MONEY)
 
 
-def _check_stack(cur: Any, inputs: Any, *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
+def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
     """The owners' money of these inputs. Raises ValueError.
 
     The money is compared with the total in the snapshot. That total does not follow the cost lines, so money that is more than the total
-    is refused only when the lines, read on the caller's transaction and folded as a Run does, do not show that it fits.
+    is refused only when the lines with their saved payment months, read on the caller's transaction as a Run does, do not show that it fits.
     Two things are saved and left to the Run, which says why it stops: a loan that the income does not cover, and money that fits the
     total but not the cost lines, which can be lower."""
     from dataclasses import replace
@@ -205,15 +205,17 @@ def _check_stack(cur: Any, inputs: Any, *, project_id: str, overrides: Mapping[s
     if refused is None or _loan_stopped(refused):
         return
     if _too_much(refused):
+        from app.capex_profiles.runtime import apply_snapshot_profiles
         from app.persistence.db import _LIFECYCLE_TRANSACTION
         from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
         from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
 
         token = _LIFECYCLE_TRANSACTION.set(cur.connection)
         try:
-            by_lines, fits = _stack_answer(replace(
+            folded = replace(
                 inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
-                opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides)))
+                opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides))
+            by_lines, fits = _stack_answer(apply_snapshot_profiles(folded, snapshot, project_id=project_id, scenario_overrides=overrides))
         except ValueError as unread:
             by_lines, fits = unread, False
         finally:
@@ -233,7 +235,7 @@ def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
     _ws_row, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
     own = None if is_base_case or scenario_row is None else overrides
     effective = draft if own is None else resolve_scenario_snapshot(draft, own)
-    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), project_id=project_id, overrides=own)
+    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), effective, project_id=project_id, overrides=own)
 
 
 def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any, check_stack: bool = True) -> dict[str, Any]:
@@ -272,7 +274,7 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
         effective = resolve_scenario_snapshot(draft, new_overrides)
         pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
         if check_stack:
-            _check_stack(cur, pi_eff, project_id=project_id, overrides=new_overrides)
+            _check_stack(cur, pi_eff, effective, project_id=project_id, overrides=new_overrides)
         cur.execute(
             "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
             (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
@@ -286,7 +288,7 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
     pis_new = ProjectInputSet.from_snapshot(new_draft)
     pi_eff = pis_new.to_projectinputs()
     if check_stack:
-        _check_stack(cur, pi_eff, project_id=project_id, overrides=None)
+        _check_stack(cur, pi_eff, new_draft, project_id=project_id, overrides=None)
     draft = pis_new.to_snapshot()
     cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
                 (_to_json(draft), _now_utc().isoformat(), owner, project_id))
