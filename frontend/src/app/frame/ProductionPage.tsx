@@ -41,7 +41,7 @@ export function ProductionPage({ data: read, disabled }: { data: SheetFieldsPayl
   const template = (key: string, explicit: boolean | undefined, value: number | undefined) =>
     (now(key).trim() === "" && explicit === false && value !== undefined ? `Not entered. The run uses ${pc(value)} from the template.` : undefined);
   const option = (value: string, checked: boolean, title: string, text: string) => <label>
-    <input type="radio" name="yield-includes" checked={checked} data-yield-basis={value} data-field-id={checked || (included === "" && value === ALL) ? `${T}yield_loss_basis` : undefined} onChange={() => put("yield_loss_basis", "Losses already in the hours", value)} />
+    <input type="radio" name="yield-includes" checked={checked} disabled={off} data-yield-basis={value} data-field-id={checked || (included === "" && value === ALL) ? `${T}yield_loss_basis` : undefined} onChange={() => put("yield_loss_basis", "Losses already in the hours", value)} />
     <span><strong>{title}</strong> {text}</span></label>;
   const loss = (name: string, value: number, embedded: boolean) => <tr data-production-step={name}><th scope="row">{name}</th><td className="num">{pc(value)}</td>
     <td>{embedded ? "already in the hours, not used again" : "applied"}</td></tr>;

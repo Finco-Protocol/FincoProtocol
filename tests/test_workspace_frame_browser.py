@@ -524,6 +524,8 @@ def test_only_an_example_project_is_read_only(browser, live_server, frame):  # n
         page.wait_for_selector("[data-frame-header]")
         status(page, "Example project. Read only")
         assert page.locator("[data-frame-save], [data-frame-run], [data-frame-save-run]").count() == 0
+        page.wait_for_selector("[data-production-page]")
+        assert page.locator("input[data-field-id]:visible").count() > 3
         assert page.locator("input[data-field-id]:not([disabled]):visible").count() == 0
     finally:
         context.close()
