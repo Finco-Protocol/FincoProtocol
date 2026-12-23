@@ -160,6 +160,16 @@ def test_an_hourly_plan_without_the_last_day_is_refused_and_nothing_is_copied():
         bess_config.require_complete_hours(left_out, date(2028, 1, 1), date(2029, 12, 31))
 
 
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "1e999"])
+def test_a_number_that_is_not_a_number_is_refused_with_its_own_code(bad):
+    import re
+    text = json.dumps(plan(date(2028, 1, 1), date(2028, 12, 31)))
+    broken = re.sub(r'("installed_energy_mwh": ?)[0-9.]+', lambda m: m.group(1) + bad, text, count=1)
+    assert broken != text
+    with pytest.raises(BessInputError, match="BESS_"):
+        parse_configuration(broken)
+
+
 def test_old_plans_keep_every_character():
     """No key, no default and no evidence field is added to a plan or a period of the earlier method."""
     config = plan(date(2028, 1, 1), date(2028, 12, 31), included=False)

@@ -24,7 +24,7 @@ export function CashChart({ payload }: { payload: StatementsPayload }) {
   return <section className="wsf-panel" data-cash-chart={parts.length} aria-label="Where the cash goes">
     <h2>Where the cash goes, k€ a year</h2>
     <ul className="wsf-legend">{parts.map((p) => <li key={p.id}><i style={{ background: p.color }} />{p.label}</li>)}</ul>
-    <div className="wsf-chart"><svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Use of cash by year, ${years[0]} to ${years[years.length - 1]}. The values are in the table below.`} onMouseLeave={() => setAt(null)}>
+    <div className="wsf-chart" tabIndex={0} role="region" aria-label="Chart of the use of cash"><svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Use of cash by year, ${years[0]} to ${years[years.length - 1]}. The values are in the table below.`} onMouseLeave={() => setAt(null)}>
       {Array.from({ length: Math.floor(max / tick) + 1 }, (_, k) => k * tick).map((v) => <g key={v}><line x1={LEFT} x2={W - 8} y1={y(v)} y2={y(v)} stroke="#d9e1e8" /><text x={LEFT - 8} y={y(v) + 4} textAnchor="end">{v.toLocaleString("en-GB")}</text></g>)}
       {years.map((year, i) => {
         let base = BOTTOM;

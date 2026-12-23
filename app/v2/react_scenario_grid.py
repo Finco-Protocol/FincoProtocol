@@ -61,7 +61,7 @@ def scenario_version(scenario: ScenarioRecord) -> str:
 def _number(value: Any) -> Optional[float]:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) and not isinstance(value, bool) else None
 
@@ -71,12 +71,17 @@ def _by_year(raw: Any) -> Optional[str]:
     return f"By year, {min(years)} to {max(years)}" if years else None
 
 
+def _text(number: float) -> str:
+    """Every stored digit: the page compares this text with what was typed."""
+    return f"{number:.15g}"
+
+
 def _price(snapshot: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
     if snapshot.get(CONTRACTS_KEY):
         return None, "In the contracts"
     number = _number(snapshot.get("rev_ppa_base_tariff"))
     number = _number(snapshot.get(PRICE_KEY)) if number is None else number
-    return (None, "Not entered") if number is None else (f"{number:g}", f"{number:g}")
+    return (None, "Not entered") if number is None else (_text(number), _text(number))
 
 
 def _co2(snapshot: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
@@ -85,8 +90,10 @@ def _co2(snapshot: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
     by_year = _by_year(snapshot.get(CO2_CURVE_SNAPSHOT_KEY))
     if by_year:
         return None, by_year
-    number = _number(snapshot.get(CO2_SCALAR_SNAPSHOT_KEY)) or 0.0
-    return f"{number:g}", f"{number:g}"
+    number = _number(snapshot.get(CO2_SCALAR_SNAPSHOT_KEY))
+    if number is None:                    # switched on without a price: the model has its own starting value, so this is not zero
+        return None, "Not entered"
+    return _text(number), _text(number)
 
 
 def _rows(project_type: str) -> list[dict[str, Any]]:

@@ -70,7 +70,13 @@ def test_one_price_gives_a_day_that_is_stored_only_after_it_was_accepted(battery
     page.locator("[data-battery-ask='chargeFrom']").select_option("1")
     page.locator("[data-battery-ask='sellFrom']").select_option("18")
     expect(page.locator("[data-battery-proposal]")).to_be_visible()
-    assert contract(code) is None                                            # a proposal is neither a change nor stored
+    assert contract(code) is None                                            # a proposal is not stored
+    # What was typed is not lost: it counts as not saved, and a Save says what to do instead of saying Saved without it.
+    status(page, "1 change not saved")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert "Use these hours" in page.locator("[data-save-report]").inner_text() and contract(code) is None
+    expect(page.locator("[data-bess-field='ask:sell']")).to_have_value("125")
     page.locator("[data-battery-accept]").click()
     page.locator("[data-bess-ack]").check()
     save(page)
@@ -93,6 +99,8 @@ def test_energy_returned_and_duration_follow_what_is_entered(battery):  # noqa: 
     usable, power = page.locator("[data-bess-field='usable_energy_mwh']"), page.locator("[data-bess-field='discharge_power_mw']")
     page.locator("[data-battery-limits] summary").click()
     page.locator("[data-bess-field='installed_energy_mwh']").fill("90")
+    usable.fill("6x")
+    expect(usable).to_have_attribute("aria-invalid", "true")
     usable.fill("60")
     expect(page.locator("[data-bess-field='duration_hours']")).to_have_text(f"{60 / float(power.input_value()):g}")
     page.locator("[data-bess-field='round_trip_efficiency']").fill("88")

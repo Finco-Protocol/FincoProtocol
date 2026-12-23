@@ -103,6 +103,7 @@ export function TornadoPanel({ project, workbookHash }: { project: string; workb
           <tbody>{rows.slice(1).map((r, i) => <tr key={i}><th scope="row" className="rcm-sticky">{r[0]}</th>{r.slice(1, -4).map((v, j) => <td key={j} className={j > 2 ? "rcm-num" : undefined}>{v}</td>)}</tr>)}</tbody></table></div></details>
       <p className="rx-note" data-tornado-footer="true">{result.run.evaluations} model runs in {Math.max(1, Math.round(result.run.seconds))} s. {result.run.scenario}, saved version {result.run.basis_hash}
         {result.base.same_inputs_as_last_run ? ", the same inputs as the last run" : ""}.</p>
+      {result.base.other_scenario_in_use && <p className="rx-note" data-tornado-base-only="true">These are changes to the base case, not to {result.base.other_scenario_in_use}, the scenario in use.</p>}
     </div>}
   </section>;
 }

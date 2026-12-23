@@ -284,3 +284,14 @@ test('terms that were never entered are not invented and not kept', () => {
   const typed = Doc.draftFromProjection(OWNERS()); typed.annualCouponPct = '';
   assert.equal(Doc.buildConfigDoc({ ...typed, ...Pays.choosePayer('CAPITAL', typed, Doc.draftFromProjection(OWNERS())) }).doc.kept_shl.annual_coupon_pct, 7.25);
 });
+
+test("a name somebody typed is never changed or removed from a sentence", () => {
+  assert.equal(Plain.plainWords('Scenario "CAPEX_HIGH_1" was saved with its CAPEX.'), 'Scenario "CAPEX_HIGH_1" was saved with its building cost.');
+  assert.equal(Plain.plainMessage('SCENARIO_NAME_TAKEN: The name "OPEX" is already used by another scenario.').text, 'The name "OPEX" is already used by another scenario.');
+});
+
+test("costs by year: what the server stores in another form is still the same value", () => {
+  assert.equal(Years.sameText("12,5", "12.5"), true);
+  assert.equal(Years.sameText("12,5", "125"), false);
+  assert.deepEqual(Years.asStored({ "f|a": "1", "l|a": "4", "y|a|2": "0", "y|a|3": "" }), { "l|a": "4", "y|a|2": "0" });
+});

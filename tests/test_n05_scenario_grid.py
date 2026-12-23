@@ -198,3 +198,30 @@ def test_contracts_own_the_price_and_an_old_unused_change_locks_the_column(env):
     reply = save(env, body, {"Case": {"price": 30}})
     assert reply.status_code == 422 and "The price is in the contracts" in reply.json()["message"]
     assert get_scenario(old.scenario_id, USER).overrides == {"tenor_years": 9} and overrides(record, "Case") == {}
+
+
+def test_the_comparison_of_inputs_never_calls_a_scenario_run_the_same_inputs(env):  # noqa: F811
+    record = _project("solar")
+    ask = lambda: env.get("/v2/model-react/analysis/sensitivity/tornado", params={"project": record.project_code},  # noqa: E731
+                          headers={"X-Finco-React-Request": "1"}).json()
+    run(env, record)
+    own = ask()
+    assert own["base"]["same_inputs_as_last_run"] is True and own["base"]["other_scenario_in_use"] is None
+    create(env, record, "Low")
+    save(env, grid(env, record.project_code), {"Low": {"price": 30}})
+    select(env, record, column(grid(env, record.project_code), "Low")["id"])
+    run(env, record)
+    other = ask()
+    assert other["base"]["same_inputs_as_last_run"] is False and other["base"]["other_scenario_in_use"] == "Low"
+    assert other["metrics"][0]["base"] == own["metrics"][0]["base"]                  # it is the base case, and the page says so
+
+
+def test_a_certificate_price_that_was_never_entered_is_not_shown_as_zero_and_a_huge_number_is_refused(env):  # noqa: F811
+    from app.v2.react_scenario_grid import _co2, _price
+    assert _co2({"rev_co2_enabled": "true", "rev_co2_price_eur_mwh": ""}) == (None, "Not entered")
+    assert _co2({"rev_co2_enabled": "true", "rev_co2_price_eur_mwh": "0.0"}) == ("0", "0")
+    assert _price({"tariff_eur_mwh": 65.12345}) == ("65.12345", "65.12345")
+    record = _project("solar")
+    create(env, record, "Case")
+    refused = save(env, grid(env, record.project_code), {"Case": {"price": 10 ** 400}})
+    assert refused.status_code == 422 and refused.json()["code"] == "SCENARIO_VALUE_INVALID" and overrides(record, "Case") == {}

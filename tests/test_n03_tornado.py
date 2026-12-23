@@ -70,7 +70,6 @@ def test_the_same_guards_as_every_other_sensitivity(env, monkeypatch):  # noqa: 
     assert env.client.get(url, params={"project": record.project_code}).json()["code"] == "REQUEST_HEADER_REQUIRED"
     assert get(env.anonymous, "tornado", project=record.project_code).status_code == 401
     assert get(env.stranger, "tornado", project=record.project_code).status_code == 404
-    assert get(env.client, "tornado", project=record.project_code, scenario_id="none-such").status_code == 404
 
     from app.runtime import model_execution
 

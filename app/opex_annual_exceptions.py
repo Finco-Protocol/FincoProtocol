@@ -139,9 +139,12 @@ def outside(years: tuple[int, int | None] | None, year: int) -> bool:
     return years is not None and (year < years[0] or (years[1] is not None and year > years[1]))
 
 
-def keep_active_years(payload_json: str, stored_json: str | None) -> str:
-    """A page that does not know the first and last years sends none. That is not a request to remove them."""
-    kept = parse_active_years(stored_json)
+def keep_active_years(payload_json: str, stored_json: str | None, lines: Iterable[str] | None = None) -> str:
+    """A page that does not know the first and last years sends none. That is not a request to remove them.
+
+    Only years of ``lines`` that are still used are added back: a line switched off later must not block the save of another line."""
+    used = None if lines is None else set(lines)
+    kept = {k: v for k, v in parse_active_years(stored_json).items() if used is None or k in used}
     try:
         doc = json.loads(payload_json) if payload_json.strip() else {"overrides": []}
     except ValueError:

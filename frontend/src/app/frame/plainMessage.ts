@@ -58,6 +58,7 @@ const OTHER: Array<[RegExp, string]> = [
   [/EQUITY_SHL_UNSUPPORTED_VERTICAL/, "A shareholder loan is available for solar and wind projects only."],
   [/SHL_(MATURITY|REPAYMENT|BULLET|TIMING)/, "The repayment dates of the shareholder loan do not fit the project. Choose dates within the years of operation on the Funding page."],
   [/ZERO_SENIOR_GEARING_NOT_SUPPORTED/, "Solar and wind projects need a senior loan. Enter a loan share above 0 % on the Funding page."],
+  [/OPEX_ANNUAL_LINE_UNKNOWN/, "A cost that is no longer used still has amounts by year. Open Running costs by year, remove them and save."],
   [/ADMISSION_REFUSED|MODEL_BUSY|ENGINE_BUSY/, "The model is busy. Try again."],
   [/ENGINE_TIMEOUT/, "The run took too long and was stopped. Try again."],
   [/FINAL_CAS_CONFLICT/, "The project changed during the run, so its results were not stored. Run again."],
@@ -73,11 +74,13 @@ const WORDS: Array<[RegExp, string]> = [
 ];
 export const INTERNAL_WORDS = /\b(digest|committed|canonical|authority|evidence|envelope|working copy|snapshot|composite hash)\b/i;
 
-/** Replaces internal words in a sentence of the server. Numbers and names stay. */
+/** Replaces internal words in a sentence of the server. Numbers and names stay: what stands in quotes is a name somebody typed. */
 export function plainWords(text: string): string {
-  let out = text.replace(/\(\s*(?:Reference|Code)\s*:\s*[^)]*\)/gi, "").replace(CODE, "");
+  const names: string[] = [];
+  let out = text.replace(/"[^"]*"|“[^”]*”/g, (name) => `\u0001${names.push(name) - 1}\u0002`).replace(/\(\s*(?:Reference|Code)\s*:\s*[^)]*\)/gi, "").replace(CODE, "");
   for (const [pattern, word] of WORDS) out = out.replace(pattern, word);
-  return out.replace(/\(\s*[:;,.]*\s*\)/g, "").replace(/\s+([.,;:])/g, "$1").replace(/([:;,])\s*(?=[.:;,])/g, "").replace(/^\s*(?:error|refused)?\s*[:;,.-]+\s*/i, "").replace(/\s{2,}/g, " ").trim();
+  return out.replace(/\(\s*[:;,.]*\s*\)/g, "").replace(/\s+([.,;:])/g, "$1").replace(/([:;,])\s*(?=[.:;,])/g, "").replace(/^\s*(?:error|refused)?\s*[:;,.-]+\s*/i, "").replace(/\s{2,}/g, " ").trim()
+    .replace(/\u0001(\d+)\u0002/g, (_, i) => names[Number(i)]);
 }
 
 export function plainMessage(message: string | null | undefined, code?: string | null): { text: string; details: string | null } {

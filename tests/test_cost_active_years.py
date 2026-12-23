@@ -162,3 +162,10 @@ def test_a_project_saves_runs_and_restores_the_years(tmp_path, monkeypatch):
     save(overrides=hand, active_years=[])
     assert get_workspace_state(user, project.project_id).draft_snapshot["opex_annual_exceptions_json"] == stored
     assert run() == entered
+
+
+def test_the_years_of_a_line_switched_off_later_do_not_block_another_line():
+    sent = json.dumps({"schema_version": SCHEMA_VERSION, "overrides": [HAND[2]]})      # an older page: it sends no first and last years
+    assert parse_active_years(keep_active_years(sent, document(3, 5), [LINE, OTHER])) == {LINE: (3, 5)}
+    kept = keep_active_years(sent, document(3, 5), [OTHER])
+    assert json.loads(validate_and_canonicalize(kept, horizon_years=10, allowed_line_keys=[OTHER]))["overrides"] == [HAND[2]]

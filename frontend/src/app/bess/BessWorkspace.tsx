@@ -142,11 +142,13 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [status, setStatus] = useState<Notice | null>(null);
   const [paste, setPaste] = useState("");
   const [ack, setAck] = useState(false);
+  const [resets, setResets] = useState(0);
+  const [proposing, setProposing] = useState(false);      // new workspace: typed prices whose hours are not accepted yet
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
   const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
   const framed = useFramed();
   // New workspace: reviewed starting values are a change to save, although no value was typed.
-  const unsaved = dirty || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
+  const unsaved = dirty || (framed && proposing) || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
   const dirtyRef = useRef(false); dirtyRef.current = unsaved || costDirty;
   const lockedRef = useRef(false); lockedRef.current = locked;
   const dataRef = useRef<BessProjection | null>(null); dataRef.current = data;
@@ -223,7 +225,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     if (!data || !draft || busy || locked || moved) return notNow;
     let built: ReturnType<typeof fromDraft>;
     try { built = fromDraft(data.contract, draft); } catch (e) { built = { error: (e as Error).message }; }
-    if ("error" in built) { setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
+    if ("error" in built) { if (framed) built = { error: built.error.replace(/^Discharge power:/, "Power:").replace(/^Usable DC energy:/, "Usable energy:") }; setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
     const submitted = built.contract;
     const base = data;
     setBusy(true); setStatus(null);
@@ -306,6 +308,11 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   useSeparateWriter(framed && data ? {
     key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved, hash: latest?.save.content_hash ?? null,
     save: async () => {
+      if (proposing) {
+        const text = "The prices or cycles you typed are not in the plan yet. On the Battery page press Use these hours or Keep the present hours.";
+        setStatus({ tone: "error", text });
+        return { kind: "refused", message: text };
+      }
       if (data.starting_values && !ack) {
         const text = "Confirm on the Battery page that you reviewed the starting values, then save.";
         setStatus({ tone: "error", text });
@@ -348,7 +355,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   if (state === "loading") return <p className="rx-boot-loading" role="status">Loading the Storage inputs…</p>;
   if (state === "error" || !data || !draft) return <div className="rx-banner" role="alert"><p>{message}</p><button type="button" className="fm-btn" data-bess-retry-read="true" onClick={() => { setState("loading"); void load(true); }}>Try again</button></div>;
 
-  const discard = () => { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); };
+  const discard = () => { setResets((n) => n + 1); setProposing(false); dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); };
   const costEditor = data.costs && (
     <BessCostEditor key={framed ? costKey(data) : `${project}|${data.identity.composite_hash}`} project={project} costs={data.costs}
       variableOm={Number(data.contract.variable_om_eur_per_dc_mwh)} readOnly={readOnly} blocked={(dirty && !framed) || locked || moved}
@@ -380,9 +387,9 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
           {locked && unchanged && <><button type="button" className="fm-btn" data-bess-recheck="true" disabled={busy} onClick={() => void recheck()}>Check again</button>{" "}
             <button type="button" className="fm-btn" data-bess-unlock="true" disabled={busy} onClick={unlockForRetry}>Change and save again</button>{" "}</>}
           <button type="button" className="fm-btn" data-bess-discard="true" onClick={discard}>Use the saved values</button></div>}
-        <BatteryInputs key={`${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
+        <BatteryInputs key={`${resets}|${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
           hourly={hourly ? `${(data.contract.configuration.dispatch ?? []).length} hours` : null}
-          years={yearsBetween(data.contract.configuration.start, data.contract.configuration.end)} paste={pasteBox} />
+          years={yearsBetween(data.contract.configuration.start, data.contract.configuration.end)} paste={pasteBox} onOpenProposal={setProposing} />
         {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I checked these hours and prices. Every day uses this plan.</label>}
         {status && status.tone !== "ok" && <div className="wsf-alert" role="alert" data-bess-status={status.tone}><PlainText message={status.text} /></div>}
         <details className="wsf-panel"><summary><strong>What a battery project can do</strong></summary>

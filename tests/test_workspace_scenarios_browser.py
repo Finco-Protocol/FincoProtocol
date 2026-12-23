@@ -84,7 +84,7 @@ def test_a_scenario_changed_elsewhere_and_a_lost_answer_keep_the_typed_value(ope
     page.locator("[data-scenario-theirs]").click()
     assert cell(page, "Case", "price").input_value() == "60"
 
-    cell(page, "Case", "price").fill("55")
+    cell(page, "Case", "price").fill("65,12345")                                                       # every digit is kept and read back
 
     def lose(route):
         if route.request.method == "POST":
@@ -98,4 +98,4 @@ def test_a_scenario_changed_elsewhere_and_a_lost_answer_keep_the_typed_value(ope
     page.unroute("**/v2/model-react/scenario-grid*")
     page.locator("[data-check-now]").click()
     status(page, "Saved")
-    assert stored(record, "Case") == {"tariff_eur_mwh": 55} and cell(page, "Case", "price").input_value() == "55"
+    assert stored(record, "Case") == {"tariff_eur_mwh": 65.12345} and cell(page, "Case", "price").input_value() == "65.12345"

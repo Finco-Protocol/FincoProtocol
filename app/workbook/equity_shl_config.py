@@ -393,32 +393,50 @@ def validate_effective_financing_stack(pi: Any) -> None:
         raise
 
 
-def funding_gap(raw: Any, run_inputs: Any, project_type: str) -> dict[str, Any] | None:
-    """The money nobody pays, when the owner chose that nobody pays the rest; None when the choice is not set or nothing is missing.
-
-    ``run_inputs`` are the final inputs of the Run (cost lines, monthly plan and scenario already applied), so the amount is the
-    residual that Run would otherwise put on share capital. Nothing is stored. When the calculation fails, the Run fails in the
-    same way right after and gives its own reason.
-    """
+def nobody_pays(raw: Any) -> bool:
+    """The owner chose that nobody pays the rest. An unreadable document is refused by the Run with its own reason."""
     try:
         doc = parse_config(raw)
     except ValueError:
-        return None                                    # the Run refuses an unreadable document with its own reason
-    if not doc or doc.get("remainder_payer") != "NOBODY":
-        return None
+        return False
+    return bool(doc) and doc.get("remainder_payer") == "NOBODY"
+
+
+def missing_keur(project_type: str, run_inputs: Any) -> float | None:
+    """Worker: the residual that a Run of these exact inputs would put on share capital; None when they cannot be calculated."""
     from app.services.production_financial_authority import CleanProductionRunUnavailable, run_clean_production
 
     try:
-        gap = float(run_clean_production(run_inputs, "Base", project_type=project_type).g2c_result.financing_result.additional_equity_keur)
+        return float(run_clean_production(run_inputs, "Base", project_type=project_type).g2c_result.financing_result.additional_equity_keur)
     except (CleanProductionRunUnavailable, ValueError, RuntimeError):
-        return None
-    if gap <= 1e-6:
+        return None                                    # the Run fails in the same way right after and gives its own reason
+
+
+def gap_refusal(gap: float | None) -> dict[str, Any] | None:
+    if gap is None or gap <= 1e-6:
         return None
     message = (
         f"The sources do not cover the building costs and nobody pays the rest. {gap:,.1f} k€ is missing. "
         "Add money on Funding or choose who pays the rest. Nothing was run."
     )
     return {"code": GAP_CODE, "gap_keur": gap, "message": message}
+
+
+async def funding_gap(raw: Any, run_inputs: Any, project_type: str) -> dict[str, Any] | None:
+    """The money nobody pays, when the owner chose that nobody pays the rest; None when the choice is not set or nothing is missing.
+
+    ``run_inputs`` are the final inputs of the Run (cost lines, monthly plan and scenario already applied). The calculation uses the
+    bounded model executor like every other one, so a busy model raises ``ModelExecutionBusy``. Nothing is stored.
+    """
+    if not nobody_pays(raw):
+        return None
+    from app.runtime.model_execution import ModelExecutionFailed, ModelExecutionTimeout, run_model_process
+    from app.runtime.native_activation import activated, native_result
+
+    try:
+        return gap_refusal(native_result(await run_model_process(activated(missing_keur), project_type, run_inputs)))
+    except (ModelExecutionFailed, ModelExecutionTimeout):
+        return None                                    # as above: the Run has its own answer
 
 
 def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):

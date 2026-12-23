@@ -1161,7 +1161,8 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
               <strong>{framed ? "Reserve for the unexpected" : sheet === "capex" ? "CAPEX contingency" : "OPEX contingency"}</strong>{" "}
               <span className="rx-note">
                 {framed ? (contingency.pct !== null ? `${contingency.pct} % of the lines above${contingency.source === "scenario_override" ? ", set in this scenario" : ""}. It is not counted in itself.`
-                  : contingency.reference_pct !== null ? `Not entered. The run uses ${contingency.reference_pct} % from the template.` : "Not entered. The run uses the amount from the template.") :
+                  : !contingency.page_total ? "Not entered." : contingency.page_total.reserve_keur === 0 ? "Not entered. The run adds no reserve."
+                    : `Not entered. The run uses ${contingency.page_total.reserve_pct !== null ? `${Number(contingency.page_total.reserve_pct.toFixed(4))} %` : "the amount"} from the template.`) :
                 contingency.source === "project" && contingency.pct !== null
                   ? `Project authority: ${contingency.pct}% (${sheet === "capex" ? "eligible CAPEX categories" : "same-period OPEX"})`
                   : contingency.source === "scenario_override" && contingency.pct !== null

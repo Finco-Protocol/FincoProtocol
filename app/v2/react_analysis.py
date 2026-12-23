@@ -129,6 +129,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
     from app.services.sensitivity_execution import sensitivity_grid_size_error
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
+    from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQUITY_KEY, nobody_pays
     from app.workbook.workbook_identity import WorkbookIdentityError
 
     evaluations = cells + (1 if separate_base else 0)
@@ -180,7 +181,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
     return {
         "cell_outputs": cell_outputs, "base_output": base_output, "evidence": evidence, "evaluations": len(batch),
         "cells": cells, "seconds": round(elapsed, 2), "reuse_zero": reuse_zero,
-        "composite_hash": str(context.identity.composite_hash),
+        "composite_hash": str(context.identity.composite_hash), "nobody_pays": nobody_pays(basis.pis_base.snapshot_origin.get(EQUITY_KEY)),
         "run": {"evaluations": len(batch), "cells": cells, "seconds": round(elapsed, 2), "base_reused_from_zero_cell": reuse_zero,
                 "scenario": basis.scenario_display, "scenario_id": basis.scenario_id or "",
                 "basis_hash": str(context.identity.composite_hash)[:12], "ephemeral": True, "writes_nothing": True,
@@ -247,7 +248,7 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
         "ok": True, "kind": "strip", "vertical": _vertical_json(record),
         "driver": _driver_json(spec), "levels": [{"value": v, "label": level_label(spec, v)} for v in axis],
         "columns": columns, "rows": rows,
-        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
+        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()], nobody_pays=state["nobody_pays"]),
         "base": {"status": base_status, "reason": base_reason,
                  "values": {k: {"raw": v, "display": _apply_fmt(v, catalog[k][3]) if v is not None else "—"} for k, v in base_values.items()}},
         "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("OK", "FAILED", "UNAVAILABLE")},
@@ -257,16 +258,28 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
     })
 
 
+def _scenario_in_use(owner: str, ws) -> Optional[str]:
+    """Name of the scenario in use, or None when it is the base case."""
+    from app.persistence.scenarios_repository import get_scenario
+
+    scenario_id = getattr(ws, "active_scenario_id", None)
+    scenario = get_scenario(scenario_id, owner) if scenario_id else None
+    if scenario is not None and scenario.is_base_case:
+        return None
+    return (scenario.scenario_name if scenario else getattr(ws, "active_scenario_name", None) or "another scenario") if scenario_id else None
+
+
 TORNADO_METRICS = ("project_irr", "equity_irr", "sponsor_irr", "min_dscr")
 
 
 @router.get("/model-react/analysis/sensitivity/tornado")
-async def react_sensitivity_tornado(request: Request, project: str, scenario_id: str = ""):
+async def react_sensitivity_tornado(request: Request, project: str):
     """N-03: every driver of this project type, once down and once up, against ONE shared base, in one bounded batch.
 
     Solar and Wind: 7 drivers, 15 runs with the base.  Each point is built by the same ``build_all`` as the one-driver table with the
     driver's own default step, so a bar equals the one-driver result for that driver and level.  A driver that cannot be changed on
-    this project keeps its reason; it is never reported as zero impact.
+    this project keeps its reason; it is never reported as zero impact.  The base is always the project itself (the base case); a
+    scenario in use is named in the answer, because its last run has other inputs.
     """
     record, owner, vertical, refused = _scope(request, project)
     if refused is not None:
@@ -295,7 +308,7 @@ async def react_sensitivity_tornado(request: Request, project: str, scenario_id:
             evidence.update({(n, i): v for (i, _j), v in info.items()})
         return work, failures, evidence, base_pi, False
 
-    state = await _execute(record, owner, vertical, scenario_id, sum(map(len, axes)), True, build, None)
+    state = await _execute(record, owner, vertical, "", sum(map(len, axes)), True, build, None)
     if isinstance(state, JSONResponse):
         return state
     catalog = {entry[0]: entry for entry in KPI_CATALOG}
@@ -332,13 +345,14 @@ async def react_sensitivity_tornado(request: Request, project: str, scenario_id:
                         "base": _apply_fmt(raw, catalog[key][3]) if raw is not None else "—", "available": raw is not None,
                         "order": known + [k for k, v in swing.items() if v is None], "largest": max((swing[k] for k in known), default=None)})
     ws = get_workspace_state(user_id=owner, project_id=record.project_id)
-    same_as_run = bool(ws is not None and not scenario_id and state["composite_hash"] == (getattr(ws, "last_runtime_composite_hash", "") or None))
+    used = _scenario_in_use(owner, ws)
+    same_as_run = bool(ws is not None and used is None and state["composite_hash"] == (getattr(ws, "last_runtime_composite_hash", "") or None))
     completed = sum(c["status"] == "OK" for d in drivers for c in d["cases"])
     return _json({
         "ok": True, "kind": "tornado", "vertical": _vertical_json(record), "drivers": drivers, "metrics": metrics,
-        "base": {"status": base_status, "reason": base_reason, "same_inputs_as_last_run": same_as_run,
+        "base": {"status": base_status, "reason": base_reason, "same_inputs_as_last_run": same_as_run, "other_scenario_in_use": used,
                  "debt": debt_view(state["base_output"])},
-        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
+        "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()], nobody_pays=state["nobody_pays"]),
         "counts": {"OK": completed, "FAILED": 2 * len(drivers) - completed}, "run": state["run"],
         "provenance": "Each value is a full model run of the saved inputs with only that one input changed. Nothing was saved.",
     })
@@ -377,7 +391,7 @@ async def react_sensitivity_matrix(request: Request, project: str, driver_a: str
         cell["debt"] = case_loan(state["cell_outputs"].get((cell["i"], cell["j"])))
     run = dict(state["run"], completed=view["counts"]["OK"], failed=view["counts"]["FAILED"], unavailable=view["counts"]["UNAVAILABLE"])
     return _json({"ok": True, "kind": "matrix", "vertical": _vertical_json(record), "matrix": _jsonable(view), "run": run,
-                  "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()]),
+                  "debt_basis": basis_of([state["base_output"], *state["cell_outputs"].values()], nobody_pays=state["nobody_pays"]),
                   "provenance": "Each cell is the original run_project result with BOTH shocks applied to the inputs; "
                                 "single-driver deltas are never added and nothing was saved."})
 

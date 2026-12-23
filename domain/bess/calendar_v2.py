@@ -65,7 +65,7 @@ def parse_configuration(raw: str) -> BessConfiguration:
         return _parse(raw)
     if _last_day_has_no_prices(obj):
         raise BessInputError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
-    plan = _parse(json.dumps({**obj, "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY}, separators=(",", ":"), allow_nan=False))
+    plan = _parse(json.dumps({**obj, "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY}, separators=(",", ":")))
     document = {**json.loads(plan.canonical_json), "settlement_policy": SETTLE_THROUGH_PERIOD_END_DAY}
     return CalendarConfiguration(**{**{name: getattr(plan, name) for name in BessConfiguration.__dataclass_fields__},
                                     "canonical_json": _dumps(document)})

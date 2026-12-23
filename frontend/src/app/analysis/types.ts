@@ -56,7 +56,7 @@ export interface TornadoResult {
   drivers: Array<{ key: string; label: string; unit: string; cases: [TornadoCase, TornadoCase] }>;
   /** `order`: drivers by the larger of their two changes, ranked by the server; a driver without a result is last. */
   metrics: Array<{ key: string; label: string; unit: string; base: string; available: boolean; order: string[]; largest: number | null }>;
-  base: { status: string; reason: string; same_inputs_as_last_run: boolean; debt: CaseDebt };
+  base: { status: string; reason: string; same_inputs_as_last_run: boolean; other_scenario_in_use: string | null; debt: CaseDebt };
   counts: Record<string, number>; run: RunInfo; provenance: string; debt_basis: DebtBasis;
 }
 

@@ -3464,10 +3464,21 @@ async def v2_workbook_run(
     # The owner chose that nobody pays the rest: the residual of these exact inputs is a gap and the Run is refused before any
     # reservation or write. Any other choice costs nothing here (no calculation).
     from app.workbook.equity_shl_config import SNAPSHOT_KEY as _eq_key, funding_gap as _funding_gap
-    from starlette.concurrency import run_in_threadpool as _in_thread
+    from app.runtime.model_execution import BUSY_MESSAGE as _gap_busy, ModelExecutionBusy as _GapBusy
     _eq_overrides = _scenario_overrides_for_fold or {}
     _eq_raw = _eq_overrides[_eq_key] if _eq_key in _eq_overrides else pis_draft.snapshot_origin.get(_eq_key)
-    _gap = await _in_thread(_funding_gap, _eq_raw, override, runtime_project_key)
+    try:
+        _gap = await _funding_gap(_eq_raw, override, runtime_project_key)
+    except _GapBusy:
+        if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
+            busy = JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": "MODEL_BUSY", "message": _gap_busy},
+                                status_code=429, headers={"Cache-Control": "no-store"})
+        else:
+            busy = _htmx_error(_gap_busy, ws) if is_htmx else _non_htmx_error(_gap_busy)
+            busy.status_code = 429
+        busy.headers["Retry-After"] = "5"
+        busy.headers["X-Finco-Model-Busy"] = "1"
+        return busy
     if _gap is not None:
         if not is_htmx and "application/json" in (request.headers.get("accept") or ""):
             return JSONResponse({"ok": False, "outcome": "REFUSED", "error_code": _gap["code"], "gap_keur": _gap["gap_keur"],
