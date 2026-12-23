@@ -16,9 +16,10 @@ export function ProfileShapeSelect({ itemKey, label }: { itemKey: string; label:
 }
 
 export function ProfileDraftNotice() {
-  const c = useCapexProfileDraft(false);
+  const c = useCapexProfileDraft(false), framed = useFramed();
   return <div className="pr2b-notice" data-pr2b-draft-state={!c.data ? c.loadError ? "unavailable" : "loading" : c.locked ? "unknown" : c.scopeMismatch ? "scope-mismatch" : c.dirtyCount ? "unsaved" : "saved"}>
-    <p><strong>{c.dirtyCount ? `Unsaved profile — ${c.dirtyCount} item(s)` : !c.data ? c.loadError ? "Not available — profile inputs could not be loaded" : "Loading profile inputs…" : "Saved profile inputs"}</strong>. Profile Save is separate from line amounts/comments and never runs the model.</p>
+    <p><strong>{c.dirtyCount ? `Unsaved profile — ${c.dirtyCount} item(s)` : !c.data ? c.loadError ? "Not available — profile inputs could not be loaded" : "Loading profile inputs…" : "Saved profile inputs"}</strong>. {!framed ? "Profile Save is separate from line amounts/comments and never runs the model."
+      : c.joins ? "Save at the top stores this plan together with your other changes. It never runs the model." : "Save at the top stores this plan in a step of its own, after your other changes. It never runs the model."}</p>
     {c.loadError && <p role="alert">{c.loadError}</p>}
     {c.stale && <p role="alert" data-pr2b-stale="true">{c.stale}</p>}
     {c.scopeMismatch && <details data-pr2b-retained-draft="true"><summary>Review the retained draft from its original project/scenario</summary>

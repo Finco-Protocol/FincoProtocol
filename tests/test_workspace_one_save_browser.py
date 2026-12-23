@@ -478,6 +478,55 @@ def test_a_lost_answer_about_the_payment_plan_is_settled(opened, live_server, ar
     assert api(context, live_server, rows)["saved"]["rows"]
 
 
+def test_a_plan_of_a_cost_no_longer_used_is_removed_by_the_one_save_after_the_user_agreed(opened, live_server):  # noqa: F811
+    from app.persistence.db import get_cursor
+    context, page, record = opened(at="inputs/project")
+    stage_plan(page)
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert "The plan is saved" in page.locator("[data-capex-status]").inner_text() and "Save at the top" in page.locator("[data-pr2b-draft-state]").inner_text()
+    plan = f"/v2/model-react/capex/profiles?project={record.project_code}"
+    planned = api(context, live_server, plan)["saved"]["rows"]
+    with get_cursor() as cur:
+        gone = next(r["sub_line_id"] for r in cur.execute("SELECT sub_line_id FROM capex_sub_lines WHERE project_id=? AND is_active=1", (record.project_id,)).fetchall()
+                    if any(r["sub_line_id"] in key for key in planned))
+        cur.execute("UPDATE capex_sub_lines SET is_active=0 WHERE sub_line_id=?", (gone,))
+    page.reload()
+    page.wait_for_selector("[data-frame-header]")
+    stage_tax_limit(page)
+    stage_plan(page, "BACK_LOADED")
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-wf-dialog]").wait_for()
+    assert "no longer used" in page.locator("[data-wf-dialog]").inner_text() and seen == [] and stored(record) == before
+    page.get_by_role("button", name="Remove with the next Save").click()
+    assert seen == []                                                          # agreeing stores nothing by itself
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    rows = api(context, live_server, plan)["saved"]["rows"]
+    assert [url for url, _ in seen] == ["workbook/save-all"] and not any(gone in key for key in rows) and {r["shape"] for r in rows.values()} == {"BACK_LOADED"}
+
+
+def test_a_question_that_hangs_is_asked_again_by_the_next_press(early):  # noqa: F811
+    _context, page, record, held = early
+    two_editors(page, False)
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.locator("[data-frame-note='error']").wait_for()
+    assert "did not say how this project is saved" in page.locator("[data-frame-note='error']").inner_text() and seen == [] and stored(record) == before
+    held.open = True                                                          # the first question is still without an answer
+    stuck = held.waiting
+    page.locator("[data-frame-save]").click()
+    page.wait_for_timeout(300)
+    page.wait_for_function("() => !document.querySelector('[data-frame-save]')?.disabled || document.querySelector('[data-frame-header]').dataset.unsaved === '0'", timeout=20000)
+    page.locator("[data-frame-header][data-unsaved='0']").wait_for() if page.locator("[data-frame-header][data-unsaved='0']").count() else page.locator("[data-frame-save]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert stuck and [url for url, _ in seen] == ["workbook/save-all"]
+
+
 def test_with_the_plan_switched_off_on_the_server_its_own_request_is_announced_first(opened, live_server, monkeypatch):  # noqa: F811
     monkeypatch.setenv("FINCO_SAVE_ALL_PROFILE_ENABLED", "0")
     context, page, record = opened(at="inputs/project")

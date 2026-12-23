@@ -51,6 +51,6 @@ export function planText(plan: SavePlan): string | null {
   const together = unique(plan.together), requests = (together.length ? 1 : 0) + plan.after.length;
   const left = plan.left.length ? `Not part of this save: ${unique(plan.left).join(", ")}. Finish or cancel it on its page.` : "";
   if (requests < 2) return left || null;
-  const steps = together.length ? `First ${together.join(", ")} together, then one after the other: ${plan.after.join(", ")}.` : `One after the other: ${plan.after.join(", ")}.`;
+  const steps = together.length === 1 ? `One after the other: ${[...together, ...plan.after].join(", ")}.` : together.length ? `First ${together.join(", ")} together, then one after the other: ${plan.after.join(", ")}.` : `One after the other: ${plan.after.join(", ")}.`;
   return `These changes cannot be saved in one step. ${steps} If one is refused, the ones before it stay saved.${left ? ` ${left}` : ""}`;
 }

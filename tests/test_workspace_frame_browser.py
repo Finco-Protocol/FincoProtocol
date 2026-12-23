@@ -312,6 +312,7 @@ def test_a_second_writer_that_fails_is_reported_as_partly_saved(opened, live_ser
     stage_tax_limit(page)
     page.route(TAX_SAVE, lambda r: r.fulfill(status=422, content_type="application/json", body='{"detail": "The limit is not possible."}')
                if r.request.method == "POST" else r.fallback())
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save-run]").click()
     report = page.locator("[data-save-report='refused']")
     report.wait_for()
@@ -343,6 +344,7 @@ def test_a_second_writer_without_a_reply_blocks_run_until_checked(opened, live_s
         else:
             route.fallback()
     page.route("**/v2/model-react/tax/interest*", lose)
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save-run]").click()
     report = page.locator("[data-save-report='unknown']")
     report.wait_for()
@@ -930,6 +932,7 @@ def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server
     assert page.locator("[data-frame-header]").get_attribute("data-unsaved") == "3"
     # The first answer about the capacity is lost: what was saved before it stays saved, and Run waits.
     page.route("**/v2/workbook/update", lambda r: (r.fetch(), r.abort()) if CAPACITY in (r.request.post_data or "") else r.fallback())
+    page.locator("[data-save-plan]").wait_for()                       # an older server: the steps are announced before the Save
     page.locator("[data-frame-save]").click()
     page.wait_for_selector("[data-check-now]", timeout=30000)
     page.unroute("**/v2/workbook/update")

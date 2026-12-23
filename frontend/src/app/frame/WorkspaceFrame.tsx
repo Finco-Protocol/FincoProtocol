@@ -119,7 +119,7 @@ export function FrameHeader(props: FrameHeaderProps) {
   /** Waits until the project on the screen is read and the server has said how it saves. A failed answer is asked for once more. */
   const heard = async (): Promise<SaveSupport | null> => {
     const known = () => !live.current.refreshing && supportNow().state !== "loading";
-    if (!await until(known, WAIT_MS)) return null;
+    if (!await until(known, WAIT_MS)) { if (supportNow().state === "loading") combinedSave()?.ask(); return null; }      // the next press finds a new question under way
     if (supportNow().state !== "failed") return supportNow();
     combinedSave()?.ask();
     await until(() => supportNow().state !== "failed", 1000);

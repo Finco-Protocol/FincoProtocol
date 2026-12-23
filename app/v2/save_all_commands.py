@@ -379,8 +379,11 @@ def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -
     conn = get_connection()
     cur = conn.cursor()
     try:
+        conn.execute("BEGIN IMMEDIATE")          # waits for a Save that is still being written; nothing is written here
         return _recorded(cur, user_id, project_record.project_id, data, hashlib.sha256(data.canonical_body().encode("utf-8")).hexdigest())
     finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         cur.close()
         conn.close()
 
