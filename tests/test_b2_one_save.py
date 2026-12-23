@@ -989,3 +989,30 @@ def test_a_part_of_the_scenario_in_use_is_not_changed_and_let_go_in_one_save(cli
     del sent["interest_tax"]
     assert client.post(URL, json=body(client, record, sent)).status_code == 200
     assert "interest_tax_config_json" not in next(s for s in list_scenarios(USER, record.project_id) if s.scenario_name == "Case").overrides
+
+
+def test_owner_money_is_checked_once_with_the_contracts_of_the_same_save(client, monkeypatch):
+    """A price too low for the shareholder loan refuses its terms; the same terms are saved together with a better price, and the other way round."""
+    import app.workbook.equity_shl_config as money
+    record, checks, check = project(), [], money.validate_effective_financing_stack
+    monkeypatch.setattr("app.v2.react_equity_shl.validate_effective_financing_stack", lambda pi: (checks.append(1), check(pi))[1])
+
+    def contracts(price):
+        parts = first_save(client, record)
+        book = json.loads(parts["contracts_json"])
+        book["streams"][0]["price_eur_mwh"] = price
+        return {"contracts_json": json.dumps(book), "contracts_base_token": parts["contracts_base_token"]}
+
+    def send(**parts):
+        checks.clear()
+        return client.post(URL, json=body(client, record, {}, **parts))
+
+    assert send(**contracts(38)).status_code == 200 and checks == []
+    before = everything()
+    alone = send(equity_shl=equity(client, record))
+    assert alone.status_code == 422 and alone.json()["code"] == "SHL_MATURITY_RESIDUAL_FAILS_CLOSED" and everything() == before, alone.text[:400]
+    together = send(equity_shl=equity(client, record), **contracts(71))
+    assert together.status_code == 200 and checks == [1], together.text[:400]
+    before = everything()
+    worse = send(equity_shl=equity(client, record, 10.0), **contracts(38))
+    assert worse.status_code == 422 and worse.json()["code"] == "SHL_MATURITY_RESIDUAL_FAILS_CLOSED" and everything() == before, worse.text[:400]

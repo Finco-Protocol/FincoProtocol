@@ -58,8 +58,8 @@ from app.v2.cost_batch_commands import (
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
 from app.v2.save_documents import (
-    AFTER_LINES, CAPACITY, FIRST, LAST, OWNERS, PROJECT_NAME, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of, read_documents,
-    seed_battery_plan,
+    AFTER_LINES, CAPACITY, FIRST, OTHER_CASES, OWNERS, PROJECT_NAME, THE_BATTERY, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of,
+    read_documents, seed_battery_plan,
 )
 
 MAX_ITEMS = 200                 # cells + lines + (1 if a contracts document)
@@ -290,6 +290,10 @@ class _Parts:
             self._cur.execute("ROLLBACK TO save_part")
             self._refused.append((key, exc))
         self._cur.execute("RELEASE save_part")
+
+    @property
+    def refused(self) -> bool:
+        return bool(self._refused)
 
     def problems(self) -> list[Problem]:
         out: dict[str, Problem] = {}
@@ -573,10 +577,11 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         parts.stop_if_refused()             # the other parts are checked against these fields; without them their answers would mislead
         if data.equity_shl_action is not None:
             with parts.part("equity_shl"):
-                # After the scalar cells, so the effective financing stack is validated against the final combined inputs.
+                # After the scalar cells. The owners' money is checked at the end, when the contracts and costs of this Save are written.
                 from app.v2.react_equity_shl import _EquityShlConflict, apply_equity_shl_in_tx
                 try:
-                    apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config)
+                    apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config,
+                                           check_stack=False)
                 except _EquityShlConflict as exc:
                     raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
                 except (ValueError, TypeError) as exc:
@@ -660,7 +665,16 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             with parts.part("profile"):
                 from app.capex_profiles.service import save_profiles_in_tx
                 save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
-        _apply_documents(conn, scope, documents, parts, LAST)
+        _apply_documents(conn, scope, documents, parts, THE_BATTERY)
+        if data.equity_shl_action is not None and not parts.refused:      # with a refused part this would judge another project
+            with parts.part("equity_shl"):
+                from app.v2.react_equity_shl import check_equity_stack_in_tx
+                try:
+                    check_equity_stack_in_tx(cur, owner=user_id, project_id=project_id)
+                except (ValueError, TypeError) as exc:
+                    msg = str(exc)
+                    raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
+        _apply_documents(conn, scope, documents, parts, OTHER_CASES)
 
         if solar_text is not None:
             with parts.part("solar_financing_draft"):

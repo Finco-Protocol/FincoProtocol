@@ -300,8 +300,10 @@ def _no_token(_scope: Scope, _doc: Any, _token: Optional[str]) -> None:
 FIRST = ("interest_tax", "merchant_curve", "co2_curve")
 #: After the cost lines, before the plan by month and the costs by year are checked against them.
 AFTER_LINES = ("project_name", "capacity", "contingency_capex", "contingency_opex")
-LAST = ("bess_contract", "bess_costs", "scenarios", "investors")
-ORDER = FIRST + AFTER_LINES + LAST
+THE_BATTERY = ("bess_contract", "bess_costs")
+#: After the check of the owners' money.
+OTHER_CASES = ("scenarios", "investors")
+ORDER = FIRST + AFTER_LINES + THE_BATTERY + OTHER_CASES
 
 
 def _any(_record: Any) -> bool:
@@ -408,5 +410,5 @@ class DocumentsRefused(ValueError):
         self.code = problems[0].code
 
 
-__all__ = ["AFTER_LINES", "FIRST", "LAST", "OWNERS", "DocumentRefused", "DocumentsRefused", "Problem", "Scope", "WorkspaceDocument",
+__all__ = ["AFTER_LINES", "FIRST", "OTHER_CASES", "OWNERS", "THE_BATTERY", "DocumentRefused", "DocumentsRefused", "Problem", "Scope", "WorkspaceDocument",
            "accepted_documents", "problem_of", "read_documents", "seed_battery_plan"]

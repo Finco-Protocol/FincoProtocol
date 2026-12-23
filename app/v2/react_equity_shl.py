@@ -149,11 +149,28 @@ def verify_equity_shl_token_in_tx(cur: Any, *, owner: str, project_id: str, base
         raise _EquityShlConflict(msg_tok, code=tok_code) from exc
 
 
-def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any) -> dict[str, Any]:
+def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
+    """The financing stack of the open case, as it now stands on the caller's transaction. Raises ValueError.
+
+    A bank loan that the income does not cover is not a fault of the owners' terms: it is saved, and the Run says why it stops."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    _ws_row, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
+    effective = draft if is_base_case or scenario_row is None else resolve_scenario_snapshot(draft, overrides)
+    try:
+        validate_effective_financing_stack(ProjectInputSet.from_snapshot(effective).to_projectinputs())
+    except ValueError as exc:
+        if not str(exc).startswith("DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED"):
+            raise
+
+
+def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any, check_stack: bool = True) -> dict[str, Any]:
     """The ONE Equity & SHL document writer body, on the caller's exclusive transaction (no CAS, no commit, no identity).
 
     Used by the standalone endpoint and by the atomic Save All. Writes the Base draft (returned) or the active non-base
-    scenario override; validates the effective financing stack of the resulting scope. Raises ValueError / _EquityShlConflict."""
+    scenario override; validates the effective financing stack of the resulting scope. Raises ValueError / _EquityShlConflict.
+    ``check_stack=False``: more is written on this transaction; the caller ends with ``check_equity_stack_in_tx``."""
     from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.workbook.input_set import ProjectInputSet
 
@@ -183,7 +200,8 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
             new_overrides[SNAPSHOT_KEY] = canonical_val
         effective = resolve_scenario_snapshot(draft, new_overrides)
         pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
-        validate_effective_financing_stack(pi_eff)
+        if check_stack:
+            validate_effective_financing_stack(pi_eff)
         cur.execute(
             "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
             (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
@@ -196,7 +214,8 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
         new_draft[SNAPSHOT_KEY] = canonical_val
     pis_new = ProjectInputSet.from_snapshot(new_draft)
     pi_eff = pis_new.to_projectinputs()
-    validate_effective_financing_stack(pi_eff)
+    if check_stack:
+        validate_effective_financing_stack(pi_eff)
     draft = pis_new.to_snapshot()
     cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
                 (_to_json(draft), _now_utc().isoformat(), owner, project_id))

@@ -381,10 +381,13 @@ def validate_effective_financing_stack(pi: Any) -> None:
         apply_generic_financing_policy,
     )
     from financial_engine.financing.project import run_project_financing_model
+    from financial_engine.run_scope import engine_run_scope
 
     applied, _, _ = apply_generic_financing_policy(pi, DEFAULT_GENERIC_FINANCING_POLICY)
     try:
-        run_project_financing_model(applied)
+        # As in a Run: equal steps are calculated once. A save holds the database while this check runs.
+        with engine_run_scope():
+            run_project_financing_model(applied)
     except ValueError as exc:
         msg = str(exc)
         if "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in msg:
