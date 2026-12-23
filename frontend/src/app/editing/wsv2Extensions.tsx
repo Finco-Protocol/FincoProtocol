@@ -20,7 +20,8 @@ import {
 } from "./balancingBasis";
 import { ChangesProvider, useChanges } from "./ChangesProvider";
 import { EDIT_SECTIONS, type EditIdentity, type EditSection } from "./pendingEdits";
-import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
+import type { JointRequest, JointResult } from "../frame/oneSave";
+import { DOCUMENT_CELL_KEYS, buildSaveAllRequest, saveAllAvailability, type BuildResult, type SaveAllCapability, type SaveAllOutcome } from "./saveAll";
 import { createSaveAllSession } from "./saveAllSession";
 import { SINGLE_FIELDS, SingleFieldWriter, isSingleField, sameStored } from "./SingleFieldWriter";
 import { postSaveAll } from "./saveAllApi";
@@ -238,19 +239,23 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
   }, [changes, context, framed]);
 
   /** Ends a save. After a refusal for an older version it ends only when every value changed on both sides is marked. */
-  const answered = useCallback(async (outcome: SaveAllOutcome, ids: string[], id: EditIdentity): Promise<StepResult> => {
-    const result = settle(outcome, ids, id);
+  const answered = useCallback(async (outcome: SaveAllOutcome, ids: string[], id: EditIdentity): Promise<JointResult> => {
+    const result: JointResult = settle(outcome, ids, id);
+    if (outcome.kind === "stale" || outcome.kind === "rejected") { result.problems = outcome.problems; result.reload = outcome.kind === "stale"; }
     if (framed && outcome.kind === "stale") await markMoved();
     return result;
   }, [settle, framed, markMoved]);
 
-  const save = useCallback(async (): Promise<StepResult> => {
+  const save = useCallback(async (joint?: JointRequest): Promise<JointResult> => {
     if (framed && unchecked.current) {
       await markMoved();
       return { kind: "refused", message: unchecked.current ? "The saved values could not be read. Your changes are kept." : "The saved values were read again. Look at your changes, then save." };
     }
-    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || blockedReason !== null) {
-      return { kind: "refused", message: blockedReason ?? "The project is being read again. Try again in a moment." };
+    const listed = changes.edits.filter((e) => !framed || !isSingleField(e.key));
+    // Only documents of other editors: "nothing staged" is then no reason to stop.
+    const stop = joint && changes.edits.length === 0 && blockedReason === changes.blocking ? null : blockedReason;
+    if (availability.state !== "available" || inFlight.current || !changes.identity || context.refreshing || stop !== null) {
+      return { kind: "refused", message: stop ?? "The project is being read again. Try again in a moment." };
     }
     // Live guard (same turn as a keystroke in a separately-saved editor, before React re-rendered the disabled button).
     const live = dirtyTotal.getLiveState();
@@ -263,12 +268,14 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       setIssue({ kind: "stale", message: "The staged changes belong to a different saved version of the project. Reload and review them." });
       return { kind: "refused", message: "The changes belong to a different saved version of the project. Review them." };
     }
-    const built = buildSaveAllRequest(framed ? { ...changes.state, edits: Object.fromEntries(Object.entries(changes.state.edits).filter(([, e]) => !isSingleField(e.key))) }
+    // Only documents of other editors: the same request, without staged changes.
+    const built: BuildResult = joint && listed.length === 0 ? { ok: true, request: { project: id.projectId, csrf_token: availability.csrfToken, workbook_version: id.workbookVersion,
+      content_hash: id.contentHash, scenario_id: id.activeScenario, request_id: "pending", cells: [], contracts_json: null, cost_lines: [] } } : buildSaveAllRequest(framed ? { ...changes.state, edits: Object.fromEntries(Object.entries(changes.state.edits).filter(([, e]) => !isSingleField(e.key))) }
       : changes.state, id, availability.csrfToken, "pending");
     if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return { kind: "refused", message: built.reason }; }
-    const request = session.current.next(built.request, () => `sa-${crypto.randomUUID()}`);
+    const request = session.current.next({ ...built.request, ...joint }, () => `sa-${crypto.randomUUID()}`);
     inFlight.current = true; setSaving(true); setIssue(null);
-    const ids = changes.edits.filter((e) => !framed || !isSingleField(e.key)).map((e) => e.id);
+    const ids = listed.map((e) => e.id);
     unanswered.current = { request, url: availability.url, ids, id };
     let outcome: SaveAllOutcome;
     try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
@@ -292,7 +299,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
 
   useEffect(() => {
     if (!framed) return undefined;
-    publishCombinedSave({ ready: capability !== null, blocked: changes.total === 0 ? null : blockedReason, save, check, review: openReview });
+    publishCombinedSave({ ready: capability !== null, blocked: changes.total === 0 ? null : blockedReason, save, check, review: openReview, joins: capability?.available ? capability.workspace_documents ?? [] : [] });
     return () => publishCombinedSave(null);
   }, [framed, capability, changes.total, blockedReason, save, check, openReview]);
 

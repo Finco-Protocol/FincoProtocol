@@ -153,11 +153,198 @@ async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+def read_document(document: Mapping[str, Any]) -> tuple[str, str]:
+    """``(target, action)`` of one price-schedule document; the prices themselves are checked against the project in ``apply_in_tx``."""
+    target = str(document.get("target") or "").strip().lower()
+    action = str(document.get("action") or "save").strip().lower()
+    if target not in ("merchant", "co2"):
+        raise ValueError("INVALID_TARGET: target must be 'merchant' or 'co2'.")
+    if action not in ("save", "clear", "inherit"):
+        raise ValueError("INVALID_ACTION: action must be 'save', 'clear', or 'inherit'.")
+    return target, action
+
+
+def _scope_in_tx(cur: Any, *, owner: str, project_id: str) -> tuple[Any, dict[str, Any], Any, bool, dict[str, Any]]:
+    """The workspace row, its draft, the active scenario row (or None), whether it is the Base case and its overrides."""
+    cur.execute("SELECT * FROM workspace_states WHERE user_id=? AND project_id=?", (owner, project_id))
+    ws_row = cur.fetchone()
+    if ws_row is None:
+        raise _CurvesConflict("Workspace no longer exists; reload.", code="WORKSPACE_NOT_FOUND")
+    active_scenario_id = ws_row["active_scenario_id"]
+    draft = json.loads(ws_row["draft_snapshot_json"] or "{}")
+    scenario_row = None
+    is_base_case = True
+    scenario_overrides: dict[str, Any] = {}
+    if active_scenario_id:
+        cur.execute(
+            "SELECT * FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
+            (active_scenario_id, owner, project_id),
+        )
+        scenario_row = cur.fetchone()
+        if scenario_row is None:
+            raise _CurvesConflict("Active scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
+        is_base_case = bool(scenario_row["is_base_case"])
+        if not is_base_case:
+            scenario_overrides = json.loads(scenario_row["overrides_json"] or "{}")
+    return ws_row, draft, scenario_row, is_base_case, scenario_overrides
+
+
+def verify_in_tx(cur: Any, *, owner: str, project_id: str, base_token: str | None) -> None:
+    """The saved price schedules are still the ones the editor read (on the caller's transaction, before any write)."""
+    ws_row, draft, _scenario_row, is_base_case, scenario_overrides = _scope_in_tx(cur, owner=owner, project_id=project_id)
+    active_scenario_id = ws_row["active_scenario_id"]
+    scope, scope_state = stored_curves_scope_and_state(
+        draft,
+        scenario_overrides if not is_base_case else None,
+        active_scenario_id,
+        is_base_case,
+    )
+    try:
+        verify_curves_base_token(
+            expected_token=base_token,
+            project_id=project_id,
+            scope=scope,
+            state=scope_state,
+            require=True,
+        )
+    except ValueError as exc:
+        msg_tok = str(exc)
+        tok_code = msg_tok.split(":", 1)[0].strip() if ":" in msg_tok else "CURVES_BASE_TOKEN_STALE"
+        raise _CurvesConflict(msg_tok, code=tok_code) from exc
+
+
+def apply_in_tx(cur: Any, *, owner: str, project_id: str, document: Mapping[str, Any]) -> str:
+    """The ONE writer body of a merchant or CO2 schedule, on the caller's transaction. Returns the new composite hash."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    target, action = read_document(document)
+    body = document
+    ws_row, draft, scenario_row, is_base_case, scenario_overrides = _scope_in_tx(cur, owner=owner, project_id=project_id)
+    if action == "inherit" and is_base_case:
+        raise ValueError("BASE_CANNOT_INHERIT: Base Case cannot inherit from another scenario.")
+
+    timeline = resolve_operating_calendar_years(
+        draft,
+        scenario_overrides=scenario_overrides if not is_base_case else None,
+    )
+    effective_pre = (
+        resolve_scenario_snapshot(draft, scenario_overrides)
+        if (not is_base_case and scenario_overrides)
+        else dict(draft)
+    )
+    multistream_active = bool(str(effective_pre.get(MULTISTREAM_KEY) or "").strip())
+
+    updates: dict[str, str] = {}
+    deletes: tuple[str, ...] = ()
+
+    if target == "merchant":
+        if multistream_active and action in ("save", "clear"):
+            raise ValueError(
+                "REVENUE_V2_PRICING_AUTHORITY: explicit revenue contracts are active and own merchant pricing."
+            )
+        if action == "inherit":
+            deletes = (MERCHANT_SNAPSHOT_KEY,)
+        elif action == "clear":
+            updates[MERCHANT_SNAPSHOT_KEY] = ""
+        else:
+            points = body.get("points")
+            if not isinstance(points, list):
+                raise ValueError("MERCHANT_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
+            raw_json = json.dumps(points, allow_nan=False)
+            items = validate_annual_price_curve_json(raw_json, label="Merchant curve")
+            assert_complete_coverage(
+                items,
+                timeline["required_merchant_years"],
+                code="MERCHANT_CURVE_INCOMPLETE_COVERAGE",
+                label="Merchant price curve",
+            )
+            updates[MERCHANT_SNAPSHOT_KEY] = canonical_annual_curve_json(items, label="Merchant curve")
+
+    else:  # target == "co2"
+        if action == "inherit":
+            deletes = (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_CURVE_SNAPSHOT_KEY)
+        elif action == "clear":
+            updates[CO2_ENABLED_SNAPSHOT_KEY] = "false"
+            updates[CO2_SCALAR_SNAPSHOT_KEY] = "0.0"
+            updates[CO2_CURVE_SNAPSHOT_KEY] = ""
+        else:
+            raw_enabled = body.get("co2_enabled")
+            if not isinstance(raw_enabled, bool):
+                raise ValueError("CO2_ENABLED_INVALID: 'co2_enabled' must be a boolean.")
+            co2_mode = str(body.get("co2_mode") or "scalar").strip().lower()
+            if co2_mode not in ("scalar", "annual_schedule"):
+                raise ValueError("CO2_MODE_INVALID: 'co2_mode' must be flat or annual_schedule.")
+            updates[CO2_ENABLED_SNAPSHOT_KEY] = "true" if raw_enabled else "false"
+            if co2_mode == "scalar":
+                scalar_val = validate_non_negative_scalar(
+                    body.get("co2_scalar_eur_mwh"),
+                    label="CO2 certificate price",
+                )
+                updates[CO2_SCALAR_SNAPSHOT_KEY] = repr(scalar_val)
+                updates[CO2_CURVE_SNAPSHOT_KEY] = ""
+            else:
+                points = body.get("points")
+                if not isinstance(points, list):
+                    raise ValueError("CO2_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
+                raw_json = json.dumps(points, allow_nan=False)
+                items = validate_annual_price_curve_json(raw_json, label="CO2 certificate curve")
+                assert_complete_coverage(
+                    items,
+                    timeline["all_operating_years"],
+                    code="CO2_SCHEDULE_INCOMPLETE_COVERAGE",
+                    label="CO2 certificate curve",
+                )
+                updates[CO2_CURVE_SNAPSHOT_KEY] = canonical_annual_curve_json(
+                    items, label="CO2 certificate curve"
+                )
+                updates[CO2_SCALAR_SNAPSHOT_KEY] = ""
+
+    if not is_base_case and scenario_row is not None:
+        new_overrides = dict(scenario_overrides)
+        for k in deletes:
+            new_overrides.pop(k, None)
+        for k, v in updates.items():
+            if v == "":
+                # Keep explicit clear on non-base scenario only when base has a value;
+                # otherwise remove the override key to stay clean.
+                if str(draft.get(k) or "").strip() != "":
+                    new_overrides[k] = ""
+                else:
+                    new_overrides.pop(k, None)
+            else:
+                new_overrides[k] = v
+        effective = resolve_scenario_snapshot(draft, new_overrides)
+        ProjectInputSet.from_snapshot(effective).to_projectinputs()
+        cur.execute(
+            "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
+            (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
+        )
+    else:
+        new_draft = dict(draft)
+        for k, v in updates.items():
+            if v == "":
+                new_draft.pop(k, None)
+            else:
+                new_draft[k] = v
+        pis_new = ProjectInputSet.from_snapshot(new_draft)
+        pis_new.to_projectinputs()
+        draft = pis_new.to_snapshot()
+
+    new_identity = assemble_transactional(
+        draft_snapshot_json=_to_json(draft), project_id=project_id, user_id=owner, active_scenario_id=ws_row["active_scenario_id"],
+        active_scenario_name=ws_row["active_scenario_name"], cursor=cur, workbook_version=WORKBOOK.version)
+    cur.execute(
+        "UPDATE workspace_states SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=? WHERE workspace_id=? AND user_id=?",
+        (_to_json(draft), new_identity.composite_hash, _now_utc().isoformat(), ws_row["workspace_id"], owner),
+    )
+    return new_identity.composite_hash
+
+
 @router.post("/model-react/revenue/curves")
 async def react_revenue_curves_save(request: Request):
     from app.v2.react_workspace_router import _is_protected, _resolve_project
     from app.persistence.records import ProjectRecord
-    from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.persistence.workspace_repository import get_workspace_state
     from app.ui.protected_reference_service import is_protected_reference
     from app.workbook.input_set import ProjectInputSet
@@ -260,155 +447,8 @@ async def react_revenue_curves_save(request: Request):
                 code="STALE_CONTENT_HASH",
             )
 
-        scenario_row = None
-        is_base_case = True
-        scenario_overrides: dict[str, Any] = {}
-        if active_scenario_id:
-            cur.execute(
-                "SELECT * FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0",
-                (active_scenario_id, owner, record.project_id),
-            )
-            scenario_row = cur.fetchone()
-            if scenario_row is None:
-                raise _CurvesConflict("Active scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
-            is_base_case = bool(scenario_row["is_base_case"])
-            if not is_base_case:
-                scenario_overrides = json.loads(scenario_row["overrides_json"] or "{}")
-
-        scope, scope_state = stored_curves_scope_and_state(
-            draft,
-            scenario_overrides if not is_base_case else None,
-            active_scenario_id,
-            is_base_case,
-        )
-        try:
-            verify_curves_base_token(
-                expected_token=base_token,
-                project_id=record.project_id,
-                scope=scope,
-                state=scope_state,
-                require=True,
-            )
-        except ValueError as exc:
-            msg_tok = str(exc)
-            tok_code = msg_tok.split(":", 1)[0].strip() if ":" in msg_tok else "CURVES_BASE_TOKEN_STALE"
-            raise _CurvesConflict(msg_tok, code=tok_code) from exc
-
-        if action == "inherit" and is_base_case:
-            raise ValueError("BASE_CANNOT_INHERIT: Base Case cannot inherit from another scenario.")
-
-        timeline = resolve_operating_calendar_years(
-            draft,
-            scenario_overrides=scenario_overrides if not is_base_case else None,
-        )
-        effective_pre = (
-            resolve_scenario_snapshot(draft, scenario_overrides)
-            if (not is_base_case and scenario_overrides)
-            else dict(draft)
-        )
-        multistream_active = bool(str(effective_pre.get(MULTISTREAM_KEY) or "").strip())
-
-        updates: dict[str, str] = {}
-        deletes: tuple[str, ...] = ()
-
-        if target == "merchant":
-            if multistream_active and action in ("save", "clear"):
-                raise ValueError(
-                    "REVENUE_V2_PRICING_AUTHORITY: explicit revenue contracts are active and own merchant pricing."
-                )
-            if action == "inherit":
-                deletes = (MERCHANT_SNAPSHOT_KEY,)
-            elif action == "clear":
-                updates[MERCHANT_SNAPSHOT_KEY] = ""
-            else:
-                points = body.get("points")
-                if not isinstance(points, list):
-                    raise ValueError("MERCHANT_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
-                raw_json = json.dumps(points, allow_nan=False)
-                items = validate_annual_price_curve_json(raw_json, label="Merchant curve")
-                assert_complete_coverage(
-                    items,
-                    timeline["required_merchant_years"],
-                    code="MERCHANT_CURVE_INCOMPLETE_COVERAGE",
-                    label="Merchant price curve",
-                )
-                updates[MERCHANT_SNAPSHOT_KEY] = canonical_annual_curve_json(items, label="Merchant curve")
-
-        else:  # target == "co2"
-            if action == "inherit":
-                deletes = (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_CURVE_SNAPSHOT_KEY)
-            elif action == "clear":
-                updates[CO2_ENABLED_SNAPSHOT_KEY] = "false"
-                updates[CO2_SCALAR_SNAPSHOT_KEY] = "0.0"
-                updates[CO2_CURVE_SNAPSHOT_KEY] = ""
-            else:
-                raw_enabled = body.get("co2_enabled")
-                if not isinstance(raw_enabled, bool):
-                    raise ValueError("CO2_ENABLED_INVALID: 'co2_enabled' must be a boolean.")
-                co2_mode = str(body.get("co2_mode") or "scalar").strip().lower()
-                if co2_mode not in ("scalar", "annual_schedule"):
-                    raise ValueError("CO2_MODE_INVALID: 'co2_mode' must be flat or annual_schedule.")
-                updates[CO2_ENABLED_SNAPSHOT_KEY] = "true" if raw_enabled else "false"
-                if co2_mode == "scalar":
-                    scalar_val = validate_non_negative_scalar(
-                        body.get("co2_scalar_eur_mwh"),
-                        label="CO2 certificate price",
-                    )
-                    updates[CO2_SCALAR_SNAPSHOT_KEY] = repr(scalar_val)
-                    updates[CO2_CURVE_SNAPSHOT_KEY] = ""
-                else:
-                    points = body.get("points")
-                    if not isinstance(points, list):
-                        raise ValueError("CO2_POINTS_INVALID: 'points' must be an array of {year, price_eur_mwh}.")
-                    raw_json = json.dumps(points, allow_nan=False)
-                    items = validate_annual_price_curve_json(raw_json, label="CO2 certificate curve")
-                    assert_complete_coverage(
-                        items,
-                        timeline["all_operating_years"],
-                        code="CO2_SCHEDULE_INCOMPLETE_COVERAGE",
-                        label="CO2 certificate curve",
-                    )
-                    updates[CO2_CURVE_SNAPSHOT_KEY] = canonical_annual_curve_json(
-                        items, label="CO2 certificate curve"
-                    )
-                    updates[CO2_SCALAR_SNAPSHOT_KEY] = ""
-
-        if not is_base_case and scenario_row is not None:
-            new_overrides = dict(scenario_overrides)
-            for k in deletes:
-                new_overrides.pop(k, None)
-            for k, v in updates.items():
-                if v == "":
-                    # Keep explicit clear on non-base scenario only when base has a value;
-                    # otherwise remove the override key to stay clean.
-                    if str(draft.get(k) or "").strip() != "":
-                        new_overrides[k] = ""
-                    else:
-                        new_overrides.pop(k, None)
-                else:
-                    new_overrides[k] = v
-            effective = resolve_scenario_snapshot(draft, new_overrides)
-            ProjectInputSet.from_snapshot(effective).to_projectinputs()
-            cur.execute(
-                "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
-                (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
-            )
-        else:
-            new_draft = dict(draft)
-            for k, v in updates.items():
-                if v == "":
-                    new_draft.pop(k, None)
-                else:
-                    new_draft[k] = v
-            pis_new = ProjectInputSet.from_snapshot(new_draft)
-            pis_new.to_projectinputs()
-            draft = pis_new.to_snapshot()
-
-        new_identity = assemble_transactional(draft_snapshot_json=_to_json(draft), **identity_args)
-        cur.execute(
-            "UPDATE workspace_states SET draft_snapshot_json=?, draft_content_hash=?, dirty=1, updated_at=? WHERE workspace_id=? AND user_id=?",
-            (_to_json(draft), new_identity.composite_hash, _now_utc().isoformat(), ws_row["workspace_id"], owner),
-        )
+        verify_in_tx(cur, owner=owner, project_id=record.project_id, base_token=base_token)
+        new_hash = apply_in_tx(cur, owner=owner, project_id=record.project_id, document=body)
         conn.commit()
     except _CurvesConflict as exc:
         conn.rollback()
@@ -429,7 +469,7 @@ async def react_revenue_curves_save(request: Request):
         conn.close()
 
     ws_after = get_workspace_state(owner, record.project_id)
-    pis_after = ProjectInputSet.from_snapshot(dict(ws_after.draft_snapshot or {})).with_composite_hash(new_identity.composite_hash)
+    pis_after = ProjectInputSet.from_snapshot(dict(ws_after.draft_snapshot or {})).with_composite_hash(new_hash)
     projection_after = build_revenue_curves_projection(pis_after, ws_after, record, owner)
     new_base_token = str(projection_after.get("base_token") or "")
     if not new_base_token:
@@ -440,9 +480,9 @@ async def react_revenue_curves_save(request: Request):
 
     return _json({
         "ok": True,
-        "content_hash": new_identity.composite_hash,
+        "content_hash": new_hash,
         "workbook_version": WORKBOOK.version,
         "base_token": new_base_token,
         "curves": projection_after,
-        "save": _save_envelope(request, record.project_code, new_identity.composite_hash, new_base_token),
+        "save": _save_envelope(request, record.project_code, new_hash, new_base_token),
     })

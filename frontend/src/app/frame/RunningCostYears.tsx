@@ -1,6 +1,7 @@
 // B1b: running costs by year in the new workspace. One row per cost line: its first and last year, and the amount of every year of
 // operation. An empty year follows the first-year amount and its yearly rise; a typed one replaces it for that year. All figures come
 // from the server; the one Save in the header writes them.
+import { sendSave } from "./oneSave";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { groupDisplayName } from "../costGroupDisplay";
 import { showKeur } from "../costAmounts";
@@ -13,7 +14,7 @@ import { keepTyped } from "./keepTyped";
 import type { StepResult } from "./saveInOrder";
 import { type CheckResult, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "./writers";
 
-type Editor = AnnualExceptionsMeta & { active_years?: ActiveYears[] };
+type Editor = AnnualExceptionsMeta & { active_years?: ActiveYears[]; /** The kind of document this page writes when it joins the one Save. */ document_schema: string };
 type Line = LineRow & { inherited_values?: Array<number | null> };
 const KEY = "opex-years";
 const lineKeyOf = (l: LineRow) => l.business_code ?? l.sub_line_id;
@@ -76,9 +77,12 @@ export function RunningCostYears({ project, reloadKey, onSaved }: { project: str
       setBusy(true);
       submitted.current = { draft: { ...draft }, saved: { ...saved } };
       try {
-        const response = await fetch(editor.endpoint, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ project, csrf_token: editor.csrf_token, workbook_version: editor.workbook_version, content_hash: editor.content_hash,
-            scenario_id: editor.scenario_id, base_token: editor.base_token, ...toRequest(draft) }) });
+        const years = toRequest(draft);
+        const response = await sendSave({ key: KEY, hash: editor.content_hash, url: editor.endpoint,
+          fields: { opex_annual_exceptions_json: JSON.stringify({ schema_version: editor.document_schema, ...years }), opex_annual_exceptions_base_token: editor.base_token },
+          init: { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ project, csrf_token: editor.csrf_token, workbook_version: editor.workbook_version, content_hash: editor.content_hash,
+              scenario_id: editor.scenario_id, base_token: editor.base_token, ...years }) } });
         if (response.status >= 500) throw new Error("no usable answer");
         const body = await response.json() as { ok?: boolean; message?: string; content_hash?: string };
         if (response.status === 409) { await read(); return { kind: "refused", message: "The project was changed by someone else. Your values are kept. Look at them and save again." }; }

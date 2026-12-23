@@ -4,6 +4,7 @@
 // reconciled by re-sending the IDENTICAL request: a committed request returns its stored outcome, an uncommitted one
 // is applied exactly once.  Nothing here saves a section on its own or runs the model.
 
+import type { ServerProblem } from "../frame/oneSave";
 import type { SaveAllOutcome, SaveAllRequest } from "./saveAll";
 
 type Json = Record<string, unknown>;
@@ -32,7 +33,8 @@ export async function postSaveAll(url: string, request: SaveAllRequest, fetchImp
   }
   const code = String(body.code ?? "SAVE_ALL_REJECTED");
   const message = String(body.message ?? "Save All was refused. Nothing was saved.");
-  if (response.status === 409 && body.reload === true) return { kind: "stale", message };
+  const problems = Array.isArray(body.problems) ? body.problems as ServerProblem[] : [];
+  if (response.status === 409 && body.reload === true) return { kind: "stale", message, problems };
   const conflicts: Record<string, { message: string }> = {};
   const lines = Array.isArray(body.lines) ? (body.lines as Json[]) : [];
   for (const line of lines) {
@@ -40,5 +42,5 @@ export async function postSaveAll(url: string, request: SaveAllRequest, fetchImp
       conflicts[`${line.kind}:${line.sub_line_id}#amount`] = { message: String(line.message ?? "This line was rejected.") };
     }
   }
-  return { kind: "rejected", code, message, conflicts };
+  return { kind: "rejected", code, message, conflicts, problems };
 }

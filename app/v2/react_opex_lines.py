@@ -189,6 +189,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
     if user is None:
         return _json({"ok": False, "code": "AUTH_REQUIRED"}, 401)
     from app.opex_annual_exceptions import (
+        SCHEMA_VERSION_ACTIVE_YEARS,
         document_token as opex_ann_token,
         effective_raw as opex_ann_effective_raw,
         parse_active_years,
@@ -223,6 +224,7 @@ async def react_opex_annual_editor_context(request: Request, project: str = ""):
         "ok": True,
         "editable": True,
         "base_token": opex_ann_token(raw_ann),
+        "document_schema": SCHEMA_VERSION_ACTIVE_YEARS,       # what a page that sends first and last years writes
         "content_hash": ident.composite_hash,
         "workbook_version": WORKBOOK.version,
         "scenario_id": ws_consistent.active_scenario_id,

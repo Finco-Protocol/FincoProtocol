@@ -1,5 +1,6 @@
 // N-05: scenarios in columns, assumptions in rows. An empty cell is the same as base; a typed 0 is the scenario's own zero. Only what a
 // run really uses is a row. The one Save in the header writes every changed scenario together; results come from each scenario's own run.
+import { sendSave } from "./oneSave";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { friendlyMessage } from "../productLanguage";
 import { useReportPrecision } from "../ReportPrecision";
@@ -78,12 +79,13 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
     if (wrong) return { kind: "refused", message: `${nameOf(wrong)}: enter a number of 0 or more, or leave it empty.` };
     return await singleFlight(async (): Promise<StepResult> => {
       setBusy(true);
-      submitted.current = { ...draft };
+      submitted.current = Object.fromEntries(changed.map((k) => [k, draft[k]]));      // another page of the same Save may change the other values
       const edits = grid.columns.filter((c) => changed.some((k) => k.startsWith(`${c.id}|`))).map((c) => ({ scenario_id: c.id, version: c.version,
         values: Object.fromEntries(changed.filter((k) => k.startsWith(`${c.id}|`)).map((k) => [k.split("|")[1], draft[k].trim() === "" ? null : Number(draft[k].trim().replace(",", "."))])) }));
       try {
-        const response = await fetch(grid.save.url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ project, csrf_token: grid.save.csrf_token, workbook_version: grid.save.workbook_version, edits }) });
+        const response = await sendSave({ key: KEY, hash: grid.content_hash, url: grid.save.url, fields: { workspace_document: { key: "scenarios", value: JSON.stringify({ edits }) } },
+          init: { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ project, csrf_token: grid.save.csrf_token, workbook_version: grid.save.workbook_version, edits }) } });
         if (response.status >= 500) throw new Error("no usable answer");
         const body = await response.json() as { ok?: boolean; message?: string; reload?: boolean };
         if (!response.ok || !body.ok) { if (body.reload) await read(); return { kind: "refused", message: body.message ?? "The scenarios were not saved." }; }

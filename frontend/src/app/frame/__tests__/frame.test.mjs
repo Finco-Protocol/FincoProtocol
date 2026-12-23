@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
-await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
+await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as One from './oneSave'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
   export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as Pays from './WhoPays'; export * as Doc from '../financing/equityShlDoc'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
@@ -283,4 +283,68 @@ test('terms that were never entered are not invented and not kept', () => {
   assert.equal(Doc.buildConfigDoc({ ...next, ...Pays.choosePayer('LOAN', next, saved) }).ok, false);        // interest must be entered
   const typed = Doc.draftFromProjection(OWNERS()); typed.annualCouponPct = '';
   assert.equal(Doc.buildConfigDoc({ ...typed, ...Pays.choosePayer('CAPITAL', typed, Doc.draftFromProjection(OWNERS())) }).doc.kept_shl.annual_coupon_pct, 7.25);
+});
+
+// ── B2: one request for every open editor ──
+const { One } = M;
+const editor = (key, label, over = {}) => { const log = []; return { key, label, log, save: async () => {
+  if (over.stop) return over.stop;
+  const response = await One.sendSave({ key, hash: over.hash ?? 'h1', url: 'http://x/own', init: {}, coded: over.coded, saved: over.saved, fields: over.fields ?? { workspace_document: { key: One.documentOf(key), value: key } } });
+  const body = await response.json(); log.push([response.status, body]);
+  if (response.status >= 500) return { kind: 'unknown', message: 'Not confirmed.' };
+  if (!response.ok) return { kind: 'refused', message: body.error };
+  return over.after ?? { kind: 'saved', hash: body.content_hash };
+} }; };
+const TAX = 'sheet-tax-interest:p:s', MARKET = 'revenue-curves:merchant';
+
+test('one Save: all documents travel in one request and every editor reads back its own answer', async () => {
+  const sent = [], tax = editor(TAX, 'Tax'), market = editor(MARKET, 'Revenue', { saved: async (hash) => ({ ok: true, mine: hash }) });
+  const years = editor('opex-years', 'Costs', { fields: { opex_annual_exceptions_json: '{}', opex_annual_exceptions_base_token: 't' } });
+  const order = []; let reread = 0;
+  const report = await One.saveTogether([tax, market, years], ['Project'], 'h1', async (joint) => { sent.push(joint); order.push('sent'); assert.equal(One.afterJointSave(() => { reread += 1; }), true); One.afterJointSave(() => { reread += 1; }); return { kind: 'saved', hash: 'h2' }; });
+  assert.deepEqual(sent, [{ workspace_documents: [{ key: 'interest_tax', value: TAX }, { key: 'merchant_curve', value: MARKET }], opex_annual_exceptions_json: '{}', opex_annual_exceptions_base_token: 't' }]);
+  assert.deepEqual(report, { kind: 'saved', hash: 'h2' });
+  assert.deepEqual([tax.log[0][1].content_hash, market.log[0][1].mine], ['h2', 'h2']);
+  assert.equal(reread, 1, 'the workspace is read again once, after the last editor');
+  assert.equal(One.afterJointSave(() => undefined), false);
+  assert.equal(One.inJointSave(TAX), false);
+});
+
+test('one Save: a value an editor refuses itself, or an older project, means nothing is sent', async () => {
+  for (const over of [{ stop: { kind: 'refused', message: 'Enter a rate.' } }, { hash: 'h0' }]) {
+    const tax = editor(TAX, 'Tax', over), market = editor(MARKET, 'Revenue');
+    const report = await One.saveTogether([tax, market], ['Costs'], 'h1', async () => assert.fail('nothing may be sent'));
+    assert.deepEqual([report.kind, report.saved, report.notSaved, report.problems.map((p) => p.page)], ['refused', [], ['Costs', 'Tax', 'Revenue'], ['Tax']]);
+    assert.equal(market.log[0][0], 422);
+    if (over.hash) assert.deepEqual([tax.log[0][0], tax.log[0][1].reload], [409, true]);
+  }
+});
+
+test('one Save: every refused part is named, a part without a fault is told it was held back', async () => {
+  const tax = editor(TAX, 'Tax'), market = editor(MARKET, 'Revenue'), costs = editor('bess-costs', 'Battery costs', { coded: true });
+  const problem = (document, page, over = {}) => ({ document, page, code: 'BAD', message: `${page} wrong.`, reload: false, ...over });
+  const report = await One.saveTogether([tax, market, costs], [], 'h1', async () => ({ kind: 'refused', message: 'x', problems: [problem('interest_tax', 'Tax'),
+    problem('bess_costs', 'Costs', { code: 'BESS_COST_CONVERSION_ACK_REQUIRED', detail: { acknowledge: 'a', preview: {} } })] }));
+  assert.deepEqual(report.problems, [{ page: 'Tax', message: 'BAD: Tax wrong.' }, { page: 'Costs', message: 'BESS_COST_CONVERSION_ACK_REQUIRED: Costs wrong.' }]);
+  assert.equal(market.log[0][1].code, 'NOTHING_SAVED');
+  assert.deepEqual([costs.log[0][0], costs.log[0][1].error, costs.log[0][1].acknowledge], [409, 'BESS_COST_CONVERSION_ACK_REQUIRED', 'a']);
+});
+
+test('one Save: a missing answer stays open until every part was read again', async () => {
+  const tax = editor(TAX, 'Tax'), market = editor(MARKET, 'Revenue');
+  const lost = await One.saveTogether([tax, market], ['Project'], 'h1', async () => ({ kind: 'unknown', message: 'No answer.' }));
+  assert.deepEqual([lost.kind, lost.saved, lost.open], ['unknown', [], ['changes', MARKET, TAX]]);
+  const unread = await One.saveTogether([editor(TAX, 'Tax'), editor(MARKET, 'Revenue', { after: { kind: 'unknown', message: 'Not read.' } })], [], 'h1', async () => ({ kind: 'saved', hash: 'h2' }));
+  assert.deepEqual([unread.kind, unread.hash, unread.saved, unread.notSaved, unread.open], ['unknown', 'h2', ['Tax'], ['Revenue'], [MARKET]]);
+  const verdict = async (...kinds) => (await One.checkTogether(kinds.map((kind) => async () => ({ kind, message: '' })))).kind;
+  assert.deepEqual([await verdict('saved', 'saved'), await verdict('saved', 'not_saved'), await verdict('not_saved', 'unknown')], ['saved', 'not_saved', 'unknown']);
+});
+
+test('one Save: only what the server lists joins; an older server keeps the fixed order', () => {
+  assert.equal(One.canJoin(TAX, []), false);
+  assert.equal(One.canJoin(TAX, ['interest_tax']), true);
+  assert.equal(One.canJoin('bess-contract', ['interest_tax']), false);
+  assert.equal(One.canJoin('capex-profile', ['interest_tax']), false);
+  assert.equal(One.canJoin('opex-years', ['interest_tax']), true);
+  assert.deepEqual(['cost-contingency-p-capex', 'cost-contingency-p-opex'].map(One.documentOf), ['contingency_capex', 'contingency_opex']);
 });

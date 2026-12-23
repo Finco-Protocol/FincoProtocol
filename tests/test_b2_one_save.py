@@ -1,0 +1,502 @@
+"""B2: one Save for the whole workspace. Real HTTP on synthetic projects.
+
+``POST /v2/workbook/save-all`` takes every document of the workspace, writes each through the body of its own existing writer and
+commits all of them or none. The separate routes stay; for each document the one Save must store exactly what its own route stores.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import threading
+import uuid
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth import COOKIE_NAME, create_session_token
+from app.persistence import db
+from app.persistence.run_history_repository import get_run_history
+from app.persistence.scenarios_repository import list_scenarios
+from app.persistence.workspace_repository import get_workspace_state
+from app.v2 import save_documents
+from tests.test_finco53_bess_creator_lifecycle import USER as BESS_USER, _projection, released  # noqa: F401
+from tests.test_finco53d_bess_cost_categories import _doc as cost_document, _n_periods, _prepare as storage_project
+from tests.test_finco59_interest_tax_http import _config as tax_config
+from tests.test_investor_f4_p1 import document as agreement_document
+from tests.test_model_decision_workspace_v2 import env  # noqa: F401
+
+URL = "/v2/workbook/save-all"
+USER = "one-save-owner"
+SOLAR = ("interest_tax", "merchant_curve", "co2_curve", "project_name", "capacity", "contingency_capex", "contingency_opex", "scenarios", "investors")
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "one_save.db"))
+    db.init_db()
+    import main_web
+    return TestClient(main_web.app, cookies={COOKIE_NAME: create_session_token(user_id=USER, username="admin")})
+
+
+def project(kind="solar", user=USER):
+    from app.services.reference_seed_service import create_reference_seeded_project
+    return create_reference_seeded_project(user_id=user, requested_name=f"One save {uuid.uuid4().hex[:6]}",
+                                           template_source=f"generic_{kind}_reference", capacity_mw=16)
+
+
+def read(client, path, code, **params):
+    reply = client.get(path, params={"project": code, **params})
+    assert reply.status_code == 200, reply.text[:400]
+    return reply.json()
+
+
+def workspace(client, code):
+    return read(client, "/v2/model-react/workspace", code)
+
+
+def curves(client, code):
+    return read(client, "/v2/model-react/revenue/curves", code)
+
+
+def scenario(client, record, name, active=False):
+    """Creating a scenario opens it; the tests go back to Base unless they are about the open scenario."""
+    from tests.model_mutation_csrf import post_valid_mutation
+    assert post_valid_mutation(client, "/v2/workbook/scenarios/create", data={"project": record.project_code, "scenario_name": name}).status_code == 200
+    if not active:
+        from tests.test_n05_scenario_grid import select
+        select(client, record, next(s for s in list_scenarios(USER, record.project_id) if s.is_base_case).scenario_id)
+
+
+def documents(client, record, *keys, **values):
+    """The request part of each document, from the same reads the pages use."""
+    code, out = record.project_code, {}
+    for key in keys or SOLAR:
+        if key == "interest_tax":
+            page = read(client, "/v2/model-react/tax/interest", code)
+            out[key] = ({"action": "save", "config": tax_config("fully_non_deductible", cap=False)}, page["save"]["base_token"])
+        elif key == "merchant_curve":
+            page = curves(client, code)
+            out[key] = ({"action": "save", "points": [{"year": r["year"], "price_eur_mwh": 95.0} for r in page["curves"]["rows"] if r["merchant_required"]]}, page["save"]["base_token"])
+        elif key == "co2_curve":
+            out[key] = ({"action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": 4}, curves(client, code)["save"]["base_token"])
+        elif key == "project_name":
+            out[key] = ({"value": "Renamed together"}, None)
+        elif key == "capacity":
+            out[key] = ({"value": "18"}, None)
+        elif key.startswith("contingency"):
+            out[key] = ({"pct": 0 if key.endswith("opex") else 6}, None)
+        elif key == "scenarios":
+            grid = read(client, "/v2/model-react/scenario-grid", code)
+            column = next(c for c in grid["columns"] if not c["is_base"])
+            out[key] = ({"edits": [{"scenario_id": column["id"], "version": column["version"], "values": {"price": 41}}]}, None)
+        elif key == "investors":
+            out[key] = ({"action": "save", "agreement": json.dumps(agreement_document())}, None)
+    for key, value in values.items():
+        out[key] = (value, out.get(key, (None, None))[1])
+    return out
+
+
+def body(client, record, parts, **over):
+    page = workspace(client, record.project_code)
+    return {"project": record.project_code, "csrf_token": page["save_all"]["csrf_token"], "workbook_version": page["workbook"]["version"],
+            "content_hash": page["workbook"]["composite_hash"], "scenario_id": page["workbook"]["scenario_id"], "request_id": "b2-" + uuid.uuid4().hex[:16],
+            "workspace_documents": [{"key": k, "value": v if isinstance(v, str) else json.dumps(v), **({"base_token": t} if t else {})} for k, (v, t) in parts.items()],
+            **over}
+
+
+def everything():
+    """Every row of every table: a refused Save must leave all of it as it was, versions, ledgers and requests included."""
+    conn = db.get_connection()
+    try:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        return {t: sorted(repr(tuple(r)) for r in conn.execute(f'SELECT * FROM "{t}"')) for t in tables}
+    finally:
+        conn.close()
+
+
+def cost_lines(record, count=2):
+    with db.get_cursor() as cur:
+        rows = cur.execute("SELECT * FROM capex_sub_lines WHERE project_id=? AND is_active=1 ORDER BY sub_line_id", (record.project_id,)).fetchall()[:count]
+    return [{"kind": "capex", "sub_line_id": r["sub_line_id"], "label": r["label"], "amount_keur": repr(float(r["amount_keur"]) + 7), "row_version": r["updated_at"]} for r in rows]
+
+
+CELLS = [{"field_id": "project_setup.technical.p50_hours", "value": "1611"}]
+
+
+def equity(client, record, coupon=11.0):
+    page = read(client, "/v2/model-react/financing/equity-shl", record.project_code)
+    from tests.test_finco58_http_save_run_export import _eq_shl_cfg
+    return {"action": "save", "config_json": json.dumps(_eq_shl_cfg(sc=900, sp=0, oe=0, coupon=coupon)), "base_token": page["save"]["base_token"]}
+
+
+# ── B-20, B-24: together or not at all, once ──
+
+@pytest.mark.parametrize("kind", ["solar", "wind"])
+def test_everything_in_one_request_is_saved_once_and_read_back(client, kind):
+    record = project(kind)
+    scenario(client, record, "Low", active=kind == "wind")           # Wind: the same Save while a scenario of its own is open
+    history = get_run_history(USER, record.project_id)
+    request = body(client, record, documents(client, record), cells=[] if kind == "wind" else CELLS, cost_lines=cost_lines(record), equity_shl=equity(client, record, 11.0 if kind == "solar" else 5.0))
+    assert set(workspace(client, record.project_code)["save_all"]["workspace_documents"]) == set(SOLAR)
+    reply = client.post(URL, json=request)
+    assert reply.status_code == 200, reply.text[:600]
+    answer = reply.json()
+    now = workspace(client, record.project_code)
+    assert answer["content_hash"] == now["workbook"]["composite_hash"] and answer["model_executed"] is False and answer["replayed"] is False
+    assert now["project"]["name"] == "Renamed together"
+    assert read(client, "/v2/model-react/tax/interest", record.project_code)["effective"]["shl_deductibility"] == "fully_non_deductible"
+    prices = curves(client, record.project_code)["curves"]
+    assert {p["price_eur_mwh"] for p in json.loads(prices["merchant"]["raw_json"])} == {95.0} and prices["co2"]["scalar_eur_mwh"] == 4
+    draft = get_workspace_state(USER, record.project_id).draft_snapshot
+    assert float(draft["capacity_mw"]) == 18
+    from app.persistence.projects_repository import get_project_by_id
+    from app.contingency_authority import read_authority
+    replay = get_project_by_id(record.project_id).replay_metadata
+    assert read_authority(replay, "capex") == 6 and read_authority(replay, "opex") == 0                    # 0 is stored, not "empty"
+    own = next(s for s in list_scenarios(USER, record.project_id) if s.scenario_name == "Low").overrides
+    assert own["tariff_eur_mwh"] == 41 and (len(own) == 1) == (kind == "solar")
+    from app.model_v2.investor_f4 import SNAPSHOT_KEY
+    assert json.loads((draft if kind == "solar" else own)[SNAPSHOT_KEY])["agreement_id"] == agreement_document()["agreement_id"]
+    assert SNAPSHOT_KEY not in (own if kind == "solar" else draft)
+    assert get_run_history(USER, record.project_id) == history
+
+    stored = everything()
+    again = client.post(URL, json=request)                                             # the same request once more: the same answer, nothing written
+    assert again.status_code == 200 and again.json()["replayed"] is True and again.json()["content_hash"] == answer["content_hash"]
+    assert everything() == stored
+    other = copy.deepcopy(request)
+    other["workspace_documents"][0]["value"] = json.dumps({"action": "clear", "config": None})
+    refused = client.post(URL, json=other)
+    assert refused.status_code == 409 and refused.json()["code"] == "SAVE_ALL_REQUEST_ID_REUSED" and everything() == stored
+
+
+def test_the_order_of_the_documents_does_not_matter_and_an_old_request_keeps_its_fingerprint(client):
+    from app.v2.save_all_commands import SaveAllInput
+    from app.v2.save_documents import WorkspaceDocument
+    old = SaveAllInput(request_id="x" * 8, workbook_version="v", content_hash="h", scenario_id=None, cells=(("a", "1"),))
+    assert "workspace_documents" not in old.canonical_body()
+    a, b = WorkspaceDocument("capacity", "1"), WorkspaceDocument("interest_tax", "2", "t")
+    assert replace(old, workspace_documents=(a, b)).canonical_body() == replace(old, workspace_documents=(b, a)).canonical_body()
+
+
+SEPARATE = {
+    "interest_tax": lambda c, r, v, t: _own(c, "/v2/model-react/tax/interest", r, {**v, "scenario_id": None}, t),
+    "merchant_curve": lambda c, r, v, t: _own(c, "/v2/model-react/revenue/curves", r, {**v, "target": "merchant"}, t),
+    "co2_curve": lambda c, r, v, t: _own(c, "/v2/model-react/revenue/curves", r, {**v, "target": "co2"}, t),
+}
+
+
+def _own(client, path, record, value, _token):
+    saved = read(client, path, record.project_code)["save"]
+    keys = ("csrf_token", "content_hash", "workbook_version", "base_token")
+    reply = client.post(path, json={"project": record.project_code, **{k: saved[k] for k in keys}, **value})
+    assert reply.status_code == 200, reply.text[:300]
+
+
+@pytest.mark.parametrize("key", sorted(SEPARATE))
+def test_one_save_stores_exactly_what_the_separate_route_stores(client, key):
+    one, two = project(), project()
+    part = documents(client, one, key)
+    assert client.post(URL, json=body(client, one, part)).status_code == 200
+    SEPARATE[key](client, two, *part[key])
+    drafts = [dict(get_workspace_state(USER, r.project_id).draft_snapshot) for r in (one, two)]
+    different = {k for k in drafts[0].keys() | drafts[1].keys() if drafts[0].get(k) != drafts[1].get(k)}
+    assert different <= {"active_project", "project_name", "project_code"}, different
+
+
+# ── B-20: one bad part, one old version ──
+
+BAD = {
+    "interest_tax": ({"action": "save", "config": {**tax_config(), "custom_deductible_pct": 140}}, "Tax"),
+    "merchant_curve": ({"action": "save", "points": [{"year": 2031, "price_eur_mwh": 50}]}, "Revenue"),
+    "co2_curve": ({"action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": -1}, "Revenue"),
+    "project_name": ({"value": ""}, "Project"), "capacity": ({"value": "-5"}, "Project"),
+    "contingency_capex": ({"pct": 101}, "Costs"), "contingency_opex": ({"pct": True}, "Costs"),
+    "scenarios": ({"edits": []}, "Scenarios"), "investors": ({"action": "save", "agreement": "{}"}, "Funding"),
+}
+
+
+@pytest.mark.parametrize("key", SOLAR)
+def test_one_bad_document_stops_all_and_is_named_with_its_page(client, key):
+    record = project()
+    scenario(client, record, "Low")
+    before = everything()
+    reply = client.post(URL, json=body(client, record, documents(client, record, **{key: BAD[key][0]}), cells=CELLS))
+    answer = reply.json()
+    assert reply.status_code in (409, 422), reply.text[:300]
+    assert [(p["document"], p["page"]) for p in answer["problems"]] == [(key, BAD[key][1])], answer
+    assert answer["problems"][0]["message"] and answer["message"] == answer["problems"][0]["message"]
+    assert everything() == before
+
+
+def test_every_problem_is_listed_at_once_also_from_the_first_combined_save(client):
+    record = project()
+    before = everything()
+    parts = documents(client, record, "capacity", "co2_curve", "merchant_curve", merchant_curve={"action": "save", "points": [{"year": 2031, "price_eur_mwh": 50}]})
+    lines = cost_lines(record, 1)
+    lines[0]["row_version"] = "2001-01-01T00:00:00"
+    reply = client.post(URL, json=body(client, record, parts, cost_lines=lines, cells=CELLS))
+    assert reply.status_code == 422 and {p["document"]: p["page"] for p in reply.json()["problems"]} == {"merchant_curve": "Revenue", "cost_lines": "Costs"}, reply.text[:600]
+    assert everything() == before
+    twice = body(client, record, documents(client, record, "capacity"))
+    twice["workspace_documents"] *= 2
+    unknown = body(client, record, {"run": ({}, None), "bess_costs": ({"document": "{}"}, None)})
+    for request, codes in ((twice, {"SAVE_ALL_DUPLICATE_DOCUMENT"}), (unknown, {"SAVE_ALL_DOCUMENT_UNKNOWN", "SAVE_ALL_DOCUMENT_NOT_APPLICABLE"})):
+        reply = client.post(URL, json=request)
+        assert reply.status_code == 422 and {p["code"] for p in reply.json()["problems"]} == codes
+    assert everything() == before
+
+
+@pytest.mark.parametrize("key", ["interest_tax", "merchant_curve", "co2_curve", "scenarios", "investors"])
+def test_an_old_document_version_stops_all_even_with_the_newest_project_version(client, key):
+    record = project()
+    scenario(client, record, "Low")
+    old = documents(client, record)
+    assert client.post(URL, json=body(client, record, {key: old[key]})).status_code == 200
+    before = everything()
+    request = body(client, record, old if key != "investors" else {k: v for k, v in old.items() if k != "scenarios"}, cells=CELLS)       # newest project version, old document versions
+    reply = client.post(URL, json=request)
+    names = {p["document"] for p in reply.json()["problems"]}
+    assert reply.status_code == 409 and key in names and names <= {key, "merchant_curve", "co2_curve", "scenarios"}, reply.text[:500]
+    # the two price lists share one version, and a scenario's version covers the project values it inherits
+    assert everything() == before
+
+
+def test_an_old_project_version_names_the_document_that_was_changed(client):
+    record = project()
+    request = body(client, record, documents(client, record, "interest_tax", "capacity"))
+    assert client.post(URL, json=body(client, record, documents(client, record, "interest_tax"))).status_code == 200
+    before = everything()
+    reply = client.post(URL, json=request)
+    assert reply.status_code == 409 and reply.json()["reload"] is True and [p["document"] for p in reply.json()["problems"]] == ["interest_tax"]
+    assert everything() == before
+
+
+def test_the_same_co2_price_from_two_pages_is_refused(client):
+    record = project()
+    scenario(client, record, "Low", active=True)
+    parts = documents(client, record, "co2_curve", "scenarios")
+    parts["scenarios"][0]["edits"][0]["values"] = {"co2": 9}
+    before = everything()
+    reply = client.post(URL, json=body(client, record, parts))
+    assert reply.status_code == 422 and reply.json()["problems"][0]["code"] == "SAVE_ALL_SAME_VALUE_TWICE" and everything() == before
+
+
+# ── B-23: a fault after each step ──
+
+@pytest.mark.parametrize("key", SOLAR)
+def test_a_fault_after_each_document_leaves_nothing(client, monkeypatch, key):
+    record = project()
+    scenario(client, record, "Low")
+    request = body(client, record, documents(client, record), cells=CELLS, cost_lines=cost_lines(record))
+    before, owner, written = everything(), save_documents.OWNERS[key], []
+
+    def broken(scope, document):
+        owner.apply(scope, document)
+        written.append(scope.cur.connection.total_changes)
+        raise RuntimeError("disk")
+    monkeypatch.setitem(save_documents.OWNERS, key, replace(owner, apply=broken))
+    assert client.post(URL, json=request).status_code == 500
+    assert written and written[0] > 0 and everything() == before
+
+
+@pytest.mark.parametrize("step", ["finalize_identity_in_tx", "apply_cost_lines_in_tx", "request row"])
+def test_a_fault_at_the_shared_steps_leaves_nothing(client, monkeypatch, step):
+    from app.v2 import save_all_commands as module
+    record = project()
+    request = body(client, record, documents(client, record, "interest_tax", "capacity"), cost_lines=cost_lines(record))
+    before = everything()
+    if step == "request row":
+        with db.get_connection() as conn:
+            conn.execute("CREATE TRIGGER no_requests AFTER INSERT ON save_all_requests BEGIN SELECT RAISE(ABORT, 'full'); END")
+    else:
+        real = getattr(module, step)
+
+        def broken(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError("disk")
+        monkeypatch.setattr(module, step, broken)
+    assert client.post(URL, json=request).status_code == 500
+    assert everything() == before
+
+
+# ── B-25: two at the same time ──
+
+def test_two_browsers_at_the_same_time_one_is_saved_and_one_is_told(client):
+    record = project()
+    requests = [body(client, record, documents(client, record, "capacity", "interest_tax", capacity={"value": v})) for v in ("18", "19")]
+    answers, gate = [None, None], threading.Barrier(2)
+
+    def send(i):
+        mine = TestClient(client.app, cookies=dict(client.cookies))
+        gate.wait()
+        answers[i] = mine.post(URL, json=requests[i])
+    threads = [threading.Thread(target=send, args=(i,)) for i in range(2)]
+    [t.start() for t in threads]; [t.join(60) for t in threads]
+    assert sorted(a.status_code for a in answers) == [200, 409], [a.text[:200] for a in answers]
+    winner = next(i for i, a in enumerate(answers) if a.status_code == 200)
+    assert answers[1 - winner].json()["reload"] is True
+    assert float(get_workspace_state(USER, record.project_id).draft_snapshot["capacity_mw"]) == (18, 19)[winner]
+
+
+# ── B-26: the same people are refused ──
+
+def test_other_users_and_example_projects_are_refused(client):
+    record = project()
+    request = body(client, record, documents(client, record, "interest_tax", "capacity"))
+    before = everything()
+    stranger = TestClient(client.app, cookies={COOKIE_NAME: create_session_token(user_id="someone-else", username="admin")})
+    assert stranger.post(URL, json=request).status_code == 403                    # the token belongs to another session
+    assert TestClient(client.app).post(URL, json=request).status_code in (401, 403)
+    assert client.post(URL, json={**request, "csrf_token": "x"}).status_code == 403
+    from app.workbook.financing_csrf import issue_token
+    foreign = issue_token(SimpleNamespace(cookies=dict(stranger.cookies), state=SimpleNamespace()), record.project_code, purpose="model-save-all-v1")
+    assert stranger.post(URL, json={**request, "csrf_token": foreign}).status_code == 404
+    assert everything() == before
+    page = client.get("/v2/model-react/workspace", params={"project": "generic_solar_reference"})
+    if page.status_code == 200:
+        assert page.json()["save_all"]["available"] is False
+    token = issue_token(SimpleNamespace(cookies=dict(client.cookies), state=SimpleNamespace()), "generic_solar_reference", purpose="model-save-all-v1")
+    assert client.post(URL, json={**request, "project": "generic_solar_reference", "csrf_token": token}).status_code in (403, 404)
+
+
+def test_a_visitor_gets_the_same_answer_as_on_the_separate_routes(client):
+    """A visitor (demo) may save what the separate pages let a visitor save, and nothing else."""
+    from app import auth
+    from app.workbook.solar_financing_draft import FIELD_ID
+    visitor, stranger = auth.new_demo_user_id(), auth.new_demo_user_id()
+    session = lambda who: TestClient(client.app, cookies={auth.DEMO_COOKIE_NAME: auth.create_demo_session_token(who)})  # noqa: E731
+    own, other, record = session(visitor), session(stranger), project(user=visitor)
+    parts = documents(own, record, "interest_tax", "capacity")
+    request, before = body(own, record, parts), everything()
+    locked = own.post(URL, json={**request, "request_id": "visitor-locked-1", "document_cells": [{"field_id": FIELD_ID, "value": "", "base": ""}]})
+    assert locked.status_code == 403 and "SIGNED_IN_OWNER_REQUIRED" in locked.text      # the one document a visitor may not save stops all of them
+    from app.workbook.financing_csrf import issue_token
+    foreign = issue_token(SimpleNamespace(cookies=dict(other.cookies), state=SimpleNamespace()), record.project_code, purpose="model-save-all-v1")
+    assert other.post(URL, json={**request, "csrf_token": foreign}).status_code == 404
+    assert everything() == before
+    assert own.post(URL, json=request).status_code == 200
+    assert float(get_workspace_state(visitor, record.project_id).draft_snapshot["capacity_mw"]) == 18
+
+
+# ── B-27: Save is not Run ──
+
+def test_twenty_saves_never_run_the_model_and_write_no_history(client, monkeypatch):
+    from app.runtime import model_execution
+
+    async def never(*args, **kwargs):
+        raise AssertionError("a Save ran the model")
+    monkeypatch.setattr(model_execution, "run_model_process", never)
+    record = project()
+    for n in range(20):
+        reply = client.post(URL, json=body(client, record, documents(client, record, "capacity", "co2_curve", capacity={"value": str(17 + n)},
+                                                                    co2_curve={"action": "save", "co2_enabled": True, "co2_mode": "scalar", "co2_scalar_eur_mwh": n})))
+        assert reply.status_code == 200, reply.text[:300]
+    assert get_run_history(USER, record.project_id) == []
+    assert curves(client, record.project_code)["curves"]["co2"]["scalar_eur_mwh"] == 19
+
+
+def test_other_technologies_accept_only_what_they_have(client):
+    for kind in ("data_center", "ev_charging"):
+        record = project(kind)
+        assert workspace(client, record.project_code)["save_all"]["workspace_documents"] == ["project_name", "capacity", "investors"]
+        reply = client.post(URL, json=body(client, record, {"project_name": ({"value": f"{kind} renamed"}, None)}))
+        assert reply.status_code == 200, reply.text[:300]
+        assert workspace(client, record.project_code)["project"]["name"] == f"{kind} renamed"
+        refused = client.post(URL, json=body(client, record, {"interest_tax": ({"action": "clear", "config": None}, "x")}))
+        assert refused.status_code == 422 and refused.json()["code"] == "SAVE_ALL_DOCUMENT_NOT_APPLICABLE"
+
+
+# ── Battery ──
+
+@pytest.fixture
+def storage(released, monkeypatch):  # noqa: F811
+    from app.v2.grid_router import router as grid
+    released.client.app.include_router(grid, prefix="/v2")
+    return released
+
+
+def _battery(env, record):  # noqa: F811
+    page = _projection(env, record)
+    contract = copy.deepcopy(page["contract"])
+    contract["variable_om_eur_per_dc_mwh"] = 0.75
+    periods = _n_periods(env, record)
+    capex = {"battery": (8000.5, "bess_cells", 8, [100] + [0] * (periods - 1))}
+    return page, {"bess_contract": (json.dumps(contract), page["save"]["contracts_base_token"]), "bess_costs": ({"document": json.dumps(cost_document(capex=capex))}, None)}
+
+
+def test_battery_plan_costs_and_fields_are_one_save_and_the_change_of_cost_basis_is_still_confirmed(storage):
+    record = storage_project(storage, "One save battery")
+    page, parts = _battery(storage, record)
+    client = storage.client
+    assert workspace(client, record.project_code)["save_all"]["workspace_documents"] == ["project_name", "capacity", "bess_contract", "bess_costs", "investors"]
+    before = everything()
+    cells = [{"field_id": "debt.senior.interest_rate_pct", "value": "6"}]
+    reply = client.post(URL, json=body(client, record, parts, cells=cells))
+    problem = reply.json()["problems"][0]
+    assert reply.status_code == 409, reply.text[:400]
+    assert problem["code"] == "BESS_COST_CONVERSION_ACK_REQUIRED" and problem["page"] == "Costs" and everything() == before
+    parts["bess_costs"] = ({"document": parts["bess_costs"][0]["document"], "acknowledge": problem["detail"]["acknowledge"]}, None)
+    reply = client.post(URL, json=body(client, record, parts, cells=cells))
+    assert reply.status_code == 200, reply.text[:500]
+    now = _projection(storage, record)
+    assert now["contract"]["variable_om_eur_per_dc_mwh"] == 0.75 and now["costs"]["mode"] == "ITEMIZED"
+    assert float(get_workspace_state(BESS_USER, record.project_id).draft_snapshot["interest_rate_pct"]) == 6
+    assert get_run_history(BESS_USER, record.project_id) == []
+
+
+@pytest.mark.parametrize("key", ["bess_contract", "bess_costs"])
+def test_a_fault_after_a_battery_document_leaves_nothing(storage, monkeypatch, key):
+    record = storage_project(storage, "Battery fault")
+    _page, parts = _battery(storage, record)
+    client = storage.client
+    first = client.post(URL, json=body(client, record, parts)).json()["problems"][0]["detail"]["acknowledge"]      # the change of the cost basis, as previewed
+    parts["bess_costs"] = ({"document": parts["bess_costs"][0]["document"], "acknowledge": first}, None)
+    request, before, owner = body(client, record, parts), everything(), save_documents.OWNERS[key]
+
+    def broken(scope, document):
+        owner.apply(scope, document)
+        raise RuntimeError("disk")
+    monkeypatch.setitem(save_documents.OWNERS, key, replace(owner, apply=broken))
+    with pytest.raises(RuntimeError):
+        client.post(URL, json=request)
+    assert everything() == before
+
+
+def test_an_old_battery_plan_and_a_closed_release_are_refused(storage, monkeypatch):
+    from app.workbook import bess_config
+    record = storage_project(storage, "Battery old")
+    _page, parts = _battery(storage, record)
+    client = storage.client
+    contract = {"bess_contract": parts["bess_contract"]}
+    assert client.post(URL, json=body(client, record, contract)).status_code == 200
+    before = everything()
+    reply = client.post(URL, json=body(client, record, contract))
+    assert reply.status_code == 409 and reply.json()["problems"][0]["page"] == "Battery" and everything() == before
+    fresh = body(client, record, {"bess_contract": (parts["bess_contract"][0], _projection(storage, record)["save"]["contracts_base_token"])})
+    monkeypatch.setattr(bess_config, "ACTIVATION_ENABLED", False)
+    assert client.post(URL, json=fresh).status_code == 422 and everything() == before
+
+
+def test_new_years_and_the_plan_for_them_are_saved_together(storage):
+    """The hours of the plan and the years of operation must agree. Alone, new years are refused; with the plan for them they are saved."""
+    record = storage_project(storage, "Battery years")
+    page, _parts = _battery(storage, record)
+    client, cells = storage.client, [{"field_id": "project_setup.technical.horizon_years", "value": "8"}]
+    before = everything()
+    alone = client.post(URL, json=body(client, record, {}, cells=cells))
+    assert alone.status_code == 422 and "BESS_FINANCE_AXIS" in alone.text and everything() == before
+    contract = copy.deepcopy(page["contract"])
+    dispatch = contract["configuration"]
+    years = int(float(get_workspace_state(BESS_USER, record.project_id).draft_snapshot["horizon_years"]))
+    assert years != 8
+    dispatch["end"] = f"{int(dispatch['end'][:4]) + 8 - years}{dispatch['end'][4:]}"
+    dispatch["battery"]["useful_life_years"] = 8
+    parts = {"bess_contract": (json.dumps(contract), page["save"]["contracts_base_token"])}
+    reply = client.post(URL, json=body(client, record, parts, cells=cells))
+    assert reply.status_code == 200, reply.text[:500]
+    assert float(get_workspace_state(BESS_USER, record.project_id).draft_snapshot["horizon_years"]) == 8
+    assert _projection(storage, record)["contract"]["configuration"]["end"] == dispatch["end"]

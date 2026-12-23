@@ -486,6 +486,7 @@ class WorkbookUpdateService:
         content_hash: str,
         workbook_version: str,
         project_record,
+        cur=None,
     ) -> ProjectInputSet:
         """Full edit pipeline: validate → version check → CAS persist.
 
@@ -508,6 +509,9 @@ class WorkbookUpdateService:
             stale registry and must reload.
         project_record : ProjectRecord
             Used for protected-reference check.
+        cur : cursor, optional
+            A composing caller's cursor (Save All) that holds the exclusive transaction and already compared the composite
+            identity. ``ws`` must then be the row read on that cursor. Every check below is the same; nothing is committed here.
 
         Returns
         -------
@@ -592,7 +596,7 @@ class WorkbookUpdateService:
 
         # --- C1F-A-1 / P1-OPEX-02: refuse scalar edits on line-owned active CAPEX/OPEX categories ---
         if field_id.startswith(("capex.", "opex.")):
-            line_owned = find_line_owned_cost_fields(ws.project_id, [field_id])
+            line_owned = find_line_owned_cost_fields(ws.project_id, [field_id], cur=cur)
             if field_id in line_owned and _is_diagnosed_legacy_repair(ws, field_id):
                 # Legacy recovery: the stored value of THIS field is itself diagnosed invalid
                 # (draft cannot be materialised). The replacement has already passed field
@@ -678,9 +682,10 @@ class WorkbookUpdateService:
             from app.services.reference_seed_service import (
                 NonFiniteDerivedAmountError, preflight_capacity_rescale, rescale_snapshot_in_transaction)
             try:
-                preflight_capacity_rescale(
-                    user_id=ws.user_id, project_code=project_record.project_code,
-                    capacity_mw=float(validation.typed_value))
+                if cur is None:      # the dry run opens its own transaction; a composing caller relies on the check inside the write
+                    preflight_capacity_rescale(
+                        user_id=ws.user_id, project_code=project_record.project_code,
+                        capacity_mw=float(validation.typed_value))
             except NonFiniteDerivedAmountError as exc:
                 raise FieldValidationError(str(exc), FieldErrorClass.INVALID) from exc
             _capacity_value_mw = float(validation.typed_value)
@@ -698,6 +703,15 @@ class WorkbookUpdateService:
         # Returns None when the canonical hash of the persisted draft no longer
         # matches expected_content_hash (concurrent or legacy write detected).
         try:
+            if cur is not None:
+                import json as _json
+                from app.persistence.workspace_repository import v2_draft_update_in_tx
+                v2_draft_update_in_tx(
+                    cur, user_id=ws.user_id, project_id=ws.project_id, expected_content_hash=content_hash, field_id=field_id,
+                    typed_value=validation.typed_value, in_transaction_finalizer=_capacity_finalizer, skip_cas=True)
+                row = cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE user_id=? AND project_id=?",
+                                  (ws.user_id, ws.project_id)).fetchone()
+                return ProjectInputSet.from_snapshot(_json.loads(row["draft_snapshot_json"]), workbook=WORKBOOK)
             result = v2_atomic_draft_update(
                 user_id=ws.user_id,
                 project_id=ws.project_id,

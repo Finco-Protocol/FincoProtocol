@@ -21,19 +21,23 @@ export interface SaveStep {
 
 export type SaveReport =
   | { kind: "saved"; hash: string | null; saved: string[] }
-  | { kind: "refused" | "unknown"; stoppedAt: string; hash: string | null; saved: string[]; notSaved: string[]; message: string };
+  | { kind: "refused" | "unknown"; stoppedAt: string; hash: string | null; saved: string[]; notSaved: string[]; message: string;
+    /** B2: every part the server or an editor refused, with its page. */
+    problems?: Array<{ page: string; message: string }> };
 
 const unique = (labels: string[]) => Array.from(new Set(labels));
 
-export async function saveInOrder(steps: readonly SaveStep[], onSaved: (hash: string | null) => void = () => undefined): Promise<SaveReport> {
-  let hash: string | null = null;
-  const saved: string[] = [];
+export async function saveInOrder(steps: readonly SaveStep[], onSaved: (hash: string | null) => void = () => undefined,
+  /** B2: what the joint Save has just stored; the first step waits for that version too. */
+  start: { hash: string | null; saved: string[] } | null = null): Promise<SaveReport> {
+  let hash: string | null = start?.hash ?? null;
+  const saved: string[] = [...start?.saved ?? []];
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     const stop = (kind: "refused" | "unknown", message: string): SaveReport => ({
       kind, stoppedAt: step.key, hash, saved: unique(saved), notSaved: unique(steps.slice(i).flatMap((s) => s.labels)), message,
     });
-    if (i > 0) {
+    if (i > 0 || start) {
       const blocked = await step.ready(hash);
       if (blocked !== null) return stop("refused", blocked);
     }

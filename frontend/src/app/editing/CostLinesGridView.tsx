@@ -9,6 +9,7 @@
 //     transaction needs the gated endpoint (see saveAll.ts).  The model is never run.
 // Row notes stay available behind a disclosure; derived/committed status text is gone.
 
+import { inJointSave } from "../frame/oneSave";
 import { CostTotals } from "../frame/CostTotals";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../../styles/ws2-editing.css";
@@ -416,7 +417,7 @@ function CostLinesGrid({ project, sheet, reloadKey = 0, onMutated, query = "", s
     const liveState = dirtyTotal.getLiveState();
     const otherPending = liveState.pendingKeys.some((k) => k !== contKey);
     const hasMixedLines = mine.length > 0 || baseStaged.length > 0;
-    if (hasMixedLines) {
+    if (hasMixedLines && !inJointSave(contKey)) {        // one joint request: the lines and the percentage are checked together
       return contRefused("Save or discard your staged cost-line edits first before changing contingency so stale CAS tokens are never mixed. Nothing was changed.", "conflict");
     }
     if (!c || !cmd || !isSameScope(base, project, sheet) || readOnlyProject || !c.editable || loadedKey !== reloadKey || inFlight || unknownBatch !== null || contBusy || contLockedRef.current || (contMoved && !framed) || otherPending) {

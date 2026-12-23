@@ -1,3 +1,4 @@
+import { afterJointSave } from "./frame/oneSave";
 import { PRODUCTION_FIELDS, ProductionPage } from "./frame/ProductionPage";
 import { RunWord } from "./frame/Words";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -201,7 +202,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   const [bessActive, setBessActive] = useState(false);
   const [timingOpen, setTimingOpen] = useState(true);
   /** New workspace: input pages stay open (hidden) once visited. */
-  const seenRef = useRef({ inputs: false, financing: false });
+  const seenRef = useRef({ inputs: false, financing: false, scenarios: false });
   const [held, setHeld] = useState(false);
   const [searched, setSearched] = useState(false);
   // FINCO53E-A: a pending "focus the construction start" intent never survives a project or workspace-route change.
@@ -256,13 +257,16 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     else setRevenuePayload(null);      // a failed refresh must not leave an outdated identity usable: drop it; the missing-projection effect retries once
   }, [project]);
 
+  const mutated = useRef<() => void>(() => undefined);
   const afterMutation = useCallback(() => {
+    if (afterJointSave(() => mutated.current())) return;
     ++readEpoch.current;
     setRunRefresh((state) => state === "reading" ? "blocked" : state);
     setStatements(null);
     setDataVersion((v) => v + 1);
     void loadWorkspace();
   }, [loadWorkspace]);
+  mutated.current = afterMutation;
 
   useEffect(() => {
     if (workspace?.project.code === project) profileSync({ project, scenario: workspace.workbook.scenario_id ?? "",
@@ -301,12 +305,12 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
   }
 
   // New workspace: the pages of the inputs stay open while another page is shown, so moving between pages keeps every change. Only what a
-  // move really closes is asked about: the forms of Scenarios, and the cost forms that belong to one cost table.
+  // move really closes is asked about: the forms of Scenarios below its table, and the cost forms that belong to one cost table.
   const benchRef = useRef<{ sheet: "capex" | "opex"; view: CostView } | null>(null);
   const keptOpen = (next: WorkspaceDestination) => {
     const from = workspaceRoute(destinationRef.current), to = workspaceRoute(next), bench = benchRef.current;
     const closesBench = isCostWorkbench(to) && bench !== null && (bench.sheet !== to.input || bench.view !== to.view);
-    return (key: string) => !((from.section === "scenarios" && to.section !== "scenarios" && key.startsWith("scenario-"))
+    return (key: string) => !((from.section === "scenarios" && to.section !== "scenarios" && key.startsWith("scenario-") && key !== "scenario-grid")
       || (from.section === "analysis" && to.section !== "analysis" && key.startsWith("whatif-"))
       || (closesBench && (key.startsWith("cost-add-") || key.startsWith("cost-contingency-"))));
   };
@@ -831,7 +835,6 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FinancingStudio project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} onOpenOutput={() => navigateTo("debt-metrics")} />
         );
   const scenariosBlock = () => (<>
-          {framed && <ScenarioGrid project={project} reloadKey={`${dataVersion}|${scopeEpoch}|${workspace.workbook.composite_hash}`} onSaved={afterMutation} />}
           <ScenarioWorkspace project={project} freshness={workspace.freshness.state}
             onScenarioChanged={onScenarioChanged} onDataChanged={afterMutation} />
         </>);
@@ -909,6 +912,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     const seen = seenRef.current;
     if (section === "inputs" || searched) seen.inputs = true;
     if (section === "financing" || searched) seen.financing = true;
+    if (section === "scenarios") seen.scenarios = true;
     const go = (next: WorkspaceDestination) => (event: React.MouseEvent) => { event.preventDefault(); navigateTo(next); };
     return (
       <div style={{ display: "contents" }} onClickCapture={guardLinkClick} data-leave-guard="true">
@@ -940,6 +944,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                 {section === "diagnostics" && <HistoryChecks project={project} reloadKey={dataVersion} />}
                 {section === "trust" && <HistoryCertificate project={project} reloadKey={dataVersion} />}
               </div>
+              {seen.scenarios && <div key="scenario-grid" hidden={section !== "scenarios"}>
+                <ScenarioGrid project={project} reloadKey={`${dataVersion}|${scopeEpoch}|${workspace.workbook.composite_hash}`} onSaved={afterMutation} /></div>}
               <div key="scenarios">{section === "scenarios" && scenariosBlock()}</div>
             </div>
             <p className="rx-note">Results come from the saved Run. This page does not calculate them.</p>

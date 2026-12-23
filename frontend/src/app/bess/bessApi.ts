@@ -1,3 +1,4 @@
+import { sendSave } from "../frame/oneSave";
 import type { BessConfirmationOffer } from "../api";
 // FINCO53 - same-origin adapters for the standalone BESS editor. Reads the server projection; Save posts to the EXISTING
 // transactional writer (composite CAS + signed CSRF + base token). Nothing here calculates, defaults or runs anything.
@@ -132,6 +133,7 @@ export type BessSave = { kind: "saved" } | { kind: "refused"; message: string } 
 /** Actionable wording for the canonical typed refusals (the server remains the only validator). */
 export function explainBessRefusal(raw: string): string {
   const code = raw.split(":", 1)[0].trim();
+  if (code === "NOTHING_SAVED" || code === "PROJECT_CHANGED") return raw.slice(raw.indexOf(":") + 1).trim();
   const map: Record<string, string> = {
     BESS_CSRF_INVALID: "Your editing session expired. Reload the page, review the inputs and Save again.",
     BESS_READ_ONLY: "This project is read-only for you; nothing was changed.",
@@ -160,10 +162,10 @@ export async function saveBess(save: BessProjection["save"], project: string, co
   });
   let response: Response;
   try {
-    response = await fetch(save.url, {
-      method: "POST", credentials: "same-origin", redirect: "manual",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString(),
-    });
+    response = await sendSave({ key: "bess-contract", hash: save.content_hash, url: save.url, coded: true,
+      fields: { workspace_document: { key: "bess_contract", value: JSON.stringify(contract), base_token: save.contracts_base_token } },
+      init: { method: "POST", credentials: "same-origin", redirect: "manual",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() } });
   } catch {
     return { kind: "unknown", message: UNKNOWN_SAVE };
   }
@@ -296,6 +298,7 @@ const UNKNOWN_COSTS = "The outcome of saving the cost lines is UNKNOWN (no verif
 
 export function explainCostRefusal(raw: string): string {
   const code = raw.split(":", 1)[0].trim();
+  if (code === "NOTHING_SAVED" || code === "PROJECT_CHANGED") return raw.slice(raw.indexOf(":") + 1).trim();
   const detail = raw.includes(":") ? raw.slice(raw.indexOf(":") + 1).trim() : "";
   const map: Record<string, string> = {
     BESS_CSRF_INVALID: "Your editing session expired. Reload, review the cost lines and Save again. Nothing was saved.",
@@ -315,8 +318,10 @@ export async function saveCosts(project: string, save: NonNullable<BessCosts["sa
   if (acknowledge) body.set("acknowledge", acknowledge);
   let response: Response;
   try {
-    response = await fetch(save.url, { method: "POST", credentials: "same-origin", redirect: "manual",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() });
+    response = await sendSave({ key: "bess-costs", hash: save.content_hash, url: save.url, coded: true,
+      fields: { workspace_document: { key: "bess_costs", value: JSON.stringify({ document: JSON.stringify(doc), ...(acknowledge ? { acknowledge } : {}) }) } },
+      init: { method: "POST", credentials: "same-origin", redirect: "manual",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: body.toString() } });
   } catch {
     return { kind: "unknown", message: UNKNOWN_COSTS };
   }

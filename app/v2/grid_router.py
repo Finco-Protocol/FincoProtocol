@@ -22,6 +22,8 @@ mutable here.
 """
 from __future__ import annotations
 
+import json
+
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -368,6 +370,16 @@ class SaveAllEquityShl(BaseModel):
     base_token: str = Field(..., min_length=1, max_length=128)
 
 
+class SaveAllWorkspaceDocument(BaseModel):
+    """B2: one more document of the workspace, as the JSON text its own route takes. Unknown keys are refused by the save itself."""
+
+    model_config = {"extra": "forbid"}
+
+    key: str = Field(..., min_length=1, max_length=40)
+    value: str = Field(..., max_length=2_200_000)
+    base_token: Optional[str] = Field(None, max_length=128)
+
+
 class SaveAllBody(BaseModel):
     project: str
     csrf_token: str
@@ -385,11 +397,23 @@ class SaveAllBody(BaseModel):
     cost_lines: list[SaveAllCostLine] = Field(default_factory=list, max_length=200)
     equity_shl: Optional[SaveAllEquityShl] = None
     document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=3)
+    workspace_documents: list[SaveAllWorkspaceDocument] = Field(default_factory=list, max_length=20)
 
 
 @router.post("/workbook/save-all")
 async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depends(require_v2_active)):
-    """Atomic Save All.  One transaction, one CAS, one commit; never runs the model; idempotent by ``request_id``."""
+    """Atomic Save All.  One transaction, one CAS, one commit; never runs the model; idempotent by ``request_id``.
+
+    B2: a refusal of a Save with workspace documents names every part that was refused (``problems``)."""
+    refused: list[Exception] = []
+    answer = _save_all_answer(body, request, refused)
+    problems = getattr(refused[0], "save_problems", None) or getattr(refused[0], "problems", None) if refused else None
+    if not problems or not (body.workspace_documents or len(problems) > 1):
+        return answer
+    return _json({**json.loads(answer.body), "problems": [p.public() for p in problems]}, answer.status_code)
+
+
+def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception]) -> JSONResponse:
     # Session-, project- and operation-bound token with its own purpose (the existing bound-token primitive).
     if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
         return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
@@ -406,6 +430,7 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
     from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError, CostLineEdit
     from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
     from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllInput, SaveAllRequestIdReused, save_all
+    from app.v2.save_documents import DocumentsRefused, WorkspaceDocument
     from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
     from app.capex_profiles.runtime import CapexProfileBindingError
     from app.capex_profiles.service import CapexProfileConflict, ProfileDocumentError
@@ -437,11 +462,20 @@ async def workbook_save_all(body: SaveAllBody, request: Request, _: None = Depen
         equity_shl_base_token=body.equity_shl.base_token if body.equity_shl else None,
         document_bases=tuple((d.field_id, d.base) for d in other_documents),
         solar_financing_draft=solar_doc.value if solar_doc else None,
-        solar_financing_base=solar_doc.base if solar_doc else None)
+        solar_financing_base=solar_doc.base if solar_doc else None,
+        workspace_documents=tuple(WorkspaceDocument(key=d.key, value=d.value, base_token=d.base_token) for d in body.workspace_documents))
     stale = {"ok": False, "reload": True, "message": "The model changed since this page loaded. Reload to continue; "
                                                      "your staged edits were not saved."}
     try:
-        result = save_all(project_record=record, user_id=user.user_id, data=data)
+        try:
+            result = save_all(project_record=record, user_id=user.user_id, data=data)
+        except Exception as exc:
+            refused.append(exc)
+            raise
+    except DocumentsRefused as exc:      # B2: the first refusal decides the status; ``problems`` carries every one
+        first = exc.problems[0]
+        return _json({"ok": False, "code": first.code, "section": first.document, "message": first.message,
+                      **({"reload": True} if first.reload else {})}, first.status)
     except SaveAllRequestIdReused as exc:
         return _json({"ok": False, "code": exc.code, "message": str(exc)}, 409)
     except SaveAllEquityShlStale as exc:     # B1: typed, reload:true, nothing saved

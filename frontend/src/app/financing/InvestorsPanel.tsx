@@ -1,3 +1,4 @@
+import { sendSave } from "../frame/oneSave";
 import { Say } from "../frame/SayText";
 import { useFramed } from "../frame/layout";
 import type { StepResult } from "../frame/saveInOrder";
@@ -267,7 +268,9 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
         });
         let response: Response;
         try {
-          response = await fetch(saveUrl, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true" }, body: body.toString() });
+          response = await sendSave({ key: "sheet-debt-investors", hash: data.identity.content_hash, url: saveUrl,
+            fields: { workspace_document: { key: "investors", value: JSON.stringify({ action, agreement: body.get("agreement") }) } },
+            init: { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true" }, body: body.toString() } });
         } catch {
           setLocked(true);
           setStatus({ tone: "conflict", text: "Result UNKNOWN — the connection failed before a definitive response. Reload the workspace to see whether the agreement was saved; do not submit again blindly." });

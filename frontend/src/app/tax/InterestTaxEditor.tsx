@@ -1,3 +1,4 @@
+import { sendSave } from "../frame/oneSave";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RunIdentityLabel } from "../runIdentity";
 import {
@@ -340,10 +341,10 @@ export function InterestTaxEditor({ project, scenarioId, reloadKey, onSaved, rat
       setSaving(true);
       setNotice(null);
       try {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...payload.save, project, scenario_id: scenarioId, config, action }),
+        const response = await sendSave({
+          key: editorKey, hash: payload.save.content_hash, url: endpoint,
+          fields: { workspace_document: { key: "interest_tax", value: JSON.stringify({ action, config }), base_token: payload.save.base_token } },
+          init: { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload.save, project, scenario_id: scenarioId, config, action }) },
         });
         if (response.status >= 500) throw new Error("Unknown save outcome");
         const result = await response.json();
