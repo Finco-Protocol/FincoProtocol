@@ -88,6 +88,8 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
         {!c.explicit_commitments && row("by-share", "Most the share limit allows", cell(c.gearing_debt_capacity, true))}
         {row("share", "Share of the project", cell(s.actual_gearing), s.requested_gearing?.v != null && <>Limit: {s.requested_gearing.d}</>)}
         {row("cover", "Lowest cover (DSCR)", cell(c.min_dscr), c.target_dscr?.v != null && <>The amount was set for {c.target_dscr.d}. Mean cover: {cell(c.avg_dscr)}</>)}
+        {c.repayment_method && row("repayment-method", "Repayment", c.repayment_method.limit === "GEARING" ? "Same cover until the last date" : "As fast as the cover allows",
+          c.repayment_method.limit === "GEARING" ? <>Every payment leaves a cover of {c.repayment_method.cover_used.d}. The lender asks for {c.repayment_method.required_cover.d}.</> : "The cover sets the loan, so the same cover until the last date changes nothing.")}
         {row("llcr", "Lowest cover over the loan's life (LLCR)", cell(c.min_llcr))}
         {row("repaid", "Last loan payment", paid.last ?? <span className="wsf-soft">Not in this run</span>, paid.contract && <>{paid.early && paid.repaid ? "Repaid before the end of the contract" : "End of the contract"}: {paid.contract}</>)}
         {row("left", "Left to pay at the end of the contract", cell(s.maturity?.balance_at_maturity, true))}

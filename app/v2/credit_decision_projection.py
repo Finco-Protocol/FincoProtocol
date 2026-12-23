@@ -318,6 +318,8 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
         c = _cell(math.fsum(values))
         c["basis"] = f"Sum of {n} committed Senior-debt period values."
         return c
+    # The same cover until the last date: the lender asks for one cover, the plan is repaid with a higher one.
+    repayment = _mapping(_mapping(fe.get("senior_debt_evidence")).get("repayment_method"))
     binding = bank.get("binding_senior_constraint")
     explicit = fe.get("facility_authority") == TWO_SENIOR_AUTHORITY
     pf = [r for r in _rows(_mapping(_mapping(entry.financial_statements).get("pf_cash_waterfall")).get("periods"))]
@@ -327,7 +329,10 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
         statement_cfads["basis"] = f"Sum of 'FCF to banks' (CFADS) over {len(pf)} committed statement periods."
     else:
         statement_cfads = _cell(None, "keur", "FCF-to-banks statement series not persisted for this Run.")
-    return {
+    method = {} if not repayment else {"repayment_method": {
+        "method_id": repayment.get("method_id"), "limit": repayment.get("limit"),
+        "required_cover": _cell(repayment.get("required_cover"), "x"), "cover_used": _cell(repayment.get("cover_used"), "x")}}
+    return method | {
         "cfads_statement_total": statement_cfads,
         "dscr_debt_capacity": _cell(bank.get("dscr_debt_capacity_keur"), "keur", "DSCR debt capacity is not persisted for this Run."),
         "gearing_debt_capacity": _cell(bank.get("gearing_debt_capacity_keur"), "keur", "Gearing debt capacity is not persisted for this Run."),
@@ -344,7 +349,7 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
             "note": "Numerical convergence of the solver is not credit feasibility: a Run can converge with a DSCR below 1.0x."},
         "min_dscr": _cell(rs.get("min_dscr"), "x", "Minimum DSCR not persisted."),
         "avg_dscr": _cell(rs.get("avg_dscr"), "x", "Average DSCR not persisted."),
-        "target_dscr": _cell(rs.get("target_dscr") if rs.get("target_dscr") is not None else debt_summary.get("target_dscr"), "x",
+        "target_dscr": _cell(repayment["required_cover"] if repayment else rs.get("target_dscr") if rs.get("target_dscr") is not None else debt_summary.get("target_dscr"), "x",
                              "Sizing target DSCR not persisted."),
         "min_llcr": _cell(rs.get("min_llcr") if rs.get("min_llcr") is not None else debt_summary.get("min_llcr"), "x",
                           str(debt_summary.get("llcr_unavailable_reason") or "Minimum LLCR is not persisted with this Run (no discount basis).")),

@@ -430,9 +430,9 @@ class WorkbookUpdateService:
                 return FieldValidationResult(field_id=field_id, raw_value=raw_value,
                     typed_value=None, spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)
         if field_id == "debt.bankability.configuration":
-            from app.workbook.bankability_config import parse_config
+            from app.workbook.bankability_config import assert_released_for_save, parse_config
             try:
-                parse_config(typed)
+                assert_released_for_save(parse_config(typed))
             except ValueError as exc:
                 return FieldValidationResult(field_id=field_id, raw_value=raw_value,
                     typed_value=None, spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)

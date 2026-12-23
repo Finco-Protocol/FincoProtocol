@@ -605,6 +605,13 @@ def _run_project_impl(project_type: str, scenario: str, period_view: str = "Semi
         },
         "construction_funding": _fin_json(_asdict(_fund)),
     }
+    # The same cover until the last date: the limits are those of the cover the lender asks for, not of the higher cover the
+    # finished plan is repaid with (at which both limits meet by construction).
+    _repayment = clean_run.authority_metadata.get("loan_repayment")
+    if _repayment is not None and _repayment["limit"] == "GEARING":
+        payload["financing_evidence"]["bankability"].update(
+            binding_senior_constraint="GEARING",
+            dscr_debt_capacity_keur=_repayment["capacity_at_required_cover_keur"])
     # FIN-V2-C1-FIX-1a: read-only Senior debt transparency evidence (maturity vs payoff, binding
     # constraint, DSCR bases) projected from the SAME completed run. Nothing is recalculated and the
     # block lives inside financing_evidence so it inherits the Run's run_binding.

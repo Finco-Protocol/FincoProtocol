@@ -9,7 +9,11 @@ FIELD_ID = "debt.bankability.configuration"
 SNAPSHOT_KEY = "bankability_config_json"
 from financial_engine.dsra.reserve_authority import GATED_EDITOR_MODES as GATED_RESERVE_MODES
 
-KEYS = {"version", "sizing_mode", "lender_case", "targets", "target_scalar", "rates_pct", "day_count", "fees", "reserve"}
+KEYS = {"version", "sizing_mode", "lender_case", "targets", "target_scalar", "rates_pct", "day_count", "fees", "reserve", "repayment"}
+#: Repayment of a loan that the gearing limit keeps below what the cash could carry. Absent = as fast as the required cover allows.
+FULL_TERM = "same_cover_full_term"
+FULL_TERM_CLOSED = ("This project repays its loan with the same cover until the last date. That method is not available now. "
+                    "Choose the usual repayment in the debt settings, save, and run again.")
 
 
 def number(value, name, minimum=0, maximum=100):
@@ -46,6 +50,7 @@ def parse_config(raw):
         ("sizing_mode", ("flat_dscr_sculpted", "gearing_cap")),
         ("lender_case", ("P_50", "P90-10y")),
         ("day_count", ("act_360", "act_365")),
+        ("repayment", (FULL_TERM,)),
     ):
         if config.get(key) is not None and config[key] not in choices:
             raise ValueError(f"Unsupported {key}.")
@@ -66,6 +71,8 @@ def parse_config(raw):
             raise ValueError("Fees require exactly commitment, structuring and arrangement percentages.")
         for key, value in fees.items():
             number(value, key, 0, 10)
+    if config.get("repayment") is not None and config.get("sizing_mode") == "gearing_cap":
+        raise ValueError("The same cover until the last date needs DSCR sculpting; level principal is already repaid until the last date.")
     reserve = config.get("reserve")
     if reserve is not None:
         if not isinstance(reserve, dict) or set(reserve) != {"mode", "months", "requirement_keur", "commitment_keur", "fee_pct"}:
@@ -135,8 +142,24 @@ def workspace_fees_editable(pi, ws):
 
 
 def assert_materialized_fee_authority(pi, raw):
-    if parse_config(raw).get("fees") is not None and not fees_editable(pi):
+    """The checks that every calculation makes on the saved configuration before it starts."""
+    config = parse_config(raw)
+    if config.get("repayment") is not None and not _requests_full_term(pi):
+        raise ValueError(FULL_TERM_CLOSED)        # apply_config leaves the usual repayment when the method is closed: never run that instead
+    if config.get("fees") is not None and not fees_editable(pi):
         raise ValueError("Materialized CAPEX or explicit construction pricing owns fees. Remove the bankability fee override before Run.")
+
+
+def assert_released_for_save(config):
+    """A method that is closed is not stored anew."""
+    from app.workbook.calculation_methods import FULL_TERM_REPAYMENT_ACTIVATION_ENABLED
+    if config.get("repayment") is not None and not FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
+        raise ValueError(FULL_TERM_CLOSED)
+
+
+def _requests_full_term(pi):
+    from financial_engine.financing.full_term_repayment import requests_full_term
+    return requests_full_term(pi)
 
 
 def apply_config(pi, raw, *, project_type=None):
@@ -207,6 +230,13 @@ def apply_config(pi, raw, *, project_type=None):
             debt_service_reserve_requirement_keur=reserve["requirement_keur"],
             dsrf_commitment_keur=reserve["commitment_keur"], dsrf_commitment_fee_rate_pa=reserve["fee_pct"] / 100,
             dsrf_fee_expires_at_senior_maturity=True)
+    if config.get("repayment") is not None:
+        from app.workbook.calculation_methods import full_term_repayment_available
+        if fin.debt_sizing_mode != DebtSizingMode.FLAT_DSCR_SCULPTED:
+            raise ValueError("The same cover until the last date needs DSCR sculpting.")
+        if full_term_repayment_available(project_type):
+            fin = replace(fin, debt_sizing_mode=DebtSizingMode.GEARING_CAP, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
+                          gearing_cap_repayment_method=GearingCapRepaymentMethod.DSCR_SCULPTED)
     result = replace(pi, financing=fin)
     if reserve is not None:
         assert_selection_realised(requested, result.financing, result.capex)
@@ -259,8 +289,13 @@ def build_view(pi, raw, *, project_type=None):
     fin = pi.financing
     rates = fin.senior_debt_interest_config.rate_schedule.explicit_all_in_rates
     targets = fin.senior_sculpting_config.target_dscr_schedule
-    return {"available": True, "config": config, "lender": fin.debt_sizing_case.production_yield_scenario.value,
-        "renewable": project_type in ("Solar", "Wind"), "mode": fin.debt_sizing_mode.value,
+    from app.workbook.calculation_methods import full_term_repayment_available
+    offered = {}
+    if full_term_repayment_available(project_type) or config.get("repayment"):
+        offered = {"full_term_repayment": full_term_repayment_available(project_type)}
+    mode = DebtSizingMode.FLAT_DSCR_SCULPTED if _requests_full_term(pi) else fin.debt_sizing_mode
+    return offered | {"available": True, "config": config, "lender": fin.debt_sizing_case.production_yield_scenario.value,
+        "renewable": project_type in ("Solar", "Wind"), "mode": mode.value,
         "day_count": fin.senior_debt_interest_config.day_count.value, "fees_editable": fees_editable(pi),
         "reserve_editable": not pi.capex.reserve_accounts_keur,
         "reserve_selection": _reserve_selection_view(pi),

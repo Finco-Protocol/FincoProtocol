@@ -55,6 +55,14 @@ _RULES = (
      "A facility maturity does not fall on an operating period end.", "Choose a maturity date that matches an operating period end."),
     ("F3_DRAW_OUTSIDE_CONSTRUCTION", "FAIL_CLOSED_REFUSAL", _DEBT, "A facility draw falls outside the construction period.", "Move the draw into construction."),
     ("F3_GRACE_EXCEEDS_MATURITY", "FAIL_CLOSED_REFUSAL", _DEBT, "No principal-eligible period remains before maturity.", "Shorten the grace period or extend the maturity."),
+    ("FULL_TERM_COVER_NOT_POSSIBLE", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "The loan cannot be repaid with the same cover until its last date: in some periods the cash at that cover pays only the interest.",
+     "Choose the usual repayment in Bankability, section D, then Run again."),
+    ("FULL_TERM_NO_LOAN", "FAIL_CLOSED_REFUSAL", _DEBT, "The gearing limit leaves no loan, so there is nothing to repay until a last date.",
+     "Choose the usual repayment in Bankability, section D, then Run again."),
+    ("FULL_TERM_", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "No repayment with the same cover until the last date was found for this loan. The model does not show an approximate plan.",
+     "Choose the usual repayment in Bankability, section D, then Run again."),
     # RC-7B matched 3/3 candidate (release-closed): typed refusals, never "unclassified".
     ("QUARTERLY_ADMISSION_CLOSED", "FAIL_CLOSED_REFUSAL", _SETUP,
      "This Working Copy selects the matched 3/3 (quarterly) operating and debt frequency. It is a release-closed candidate pending "
@@ -121,7 +129,7 @@ def explain_run_failure(exc: Optional[BaseException], *, message: str, ws: Any =
         return out
     for token, rule_kind, (section, tab), explanation, recovery in _RULES:
         if token in evidence:
-            out.update(classification="QUARTERLY_SCOPE_REFUSAL" if token == "QUARTERLY_" else token, kind=rule_kind,
+            out.update(classification={"QUARTERLY_": "QUARTERLY_SCOPE_REFUSAL", "FULL_TERM_": "FULL_TERM_REPAYMENT_REFUSAL"}.get(token, token), kind=rule_kind,
                        kind_label=KIND_LABELS[rule_kind], explanation=explanation, section=section, tab=tab, recovery=recovery)
             break
     else:

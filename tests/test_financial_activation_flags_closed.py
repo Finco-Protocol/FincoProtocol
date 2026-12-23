@@ -43,6 +43,7 @@ KNOWN_CLOSED = {
     ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_FOR_NEW_PROJECTS"),
+    ("app/workbook/calculation_methods.py", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED"),
     ("domain/revenue/advanced_products.py", "ACTIVATION_ENABLED"),
 }
 

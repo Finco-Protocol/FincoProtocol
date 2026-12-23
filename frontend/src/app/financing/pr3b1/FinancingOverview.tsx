@@ -69,7 +69,7 @@ export function FinancingOverview({ evidence: e, onReload, onHistoryChange, onOp
           </article>
           <article className="pr3b1-card" aria-label="Coverage selected Run"><h3>Repayment, Coverage &amp; Covenants <small>{runName}</small></h3>
             <Terms rows={[creditTerm('Minimum DSCR', cov!.capacity.min_dscr, 'Last Run · capacity.min_dscr'),creditTerm('Average DSCR', cov!.capacity.avg_dscr, 'Last Run · capacity.avg_dscr'),
-              creditTerm('Sizing target DSCR', cov!.capacity.target_dscr, 'Last Run · capacity.target_dscr'),creditTerm('Binding constraint', cov!.capacity.binding_constraint, cov!.bindingScope),
+              creditTerm('Sizing target DSCR', cov!.capacity.target_dscr, 'Last Run · capacity.target_dscr'),...(cov!.capacity.repayment_method ? [creditTerm('Cover used until the last date', cov!.capacity.repayment_method.cover_used, runName + ' · capacity.repayment_method')] : []),creditTerm('Binding constraint', cov!.capacity.binding_constraint, cov!.bindingScope),
               creditTerm('DSCR debt capacity', cov!.capacity.dscr_debt_capacity, runName + ' · capacity.dscr_debt_capacity (kEUR)'),
               creditTerm('Gearing debt capacity', cov!.capacity.gearing_debt_capacity, runName + ' · capacity.gearing_debt_capacity (kEUR)'),
               creditTerm('Observed annual all-in rate · min', r?.structure.interest?.annual_rate_min, runName + ' · sealed annual rate displayed as %')]} />

@@ -12,7 +12,7 @@ export function CapitalStructureSummary({studio}:{studio:FinancingStudioPayload}
   const two=studio.multisenior?.active===true, result=studio.financing_evidence?.metrics?.find(m=>m.label==="Actual sized Senior debt");
   return <section aria-label="Capital structure at a glance" data-capital-structure-summary="true">
     <strong>Capital structure at a glance</strong>
-    <div className="wf-table-wrap"><table className="rcm-table"><thead><tr><th>Instrument / legal role</th><th>Saved terms</th><th>Lender treatment</th><th>State</th></tr></thead><tbody>
+    <div className="wf-table-wrap" tabIndex={0} role="region" aria-label="Saved instruments"><table className="rcm-table"><thead><tr><th>Instrument / legal role</th><th>Saved terms</th><th>Lender treatment</th><th>State</th></tr></thead><tbody>
       {rows.map(r=><tr key={r.instrument_id}><th scope="row">{r.name} · {r.type}</th><td>{cash(r.commitment_keur)} · {r.repayment}</td><td>{r.rank}</td><td>{r.status}{r.readiness && " · "+r.readiness}</td></tr>)}
       {!rows.length && <tr><th scope="row">Senior lender</th><td>See debt terms below</td><td>Senior service before sponsor returns</td><td>No saved multi-facility terms</td></tr>}
       <tr><th scope="row">Sponsor equity / shareholder loan</th><td>{studio.sponsor_view?.mode || "Not recorded"}</td><td>Do not treat shareholder lending as Senior service</td><td>{two?"Residual equity; no active SHL with this pair":"See sponsor funding terms below"}</td></tr></tbody></table></div>

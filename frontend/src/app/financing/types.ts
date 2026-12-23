@@ -8,6 +8,7 @@ export interface BankabilityConfig {
   sizing_mode?: string; lender_case?: string; day_count?: string;
   targets?: number[]; target_scalar?: number; rates_pct?: number[];
   fees?: { commitment_pct: number; structuring_pct: number; arrangement_pct: number };
+  repayment?: "same_cover_full_term";
   reserve?: { mode: string; months: number; requirement_keur: number; commitment_keur: number; fee_pct: number };
 }
 
@@ -20,6 +21,8 @@ export interface BankabilityView {
   fees?: { commitment_pct: number; structuring_pct: number; arrangement_pct: number };
   periods?: BankabilityPeriod[];
   scalar_target?: number;
+  /** Present when the server knows the choice for this project; false = stored, but not available now. */
+  full_term_repayment?: boolean;
 }
 
 export interface EvidenceMetric { label: string; value: number | null; display: string; source: string; reason: string }

@@ -236,7 +236,17 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
     dscr = e.get("dscr") or {}
     ds, dr = dscr.get("sizing") or {}, dscr.get("reported") or {}
     src = "financing_evidence.senior_debt_evidence"
-    rows = _rows(ledger, S, [
+    method = e.get("repayment_method") or {}
+    rows = _rows(ledger, S, [] if not method else [
+        ("Repayment method", method.get("method_id"), src + ".repayment_method",
+         "The same cover until the last date" if method.get("limit") == "GEARING"
+         else "The required cover limits the loan, so the usual repayment is kept", None),
+        ("Cover the lender asks for", number(method.get("required_cover")), src + ".repayment_method", "Sets the most the cash can carry", None),
+        ("Cover used for the repayment plan", number(method.get("cover_used")), src + ".repayment_method",
+         "At this cover the last payment falls on the contractual date; capacities below are at this cover", None),
+        ("Debt capacity at the cover the lender asks for", number(method.get("capacity_at_required_cover_keur")), src + ".repayment_method",
+         "Above the gearing limit when the gearing limit sets the loan", KEUR_FULL_FORMAT),
+    ]) + _rows(ledger, S, [
         ("Contractual repayment start (period index / date)",
          f"{rp['contractual_repayment_start_period_index']} / {rp['contractual_repayment_start_date']}" if rp else None,
          src + ".repayment", "Model period index and period start", None),
