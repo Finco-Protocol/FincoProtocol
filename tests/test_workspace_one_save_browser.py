@@ -466,6 +466,39 @@ def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stor
     assert api(context, live_server, plan)["saved"]["rows"] and json.loads(stored(record)["interest_tax_config_json"])["atad_ebitda_pct"] == 30
 
 
+def test_an_older_answer_never_replaces_a_newer_version_of_the_payment_plan(opened, live_server):  # noqa: F811
+    """After a refusal the plan is read twice at the same time. One answer is held; meanwhile someone else stores another plan and the
+    page reads that. The held, older answer must not clear the note that the plan was changed."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    stage_plan(page)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    stage_tax_limit(other)
+    other.locator("[data-tax-interest='ebitda']").fill("20")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    held, going = [], []
+    page.route("**/v2/model-react/capex/profiles?*", lambda route: route.continue_() if going else held.append(route))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_timeout(2000)
+    assert len(held) > 1
+    older = held[0].fetch()                                                    # the state between the two changes
+    stage_plan(other, "BACK_LOADED")
+    status(other, "not saved")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    going.append(True)
+    for route in held[1:]:
+        route.continue_()
+    page.wait_for_timeout(1000)
+    held[0].fulfill(response=older)
+    page.locator("[data-save-report='refused']").wait_for()
+    page.evaluate("location.hash = 'inputs/capex/monthly'")
+    page.locator("[data-pr2b-stale]:visible").wait_for()
+    plan = f"/v2/model-react/capex/profiles?project={record.project_code}"
+    assert {r["shape"] for r in api(context, live_server, plan)["saved"]["rows"].values()} == {"BACK_LOADED"}
+
+
 @pytest.mark.parametrize("arrived", [True, False])
 def test_a_lost_answer_about_the_payment_plan_is_settled(opened, live_server, arrived):  # noqa: F811
     context, page, record = opened(at="inputs/project")
