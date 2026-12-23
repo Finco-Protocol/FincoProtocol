@@ -1081,6 +1081,25 @@ def test_owner_money_is_compared_with_the_cost_lines_before_it_is_refused(client
     assert saved.status_code == 200, saved.text[:400]
 
 
+def test_money_that_fits_the_cost_lines_is_saved_also_when_the_loan_is_not_covered(client):
+    record = project()
+    lines = [{**line, "amount_keur": repr((float(line["amount_keur"]) - 7) * 2)} for line in cost_lines(record, 99)]
+    before = everything()
+    assert _own_money(client, record, 50000, lines, contract_years=12).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
+    saved = _own_money(client, record, 5000, lines, contract_years=12)
+    assert saved.status_code == 200, saved.text[:400]
+
+
+def test_a_run_with_owner_money_above_the_cost_lines_says_so(client):
+    """The new example has lines below its total: such money is saved, and the Run names the reason."""
+    from tests.run_clone_csrf import post_valid_csrf
+    from tests.model_react_test_helpers import react_workbook_tokens
+    record = project()
+    assert _own_money(client, record, 3500).status_code == 200
+    reply = post_valid_csrf(client, "/v2/workbook/run", data={"project": record.project_code, **react_workbook_tokens(client, record.project_code)}, headers={"HX-Request": "true"})
+    assert "are more than the project costs" in reply.text and not get_run_history(USER, record.project_id), reply.text[:600]
+
+
 @pytest.mark.parametrize("times", [12, 30])
 def test_running_costs_that_leave_no_room_for_a_loan_do_not_break_the_check_of_owner_money(client, times):
     """The loan calculation gives up; the answer is still about the owners' money, on both routes, and never a server error."""

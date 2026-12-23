@@ -2732,6 +2732,11 @@ _ENGINE_FAIL_CLOSED_MESSAGES = (
      "Senior debt tenor must be shorter than the project operating horizon. "
      "Increase project horizon or shorten debt tenor and run again. No Run was "
      "saved; the previous Last Run is unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"),
+    ("G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES",
+     "The money of the owners and the other fixed sources are more than the project costs, so the model did not produce a "
+     "result. A Run uses the cost lines, not the total beside them. Lower the money on Funding or check the lines on Costs, "
+     "and run again. Your edits are saved; the previous Last Run is unchanged. "
+     "(Reference: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES)"),
     ("DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED",
      "In at least one period the cash does not cover the loan payment while the loan reserve is being released, and "
      "there is no agreed rule for that, so the model did not produce a result. Check that sales continue until the "
