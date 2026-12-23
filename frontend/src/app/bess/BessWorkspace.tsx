@@ -7,6 +7,8 @@ import { BessCostEditor } from "./BessCostEditor";
 import { fetchBess, saveBess, sameContract, type BessContract, type BessProjection, type BessRead } from "./bessApi";
 import { useFramed } from "../frame/layout";
 import { BatteryFunding } from "../frame/BatteryFunding";
+import { BatteryDates, useTypedDates } from "../frame/BatteryDates";
+import type { PlanWindow } from "../frame/batteryNewDates";
 import { BatteryInputs } from "../frame/BatteryInputs";
 import { yearsBetween } from "../frame/batteryPlan";
 import type { PageId } from "../frame/pages";
@@ -45,7 +47,9 @@ const RUN_COLUMNS: Array<[string, string]> = [
   ["net_after_variable_om_keur", "Left before yearly costs, k€"], ["grid_import_mwh", "Bought, MWh"], ["grid_export_mwh", "Sold, MWh"], ["closing_soh", "Capacity left, %"], ["cumulative_efc", "Full cycles so far"],
 ];
 
-type Draft = { battery: Record<string, string>; rows: Array<Record<string, string>>; rowMeta: Array<Record<string, unknown>>; variableOm: string; sourceRef: string };
+type Draft = { battery: Record<string, string>; rows: Array<Record<string, string>>; rowMeta: Array<Record<string, unknown>>; variableOm: string; sourceRef: string;
+  /** New workspace: the plan for operating dates that are typed and not saved. */
+  window?: PlanWindow | null };
 
 function toDraft(contract: BessContract): Draft {
   const battery = Object.fromEntries(Object.entries(contract.configuration.battery).map(([k, v]) => [k, String(v)]));
@@ -77,7 +81,12 @@ function num(text: string): number | null {
   return Number.isFinite(v) ? v : null;
 }
 
+/** What is typed as a contract, or what is wrong with it. It never throws: it is also asked while the page is drawn. */
 function fromDraft(base: BessContract, draft: Draft): { contract: BessContract } | { error: string } {
+  try { return readDraft(base, draft); } catch (e) { return { error: (e as Error).message }; }
+}
+
+function readDraft(base: BessContract, draft: Draft): { contract: BessContract } | { error: string } {
   const battery: Record<string, number> = {};
   for (const [key, label] of BATTERY_FIELDS) {
     const v = num(draft.battery[key] ?? "");
@@ -97,8 +106,9 @@ function fromDraft(base: BessContract, draft: Draft): { contract: BessContract }
   const variable = num(draft.variableOm);
   if (variable === null) return { error: "Variable O&M: enter a number in EUR per DC MWh (0 is allowed)." };
   if (!draft.sourceRef.trim()) return { error: "Source reference: describe where the plan comes from (required)." };
+  const { window } = draft;
   return { contract: { ...base, variable_om_eur_per_dc_mwh: variable,
-    configuration: { ...base.configuration, source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
+    configuration: { ...base.configuration, ...(window ? { start: window.start, end: window.end } : {}), source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
 }
 
 /** Parse an Excel/CSV paste: 24 lines x 7 columns in the table's column order (an optional header line is ignored). */
@@ -135,6 +145,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [state, setState] = useState<"loading" | "closed" | "error" | "ok">("loading");
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const draftRef = useRef<Draft | null>(null); draftRef.current = draft;
   const [dirty, setDirty] = useState(false);
   const [unchanged, setUnchanged] = useState(false);   // true while an unresolved Save can be rechecked/unlocked (readback unchanged OR unreadable)
   const pendingAttempt = useRef<{ base: BessProjection; submitted: BessContract; message: string } | null>(null);
@@ -147,6 +158,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   const [locked, setLocked] = useUnresolvedLock("bess-contract");
   const [costDirty, setCostDirty] = useState(false);     // FINCO53D: an unsaved / unresolved cost edit pins this projection too
   const framed = useFramed();
+  const typedDates = useTypedDates();
+  const [datesOpen, setDatesOpen] = useState(false);      // new workspace: typed dates the plan does not follow yet
   // New workspace: reviewed starting values are a change to save, although no value was typed.
   const unsaved = dirty || (framed && proposing) || (framed && ack && Boolean(data?.starting_values) && !data?.project.read_only);
   const dirtyRef = useRef(false); dirtyRef.current = unsaved || costDirty;
@@ -204,8 +217,21 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   useEffect(() => registerDiscard((keys) => { if (keys.includes("bess-contract")) { dirtyRef.current = false; lockedRef.current = false; pendingAttempt.current = null; setUnchanged(false); setDirty(false); setLocked(false); void load(true); } }), [registerDiscard, load, setLocked]);
 
   const readOnly = Boolean(data?.project.read_only);
+  // Without a saved plan the example takes the saved dates by itself; only a plan that is already being made has to follow.
+  const follows = Boolean(data) && !readOnly && (!data?.starting_values || unsaved);
+  // What the comparison last said counts only while there are typed dates and a plan that has to follow them.
+  const datesPending = datesOpen && follows && typedDates !== "";
   const edit = (apply: (d: Draft) => Draft) => { if (lockedRef.current) return; setDraft((d) => (d ? apply(d) : d)); setDirty(true); setStatus(null); };
 
+  const takeWindow = useCallback((window: PlanWindow | null) => {
+    if (lockedRef.current) return;
+    const base = dataRef.current?.contract, next = draftRef.current ? { ...draftRef.current, window } : null;
+    if (!base || !next) return;
+    setDraft(next); setStatus(null);
+    // Taken back with nothing else typed: there is no change left.
+    const left = window ? null : fromDraft(base, next);
+    setDirty(!(left && "contract" in left && sameContract(left.contract, base)));
+  }, []);
   const hourly = (data?.contract.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN";
   // The identity the draft was started from versus the newest server state: any difference (a competing edit, another editor, a
   // scenario switch) means this draft's tokens are no longer authoritative.
@@ -223,8 +249,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
 
   async function runSave(): Promise<StepResult> {
     if (!data || !draft || busy || locked || moved) return notNow;
-    let built: ReturnType<typeof fromDraft>;
-    try { built = fromDraft(data.contract, draft); } catch (e) { built = { error: (e as Error).message }; }
+    let built = fromDraft(data.contract, draft);
     if ("error" in built) { if (framed) built = { error: built.error.replace(/^Discharge power:/, "Power:").replace(/^Usable DC energy:/, "Usable energy:") }; setStatus({ tone: "error", text: built.error }); return { kind: "refused", message: built.error }; }
     const submitted = built.contract;
     const base = data;
@@ -306,7 +331,8 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   }
 
   useSeparateWriter(framed && data ? {
-    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved, hash: latest?.save.content_hash ?? null,
+    key: "bess-contract", label: "Battery", order: WRITER_ORDER.bessContract, dirty: unsaved || datesPending, hash: latest?.save.content_hash ?? null,
+    refuses: () => (datesPending ? "The dates of the project changed. On the Battery page, check what that means for the plan and accept it, or undo the dates." : null),
     save: async () => {
       if (proposing) {
         const text = "The prices or cycles you typed are not in the plan yet. On the Battery page press Use these hours or Keep the present hours.";
@@ -379,8 +405,12 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
 
   if (framed) {
     const inputsOff = readOnly || busy || locked || moved;
+    const dates = (onProject: boolean) => follows && <BatteryDates project={project} contractKey={data.identity.contract_sha256 ?? "none"} typed={typedDates} window={draft.window ?? null}
+      batteryLife={num(draft.battery.useful_life_years ?? "") ?? 0} disabled={inputsOff} onProject={onProject} onAccept={takeWindow} onOpen={setDatesOpen} />;
     return <div id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true">
+      {page === "project" && dates(true)}
       <div hidden={page !== "battery"} data-search-page="battery">
+        {page !== "project" && dates(false)}
         {data.starting_values && !readOnly && <p className="wsf-panel" role="status" data-bess-starting="true">These are example numbers, not prices from the market. Nothing is stored yet. Check them, change what is different, and tick the box at the end.</p>}
         {(moved || locked) && <div className="wsf-alert" role="alert" data-bess-reconcile="true">
           <p>{locked ? "We could not confirm the last save." : "Someone else changed the battery after you started. Nothing was replaced."} Your values stay here.</p>
@@ -389,8 +419,9 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
           <button type="button" className="fm-btn" data-bess-discard="true" onClick={discard}>Use the saved values</button></div>}
         <BatteryInputs key={`${resets}|${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
           hourly={hourly ? `${(data.contract.configuration.dispatch ?? []).length} hours` : null}
-          years={yearsBetween(data.contract.configuration.start, data.contract.configuration.end)} paste={pasteBox} onOpenProposal={setProposing} />
-        {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true" onChange={(e) => setAck(e.target.checked)} /> I checked these hours and prices. Every day uses this plan.</label>}
+          years={yearsBetween((draft.window ?? data.contract.configuration).start, (draft.window ?? data.contract.configuration).end)} paste={pasteBox} onOpenProposal={setProposing} />
+        {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true"
+          onChange={(e) => { setAck(e.target.checked); if (!e.target.checked) takeWindow(null); /* not taken: nor are the dates accepted for it */ }} /> I checked these hours and prices. Every day uses this plan.</label>}
         {status && status.tone !== "ok" && <div className="wsf-alert" role="alert" data-bess-status={status.tone}><PlainText message={status.text} /></div>}
         <details className="wsf-panel"><summary><strong>What a battery project can do</strong></summary>
           <ul><li>One battery on the grid that buys, stores and sells electricity by your own plan. FINCO does not predict prices and does not look for the best hours.</li>

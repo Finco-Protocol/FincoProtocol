@@ -285,9 +285,10 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     const request = session.current.next({ ...built.request, ...joint }, () => `sa-${crypto.randomUUID()}`);
     inFlight.current = true; setSaving(true); setIssue(null);
     const ids = listed.map((e) => e.id);
+    const repeated = unanswered.current?.request.request_id === request.request_id;
     unanswered.current = { request, url: availability.url, outcomeUrl: capability?.outcome_url, ids, id };
     let outcome: SaveAllOutcome;
-    try { outcome = await postSaveAll(availability.url, request); } finally { inFlight.current = false; setSaving(false); }
+    try { outcome = await postSaveAll(availability.url, request, fetch, repeated); } finally { inFlight.current = false; setSaving(false); }
     return await answered(outcome, ids, id);
   }, [availability, changes, context, blockedReason, dirtyTotal, framed, answered, markMoved, support, capability]);
 
@@ -317,7 +318,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       unanswered.current = null; setIssue(null);
       return { kind: "not_saved" };
     }
-    const result = await answered(await postSaveAll(sent.url, sent.request), sent.ids, sent.id);
+    const result = await answered(await postSaveAll(sent.url, sent.request, fetch, true), sent.ids, sent.id);
     return result.kind === "refused" ? { kind: "not_saved", message: result.message } : result;
   }, [answered, markMoved]);
 

@@ -30,6 +30,7 @@ import { CapexProfileDraftProvider, useCapexProfileDraft } from "./capex/Profile
 import { CostWorkbench } from "./CostWorkbench";
 import { InputsCostCards } from "./InputsCostCards";
 import { FinancialInsights } from "./insights";
+import { RunInsights } from "./frame/LenderReview";
 import { InputsJumpNav, SaveScopeGuide, type InputsJump } from "./InputsGuide";
 import { InputsOverview, InputsRail, type FocusedField } from "./InputsOverview";
 import { ImportWorkspace } from "./importer/ImportWorkspace";
@@ -454,6 +455,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
     // The read layer handles these same-scope transitions in React. Its own
     // callback selects only the existing Financing views; no writer is left.
     if (anchor.getAttribute("data-financing-read-link") === "true" && anchor.closest('[data-financing-read-layer="true"]')) return;
+    if (anchor.hasAttribute("data-debt-run-link")) return;      // its own click makes it a hash link of this page before it is followed
     if (anchor.hasAttribute("data-nav-my-projects") || anchor.hasAttribute("data-nav-new-project-workspace")) return;
     event.preventDefault();
     event.stopPropagation();
@@ -874,6 +876,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               <VerticalScopeBanner vertical={workspace.vertical} /></>}
               <FinancialResults payload={statements} page="results" compare={framed && !workspace.project.protected_reference && ["solar", "wind", "data_center"].includes(workspace.vertical?.key ?? "")
                 ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null} />
+              {framed && !workspace.project.protected_reference && <RunInsights project={project} snapshotId={statements.state === "NOT_RUN" || statements.state === "UNAVAILABLE" ? null : statements.status.runId} reloadKey={dataVersion} />}
               {framed && <VerticalScopeBanner vertical={workspace.vertical} />}
               {framed ? <p><a href="#history">All runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />

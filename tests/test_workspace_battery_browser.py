@@ -218,7 +218,24 @@ def test_results_without_a_loan_say_none_and_not_applicable(battery):  # noqa: F
     page.wait_for_selector("[data-results-facts]")
     fact = lambda name: page.locator(f"[data-fact='{name}'] dd").inner_text()  # noqa: E731
     assert fact("Senior loan") == "None" and fact("Lowest cover (DSCR)") == fact("Senior loan repaid") == "n/a"
+    assert page.locator("[data-insight='loan'] dd").inner_text() == "This run has none." and page.locator("[data-insight='weakest'], [data-insight='repaid']").count() == 0
     assert axe_violations(page) == []
+    go(page, "debt")
+    expect(page.locator("[data-lender-review='none']")).to_contain_text("This run has no senior loan.")
+    assert page.locator("[data-lender-clear], [data-lender-row]").count() == 0         # no loan is not a loan that passed
+
+
+def test_the_lenders_view_of_a_battery_loan_is_the_stored_review(battery, live):  # noqa: F811
+    context, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page); press_run(page); confirm(page)
+    stored = json.loads(context.request.get(f"{live}/v2/model-react/analysis/credit-decision?project={code}").text())["data"]["runs"][0]
+    go(page, "debt")
+    page.wait_for_selector(f"[data-lender-review='{stored['identity']['history_id']}']")
+    row = lambda key: page.locator(f"[data-lender-row='{key}'] > *").nth(1).inner_text()  # noqa: E731
+    assert float(row("amount").split()[0].replace(",", "")) == pytest.approx(stored["structure"]["commitment"]["v"], abs=0.51)
+    assert row("cover") == (stored["capacity"]["min_dscr"] or {}).get("d", "Not in this run")
+    assert "BESS_" not in page.locator("[data-lender-review]").inner_text() and axe_violations(page) == []
 
 
 @pytest.mark.parametrize("half", [0, 10])
@@ -279,6 +296,87 @@ def set_years(code, years):
                          last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
 
 
+YEARS = "project_setup.technical.horizon_years"
+
+
+def type_years(page, years):
+    go(page, "project")
+    box = page.locator(f"[data-field-id='{YEARS}']:visible")
+    box.fill(str(years)); box.press("Tab")
+
+
+def stored_years(code):
+    return int(float(workspace(code).draft_snapshot["horizon_years"]))
+
+
+def test_new_years_and_the_battery_plan_are_checked_accepted_and_saved_as_one(battery):  # noqa: F811
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    before = contract(code)["configuration"]
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" and "/v2/" in r.url else None)
+    type_years(page, 3)
+    expect(page.locator("[data-battery-dates-note]")).to_be_visible()
+    page.locator("[data-frame-save]").click()                                # not accepted: nothing is sent, not even the years
+    page.wait_for_function("() => document.body.innerText.includes('check what that means for the plan')")
+    assert sent == [] and contract(code)["configuration"] == before and stored_years(code) == 2
+    page.locator("[data-battery-dates-note] a").click()
+    panel = page.locator("[data-battery-dates]:visible")
+    expect(panel).to_have_attribute("data-battery-dates", "open")
+    expect(panel.locator("[data-dates-added]")).to_contain_text("Your 24 hours and prices repeat on the new days")
+    expect(panel.locator("[data-dates-row='present']")).to_contain_text("2029")
+    expect(panel.locator("[data-dates-row='required']")).to_contain_text("2030")
+    expect(panel.locator("[data-dates-life]")).to_be_visible()               # the life of the battery is the user's own number
+    assert not axe_violations(page)
+    shots = os.environ.get("FINCO_SHOTS")
+    if shots:
+        page.screenshot(path=f"{shots}/battery-dates.png", full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844}); page.screenshot(path=f"{shots}/battery-dates-390.png", full_page=True)
+        page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-dates-undo]:visible").click()                        # taken back: the saved plan is as it was
+    expect(page.locator("[data-dates-accept]:visible")).to_be_visible()
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-battery-limits] summary").click()
+    page.locator("[data-bess-field='useful_life_years']").fill("3")
+    assert contract(code)["configuration"] == before and sent == []
+    save(page)
+    after = contract(code)["configuration"]
+    assert len(sent) == 1 and sent[0].endswith("/save-all") and stored_years(code) == 3 and runs(code) == 0
+    assert after["dispatch"] == before["dispatch"] and after["start"] == before["start"] and after["end"][:4] > before["end"][:4]
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
+    press_run(page); confirm(page)                                           # the plan covers the new years: the model runs
+    assert runs(code) == 1
+
+
+def test_undoing_the_years_or_another_editor_leaves_the_saved_battery_plan(battery):  # noqa: F811
+    from app.persistence.projects_repository import get_project_by_code
+    from app.persistence.workspace_repository import save_workspace_state
+
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    before = contract(code)
+    type_years(page, 3)
+    go(page, "battery")
+    page.locator("[data-dates-accept]:visible").click()
+    type_years(page, 2)                                                      # the saved number again: the plan for three years goes with it
+    page.wait_for_function("() => !document.querySelector('[data-frame-status]').textContent.includes('not saved')")
+    go(page, "battery")
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
+    type_years(page, 3)
+    go(page, "battery")
+    page.locator("[data-dates-accept]:visible").click()
+    record, ws = get_project_by_code(USER, code), workspace(code)
+    theirs = dict(ws.draft_snapshot, opex_y1_keur="2")
+    save_workspace_state(user_id=USER, project_id=record.project_id, project_code=code, draft_snapshot=theirs, saved_snapshot=theirs,
+                         last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
+    page.locator("[data-frame-save]").click()
+    page.wait_for_function("() => /changed (elsewhere|by someone else)|someone else changed/i.test(document.body.innerText)", timeout=30000)
+    assert contract(code) == before and stored_years(code) == 2 and runs(code) == 0
+
+
 def test_26_years_are_refused_in_plain_words(battery):  # noqa: F811
     """B-15 on the page; the server rules themselves are in test_finco53g_bess_activation."""
     _, page, code = battery
@@ -312,3 +410,94 @@ def test_a_second_battery_run_at_the_same_time_is_refused_in_plain_words(battery
     press_run(page)                                                          # afterwards the same press runs the model
     page.wait_for_function("() => document.querySelector('[data-frame-status]')?.textContent.includes('up to date')", timeout=20000)
     assert runs(code) == 1
+
+
+def test_the_example_plan_given_up_before_its_dates_were_accepted_never_blocks_a_save(battery):  # noqa: F811
+    """The question about new dates belongs to a plan that is being made. Once the example is not taken, there is nothing left to ask."""
+    _, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    type_years(page, 3)
+    expect(page.locator("[data-battery-dates-note]")).to_be_visible()
+    go(page, "battery")
+    expect(page.locator("[data-battery-dates='open']:visible")).to_have_count(1)
+    go(page, "costs"); go(page, "battery")                                    # looking at other pages answers nothing
+    expect(page.locator("[data-battery-dates='open']:visible")).to_have_count(1)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_function("() => document.body.innerText.includes('check what that means for the plan')")
+    assert contract(code) is None and stored_years(code) == 2
+    page.locator("[data-bess-ack]").uncheck()
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
+    go(page, "project")
+    expect(page.locator("[data-battery-dates-note]")).to_have_count(0)
+    save(page)                                                                # the years alone are saved
+    assert stored_years(code) == 3 and contract(code) is None and runs(code) == 0
+    go(page, "battery")
+    page.locator("[data-bess-ack]").check()                                   # the example now takes the saved years
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
+    save(page)
+    assert contract(code)["configuration"]["end"][:4] == "2030"
+
+
+def test_an_answer_about_dates_that_comes_after_the_example_was_given_up_changes_nothing(battery):  # noqa: F811
+    _, page, code = battery
+    held = []
+    page.route("**/bess/plan-dates?*", lambda route: held.append(route))
+    page.locator("[data-bess-ack]").check()
+    type_years(page, 3)
+    page.wait_for_function("() => document.querySelector('[data-battery-dates-note]')")
+    page.wait_for_timeout(500)
+    assert held
+    go(page, "battery")
+    page.locator("[data-bess-ack]").uncheck()
+    for route in held:
+        try:
+            route.continue_()
+        except Exception:                                                     # the page took the question back itself
+            pass
+    page.unroute("**/bess/plan-dates?*")
+    page.locator("[data-bess-ack]").check()                                   # its dates accepted, and then not taken after all
+    page.locator("[data-dates-accept]:visible").click()
+    expect(page.locator("[data-dates-undo]:visible")).to_be_visible()
+    page.locator("[data-bess-ack]").uncheck()
+    expect(page.locator("[data-battery-dates]:visible")).to_have_count(0)
+    save(page)
+    assert stored_years(code) == 3 and contract(code) is None
+    page.locator("[data-bess-ack]").check()                                   # taken again, with yet other years: asked again, and taken back
+    type_years(page, 4)
+    go(page, "battery")
+    page.locator("[data-dates-accept]:visible").click()
+    expect(page.locator("[data-dates-undo]:visible")).to_be_visible()
+    page.locator("[data-dates-undo]:visible").click()
+    page.locator("[data-frame-save]").click()
+    page.wait_for_function("() => document.body.innerText.includes('check what that means for the plan')")
+    page.locator("[data-dates-accept]:visible").click()
+    save(page)
+    assert stored_years(code) == 4 and contract(code)["configuration"]["end"][:4] == "2031"
+
+
+def test_an_empty_hour_never_takes_the_page_down_when_the_years_or_the_tick_change(battery):  # noqa: F811
+    _, page, code = battery
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.locator("[data-bess-ack]").check()
+    type_years(page, 3)
+    go(page, "battery")
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-battery-way='hours']").check()
+    price = page.locator("[data-bess-cell='20:sell_price_eur_mwh']")
+    price.fill("")
+    type_years(page, 4)                                                       # the dates accepted for three years go, everything typed stays
+    expect(page.locator("[data-battery-dates-note]")).to_be_visible()
+    go(page, "battery")
+    expect(price).to_have_value("")
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-bess-ack]").uncheck()
+    expect(page.locator("[data-dates-accept]:visible")).to_be_visible()
+    page.locator("[data-bess-ack]").check()
+    page.locator("[data-dates-accept]:visible").click()
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert contract(code) is None and stored_years(code) == 2 and errors == []
+    price.fill("111")
+    save(page)
+    assert stored_years(code) == 4 and contract(code)["configuration"]["dispatch"][20]["sell_price_eur_mwh"] == 111 and errors == []

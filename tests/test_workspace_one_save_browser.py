@@ -466,6 +466,39 @@ def test_a_refusal_of_another_part_keeps_the_payment_plan_and_the_next_save_stor
     assert api(context, live_server, plan)["saved"]["rows"] and json.loads(stored(record)["interest_tax_config_json"])["atad_ebitda_pct"] == 30
 
 
+def test_an_older_answer_never_replaces_a_newer_version_of_the_payment_plan(opened, live_server):  # noqa: F811
+    """After a refusal the plan is read twice at the same time. One answer is held; meanwhile someone else stores another plan and the
+    page reads that. The held, older answer must not clear the note that the plan was changed."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    stage_plan(page)
+    other = elsewhere(context, live_server, record, "inputs/tax")
+    stage_tax_limit(other)
+    other.locator("[data-tax-interest='ebitda']").fill("20")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    held, going = [], []
+    page.route("**/v2/model-react/capex/profiles?*", lambda route: route.continue_() if going else held.append(route))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_timeout(2000)
+    assert len(held) > 1
+    older = held[0].fetch()                                                    # the state between the two changes
+    stage_plan(other, "BACK_LOADED")
+    status(other, "not saved")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved. Not run yet")
+    going.append(True)
+    for route in held[1:]:
+        route.continue_()
+    page.wait_for_timeout(1000)
+    held[0].fulfill(response=older)
+    page.locator("[data-save-report='refused']").wait_for()
+    page.evaluate("location.hash = 'inputs/capex/monthly'")
+    page.locator("[data-pr2b-stale]:visible").wait_for()
+    plan = f"/v2/model-react/capex/profiles?project={record.project_code}"
+    assert {r["shape"] for r in api(context, live_server, plan)["saved"]["rows"].values()} == {"BACK_LOADED"}
+
+
 @pytest.mark.parametrize("arrived", [True, False])
 def test_a_lost_answer_about_the_payment_plan_is_settled(opened, live_server, arrived):  # noqa: F811
     context, page, record = opened(at="inputs/project")
@@ -610,6 +643,64 @@ def test_a_lost_answer_about_a_scenario_not_in_use_is_told_as_it_was(opened, liv
         page.wait_for_selector("[data-frame-note='error']:has-text('not saved and is kept')")
         assert content_hash(context, live_server, record) == version and "tariff_eur_mwh" not in (scenario(record, "Low") or {})
     assert [url for url, _ in seen] == ["workbook/save-all/outcome"]
+
+
+@pytest.mark.parametrize("stored_first", [True, False])
+def test_a_fault_that_answers_in_words_is_not_taken_for_a_refusal(opened, live_server, stored_first):  # noqa: F811
+    """A fault can come after the commit. Its text never decides; the record of the server does."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+
+    def fault(route):
+        if stored_first:
+            route.fetch()
+        route.fulfill(status=500, content_type="application/json", body=json.dumps({"ok": False, "code": "INTERNAL", "message": "Nothing was saved."}))
+    page.route(SAVE_ALL, fault)
+    seen, before = writes(page), stored(record)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    assert page.locator("[data-frame-run]").count() == 0 or page.locator("[data-frame-run]").is_disabled()
+    page.unroute(SAVE_ALL)
+    page.locator("[data-check-now]").click()
+    if stored_first:
+        page.wait_for_selector("[data-frame-note='ok']")
+        nothing_left(page)
+        assert stored(record) != before
+        assert [url for url, _ in seen] == ["workbook/save-all", "workbook/save-all/outcome"]
+    else:
+        page.wait_for_selector("[data-frame-note='error']:has-text('not saved and is kept')")
+        assert stored(record) == before
+        page.locator("[data-frame-save]").click()
+        nothing_left(page)
+        sent = [json.loads(b) for url, b in seen if url == "workbook/save-all"]
+        assert len(sent) == 2 and sent[0]["request_id"] == sent[1]["request_id"]     # the same request, not a second one
+
+
+@pytest.mark.parametrize("status_code, answer", [(404, {"ok": False, "code": "PROJECT_NOT_FOUND", "message": "Nothing was saved."}), (429, {"ok": False, "code": "RATE_LIMITED", "message": "Nothing was saved."}), (404, None)])
+def test_a_refusal_at_the_door_after_a_lost_answer_is_not_called_not_saved(opened, live_server, status_code, answer):  # noqa: F811
+    """The Save was stored and its answer lost. The same request, refused before the server looks for it, proves nothing; later the record does."""
+    context, page, record = opened(at="inputs/project")
+    stage_tax_limit(page)
+    contingency(page).fill("6")
+    before = stored(record)
+    page.route(SAVE_ALL, lambda route: (route.fetch(), route.abort()))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    after = stored(record)
+    assert after != before
+    page.unroute(SAVE_ALL)
+    door = {"status": status_code, "content_type": "application/json" if answer else "text/html", "body": json.dumps(answer) if answer else "<html>gone</html>"}
+    page.route("**/v2/workbook/save-all**", lambda route: route.fulfill(**door))
+    seen = writes(page)
+    page.locator("[data-check-now]").click()
+    page.wait_for_function("() => !document.querySelector('[data-check-now]')?.disabled")
+    assert page.locator("[data-check-now]").count() == 1 and "Nothing was saved" not in page.evaluate("document.body.innerText")
+    page.unroute("**/v2/workbook/save-all**")
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector("[data-frame-note='ok']")
+    nothing_left(page)
+    assert stored(record) == after and {json.loads(b)["request_id"] for _, b in seen} and len({json.loads(b)["request_id"] for _, b in seen}) == 1
 
 
 @pytest.mark.parametrize("same_part", [True, False])

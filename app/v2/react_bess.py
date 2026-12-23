@@ -25,7 +25,9 @@ from app.v2.react_workspace_router import (
     _identity_tokens, _is_protected, _json, _resolve_project, _workspace_or_404,
 )
 from app.workbook import bess_config
+from app.persistence.scenarios_repository import list_scenarios
 from app.workbook.financing_csrf import issue_token as _issue_csrf_token
+from app.workbook.registry import WORKBOOK
 
 router = APIRouter()
 
@@ -64,17 +66,24 @@ def _closed():
                   "message": "Standalone Storage/BESS financial modelling is not released."}, 404)
 
 
-def _starting_contract(snapshot: dict) -> dict:
-    """Generic illustrative starting document over the project's real operating axis (never saved by a read)."""
+def _operating_periods(snapshot: dict) -> tuple:
+    """The operating periods of the project's own calendar for the dates in ``snapshot``."""
     from dateutil.relativedelta import relativedelta
-    from domain.bess.synthetic import example
     from finco_core.engine.period_engine import PeriodEngine
 
     cod = date.fromisoformat(str(snapshot.get("cod_date") or "2031-01-01"))
     months = int(snapshot.get("construction_months") or 12)
     horizon = int(snapshot.get("horizon_years") or 25)
-    axis = tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
+    return tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
                  if p.is_operation)
+
+
+def _starting_contract(snapshot: dict) -> dict:
+    """Generic illustrative starting document over the project's real operating axis (never saved by a read)."""
+    from domain.bess.synthetic import example
+
+    horizon = int(snapshot.get("horizon_years") or 25)
+    axis = _operating_periods(snapshot)
     from app.workbook import calculation_methods
     from domain.bess.calendar_v2 import SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, operating_end
     policy = (SETTLE_THROUGH_PERIOD_END_DAY if calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
@@ -224,6 +233,104 @@ async def react_bess(request: Request, project: str):
             "content_hash": tokens["content_hash"], "workbook_version": tokens["workbook_version"],
             "scenario_id": getattr(ws, "active_scenario_id", None) or None,
             "mode_field": "project_setup.bess.financing_mode", "gearing_field": "debt.senior.gearing_pct"}),
+    })
+
+
+_DATE_FIELDS = {"cod_date": "The start of operation", "construction_months": "The months of building", "horizon_years": "The years of operation"}
+
+
+#: The limit of the field itself, so that this preview never refuses what the Save accepts.
+_BUILDING_MONTHS = int(WORKBOOK.field("project_setup.technical.construction_months").max_value)
+
+
+def _typed_dates(params) -> dict[str, str]:
+    """The three date fields as typed, checked before any calendar is made from them."""
+    out: dict[str, str] = {}
+    for key, name in _DATE_FIELDS.items():
+        text = (params.get(key) or "").strip()
+        if not text:
+            continue
+        try:
+            if key == "cod_date":
+                text = date.fromisoformat(text).isoformat()
+            else:
+                number = float(text)
+                if number != int(number) or not 1 <= number <= (_BUILDING_MONTHS if key == "construction_months" else bess_config.STORAGE_MAX_HORIZON_YEARS):
+                    raise ValueError
+                text = str(int(number))
+        except (ValueError, OverflowError):
+            limit = f" A battery project can run for at most {bess_config.STORAGE_MAX_HORIZON_YEARS} years." if key == "horizon_years" else ""
+            raise ValueError(f"{name} cannot be used for the battery plan.{limit}") from None
+        out[key] = text
+    return out
+
+
+@router.get("/model-react/bess/plan-dates")
+async def react_bess_plan_dates(request: Request, project: str):
+    """What other operating dates mean for the battery plan as it is saved. Reads only: nothing is stored, run, repeated or filled in here.
+
+    A 24-hour plan repeats every day by its own rule, so it needs only its two dates. A plan with a price for every hour is never moved,
+    repeated or cut: the hours it does not have are named and the change is refused."""
+    if not bess_config.ACTIVATION_ENABLED:
+        return _closed()
+    _user, record, owner, failure = _resolve_project(request, project)
+    if failure is not None:
+        return failure
+    assert record is not None and owner is not None
+    if (record.project_type or "").strip().lower() != "storage":
+        return _json({"ok": False, "code": "BESS_STANDALONE_SCOPE_REQUIRED", "message": "This is not a battery project."}, 409)
+    ws, failure = _workspace_or_404(record, owner)
+    if failure is not None:
+        return failure
+    from domain.bess.calendar_v2 import operating_end, operating_windows, policy_of
+    from domain.bess.contracts import DispatchMode
+    from finco_core.inputs.bess_native import parse_native_contract
+
+    snapshot, raw = dict(ws.draft_snapshot or {}), _effective_raw(ws, owner)
+    try:
+        typed = _typed_dates(request.query_params)
+    except ValueError as exc:
+        return _json({"ok": False, "code": "BESS_PLAN_DATES_INVALID", "message": str(exc)}, 422)
+    try:
+        config = parse_native_contract(raw or json.dumps(_starting_contract(snapshot))).configuration
+        axis = _operating_periods({**snapshot, **typed})
+        policy = policy_of(config)
+        start, end = operating_windows(axis, policy)[0][0], operating_end(axis[-1].end_date, policy)
+        windows = operating_windows(axis, policy)
+        scenarios = [s for s in list_scenarios(owner, record.project_id) if not s.is_base_case]
+        active = next((s for s in scenarios if s.scenario_id == ws.active_scenario_id), None)
+        moved = active is not None and bool(typed) and [(p.start_date, p.end_date) for p in _operating_periods(snapshot)] != [(p.start_date, p.end_date) for p in axis]
+    except (ValueError, OverflowError, IndexError):
+        return _json({"ok": False, "code": "BESS_PLAN_DATES_INVALID", "message": "These dates cannot be used for the battery plan."}, 422)
+
+    hours = lambda a, b: max(0, int((b - a).total_seconds() // 3600))  # noqa: E731
+    stamp = lambda at: at.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    kept = lambda a, b: hours(max(a, config.start), min(b, config.end))  # noqa: E731
+
+    def without(a, b, c, d):
+        """The parts of [a, b) outside [c, d)."""
+        parts = [(a, min(b, c)), (max(a, d), b)] if a < d and c < b else [(a, b)]
+        return [{"start": stamp(x), "end": stamp(y), "hours": hours(x, y)} for x, y in parts if x < y]
+
+    hourly = config.mode is DispatchMode.EXPLICIT_HOURLY
+    needed = hours(start, end)
+    blocked = ""
+    if moved:
+        blocked = f"The scenario {active.scenario_name} is in use. The dates belong to the whole project, so open Base to change them."
+    elif any(o.start < start or o.end > end for o in config.outages) or any(not start <= e.at < end for e in config.events):
+        blocked = "The plan has planned stops outside the new dates. FINCO does not move or remove them."
+    elif hourly and (config.start, config.end) != (start, end):
+        blocked = (f"This plan has its own price for every hour. It has {kept(start, end):,} of the {needed:,} hours of the new dates. "
+                   "FINCO does not make up, repeat or drop hours. Keep the present dates.")
+    return _json({
+        "ok": True, "contract_sha256": _contract_sha(raw), "dates": typed, "mode": "hourly" if hourly else "daily",
+        "present": {"start": stamp(config.start), "end": stamp(config.end)}, "required": {"start": stamp(start), "end": stamp(end)},
+        "changed": moved or (config.start, config.end) != (start, end), "blocked": blocked,
+        "own_plans": [s.scenario_name for s in scenarios if s is not active and (s.overrides or {}).get(bess_config.SNAPSHOT_KEY)],
+        "hours": {"present": hours(config.start, config.end), "required": needed, "kept": kept(start, end)},
+        "added": without(start, end, config.start, config.end), "removed": without(config.start, config.end, start, end),
+        "periods": [{"start": stamp(a), "end": stamp(b), "hours": hours(a, b), "kept": kept(a, b)} for a, b in windows],
+        "years": int((typed.get("horizon_years") or snapshot.get("horizon_years") or 25)), "battery_life_years": config.battery.useful_life_years,
     })
 
 

@@ -1,4 +1,5 @@
 import { useSay } from "../frame/say";
+import { LenderReview } from "../frame/LenderReview";
 import { useFramed } from "../frame/layout";
 import { RunWord } from "../frame/Words";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -109,6 +110,7 @@ export function DebtMetricsWorkspace({ project, reloadKey, onEditTerms, scenario
         <p>A completed calculation does not establish financial viability.</p>
         {run.integrity.failures.length > 0 && <ul>{run.integrity.failures.map((f, i) => <li key={f.id || i}>{f.title || f.id}{f.reason ? `: ${f.reason}` : ""}</li>)}</ul>}</div>}
 
+      {framed && <LenderReview project={project} runId={String(run.identity.history_id)} reloadKey={reloadKey} />}
       {!view.available ? <section className="dm-card" data-dm-unavailable="true"><h3 className="rcm-h3">Debt Metrics unavailable for this Run</h3><p className="dm-na" role="status">{say(view.reason ?? "")}</p></section> : <>
         {framed && <KpiRow view={view} />}
         {!framed && <TermsPanel view={view} onEditTerms={onEditTerms} />}

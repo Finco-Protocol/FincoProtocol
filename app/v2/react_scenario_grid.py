@@ -119,6 +119,10 @@ def _rows(project_type: str) -> list[dict[str, Any]]:
     ]
 
 
+#: Whole parts of the project a scenario can hold for itself, by row. The grid never writes one: it can only let it go, so the project counts again.
+RESET_ROWS: dict[str, tuple[str, ...]] = {"market": (MERCHANT_SNAPSHOT_KEY,), "contracts": (CONTRACTS_KEY,), "interest": (TAX_KEY,), "shareholder-loan": (SHL_KEY,)}
+
+
 def _lock(scenario: ScenarioRecord) -> str:
     if (scenario.replay_metadata or {}).get("action") == Q4_ACTION:
         return "Made by What-if with one checked change. Make a new scenario to try other values."
@@ -242,7 +246,7 @@ def _grid(request: Request, record: Any, owner: str, *, editable: bool) -> dict[
         })
     return {
         "ok": True, "project": {"code": record.project_code}, "read_only": reason, "content_hash": content_hash,
-        "rows": [{k: row[k] for k in ("id", "label", "unit", "typed", "page")} for row in rows], "columns": columns,
+        "rows": [{**{k: row[k] for k in ("id", "label", "unit", "typed", "page")}, "reset": row["id"] in RESET_ROWS} for row in rows], "columns": columns,
         "metrics": [{"key": "project_irr", "label": "Project IRR"}, {"key": "equity_irr", "label": "Equity IRR"}, {"key": "sponsor_irr", "label": "Total sponsor IRR"},
                     {"key": "senior_debt_keur", "label": "Senior loan"}, {"key": "min_dscr", "label": "Lowest cover (DSCR)"}],
         "save": {"url": f"/v2{_PATH}", "workbook_version": WORKBOOK.version,
@@ -274,7 +278,8 @@ def read_edits(edits: Any) -> list[dict[str, Any]]:
     seen = set()
     for edit in edits:
         if (not isinstance(edit, dict) or set(edit) != {"scenario_id", "version", "values"} or not isinstance(edit["scenario_id"], str)
-                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2"} or edit["scenario_id"] in seen):
+                or not isinstance(edit["values"], dict) or not edit["values"] or set(edit["values"]) - {"price", "co2", *RESET_ROWS}
+                or any(edit["values"][row] is not None for row in RESET_ROWS if row in edit["values"]) or edit["scenario_id"] in seen):
             raise _refuse(422, "INVALID_REQUEST", "A change does not name a scenario and its values.")
         seen.add(edit["scenario_id"])
     return edits
@@ -310,6 +315,10 @@ def _typed(raw: Any, label: str, scenario: str) -> Optional[float]:
 
 def _apply(overrides: dict[str, Any], values: Mapping[str, Any], draft: Mapping[str, Any], name: str) -> dict[str, Any]:
     changed = dict(overrides)
+    for row, keys in RESET_ROWS.items():       # only ever null: the same as the project
+        if row in values:
+            for key in keys:
+                changed.pop(key, None)
     if "price" in values:
         price = _typed(values["price"], "The contract price", name)
         changed.pop(PRICE_KEY, None)
@@ -347,8 +356,32 @@ def verify_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, A
             raise _refuse(409, "SCENARIO_CHANGED", f"{scenario.scenario_name} was changed elsewhere.", scenario_id=scenario.scenario_id, reload=True)
 
 
-def apply_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, Any]]) -> tuple[str, list[str]]:
-    """The ONE writer body of the typed scenario values, on the caller's transaction. Returns the composite hash and the changed scenarios."""
+def owner_terms_let_go_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, Any]]) -> dict[str, str]:
+    """The scenarios, by name, whose own owners' money and loan these edits remove. Read before the edits are written."""
+    asked = {edit["scenario_id"] for edit in edits if "shareholder-loan" in edit["values"]}
+    if not asked:
+        return {}
+    return {s.scenario_id: s.scenario_name for s in _load(cursor, owner, project_id)[2]
+            if s.scenario_id in asked and not s.is_base_case and SHL_KEY in (s.overrides or {})}
+
+
+def check_owner_terms_in_tx(cursor, *, owner: str, project_id: str, scenarios: Mapping[str, str]) -> None:
+    """The project's owners' money and loan have to fit each scenario that takes them over: the rule of the Funding page, per scenario."""
+    from app.v2.react_equity_shl import check_scenario_stack_in_tx
+
+    for scenario_id, name in scenarios.items():
+        try:
+            check_scenario_stack_in_tx(cursor, owner=owner, project_id=project_id, scenario_id=scenario_id)
+        except (ValueError, TypeError) as exc:                 # as the Funding page reads them
+            code = str(exc).split(":", 1)[0].strip() if ":" in str(exc) else "EQUITY_SHL_INVALID"
+            raise _refuse(422, code, f"{name}: the shareholder loan and capital of the project do not fit this scenario. Keep its own terms, or "
+                          "change the terms on the Funding page.", scenario_id=scenario_id, detail=str(exc)[:200]) from exc
+
+
+def apply_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, Any]], check_owner_terms: bool = True) -> tuple[str, list[str]]:
+    """The ONE writer body of the typed scenario values, on the caller's transaction. Returns the composite hash and the changed scenarios.
+
+    ``check_owner_terms=False``: more is written on this transaction; the caller ends with ``check_owner_terms_in_tx``."""
     from app.workbook.input_set import ProjectInputSet
 
     _project, workspace, scenarios = _load_editable(cursor, owner, project_id)
@@ -371,10 +404,12 @@ def apply_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, An
             raise _refuse(422, "SCENARIO_VALUE_REFUSED", f"{scenario.scenario_name}: {text}", scenario_id=scenario.scenario_id, detail=str(exc)[:200]) from exc
         if overrides != (scenario.overrides or {}):
             planned.append((scenario, overrides, effective))
+    let_go = owner_terms_let_go_in_tx(cursor, owner=owner, project_id=project_id, edits=edits) if check_owner_terms else {}
     now = _now_utc().isoformat()
     for scenario, overrides, effective in planned:
         cursor.execute("UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
                        (_to_json(overrides), _to_json(effective), now, scenario.scenario_id, owner))
+    check_owner_terms_in_tx(cursor, owner=owner, project_id=project_id, scenarios=let_go)
     content_hash = _hash(cursor, owner, project_id, draft, workspace.active_scenario_id, workspace.active_scenario_name)
     if any(s.scenario_id == workspace.active_scenario_id for s, _o, _e in planned):
         cursor.execute("UPDATE workspace_states SET draft_content_hash=?, dirty=1, updated_at=? WHERE workspace_id=? AND user_id=?",

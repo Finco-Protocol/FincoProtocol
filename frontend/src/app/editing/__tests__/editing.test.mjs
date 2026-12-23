@@ -247,6 +247,19 @@ test('Save All outcomes: saved, stale, rejected with per-line conflicts, unknown
   assert.equal((await N.postSaveAll('/x', req, fakeFetch(0, null, true))).kind, 'unknown');
   assert.equal((await N.postSaveAll('/x', req, fakeFetch(502, undefined))).kind, 'unknown');
   assert.equal((await N.postSaveAll('/x', req, fakeFetch(401, undefined))).kind, 'rejected');
+  // a fault may come after the commit, also when it answers in JSON
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(500, { ok: false, code: 'INTERNAL', message: 'fault' }))).kind, 'unknown');
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(503, { ok: false, reload: true }))).kind, 'unknown');
+  // sent again after a lost answer: a refusal at the door is no proof about the first attempt, a refusal of the Save itself is
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(401, undefined), true)).kind, 'unknown');
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(403, { ok: false, code: 'CSRF_INVALID' }), true)).kind, 'unknown');
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(422, { ok: false, code: 'FIELD_INVALID', not_stored: true }), true)).kind, 'rejected');
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(409, { ok: false, code: 'STALE_CONTENT', reload: true, not_stored: true }), true)).kind, 'stale');
+  for (const [status, body] of [[404, { ok: false, code: 'PROJECT_NOT_FOUND' }], [404, undefined], [409, { ok: false, reload: true }], [422, { detail: [] }], [429, { ok: false, code: 'RATE_LIMITED' }]]) {
+    const again = await N.postSaveAll('/x', req, fakeFetch(status, body), true);
+    assert.equal(again.kind, 'unknown'); assert.doesNotMatch(again.message, /Nothing was saved|not saved/i);
+  }
+  assert.equal((await N.postSaveAll('/x', req, fakeFetch(429, { ok: false, code: 'RATE_LIMITED' }))).kind, 'rejected');   // the first attempt itself: it never reached the Save
 });
 
 // ── Save All attempt bookkeeping: an id follows ONE exact body ──

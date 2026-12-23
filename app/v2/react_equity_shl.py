@@ -149,11 +149,122 @@ def verify_equity_shl_token_in_tx(cur: Any, *, owner: str, project_id: str, base
         raise _EquityShlConflict(msg_tok, code=tok_code) from exc
 
 
-def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any) -> dict[str, Any]:
+_LOAN_NOT_COVERED = "DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED"
+_TOO_MUCH_MONEY = "EQUITY_SHL_EXCESS_FUNDING"
+_OWNER_LOAN_TERMS = ("SHL_", "GENERIC_SHL_")
+
+
+def _stack_answer(inputs: Any) -> tuple[Exception | None, bool]:
+    """Why these inputs cannot be funded (None when they can), and whether it is shown that the owners' money is not too much.
+
+    A loan that the income does not cover stops the calculation before it says anything about the owners' money. The money is then
+    compared with the costs without the loan reserve, and without the loan. Those say only whether it is too much."""
+    from dataclasses import replace
+
+    from financial_engine.senior_debt.models import SeniorDebtNonConvergenceError
+
+    def attempt(**terms: Any) -> Exception | None:
+        try:
+            validate_effective_financing_stack(replace(inputs, financing=replace(inputs.financing, **terms)) if terms else inputs)
+        except (ValueError, SeniorDebtNonConvergenceError) as exc:
+            return exc
+        return None
+
+    first = attempt()
+    if not _loan_stopped(first):
+        return first, _fits(first)
+    second = attempt(dsra_months=0)
+    if _loan_stopped(second):
+        second = attempt(dsra_months=0, gearing_ratio=0.0)
+    return (second, False) if _too_much(second) else (first, _fits(second))
+
+
+def _loan_stopped(error: Exception | None) -> bool:
+    return error is not None and (not isinstance(error, ValueError) or str(error).startswith(_LOAN_NOT_COVERED))
+
+
+def _fits(error: Exception | None) -> bool:
+    """No error, or one that comes only after the money was found not to exceed the costs: the terms of the owners' loan, or a gap."""
+    return error is None or str(error).startswith((*_OWNER_LOAN_TERMS, "PR9_CONSTRUCTION_FUNDING_SHORTFALL"))
+
+
+def _too_much(error: Exception | None) -> bool:
+    return str(error or "").startswith(_TOO_MUCH_MONEY)
+
+
+def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
+    """The owners' money of these inputs. Raises ValueError.
+
+    The money is compared with the total in the snapshot. That total does not follow the cost lines, so money that is more than the total
+    is refused only when the lines with their saved payment months and costs by year, read on the caller's transaction as a Run does, do
+    not show that it fits.
+    This is not a promise that a Run succeeds. Saved and left to the Run, which says why it stops: a loan that the income does not
+    cover, and anything that fits the total but not the cost lines, which can be lower."""
+    from dataclasses import replace
+
+    refused, _ = _stack_answer(inputs)
+    if refused is None or _loan_stopped(refused):
+        return
+    if _too_much(refused):
+        from types import SimpleNamespace
+
+        from app.capex_profiles.runtime import apply_snapshot_profiles
+        from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
+        from app.persistence.db import _LIFECYCLE_TRANSACTION
+        from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+        from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+
+        token = _LIFECYCLE_TRANSACTION.set(cur.connection)
+        try:
+            folded = replace(
+                inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
+                opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides))
+            by_year = effective_raw(dict(snapshot), None if overrides is None else SimpleNamespace(is_base_case=False, overrides=overrides))
+            folded = replace(folded, opex=apply_annual_exceptions_to_opex(folded.opex, by_year, horizon_years=folded.info.horizon_years))
+            by_lines, fits = _stack_answer(apply_snapshot_profiles(folded, snapshot, project_id=project_id, scenario_overrides=overrides))
+        except ValueError as unread:
+            by_lines, fits = unread, False
+        finally:
+            _LIFECYCLE_TRANSACTION.reset(token)
+        if fits and str(by_lines or "").startswith(_OWNER_LOAN_TERMS):
+            raise by_lines                            # the money fits the lines; the terms of the owners' loan do not
+        if fits:
+            return
+    raise refused
+
+
+def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:
+    """The financing stack of the open case, as it now stands on the caller's transaction. Raises ValueError."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    _ws_row, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)
+    own = None if is_base_case or scenario_row is None else overrides
+    effective = draft if own is None else resolve_scenario_snapshot(draft, own)
+    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), effective, project_id=project_id, overrides=own)
+
+
+def check_scenario_stack_in_tx(cur: Any, *, owner: str, project_id: str, scenario_id: str) -> None:
+    """The same check for one named scenario, open or not, as it now stands on the caller's transaction. Raises ValueError."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.workbook.input_set import ProjectInputSet
+
+    draft = _scope_rows_in_tx(cur, owner=owner, project_id=project_id)[1]
+    row = cur.execute("SELECT overrides_json FROM scenarios WHERE scenario_id=? AND user_id=? AND project_id=? AND archived=0 AND is_base_case=0",
+                      (scenario_id, owner, project_id)).fetchone()
+    if row is None:
+        raise _EquityShlConflict("The scenario is unavailable; reload.", code="SCENARIO_UNAVAILABLE")
+    own = json.loads(row["overrides_json"] or "{}")
+    effective = resolve_scenario_snapshot(draft, own)
+    _check_stack(cur, ProjectInputSet.from_snapshot(effective).to_projectinputs(), effective, project_id=project_id, overrides=own)
+
+
+def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str, config: Any, check_stack: bool = True) -> dict[str, Any]:
     """The ONE Equity & SHL document writer body, on the caller's exclusive transaction (no CAS, no commit, no identity).
 
     Used by the standalone endpoint and by the atomic Save All. Writes the Base draft (returned) or the active non-base
-    scenario override; validates the effective financing stack of the resulting scope. Raises ValueError / _EquityShlConflict."""
+    scenario override; validates the effective financing stack of the resulting scope. Raises ValueError / _EquityShlConflict.
+    ``check_stack=False``: more is written on this transaction; the caller ends with ``check_equity_stack_in_tx``."""
     from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.workbook.input_set import ProjectInputSet
 
@@ -183,7 +294,8 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
             new_overrides[SNAPSHOT_KEY] = canonical_val
         effective = resolve_scenario_snapshot(draft, new_overrides)
         pi_eff = ProjectInputSet.from_snapshot(effective).to_projectinputs()
-        validate_effective_financing_stack(pi_eff)
+        if check_stack:
+            _check_stack(cur, pi_eff, effective, project_id=project_id, overrides=new_overrides)
         cur.execute(
             "UPDATE scenarios SET overrides_json=?, snapshot_json=?, updated_at=? WHERE scenario_id=? AND user_id=?",
             (_to_json(new_overrides), _to_json(effective), _now_utc().isoformat(), scenario_row["scenario_id"], owner),
@@ -196,7 +308,8 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
         new_draft[SNAPSHOT_KEY] = canonical_val
     pis_new = ProjectInputSet.from_snapshot(new_draft)
     pi_eff = pis_new.to_projectinputs()
-    validate_effective_financing_stack(pi_eff)
+    if check_stack:
+        _check_stack(cur, pi_eff, new_draft, project_id=project_id, overrides=None)
     draft = pis_new.to_snapshot()
     cur.execute("UPDATE workspace_states SET draft_snapshot_json=?, updated_at=? WHERE user_id=? AND project_id=?",
                 (_to_json(draft), _now_utc().isoformat(), owner, project_id))

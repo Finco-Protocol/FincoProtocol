@@ -265,7 +265,7 @@ def _verify_scenarios(scope: Scope, edits: Any, _token: Optional[str]) -> None:
 
 def _apply_scenarios(scope: Scope, edits: Any) -> None:
     from app.v2.react_scenario_grid import apply_in_tx
-    apply_in_tx(scope.cur, edits=edits, **scope.at)
+    apply_in_tx(scope.cur, edits=edits, check_owner_terms=False, **scope.at)       # checked when every part of the Save is written
 
 
 # ── Funding: co-investors, with their own version ledger in the same database ──
@@ -300,6 +300,7 @@ def _no_token(_scope: Scope, _doc: Any, _token: Optional[str]) -> None:
 FIRST = ("interest_tax", "merchant_curve", "co2_curve")
 #: After the cost lines, before the plan by month and the costs by year are checked against them.
 AFTER_LINES = ("project_name", "capacity", "contingency_capex", "contingency_opex")
+#: The owners' money and loan are checked after the last of these.
 LAST = ("bess_contract", "bess_costs", "scenarios", "investors")
 ORDER = FIRST + AFTER_LINES + LAST
 

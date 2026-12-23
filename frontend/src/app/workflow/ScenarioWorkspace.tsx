@@ -222,6 +222,10 @@ export function ScenarioWorkspace({ project, freshness, onScenarioChanged, onDat
         </table>
       </div>
 
+      {framed && data.scenarios.some((s) => s.archived) && <details data-removed-scenarios="true"><summary>Removed scenarios ({data.scenarios.filter((s) => s.archived).length})</summary>
+        <ul>{data.scenarios.filter((s) => s.archived).map((s) => <li key={s.scenario_id}>{s.name}{evidenceOf(s)?.ran_at ? `, last run ${String(evidenceOf(s)?.ran_at).slice(0, 16).replace("T", " ")}` : ""}</li>)}</ul>
+        <p>A removed scenario cannot be used again. Its runs are in <a href="#history">History</a>.</p></details>}
+
       {!framed && <OverrideBoundary supported={data.override_capability?.supported} />}
 
       {!protectedRef && (

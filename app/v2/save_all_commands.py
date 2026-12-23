@@ -58,8 +58,8 @@ from app.v2.cost_batch_commands import (
 )
 from app.v2.opex_commands import _check_project_allows as _opex_project_allows
 from app.v2.save_documents import (
-    AFTER_LINES, CAPACITY, FIRST, LAST, OWNERS, PROJECT_NAME, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of, read_documents,
-    seed_battery_plan,
+    AFTER_LINES, CAPACITY, FIRST, OWNERS, PROJECT_NAME, LAST, DocumentsRefused, Problem, Scope, WorkspaceDocument, problem_of,
+    read_documents, seed_battery_plan,
 )
 
 MAX_ITEMS = 200                 # cells + lines + (1 if a contracts document)
@@ -181,7 +181,8 @@ class SaveAllInput:
         if self.solar_financing_draft is not None:
             body["solar_financing_draft"] = [self.solar_financing_draft, self.solar_financing_base]
         if self.workspace_documents:
-            body["workspace_documents"] = sorted([d.key, d.value, d.base_token] for d in self.workspace_documents)
+            body["workspace_documents"] = sorted(([d.key, d.value, d.base_token] for d in self.workspace_documents),
+                                                 key=lambda d: (d[0], d[1], d[2] is not None, d[2] or ""))
         return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
 
@@ -345,8 +346,10 @@ _WRITTEN_BY = {
 }
 
 
-def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = ()) -> None:
-    """One Save never decides between two values of one field: a cell and a document, or the CO2 price typed on two pages."""
+def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[str], parts: _Parts, cells: Sequence[tuple[str, str]] = (),
+                             fields: Sequence[str] = ()) -> None:
+    """One Save never decides between two values of one field: a cell and a document, or a part of the scenario in use changed on its own page
+    and in the table of scenarios."""
     sent = {field_id for field_id, _value in cells}
     for key in documents:
         if sent & set(_WRITTEN_BY.get(key, ())):
@@ -357,6 +360,12 @@ def _refuse_same_value_twice(documents: dict[str, Any], scenario_id: Optional[st
         with parts.part("scenarios"):
             raise SaveAllInvalid("The CO2 price of this scenario was changed on the Revenue page too. Keep one of the two changes.",
                                  "SAVE_ALL_SAME_VALUE_TWICE")
+    pages = {"market": "merchant_curve", "contracts": "contracts", "interest": "interest_tax", "shareholder-loan": "equity_shl"}
+    held = {pages[row] for edit in documents.get("scenarios", ([],))[0] if edit["scenario_id"] == scenario_id for row in edit["values"] if row in pages}
+    if held & (set(documents) | set(fields)):
+        with parts.part("scenarios"):
+            raise SaveAllInvalid("The scenario in use was changed on another page and set back to the project's values here. Keep one of the two changes.",
+                                 "SAVE_ALL_SAME_VALUE_TWICE")
 
 
 def _recorded(cur: Any, user_id: str, project_id: str, data: SaveAllInput, body_sha: str) -> Optional[SaveAllResult]:
@@ -366,7 +375,10 @@ def _recorded(cur: Any, user_id: str, project_id: str, data: SaveAllInput, body_
         return None
     if prior["body_sha256"] != body_sha:
         raise SaveAllRequestIdReused("This request id was already used with different content; nothing was saved.")
-    stored = json.loads(prior["outcome_json"])
+    try:
+        stored = json.loads(prior["outcome_json"])
+    except ValueError as exc:      # it WAS stored: a fault of the record, never a refusal of the Save
+        raise RuntimeError("SAVE_ALL_RECORD_UNREADABLE") from exc
     # Rows written before the scenario was kept: a Save is stored only when the scenario in use is the one it names.
     return SaveAllResult(content_hash=stored["content_hash"], counts=stored["counts"], replayed=True,
                          scenario_id=stored.get("scenario_id", data.scenario_id))
@@ -389,7 +401,13 @@ def recorded_outcome(*, project_record: Any, user_id: str, data: SaveAllInput) -
 
 
 def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
-    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted."""
+    """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted.
+
+    A request that was stored before is answered from its record first: what it stored does not depend on switches, versions or
+    rules that changed since. Only a request without a record goes through them (and is looked up once more under the write lock)."""
+    prior = recorded_outcome(project_record=project_record, user_id=user_id, data=data)
+    if prior is not None:
+        return prior
     from app.persistence.workspace_repository import v2_apply_batch_draft_update_in_tx
     from app.workbook import bess_config
     from app.workbook.revenue_contracts_service import check_base_token_in_tx, save_contracts_in_tx
@@ -536,7 +554,8 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             with parts.part("cost_lines"):
                 verify_cost_lines_in_tx(cur, project_id, parsed_lines)
         _verify_documents(conn, scope, documents, parts)
-        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells)
+        _refuse_same_value_twice(documents, data.scenario_id, parts, data.cells,
+                                 [name for name, sent in (("contracts", data.contracts_json), ("equity_shl", data.equity_shl_action)) if sent is not None])
         parts.stop_if_refused()             # every version was compared; nothing is written yet
 
         if "bess_contract" in documents and data.cells:
@@ -558,10 +577,11 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
         parts.stop_if_refused()             # the other parts are checked against these fields; without them their answers would mislead
         if data.equity_shl_action is not None:
             with parts.part("equity_shl"):
-                # After the scalar cells, so the effective financing stack is validated against the final combined inputs.
+                # After the scalar cells. The owners' money is checked at the end, when the contracts and costs of this Save are written.
                 from app.v2.react_equity_shl import _EquityShlConflict, apply_equity_shl_in_tx
                 try:
-                    apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config)
+                    apply_equity_shl_in_tx(cur, owner=user_id, project_id=project_id, action=data.equity_shl_action, config=equity_config,
+                                           check_stack=False)
                 except _EquityShlConflict as exc:
                     raise SaveAllEquityShlStale(str(exc), exc.code, {"section": "equity_shl", "reload": True}) from exc
                 except (ValueError, TypeError) as exc:
@@ -645,6 +665,10 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
             with parts.part("profile"):
                 from app.capex_profiles.service import save_profiles_in_tx
                 save_profiles_in_tx(conn, cur, owner=user_id, project_id=project_id, raw=data.profile_json, base_token=data.profile_base_token)
+        let_go: dict[str, str] = {}
+        if "scenarios" in documents:
+            from app.v2.react_scenario_grid import owner_terms_let_go_in_tx
+            let_go = owner_terms_let_go_in_tx(cur, owner=user_id, project_id=project_id, edits=documents["scenarios"][0])
         _apply_documents(conn, scope, documents, parts, LAST)
 
         if solar_text is not None:
@@ -661,6 +685,20 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                         getattr(exc, "code", "SOLAR_DRAFT_CONFLICT"), {"section": "financing", "field_id": solar.FIELD_ID}) from exc
                 cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE user_id=? AND project_id=?",
                             (json.dumps(final_draft, sort_keys=True), user_id, project_id))
+        parts.stop_if_refused()             # with a refused part the checks below would judge another project
+        # Everything is written: the owners' money and loan are judged against exactly what this Save stores, once for each case they changed in.
+        if data.equity_shl_action is not None:
+            with parts.part("equity_shl"):
+                from app.v2.react_equity_shl import check_equity_stack_in_tx
+                try:
+                    check_equity_stack_in_tx(cur, owner=user_id, project_id=project_id)
+                except (ValueError, TypeError) as exc:
+                    msg = str(exc)
+                    raise SaveAllInvalid(msg, msg.split(":", 1)[0].strip() if ":" in msg else "EQUITY_SHL_INVALID", {"section": "equity_shl"}) from exc
+        if let_go:
+            with parts.part("scenarios"):
+                from app.v2.react_scenario_grid import check_owner_terms_in_tx
+                check_owner_terms_in_tx(cur, owner=user_id, project_id=project_id, scenarios=let_go)
         parts.stop_if_refused()
         new_hash = finalize_identity_in_tx(cur, user_id, project_id, ws_row)               # ONE final identity
         cur.execute(
