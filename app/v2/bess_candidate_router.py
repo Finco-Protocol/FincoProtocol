@@ -118,6 +118,6 @@ async def validate_candidate(request: Request, _: None = Depends(require_v2_acti
             return _error(409, "BESS_CONTEXT_CHANGED")
     except WorkbookIdentityError:
         return _error(409, "BESS_CONTEXT_UNAVAILABLE")
-    except BessInputError as exc:
+    except ValueError as exc:      # BessInputError, and the closed method
         return _error(422, str(exc))
     return _render(request, record, identity, config, result)
