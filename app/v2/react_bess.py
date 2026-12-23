@@ -25,7 +25,9 @@ from app.v2.react_workspace_router import (
     _identity_tokens, _is_protected, _json, _resolve_project, _workspace_or_404,
 )
 from app.workbook import bess_config
+from app.persistence.scenarios_repository import list_scenarios
 from app.workbook.financing_csrf import issue_token as _issue_csrf_token
+from app.workbook.registry import WORKBOOK
 
 router = APIRouter()
 
@@ -237,6 +239,10 @@ async def react_bess(request: Request, project: str):
 _DATE_FIELDS = {"cod_date": "The start of operation", "construction_months": "The months of building", "horizon_years": "The years of operation"}
 
 
+#: The limit of the field itself, so that this preview never refuses what the Save accepts.
+_BUILDING_MONTHS = int(WORKBOOK.field("project_setup.technical.construction_months").max_value)
+
+
 def _typed_dates(params) -> dict[str, str]:
     """The three date fields as typed, checked before any calendar is made from them."""
     out: dict[str, str] = {}
@@ -249,7 +255,7 @@ def _typed_dates(params) -> dict[str, str]:
                 text = date.fromisoformat(text).isoformat()
             else:
                 number = float(text)
-                if number != int(number) or not 1 <= number <= (60 if key == "construction_months" else bess_config.STORAGE_MAX_HORIZON_YEARS):
+                if number != int(number) or not 1 <= number <= (_BUILDING_MONTHS if key == "construction_months" else bess_config.STORAGE_MAX_HORIZON_YEARS):
                     raise ValueError
                 text = str(int(number))
         except (ValueError, OverflowError):
@@ -283,13 +289,19 @@ async def react_bess_plan_dates(request: Request, project: str):
     snapshot, raw = dict(ws.draft_snapshot or {}), _effective_raw(ws, owner)
     try:
         typed = _typed_dates(request.query_params)
+    except ValueError as exc:
+        return _json({"ok": False, "code": "BESS_PLAN_DATES_INVALID", "message": str(exc)}, 422)
+    try:
         config = parse_native_contract(raw or json.dumps(_starting_contract(snapshot))).configuration
         axis = _operating_periods({**snapshot, **typed})
         policy = policy_of(config)
         start, end = operating_windows(axis, policy)[0][0], operating_end(axis[-1].end_date, policy)
         windows = operating_windows(axis, policy)
-    except (ValueError, OverflowError, IndexError) as exc:
-        return _json({"ok": False, "code": "BESS_PLAN_DATES_INVALID", "message": str(exc)[:300] or "These dates cannot be used."}, 422)
+        scenarios = [s for s in list_scenarios(owner, record.project_id) if not s.is_base_case]
+        active = next((s for s in scenarios if s.scenario_id == ws.active_scenario_id), None)
+        moved = active is not None and bool(typed) and [(p.start_date, p.end_date) for p in _operating_periods(snapshot)] != [(p.start_date, p.end_date) for p in axis]
+    except (ValueError, OverflowError, IndexError):
+        return _json({"ok": False, "code": "BESS_PLAN_DATES_INVALID", "message": "These dates cannot be used for the battery plan."}, 422)
 
     hours = lambda a, b: max(0, int((b - a).total_seconds() // 3600))  # noqa: E731
     stamp = lambda at: at.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
@@ -303,7 +315,9 @@ async def react_bess_plan_dates(request: Request, project: str):
     hourly = config.mode is DispatchMode.EXPLICIT_HOURLY
     needed = hours(start, end)
     blocked = ""
-    if any(o.start < start or o.end > end for o in config.outages) or any(not start <= e.at < end for e in config.events):
+    if moved:
+        blocked = f"The scenario {active.scenario_name} is in use. The dates belong to the whole project, so open Base to change them."
+    elif any(o.start < start or o.end > end for o in config.outages) or any(not start <= e.at < end for e in config.events):
         blocked = "The plan has planned stops outside the new dates. FINCO does not move or remove them."
     elif hourly and (config.start, config.end) != (start, end):
         blocked = (f"This plan has its own price for every hour. It has {kept(start, end):,} of the {needed:,} hours of the new dates. "
@@ -311,7 +325,8 @@ async def react_bess_plan_dates(request: Request, project: str):
     return _json({
         "ok": True, "contract_sha256": _contract_sha(raw), "dates": typed, "mode": "hourly" if hourly else "daily",
         "present": {"start": stamp(config.start), "end": stamp(config.end)}, "required": {"start": stamp(start), "end": stamp(end)},
-        "changed": (config.start, config.end) != (start, end), "blocked": blocked,
+        "changed": moved or (config.start, config.end) != (start, end), "blocked": blocked,
+        "own_plans": [s.scenario_name for s in scenarios if s is not active and (s.overrides or {}).get(bess_config.SNAPSHOT_KEY)],
         "hours": {"present": hours(config.start, config.end), "required": needed, "kept": kept(start, end)},
         "added": without(start, end, config.start, config.end), "removed": without(config.start, config.end, start, end),
         "periods": [{"start": stamp(a), "end": stamp(b), "hours": hours(a, b), "kept": kept(a, b)} for a, b in windows],

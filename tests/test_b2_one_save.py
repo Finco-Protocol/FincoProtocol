@@ -590,11 +590,41 @@ def test_other_years_are_shown_against_the_saved_plan_and_nothing_is_stored(stor
 
 
 @pytest.mark.parametrize("typed, said", [({"horizon_years": "26"}, "at most 25 years"), ({"horizon_years": "2.5"}, "years of operation"), ({"horizon_years": "nan"}, "years of operation"),
-                                         ({"horizon_years": "inf"}, "years of operation"), ({"cod_date": "31.12.2030"}, "start of operation"), ({"construction_months": "0"}, "months of building")])
+                                         ({"horizon_years": "inf"}, "years of operation"), ({"cod_date": "31.12.2030"}, "start of operation"), ({"construction_months": "0"}, "months of building"),
+                                         ({"construction_months": "121"}, "months of building"), ({"cod_date": "0001-01-01"}, "These dates cannot be used"), ({"cod_date": "9999-12-31"}, "These dates cannot be used")])
 def test_dates_that_cannot_be_used_are_refused_before_a_calendar_is_made(storage, typed, said):
     record = storage_project(storage, "Battery bad dates")
     reply = _plan_dates(storage, record, **typed)
     assert reply.status_code == 422 and reply.json()["code"] == "BESS_PLAN_DATES_INVALID" and said in reply.json()["message"]
+
+
+def test_the_preview_of_dates_refuses_nothing_the_save_accepts(storage):
+    record = storage_project(storage, "Battery long building")
+    _dated(storage, record, 6)
+    assert not _plan_dates(storage, record, construction_months="72").json()["changed"]
+    reply = storage.client.post(URL, json=body(storage.client, record, {}, cells=[{"field_id": "project_setup.technical.construction_months", "value": "72"}]))
+    assert reply.status_code == 200, reply.text[:400]
+
+
+def test_dates_are_changed_from_base_and_a_scenario_with_its_own_plan_is_named(storage):
+    from tests.model_mutation_csrf import post_valid_mutation
+    from tests.test_n05_scenario_grid import select
+    record = storage_project(storage, "Battery dates in a scenario")
+    _dated(storage, record, 6)
+    base = next((s.scenario_id for s in list_scenarios(BESS_USER, record.project_id) if s.is_base_case), "")
+    assert post_valid_mutation(storage.client, "/v2/workbook/scenarios/create", data={"project": record.project_code, "scenario_name": "Case"}).status_code == 200
+    plan = _plan_dates(storage, record, horizon_years="8").json()
+    assert plan["changed"] and "Case is in use" in plan["blocked"] and "open Base" in plan["blocked"]
+    assert not _plan_dates(storage, record).json()["changed"] and not _plan_dates(storage, record, horizon_years="6").json()["blocked"]
+    page = _projection(storage, record)                                                  # the scenario gets a plan of its own
+    contract = page["contract"]
+    contract["configuration"]["battery"]["useful_life_years"] += 1
+    reply = storage.client.post(URL, json=body(storage.client, record, {"bess_contract": (json.dumps(contract), page["save"]["contracts_base_token"])}))
+    assert reply.status_code == 200, reply.text[:400]
+    base = base or next(s.scenario_id for s in list_scenarios(BESS_USER, record.project_id) if s.is_base_case)
+    select(storage.client, record, base)
+    plan = _plan_dates(storage, record, horizon_years="8").json()
+    assert plan["changed"] and not plan["blocked"] and plan["own_plans"] == ["Case"]
 
 
 def test_a_plan_with_a_price_for_every_hour_is_not_moved_to_other_dates(storage, monkeypatch):
@@ -1016,3 +1046,36 @@ def test_owner_money_is_checked_once_with_the_contracts_of_the_same_save(client,
     before = everything()
     worse = send(equity_shl=equity(client, record, 10.0), **contracts(38))
     assert worse.status_code == 422 and worse.json()["code"] == "SHL_MATURITY_RESIDUAL_FAILS_CLOSED" and everything() == before, worse.text[:400]
+
+
+def _own_money(client, record, capital, lines=(), contract_years=None):
+    part = equity(client, record)
+    part["config_json"] = json.dumps({**json.loads(part["config_json"]), "share_capital_keur": capital})
+    over = {}
+    if contract_years:
+        parts = first_save(client, record)
+        book = json.loads(parts["contracts_json"])
+        stream = book["streams"][0]
+        stream["end_date"] = f"{int(stream['start_date'][:4]) + contract_years}{stream['start_date'][4:]}"
+        over = {"contracts_json": json.dumps(book), "contracts_base_token": parts["contracts_base_token"], "cells": CELLS}
+    return client.post(URL, json=body(client, record, {}, equity_shl=part, cost_lines=list(lines), **over))
+
+
+def test_a_loan_the_income_does_not_cover_never_hides_too_much_owner_money(client):
+    """Contracts that end before the loan are left to the Run; share capital above every cost is still refused in the same Save."""
+    record = project()
+    before = everything()
+    refused = _own_money(client, record, 49000, contract_years=12)
+    assert refused.status_code == 422 and refused.json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before, refused.text[:400]
+    assert _own_money(client, record, 900, contract_years=12).status_code == 200
+
+
+def test_owner_money_is_compared_with_the_cost_lines_before_it_is_refused(client):
+    """The total beside the lines does not follow them: money that fits the lines is saved, money that fits neither is refused."""
+    record = project()
+    lines = [{**line, "amount_keur": repr((float(line["amount_keur"]) - 7) * 2)} for line in cost_lines(record, 99)]
+    before = everything()
+    assert _own_money(client, record, 4900).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
+    assert _own_money(client, record, 49000, lines).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
+    saved = _own_money(client, record, 4900, lines)
+    assert saved.status_code == 200, saved.text[:400]

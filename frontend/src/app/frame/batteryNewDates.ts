@@ -2,7 +2,7 @@
 export interface PlanDates { start: string; end: string }
 export interface Span extends PlanDates { hours: number }
 export interface DatesPreview {
-  contract_sha256: string | null; mode: "daily" | "hourly"; present: PlanDates; required: PlanDates; changed: boolean; blocked: string;
+  contract_sha256: string | null; mode: "daily" | "hourly"; present: PlanDates; required: PlanDates; changed: boolean; blocked: string; own_plans: string[];
   hours: { present: number; required: number; kept: number }; added: Span[]; removed: Span[]; years: number; battery_life_years: number;
   periods: Array<Span & { kept: number }>;
 }
