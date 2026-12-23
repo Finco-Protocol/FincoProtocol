@@ -1094,10 +1094,13 @@ def test_a_run_with_owner_money_above_the_cost_lines_says_so(client):
     """The new example has lines below its total: such money is saved, and the Run names the reason."""
     from tests.run_clone_csrf import post_valid_csrf
     from tests.model_react_test_helpers import react_workbook_tokens
+    from tests.test_finco58_http_save_run_export import _run_model
     record = project()
     assert _own_money(client, record, 3500).status_code == 200
     reply = post_valid_csrf(client, "/v2/workbook/run", data={"project": record.project_code, **react_workbook_tokens(client, record.project_code)}, headers={"HX-Request": "true"})
     assert "are more than the project costs" in reply.text and not get_run_history(USER, record.project_id), reply.text[:600]
+    status, answer = _run_model(client, record.project_code)                             # the workspace asks with a run id
+    assert status == 409 and "are more than the project costs" in json.dumps(answer), answer
 
 
 @pytest.mark.parametrize("times", [12, 30])

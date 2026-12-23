@@ -2712,6 +2712,12 @@ async def v2_workbook_update(
 # Presentation-only: typed engine fail-closed reasons -> plain language. The sentence leads; the code trails as a reference (UX-031).
 # The engine's decision (and its typed reason) is unchanged; nothing is saved
 # on a failed run and the previous Last Run stays exactly as it was.
+#: Solar and Wind only: there the owners' terms are edited on Funding.
+_OWNER_MONEY_ABOVE_COSTS_MESSAGE = (
+    "The money of the owners and the other fixed sources are more than the project costs, so the model did not produce a "
+    "result. A Run uses the cost lines, not the total beside them. Lower the money on Funding or check the lines on Costs, "
+    "and run again. Your edits are saved; the previous Last Run is unchanged. "
+    "(Reference: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES)")
 _ENGINE_FAIL_CLOSED_MESSAGES = (
     ("F3_PERIOD_OVERFUNDING", "A dated facility draw exceeds construction Uses in that period. Adjust the draw dates or amounts. No Run was saved. (Reference: F3_PERIOD_OVERFUNDING)"),
     ("F3_AGGREGATE_GEARING_CAP_EXCEEDED", "The explicit facility commitments exceed the project gearing cap. No automatic resizing is applied; no Run was saved. (Reference: F3_AGGREGATE_GEARING_CAP_EXCEEDED)"),
@@ -2732,11 +2738,6 @@ _ENGINE_FAIL_CLOSED_MESSAGES = (
      "Senior debt tenor must be shorter than the project operating horizon. "
      "Increase project horizon or shorten debt tenor and run again. No Run was "
      "saved; the previous Last Run is unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"),
-    ("G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES",
-     "The money of the owners and the other fixed sources are more than the project costs, so the model did not produce a "
-     "result. A Run uses the cost lines, not the total beside them. Lower the money on Funding or check the lines on Costs, "
-     "and run again. Your edits are saved; the previous Last Run is unchanged. "
-     "(Reference: G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES)"),
     ("DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRESOLVED",
      "In at least one period the cash does not cover the loan payment while the loan reserve is being released, and "
      "there is no agreed rule for that, so the model did not produce a result. Check that sales continue until the "
@@ -2818,7 +2819,7 @@ def _zero_senior_pre_run_refusal(override, runtime_project_key: str) -> "dict | 
                         "editor": {"href": "#financing", "label": "Financing"}}}
 
 
-def _engine_failure_message(exc: BaseException, *, storage: bool = False) -> str:
+def _engine_failure_message(exc: BaseException, *, storage: bool = False, owner_terms: bool = False) -> str:
     """Safe user message for an engine failure (never raw internals).
 
     Reads only the TYPED reason the engine already produced (process mode:
@@ -2894,6 +2895,8 @@ def _engine_failure_message(exc: BaseException, *, storage: bool = False) -> str
                 "Increase project horizon or shorten debt tenor and run again. No Run was saved; the previous Last Run is "
                 "unchanged. (Reference: DEBT_TENOR_EXCEEDS_HORIZON)"
             )
+    if owner_terms and not storage and "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in evidence:
+        return _OWNER_MONEY_ABOVE_COSTS_MESSAGE
     if storage and "G2A_FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES" in evidence:
         # FINCO53E (Storage only; other verticals keep their existing message): the canonical funding stack found fixed sources (Senior commitment + share capital/premium + other
         # committed equity) larger than total project Uses. Nothing is reduced, plugged or re-sized automatically.
@@ -3598,10 +3601,10 @@ async def v2_workbook_run(
     except Exception as exc:
         import logging
         logging.getLogger(__name__).exception("v2_workbook_run: engine failure")
-        msg = _engine_failure_message(exc, storage=_run_type_lower == "storage")
+        msg = _engine_failure_message(exc, storage=_run_type_lower == "storage", owner_terms=_run_type_lower in ("solar", "wind"))
         # Batch A / PR A: read-only locator for an allow-listed typed refusal (the exact CAPEX line / editor); no recalculation.
         from app.v2.run_failure_locator import locator_for as _rf_locator, reference_code as _rf_code
-        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED", locator=(_rf_locator(
+        _ri.mark_failed(_ri_reservation, "ENGINE_FAILED", owner_terms=_run_type_lower in ("solar", "wind"), locator=(_rf_locator(
             _rf_code(msg), override, project_record.project_id, _scenario_overrides_for_fold)
             if _ri_reservation is not None else None))   # no reservation -> nothing would disclose it; skip the read
         from app.v2.run_failure_explanation import explain_run_failure

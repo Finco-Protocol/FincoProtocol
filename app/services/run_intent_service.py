@@ -235,7 +235,7 @@ _CODE_REASONS = {
 }
 
 
-def _safe_failure_reason(code: str, exc: BaseException | None) -> str:
+def _safe_failure_reason(code: str, exc: BaseException | None, *, owner_terms: bool = False) -> str:
     """Plain-language reason for a failed Run.  Typed engine refusals reuse the route's own reviewed wording; anything unrecognised stays
     generic — no traceback, path, SQL or exception text ever reaches the browser."""
     if code in _CODE_REASONS:
@@ -243,7 +243,7 @@ def _safe_failure_reason(code: str, exc: BaseException | None) -> str:
     try:
         from app.v2.router import _ENGINE_FAIL_CLOSED_GENERIC, _ENGINE_FAIL_CLOSED_MESSAGES
         from app.v2.router import _engine_failure_message
-        msg = _engine_failure_message(exc)
+        msg = _engine_failure_message(exc, owner_terms=owner_terms)
         if msg and msg != "Engine run failed — please try again or contact support.":
             return msg
     except Exception:  # noqa: BLE001 - the reason is a convenience; never break the failure path
@@ -251,7 +251,7 @@ def _safe_failure_reason(code: str, exc: BaseException | None) -> str:
     return "The model stopped this Run and no result was produced. Nothing was saved; the previous Last Run is unchanged."
 
 
-def mark_failed(reservation: Reservation | None, code: str, *, locator: dict | None = None) -> None:
+def mark_failed(reservation: Reservation | None, code: str, *, locator: dict | None = None, owner_terms: bool = False) -> None:
     """Terminal same-intent failure; never raises into the user response path.
 
     ``locator`` (Batch A / PR A) is an already-bounded, presentation-only pointer to the input that caused a typed refusal
@@ -260,7 +260,7 @@ def mark_failed(reservation: Reservation | None, code: str, *, locator: dict | N
         return
     try:
         exc = sys.exc_info()[1]                       # called from the route's ``except`` block: the failure being handled
-        reason = _safe_failure_reason(code, exc)
+        reason = _safe_failure_reason(code, exc, owner_terms=owner_terms)
         from app.v2.run_failure_locator import reference_code
         reason_code = reference_code(reason) if code not in _CODE_REASONS else None
         extra = {"reason_code": reason_code, "locator": locator if reason_code and isinstance(locator, dict) else None}
