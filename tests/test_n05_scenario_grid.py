@@ -12,11 +12,19 @@ from app.persistence.workspace_repository import get_workspace_state
 from app.workbook.mutation_csrf import mutation_token
 from tests.matched_operating_controls import set_flat_contract
 from tests.model_mutation_csrf import post_valid_mutation
+from tests.model_react_test_helpers import react_workbook_tokens
 from tests.test_finco57_revenue_curves_http import URL as CURVES_URL
 from tests.test_finco58_http_save_run_export import USER, _eq_shl_cfg, _post_eq_shl, _project, _run_model, env  # noqa: F401
 from tests.test_finco59_interest_tax_http import URL as TAX_URL, _body as tax_body, _config as tax_config, _get as tax_get
 
 URL = "/v2/model-react/scenario-grid"
+
+
+@pytest.fixture(autouse=True)
+def new_workspace(monkeypatch):
+    """The grid belongs to the new workspace only."""
+    monkeypatch.setenv("FINCO_WORKSPACE_B1", "1")
+    return monkeypatch
 
 
 def grid(client, code):
@@ -31,7 +39,7 @@ def column(body, name):
 
 def save(client, body, edits, **changes):
     payload = {"project": body["project"]["code"], "csrf_token": body["save"]["csrf_token"], "workbook_version": body["save"]["workbook_version"],
-               "edits": edits if isinstance(edits, list) else [{"scenario_id": column(body, n)["id"], "version": column(body, n)["version"], "values": v} for n, v in edits.items()], **changes}
+               "content_hash": body["content_hash"], "edits": edits if isinstance(edits, list) else [{"scenario_id": column(body, n)["id"], "version": column(body, n)["version"], "values": v} for n, v in edits.items()], **changes}
     return client.post(URL, json=payload)
 
 
@@ -82,9 +90,10 @@ def test_empty_zero_and_a_price_are_three_different_things_and_one_save_writes_a
 
 def test_one_scenario_changed_elsewhere_stops_the_whole_save(env):  # noqa: F811
     record = _project("solar")
-    create(env, record, "A", "B")
+    create(env, record, "A", "B", "In use")
     old = grid(env, record.project_code)
     assert save(env, old, {"B": {"price": 50}}).status_code == 200
+    assert grid(env, record.project_code)["content_hash"] == old["content_hash"]                     # neither is in use: only the version tells
     reply = save(env, old, {"A": {"price": 40}, "B": {"price": 45}})
     assert reply.status_code == 409 and reply.json()["code"] == "SCENARIO_CHANGED" and "B was changed elsewhere" in reply.json()["message"]
     assert overrides(record, "A") == {} and overrides(record, "B") == {"tariff_eur_mwh": 50}
@@ -245,3 +254,107 @@ def test_a_certificate_price_that_was_never_entered_is_not_shown_as_zero_and_a_h
     create(env, record, "Case")
     refused = save(env, grid(env, record.project_code), {"Case": {"price": 10 ** 400}})
     assert refused.status_code == 422 and refused.json()["code"] == "SCENARIO_VALUE_INVALID" and overrides(record, "Case") == {}
+
+
+# 551-01: the version of a scenario says nothing about the project it inherits from, so a save also names the exact saved project it read.
+
+def stored_state(record):
+    """Every stored thing a refused save must leave alone."""
+    from app.persistence.db import get_connection
+    with get_connection() as conn:
+        return {table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} WHERE project_id=? ORDER BY 1", (record.project_id,))]
+                for table in ("scenarios", "workspace_states", "model_run_history", "projects")}
+
+
+def _base_price(client, record, value):
+    """Another editor saves the project's own price through the ordinary field route."""
+    reply = post_valid_mutation(client, "/v2/workbook/update", follow_redirects=False, data={
+        "project": record.project_code, "field_id": "revenue.ppa.base_tariff", "value": str(value), **react_workbook_tokens(client, record.project_code)})
+    assert reply.status_code in (200, 303), reply.text[:400]
+    assert float(get_workspace_state(USER, record.project_id).draft_snapshot["rev_ppa_base_tariff"]) == value
+
+
+@pytest.mark.parametrize("values", [{"co2": 3}, {"price": 0}, {"price": None}])
+def test_a_save_read_before_the_project_changed_is_refused_although_the_scenario_did_not_change(env, values):  # noqa: F811
+    record = _project("solar")
+    create(env, record, "A")
+    run(env, record)
+    old = grid(env, record.project_code)
+    _base_price(env, record, 77)
+    now, before = grid(env, record.project_code), stored_state(record)
+    assert column(now, "A")["version"] == column(old, "A")["version"] and now["content_hash"] != old["content_hash"]
+    reply = save(env, old, {"A": values})
+    assert reply.status_code == 409 and reply.json()["code"] == "PROJECT_CHANGED" and reply.json()["reload"] is True, reply.text
+    assert "Nothing was saved" in reply.json()["message"] and stored_state(record) == before
+    assert save(env, now, {"A": values}).status_code == 200
+
+
+def test_another_scenario_taken_into_use_makes_an_older_page_unable_to_save(env):  # noqa: F811
+    record = _project("solar")
+    create(env, record, "A", "B")
+    save(env, grid(env, record.project_code), {"B": {"price": 50}})
+    old = grid(env, record.project_code)
+    select(env, record, column(old, "A")["id"])
+    before = stored_state(record)
+    assert save(env, old, {"A": {"price": 40}}).json()["code"] == "PROJECT_CHANGED" and stored_state(record) == before
+
+
+def test_the_saved_project_must_be_named_and_a_wrong_name_is_refused(env):  # noqa: F811
+    record = _project("solar")
+    create(env, record, "A")
+    body, before = grid(env, record.project_code), stored_state(record)
+    payload = {"project": record.project_code, "csrf_token": body["save"]["csrf_token"], "workbook_version": body["save"]["workbook_version"],
+               "edits": [{"scenario_id": column(body, "A")["id"], "version": column(body, "A")["version"], "values": {"price": 40}}]}
+    missing = env.post(URL, json=payload)
+    assert missing.status_code == 422 and missing.json()["code"] == "PROJECT_VERSION_REQUIRED"
+    for wrong in (None, "", 7, True, ["x"]):
+        reply = env.post(URL, json={**payload, "content_hash": wrong})
+        assert reply.status_code == 422 and reply.json()["code"] == "PROJECT_VERSION_REQUIRED", wrong
+    for wrong in ("0" * 64, body["content_hash"].upper() + "x", "ž"):
+        reply = env.post(URL, json={**payload, "content_hash": wrong})
+        assert reply.status_code == 409 and reply.json()["code"] == "PROJECT_CHANGED", wrong
+    assert stored_state(record) == before
+
+
+def test_two_pages_saving_at_the_same_moment_store_one_of_them(env):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    record = _project("solar")
+    create(env, record, "A")
+    select(env, record, column(grid(env, record.project_code), "A")["id"])
+    body = grid(env, record.project_code)
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda price: save(env, body, {"A": {"price": price}}), (41, 42)))
+    assert sorted(r.status_code for r in replies) == [200, 409], [r.text for r in replies]
+    won = 41 if replies[0].status_code == 200 else 42
+    assert overrides(record, "A") == {"tariff_eur_mwh": won}
+
+
+def test_only_the_owner_can_save(env, monkeypatch):  # noqa: F811
+    from app.v2 import react_workspace_router as router
+    record = _project("solar")
+    create(env, record, "A")
+    body, before = grid(env, record.project_code), stored_state(record)
+    real = router._resolve_project
+
+    def as_a_reader(request, project):
+        _user, found, owner, failure = real(request, project)
+        return SimpleNamespace(user_id="somebody-else"), found, owner, failure
+    with monkeypatch.context() as m:
+        m.setattr(router, "_resolve_project", as_a_reader)
+        assert grid(env, record.project_code)["save"]["csrf_token"] == ""
+        assert save(env, body, {"A": {"price": 40}}).json()["code"] == "READ_ONLY"
+    other = _project("wind")
+    assert save(env, body, {"A": {"price": 40}}, project=other.project_code).status_code == 403          # the token of one project is not a token of another
+    assert stored_state(record) == before
+
+
+def test_the_grid_is_part_of_the_new_workspace_for_reading_and_for_saving(env, new_workspace):  # noqa: F811
+    record = _project("solar")
+    create(env, record, "A")
+    body, before = grid(env, record.project_code), stored_state(record)
+    new_workspace.delenv("FINCO_WORKSPACE_B1")
+    for reply in (env.get(URL, params={"project": record.project_code}), save(env, body, {"A": {"price": 40}})):
+        assert reply.status_code == 404 and reply.json()["code"] == "NOT_AVAILABLE"
+    assert stored_state(record) == before
+    create(env, record, "B")                                                                         # today's scenario pages work as before
+    assert {s.scenario_name for s in list_scenarios(USER, record.project_id)} >= {"A", "B"}

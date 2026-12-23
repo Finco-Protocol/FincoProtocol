@@ -5,7 +5,7 @@ import os
 
 from app.persistence.scenarios_repository import list_scenarios
 from tests.model_react_mvp_acceptance import runs
-from tests.test_workspace_frame_browser import axe_violations, frame, go, opened, status  # noqa: F401
+from tests.test_workspace_frame_browser import HOURS, axe_violations, elsewhere, frame, go, opened, saved_text, set_field, status  # noqa: F401
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
 
 
@@ -99,3 +99,116 @@ def test_a_scenario_changed_elsewhere_and_a_lost_answer_keep_the_typed_value(ope
     page.locator("[data-check-now]").click()
     status(page, "Saved")
     assert stored(record, "Case") == {"tariff_eur_mwh": 65.12345} and cell(page, "Case", "price").input_value() == "65.12345"
+
+
+def _grid_posts(page):
+    sent = []
+    page.on("request", lambda r: sent.append(r.post_data_json) if r.method == "POST" and "/scenario-grid" in r.url else None)
+    return sent
+
+
+def _base(record):
+    from app.persistence.workspace_repository import get_workspace_state
+    return get_workspace_state(record.user_id, record.project_id).draft_snapshot
+
+
+def _base_price(page, record, value):
+    """The project's own price, saved through the real route from another page."""
+    from types import SimpleNamespace
+    from app.workbook.mutation_csrf import mutation_token
+    base = page.url.split("/v2/")[0]
+    cookies = {c["name"]: c["value"] for c in page.context.cookies()}
+    workbook = page.request.get(f"{base}/v2/model-react/workspace?project={record.project_code}").json()["workbook"]
+    reply = page.request.post(f"{base}/v2/workbook/update", max_redirects=0, form={
+        "project": record.project_code, "field_id": "revenue.ppa.base_tariff", "value": str(value),
+        "content_hash": workbook["composite_hash"], "workbook_version": str(workbook["version"]),
+        "csrf_token": mutation_token(SimpleNamespace(cookies=cookies, state=SimpleNamespace()), record.project_code, "workbook-update")})
+    assert reply.status in (200, 303), reply.text()[:300]
+
+
+def test_a_scenario_typed_over_an_older_project_is_not_saved_until_the_user_has_seen_the_change(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    new_scenario(page, "Free")
+    before, sent = runs(context, live_server, record), _grid_posts(page)
+    cell(page, "Case", "co2").fill("3")
+    cell(page, "Free", "price").fill("0")
+    _base_price(page, record, 77)                                                                     # the price Case inherits
+    saved = dict(_base(record))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    page.wait_for_selector("[data-scenario-clash]")
+    assert "Base, contract price: was " in page.locator("[data-scenario-clash]").inner_text() and "now 77" in page.locator("[data-scenario-clash]").inner_text()
+    assert cell(page, "Case", "co2").input_value() == "3" and cell(page, "Free", "price").input_value() == "0"
+    assert stored(record, "Case") == stored(record, "Free") == {} and _base(record) == saved and len(sent) == 1
+    page.locator("[data-frame-save]").click()                                                         # not looked at yet: nothing is sent again
+    page.wait_for_selector("[data-save-report='refused']")
+    assert len(sent) == 1 and stored(record, "Case") == {}
+    if os.environ.get("FINCO_SHOTS"):
+        page.screenshot(path=f"{os.environ['FINCO_SHOTS']}/scenario_moved.png", full_page=True)
+    page.locator("[data-scenario-mine]").click()
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    assert stored(record, "Case")["rev_co2_price_eur_mwh"] == "3.0" and stored(record, "Free") == {"tariff_eur_mwh": 0}
+    assert len(sent) == 2 and sent[0]["content_hash"] != sent[1]["content_hash"] and _base(record) == saved
+    assert runs(context, live_server, record) == before
+
+
+def test_a_change_of_the_project_that_the_scenarios_do_not_show_is_refused_once_and_then_saved(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    cell(page, "Case", "price").fill("40")
+    other = elsewhere(context, live_server, record, "inputs/technical")
+    set_field(other, HOURS, "1525")
+    other.locator("[data-frame-save]").click()
+    status(other, "Saved")
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-save-report='refused']")
+    assert "changed elsewhere" in page.locator("[data-save-report]").inner_text() and stored(record, "Case") == {}
+    assert cell(page, "Case", "price").input_value() == "40" and page.locator("[data-scenario-clash]").count() == 0
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    assert stored(record, "Case") == {"tariff_eur_mwh": 40} and saved_text(context, live_server, record) == "1525"
+
+
+def test_a_project_change_and_a_scenario_typed_here_are_saved_by_one_press(opened, live_server):  # noqa: F811
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    go(page, "production")
+    set_field(page, HOURS, "1530")
+    go(page, "scenarios")
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    cell(page, "Case", "price").fill("40")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved")
+    assert stored(record, "Case") == {"tariff_eur_mwh": 40} and saved_text(context, live_server, record) == "1530"
+    assert page.locator("[data-scenario-clash]").count() == 0
+
+
+def test_a_scenario_changed_elsewhere_between_two_steps_of_one_save_is_not_overwritten(opened, live_server):  # noqa: F811
+    """The first step of this Save makes a new version of the project. That is ours; the change of the scenario is not."""
+    from app.persistence.scenarios_repository import update_scenario_overrides
+    context, page, record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    new_scenario(page, "Case")
+    new_scenario(page, "In use")
+    go(page, "production")
+    set_field(page, HOURS, "1530")
+    go(page, "scenarios")
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    cell(page, "Case", "price").fill("40")
+    scenario = next(s for s in list_scenarios(record.user_id, record.project_id) if s.scenario_name == "Case")
+    theirs = {"rev_co2_enabled": "true", "rev_co2_price_eur_mwh": "9.0"}
+    update_scenario_overrides(record.user_id, scenario.scenario_id, theirs)
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-scenario-clash]")
+    page.wait_for_selector("[data-save-report='refused']")
+    assert "Case: co2 certificate price changed" in page.locator("[data-scenario-clash]").inner_text()
+    assert stored(record, "Case") == theirs and cell(page, "Case", "price").input_value() == "40"
