@@ -100,3 +100,19 @@ def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch):  #
     assert save(env, record, config()).status_code == 200
     again, _ = run(env, record)
     assert "repayment_method" not in again.last_runtime_summary["financing_evidence"]["senior_debt_evidence"]
+
+
+def test_the_agreed_loan_analysis_keeps_the_same_cover_plan(env, opened, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", True)
+    record = env.create("solar")
+    assert save(env, record, FULL).status_code == 200
+    run(env, record)
+    kept = history(record)[0]
+    due = {p["period_index"]: p["interest"] + p["principal"] for p in kept.integrity_evidence["senior_debt"]["periods"]}
+    answer = env.client.get("/v2/model-react/analysis/agreed-loan", headers=JSON,
+                            params={"project": record.project_code, "run": kept.history_id, "driver": "price", "levels": "0,-30"})
+    assert answer.status_code == 200, answer.text[:400]
+    zero, lower = answer.json()["result"]["cases"]
+    assert zero["outcome"] == "PAID_ON_TIME" and lower["summary"]["min_dscr"] < zero["summary"]["min_dscr"]
+    for case in (zero, lower):
+        assert {p["period"]: p["due_keur"] for p in case["periods"] if p["due_keur"]} == pytest.approx({i: v for i, v in due.items() if v}, abs=1e-6)

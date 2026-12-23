@@ -834,6 +834,31 @@ def test_a_rule_closed_after_the_first_check_stores_nothing_and_says_so(client, 
     assert len(calls) == 2 and 400 <= reply.status_code < 500 and reply.json()["not_stored"] is True and everything() == before
 
 
+def test_a_plan_by_month_whose_release_closes_under_way_stores_nothing_of_the_request(client, monkeypatch):
+    """The release is open at the first check and closed when the write lock is held."""
+    from app.v2 import save_all_commands as commands
+    record, real, looks = project(), commands.profile_enabled, []
+    stored = body(client, record, documents(client, record, "capacity"), **first_save(client, record))
+    first = client.post(URL, json=stored).json()
+    assert first["ok"] and first["saved"]["profile"] == 1
+    # The same plan again beside another capacity, against the versions that are saved now.
+    request = body(client, record, documents(client, record, "capacity", capacity={"value": "19"}), profile_json=stored["profile_json"],
+                   profile_base_token=read(client, "/v2/model-react/capex/profiles", record.project_code)["save"]["save_all_combined"]["profile_base_token"])
+    before = everything()
+
+    def closes():
+        looks.append(1)
+        return real() if len(looks) == 1 else False
+    monkeypatch.setattr(commands, "profile_enabled", closes)
+    reply = client.post(URL, json=request)
+    assert len(looks) == 2 and reply.status_code == 422, reply.text[:300]
+    assert reply.json()["code"] == "SAVE_ALL_PROFILE_NOT_ENABLED" and reply.json()["not_stored"] is True
+    assert everything() == before
+    _agree(client, stored, first, before)                       # what was stored earlier is still confirmed while the release is closed
+    monkeypatch.setattr(commands, "profile_enabled", real)
+    assert client.post(URL, json=request).json()["saved"]["profile"] == 1
+
+
 def test_a_refusal_says_not_stored_only_after_the_record_was_looked_for_a_last_time(client, monkeypatch):
     from app.v2 import save_all_commands as commands
     record = project()

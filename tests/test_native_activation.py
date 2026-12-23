@@ -264,8 +264,10 @@ ACTIVATED_SITES = {
     # RC-M React Analysis (strip and matrix previews): the SAME activated(run_matrix_points) submission as the Legacy matrix router
     # (shape proven identical in tests/test_rcm_governance.py); it is the only submission in that module.
     "app/v2/react_analysis.py": 1,
+    # The loan of a saved Run under changed prices or cost (closed): one submission of ``activated(run_agreed_loan_cases)``
+    "app/v2/react_agreed_loan.py": 1,
 }
-ENGINE_CALLABLES = {"run_project", "run_sensitivity_points", "_run_points", "run_matrix_points", "build_run_response_data"}
+ENGINE_CALLABLES = {"run_agreed_loan_cases", "run_project", "run_sensitivity_points", "_run_points", "run_matrix_points", "build_run_response_data"}
 PROCESS_SUBMIT = {"run_model_process", "_run_proc", "run_model_process_sync"}
 
 

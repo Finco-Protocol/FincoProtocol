@@ -214,8 +214,6 @@ def _validate_shape(data: SaveAllInput) -> list:
     n_opex_ann = 1 if data.opex_annual_exceptions_json is not None else 0
     n_equity = 1 if data.equity_shl_action is not None else 0
     n_solar = 1 if data.solar_financing_draft is not None else 0
-    if n_profile and not profile_enabled():
-        raise SaveAllProfileNotEnabled("Saving the CAPEX profile together with other sections is not enabled; save the profile in the CAPEX planner.")
     total = n_cells + n_lines + n_contracts + n_profile + n_opex_ann + n_equity + n_solar + len(data.workspace_documents)
     if total < 1:
         raise SaveAllInvalid("There is nothing to save.", "SAVE_ALL_EMPTY")
@@ -408,6 +406,8 @@ def _still_open(project_record: Any, data: SaveAllInput) -> Any:
         _capex_project_allows(project_record)
         _opex_project_allows(project_record)
     _check_workbook_version(data.workbook_version)
+    if data.profile_json is not None and not profile_enabled():
+        raise SaveAllProfileNotEnabled("Saving the CAPEX profile together with other sections is not enabled; save the profile in the CAPEX planner.")
     return storage_refusal
 
 
