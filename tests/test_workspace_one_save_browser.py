@@ -141,6 +141,25 @@ def test_a_lost_reply_is_checked_once_for_all_parts(opened, live_server, arrived
     assert float(draft["capacity_mw"]) == 61 and json.loads(draft["interest_tax_config_json"])["atad_ebitda_pct"] == 30
 
 
+def test_a_check_that_could_not_read_one_part_goes_on_with_that_part_only(opened, live_server):  # noqa: F811
+    _context, page, record = opened(at="inputs/project")
+    fill_every_page(page)
+    page.route(SAVE_ALL, lambda route: (route.fetch(), route.abort()))
+    page.locator("[data-frame-save]").click()
+    page.wait_for_selector("[data-check-now]")
+    page.unroute(SAVE_ALL)
+    tax = "**/v2/model-react/tax/interest*"
+    page.route(tax, lambda route: route.abort())
+    page.locator("[data-check-now]").click()
+    page.wait_for_selector("[data-frame-note='error']:has-text('Not confirmed yet')")
+    page.locator("[data-ppa-editor='empty']").wait_for(state="detached")     # the contract was confirmed and the project read again
+    page.unroute(tax)
+    page.locator("[data-check-now]").click()
+    status(page, "Saved. Not run yet")
+    nothing_left(page)
+    assert json.loads(stored(record)["interest_tax_config_json"])["atad_ebitda_pct"] == 30
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server, lost):  # noqa: F811
     context, page, record = opened()

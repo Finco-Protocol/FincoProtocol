@@ -180,12 +180,13 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
 
 const messageOf = (result: StepResult | undefined): string => (result && result.kind !== "saved" ? result.message : "");
 
-/** After a missing answer: every part reads the saved state. All of them were in one request, so they agree unless something moved since. */
-export function checkTogether(checks: ReadonlyArray<() => Promise<CheckResult>>): Promise<CheckResult> {
-  if (checks.length === 1) return checks[0]();
+/** `earlier`: what parts already answered in a check that another part did not finish; they are never asked twice.
+ *  After a missing answer: every part reads the saved state. All of them were in one request, so they agree unless something moved since. */
+export function checkTogether(checks: ReadonlyArray<() => Promise<CheckResult>>, earlier: readonly CheckResult[] = [], onResult: (index: number, result: CheckResult) => void = () => undefined): Promise<CheckResult> {
+  if (checks.length === 1 && earlier.length === 0) return checks[0]();
   return holdReads(async () => {
-    const results: CheckResult[] = [];
-    for (const check of checks) results.push(await check());
+    const results: CheckResult[] = [...earlier];
+    for (const [index, check] of checks.entries()) { const result = await check(); onResult(index, result); results.push(result); }
     return results.find((r) => r.kind === "unknown") ?? results.find((r) => r.kind === "not_saved") ?? results.find((r) => r.kind === "settled") ?? { kind: "saved" };
   });
 }

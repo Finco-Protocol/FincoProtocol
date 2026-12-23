@@ -351,6 +351,14 @@ test('one Save: one part that cannot be read, or a request that breaks, never le
   assert.equal(One.inJointSave(TAX), false);
 });
 
+test('one Save: a part that answered is not asked again and its answer still counts', async () => {
+  const seen = [];
+  const first = await One.checkTogether([async () => ({ kind: 'not_saved', message: 'Changed elsewhere.' }), async () => ({ kind: 'unknown', message: 'No answer.' })], [], (i, r) => seen.push([i, r.kind]));
+  assert.deepEqual([first.kind, seen], ['unknown', [[0, 'not_saved'], [1, 'unknown']]]);
+  const next = await One.checkTogether([async () => ({ kind: 'saved' })], [{ kind: 'not_saved', message: 'Changed elsewhere.' }]);
+  assert.deepEqual(next, { kind: 'not_saved', message: 'Changed elsewhere.' });      // never a false "saved"
+});
+
 test('one Save: only what the server lists joins; an older server keeps the fixed order', () => {
   assert.equal(One.canJoin(TAX, []), false);
   assert.equal(One.canJoin(TAX, ['interest_tax']), true);

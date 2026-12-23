@@ -18,7 +18,7 @@ import { pageDestination, pageLabel, pageOf, pageOfEdit, pagesFor, type PageId }
 import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep } from "./saveInOrder";
 import { canJoin, checkTogether, saveTogether } from "./oneSave";
 import { isSingleField } from "../editing/SingleFieldWriter";
-import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter } from "./writers";
+import { SAVE_TRIED, combinedSave, dirtyWriters, publishHeaderSave, separateWriter, type CheckResult } from "./writers";
 
 const WAIT_MS = 15000;
 /** The battery costs are an editor of the Costs page. */
@@ -78,7 +78,8 @@ export function FrameHeader(props: FrameHeaderProps) {
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [report, setReport] = useState<SaveReport | null>(null);
-  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The parts of a joint Save that are still open, and the page of each. */ parts?: string[]; labels?: Record<string, string> } | null>(null);
+  const [unknown, setUnknown] = useState<{ key: string; pages: string[]; /** The parts of a joint Save that are still open, and the page of each. */ parts?: string[]; labels?: Record<string, string>;
+    /** Parts that already answered while another one could not be read. Their editors may have moved on, so they are not asked again. */ settled?: Record<string, CheckResult> } | null>(null);
   const [checking, setChecking] = useState(false);
   const [note, setNote] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [runWhen, setRunWhen] = useState<{ hash: string; until: number } | null>(null);
@@ -188,14 +189,16 @@ export function FrameHeader(props: FrameHeaderProps) {
 
   const checkNow = async () => {
     if (!unknown || checking) return;
-    const keys = unknown.parts ?? [unknown.key];
+    const settled = { ...unknown.settled };
+    const keys = (unknown.parts ?? [unknown.key]).filter((key) => !settled[key]);
     const parts = keys.map((key) => (key === "changes" ? combinedSave() : separateWriter(key)));
     const missing = keys.find((_, i) => !parts[i]);
     if (missing !== undefined) { setNote({ text: `Open ${unknown.labels?.[missing] ?? unknown.pages[0] ?? "the page"} and check again.`, tone: "error" }); return; }
     setChecking(true); setNote(null);
     try {
-      const result = await checkTogether(parts.map((part) => () => (part as NonNullable<typeof part>).check()));
-      if (result.kind === "unknown") { setNote({ text: `Not confirmed yet. ${result.message}`, tone: "error" }); return; }
+      const result = await checkTogether(parts.map((part) => () => (part as NonNullable<typeof part>).check()), Object.values(settled),
+        (i, one) => { if (one.kind !== "unknown") settled[keys[i]] = one; });
+      if (result.kind === "unknown") { setUnknown({ ...unknown, settled }); setNote({ text: `Not confirmed yet. ${result.message}`, tone: "error" }); return; }
       setUnknown(null); setReport(null);
       setNote(result.kind === "settled" ? { text: `Checked. ${result.message}`, tone: "ok" } : result.kind === "saved" ? { text: "Checked. The change was saved.", tone: "ok" }
         : { text: `Checked. The change was not saved and is kept here. ${result.message ?? ""}`.trim(), tone: "error" });
