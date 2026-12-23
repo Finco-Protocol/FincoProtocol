@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import re
 import sqlite3
 from typing import Any, Mapping
@@ -101,6 +102,8 @@ class Reservation:
     lease_until_ms: int
     history_id: str | None
     error_code: str | None
+    #: The missing money of a Run refused because nobody pays the rest; kept so the same Run sent again gets the same answer.
+    gap_keur: float | None = None
 
 
 _SCHEMA = """
@@ -212,10 +215,16 @@ def _now(connection) -> int:
     ).fetchone()[0]
 
 
+_WITH_AMOUNT = "FUNDING_GAP_NOBODY_PAYS"
+
+
 def _decode(row) -> Reservation:
+    code, gap = row["error_code"], None
+    if code is not None and code.startswith(_WITH_AMOUNT + ":"):
+        code, gap = _WITH_AMOUNT, float(code.split(":", 1)[1])
     return Reservation(row["reservation_id"], row["state"], row["generation"],
                        row["owner_nonce"], row["request_fingerprint"],
-                       row["lease_until_ms"], row["history_id"], row["error_code"])
+                       row["lease_until_ms"], row["history_id"], code, gap)
 
 
 def _find(connection, intent: SubmittedIntent):
@@ -329,15 +338,20 @@ def recover(intent: SubmittedIntent, fingerprint: str, *, lease_ms: int) -> Rese
         return _decode(_find(conn, intent))
 
 
-def fail(reservation: Reservation, error_code: str) -> None:
-    """Terminal same-intent failure. A deliberate new Run uses a NEW key."""
+def fail(reservation: Reservation, error_code: str, *, gap_keur: float | None = None) -> None:
+    """Terminal same-intent failure. A deliberate new Run uses a NEW key.
+
+    ``gap_keur`` belongs to one code only and is stored beside it, digit for digit, in the same column."""
     if error_code not in {"ADMISSION_REFUSED", "ENGINE_FAILED", "ENGINE_TIMEOUT",
-                          "FINANCIAL_REFUSED", "FINAL_CAS_CONFLICT", "CANCELLED"}:
+                          "FINANCIAL_REFUSED", "FINAL_CAS_CONFLICT", "CANCELLED", "FUNDING_CHECK_NOT_FINISHED", _WITH_AMOUNT}:
         raise RunIntentError("RUN_INTENT_ERROR_INVALID")
+    if (error_code == _WITH_AMOUNT) != (gap_keur is not None) or (gap_keur is not None and not math.isfinite(gap_keur)):
+        raise RunIntentError("RUN_INTENT_ERROR_INVALID")
+    stored = error_code if gap_keur is None else f"{error_code}:{gap_keur!r}"
     with _write() as conn:
         require_owner_cursor(conn.cursor(), reservation, running=False)
         conn.execute("UPDATE model_run_intents SET state='FAILED', error_code=?, updated_at_ms=? WHERE reservation_id=?",
-                     (error_code, _now(conn), reservation.reservation_id))
+                     (stored, _now(conn), reservation.reservation_id))
 
 
 def finalize_cursor(cursor, reservation: Reservation, history_id: str) -> None:

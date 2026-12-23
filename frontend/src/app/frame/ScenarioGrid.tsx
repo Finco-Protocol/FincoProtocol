@@ -8,7 +8,7 @@ import { reportMetric } from "../reportFormatting";
 import { useRegisterDiscard, useReportDirty, useReportPending, useSingleFlight } from "../workflow/workflowShared";
 import { keepTyped } from "./keepTyped";
 import type { StepResult } from "./saveInOrder";
-import { type CheckResult, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "./writers";
+import { type CheckResult, isOwnSave, rememberOwnSave, useSeparateWriter, WRITER_ORDER } from "./writers";
 
 type RowId = string;
 interface Cell { own: boolean; value: string | null; text: string; typed: boolean }
@@ -30,6 +30,23 @@ const valid = (v: string) => v === "" || (/^\d+([.,]\d+)?$/.test(v) && Number.is
 const draftOf = (g: Grid): Draft => Object.fromEntries(g.columns.filter((c) => !c.is_base).flatMap((c) => g.rows.filter((r) => r.typed && c.cells[r.id].typed)
   .map((r) => [cellKey(c.id, r.id), c.cells[r.id].value ?? ""])));
 
+/** What the project itself says now against what stood here when the values were typed: the base cells, and everything else of each typed
+ *  scenario. After this page's own save (`own`) the project may differ, because the change was made here; a scenario that is not in use may not. */
+function movedUnder(before: Grid, after: Grid, touched: readonly string[], own: boolean, named: readonly string[]): string[] {
+  const said: string[] = [], label = (id: RowId) => after.rows.find((r) => r.id === id)?.label.toLowerCase() ?? id;
+  const differs = (a: Column | undefined, b: Column | undefined) => after.rows.filter((r) => a?.cells[r.id]?.text !== b?.cells[r.id]?.text || a?.cells[r.id]?.own !== b?.cells[r.id]?.own);
+  if (!own) for (const r of differs(before.columns.find((c) => c.is_base), after.columns.find((c) => c.is_base))) {
+    said.push(`Base, ${label(r.id)}: was ${before.columns.find((c) => c.is_base)?.cells[r.id]?.text ?? "empty"}, now ${after.columns.find((c) => c.is_base)?.cells[r.id]?.text ?? "empty"}`);
+  }
+  for (const id of touched) {
+    const was = before.columns.find((c) => c.id === id), now = after.columns.find((c) => c.id === id);
+    if (!was || !now || was.version === now.version || (own && now.active)) continue;
+    const rows = differs(was, now), rest = rows.filter((r) => !named.includes(cellKey(id, r.id)));       // `named`: already shown value by value
+    if (!rows.length || rest.length) said.push(`${now.name}: ${rest.map((r) => label(r.id)).join(", ") || "other values"} changed`);
+  }
+  return said;
+}
+
 async function load(project: string): Promise<Grid | { ok: false; message: string }> {
   try {
     const response = await fetch(`${URL_}?project=${encodeURIComponent(project)}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
@@ -45,8 +62,10 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
   const [saved, setSaved] = useState<Draft>({});
   const [draft, setDraft] = useState<Draft>({});
   const [clashes, setClashes] = useState<string[]>([]);
+  // What changed under the typed values, by somebody else. Save waits until the user has looked at it.
+  const [moved, setMoved] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const now = useRef({ saved, draft }); now.current = { saved, draft };
+  const now = useRef({ saved, draft, grid, clashes }); now.current = { saved, draft, grid, clashes };
   const ticket = useRef(0);
   const singleFlight = useSingleFlight();
   const registerDiscard = useRegisterDiscard();
@@ -59,15 +78,19 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
     const next = await load(project);
     if (mine !== ticket.current) return null;
     if (!next.ok) { setFailure(next.message); return null; }
-    const theirs = draftOf(next), kept = keepTyped(now.current.saved, now.current.draft, theirs, same);
+    const theirs = draftOf(next), kept = keepTyped(now.current.saved, now.current.draft, theirs, same), before = now.current.grid;
+    const typed = Object.keys(kept.values).filter((k) => k in theirs && !same(kept.values[k], theirs[k]));
+    const under = accept || !before || !typed.length ? [] : movedUnder(before, next, Array.from(new Set(typed.map((k) => k.split("|")[0]))), isOwnSave(next.content_hash), kept.clashes);
     setFailure(""); setGrid(next); setSaved(theirs);
     // A value typed for a scenario that is gone, or for a price that moved into the contracts, has no cell any more.
     setDraft(accept ? theirs : Object.fromEntries(Object.entries(kept.values).filter(([k]) => k in theirs)));
-    setClashes(accept ? [] : kept.clashes.filter((k) => k in theirs));
+    // Reading once more does not answer a question the user has not answered yet.
+    setClashes(accept ? [] : Array.from(new Set([...now.current.clashes, ...kept.clashes])).filter((k) => typed.includes(k)));
+    setMoved((m) => typed.length && !accept ? Array.from(new Set([...m, ...under])) : []);
     return next;
   }, [project]);
   useEffect(() => { void read(); }, [read, reloadKey]);
-  useEffect(() => registerDiscard((keys) => { if (keys.includes(KEY)) { setDraft(now.current.saved); setClashes([]); } }), [registerDiscard]);
+  useEffect(() => registerDiscard((keys) => { if (keys.includes(KEY)) { setDraft(now.current.saved); setClashes([]); setMoved([]); } }), [registerDiscard]);
 
   const nameOf = (key: string) => { const [id, row] = key.split("|");
     return `${grid?.columns.find((c) => c.id === id)?.name ?? "Scenario"}, ${grid?.rows.find((r) => r.id === row)?.label.toLowerCase() ?? row}`; };
@@ -75,6 +98,7 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
   const save = async (): Promise<StepResult> => {
     if (!grid) return { kind: "refused", message: "The scenarios are still loading." };
     if (clashes.length) return { kind: "refused", message: "Someone else changed the same scenario. Choose which values to use." };
+    if (moved.length) return { kind: "refused", message: "The project was changed elsewhere. Look at what changed first." };
     const wrong = changed.find((k) => !valid(draft[k].trim()));
     if (wrong) return { kind: "refused", message: `${nameOf(wrong)}: enter a number of 0 or more, or leave it empty.` };
     return await singleFlight(async (): Promise<StepResult> => {
@@ -85,7 +109,7 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
       try {
         const response = await sendSave({ key: KEY, hash: grid.content_hash, url: grid.save.url, fields: { workspace_document: { key: "scenarios", value: JSON.stringify({ edits }) } },
           init: { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" },
-            body: JSON.stringify({ project, csrf_token: grid.save.csrf_token, workbook_version: grid.save.workbook_version, edits }) } });
+            body: JSON.stringify({ project, csrf_token: grid.save.csrf_token, workbook_version: grid.save.workbook_version, content_hash: grid.content_hash, edits }) } });
         if (response.status >= 500) throw new Error("no usable answer");
         const body = await response.json() as { ok?: boolean; message?: string; reload?: boolean };
         if (!response.ok || !body.ok) { if (body.reload) await read(); return { kind: "refused", message: body.message ?? "The scenarios were not saved." }; }
@@ -116,10 +140,10 @@ export function ScenarioGrid({ project, reloadKey, onSaved }: { project: string;
     <h2>What each scenario changes</h2>
     <p className="wsf-hint">An empty cell uses the value of the project (base). 0 is a value of its own. Building and running costs are the same in every scenario.</p>
     {grid.read_only && <p>{grid.read_only}</p>}
-    {clashes.length > 0 && <div className="wsf-alert" role="alert" data-scenario-clash="true"><strong>Changed by someone else too.</strong>{" "}
-      {clashes.map((k) => `${nameOf(k)}: saved now ${saved[k] || "empty"}, yours ${draft[k] || "empty"}`).join(". ")}.{" "}
-      <button type="button" className="fm-btn" onClick={() => setClashes([])}>Keep mine</button>{" "}
-      <button type="button" className="fm-btn" data-scenario-theirs="true" onClick={() => { setDraft((d) => ({ ...d, ...Object.fromEntries(clashes.map((k) => [k, saved[k] ?? ""])) })); setClashes([]); }}>Use the saved ones</button></div>}
+    {clashes.length + moved.length > 0 && <div className="wsf-alert" role="alert" data-scenario-clash="true"><strong>{clashes.length ? "Changed by someone else too." : "Changed elsewhere while you were typing."}</strong>{" "}
+      {[...clashes.map((k) => `${nameOf(k)}: saved now ${saved[k] || "empty"}, yours ${draft[k] || "empty"}`), ...moved].join(". ")}.{" "}
+      <button type="button" className="fm-btn" data-scenario-mine="true" onClick={() => { setClashes([]); setMoved([]); }}>Keep mine</button>{" "}
+      <button type="button" className="fm-btn" data-scenario-theirs="true" onClick={() => { setDraft((d) => ({ ...d, ...Object.fromEntries((moved.length ? changed : clashes).map((k) => [k, saved[k] ?? ""])) })); setClashes([]); setMoved([]); }}>Use the saved ones</button></div>}
     <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Scenarios, assumptions and results">
       <table className="wsf-table wsf-scenarios"><thead><tr><th scope="col">Assumption</th>{grid.columns.map((c) => <th key={c.id || "base"} scope="col" data-scenario-column={c.name}>{c.name}{c.active && <small> in use</small>}</th>)}</tr></thead>
         <tbody>{grid.rows.map((r) => <tr key={r.id} data-scenario-assumption={r.id}><th scope="row">{r.label}{r.unit && `, ${r.unit}`}</th>

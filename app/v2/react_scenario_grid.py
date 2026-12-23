@@ -4,12 +4,14 @@ Only assumptions the Run really applies per scenario are rows (``scenario_overri
 project"; an entered zero stays an entered zero. The two price rows are typed here. Prices by year, contracts, interest rules, the
 shareholder loan and the battery keep their own editors and are only described. Building and running costs are not a scenario row.
 
-One save writes every changed scenario in ONE transaction: the version of each is checked before the first write, so a scenario changed
-elsewhere stops the whole save. Nothing here runs the model, and a result is shown only beside the Run that stored it.
+One save writes every changed scenario in ONE transaction. It names the exact saved project it read (the composite hash) and the version of
+each scenario; both are checked before the first write, so a project or a scenario changed elsewhere stops the whole save. The grid is part
+of the new workspace: without that switch it can be neither read nor saved. Nothing here runs the model, and a result is shown only beside the Run that stored it.
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
 from typing import Any, Mapping, Optional
@@ -37,7 +39,7 @@ from app.workbook.workbook_identity import WorkbookIdentityError, assemble_trans
 router = APIRouter()
 _PATH = "/model-react/scenario-grid"
 _OPERATION = "scenario-grid-save"
-_BODY_KEYS = {"project", "csrf_token", "workbook_version", "edits"}
+_BODY_KEYS = {"project", "csrf_token", "workbook_version", "content_hash", "edits"}
 _MAX_BYTES = 64 * 1024
 PRICE_KEY = "tariff_eur_mwh"
 _CO2_KEYS = (CO2_ENABLED_SNAPSHOT_KEY, CO2_SCALAR_SNAPSHOT_KEY, CO2_CURVE_SNAPSHOT_KEY)
@@ -142,6 +144,20 @@ def _hash(cursor, owner: str, project_id: str, draft: Mapping[str, Any], scenari
                                   active_scenario_name=name, cursor=cursor, workbook_version=WORKBOOK.version).composite_hash
 
 
+def _same_project(cursor, owner: str, project_id: str, workspace: WorkspaceStateRecord, content_hash: str) -> None:
+    """The saved project, its lines and the scenario in use are exactly those the page read. The version of a scenario cannot tell: its
+    inherited values change with the project while its own document stays the same."""
+    now = _hash(cursor, owner, project_id, dict(workspace.draft_snapshot or {}), workspace.active_scenario_id, workspace.active_scenario_name)
+    if not hmac.compare_digest(now.encode(), content_hash.encode()):
+        raise _refuse(409, "PROJECT_CHANGED", "The project was changed elsewhere. Your values are still here. Look at them and save again.", reload=True)
+
+
+def _available() -> Optional[JSONResponse]:
+    from app.v2.react_poc_router import workspace_frame_on
+
+    return None if workspace_frame_on() else _json({"ok": False, "code": "NOT_AVAILABLE", "message": "This page is not switched on."}, 404)
+
+
 def _read_only(project: ProjectRecord) -> str:
     if is_protected_reference(project):
         return "Examples cannot be changed. Start a project from this example."
@@ -238,6 +254,8 @@ def _grid(request: Request, record: Any, owner: str, *, editable: bool) -> dict[
 def react_scenario_grid(request: Request, project: str):
     from app.v2.react_workspace_router import _resolve_project
 
+    if (closed := _available()) is not None:
+        return closed
     user, record, owner, failure = _resolve_project(request, project)
     if failure is not None:
         return failure
@@ -272,6 +290,8 @@ async def _body(request: Request) -> dict[str, Any]:
         body = json.loads(data.decode("utf-8"), object_pairs_hook=unique_pairs)
     except ValueError as exc:
         raise _refuse(400, "INVALID_JSON", "The request could not be read.") from exc
+    if isinstance(body, dict) and (not isinstance(body.get("content_hash"), str) or not body["content_hash"]):
+        raise _refuse(422, "PROJECT_VERSION_REQUIRED", "The page did not say which saved project it read. Reload it.", reload=True)
     if not isinstance(body, dict) or set(body) != _BODY_KEYS or not isinstance(body["project"], str):
         raise _refuse(422, "INVALID_REQUEST", "The changes and the save tokens are required.")
     read_edits(body["edits"])
@@ -366,6 +386,8 @@ def apply_in_tx(cursor, *, owner: str, project_id: str, edits: list[dict[str, An
 async def save_scenario_grid(request: Request):
     from app.v2.react_workspace_router import _resolve_project
 
+    if (closed := _available()) is not None:
+        return closed
     try:
         body = await _body(request)
         user, record, owner, failure = _resolve_project(request, body["project"])
@@ -379,6 +401,7 @@ async def save_scenario_grid(request: Request):
             raise _refuse(409, "WORKBOOK_VERSION_MISMATCH", "FINCO was updated. Reload the page.")
         with lifecycle_transaction() as conn:
             cursor = conn.cursor()
+            _same_project(cursor, owner, record.project_id, _load(cursor, owner, record.project_id)[1], body["content_hash"])
             verify_in_tx(cursor, owner=owner, project_id=record.project_id, edits=body["edits"])
             content_hash, saved = apply_in_tx(cursor, owner=owner, project_id=record.project_id, edits=body["edits"])
     except HTTPException as exc:

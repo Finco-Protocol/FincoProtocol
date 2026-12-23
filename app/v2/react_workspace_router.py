@@ -1017,11 +1017,13 @@ def _costlines_contingency_info(
         "scenario_error": "Active scenario could not be resolved." if scenario_blocked else None,
         "scenario_id": str(scenario_id) if scenario_id else None,
         "derived": _capex_contingency_derived(record, ws, pis, scenario_overrides, pct) if sheet == "capex" and not scenario_blocked else None,
-        "page_total": None if scenario_blocked else _cost_page_total(record, ws, pis, scenario_overrides, sheet),
+        "page_total": None if scenario_blocked else _cost_page_total(record, owner, ws, pis, scenario_overrides, sheet),
     }
 
 
-def _cost_page_total(record: Any, ws: Any, pis: Any, scenario_overrides: Optional[Mapping[str, Any]], sheet: str) -> Optional[dict[str, Any]]:
+def _cost_page_total(
+    record: Any, owner: str, ws: Any, pis: Any, scenario_overrides: Optional[Mapping[str, Any]], sheet: str,
+) -> Optional[dict[str, Any]]:
     """One total for the cost page, from the same folded costs a Run takes: every line once, then the percentage line over them.
 
     CAPEX covers what is entered here (financing and reserve groups are calculated later). OPEX is the first year of operation.
@@ -1044,7 +1046,10 @@ def _cost_page_total(record: Any, ws: Any, pis: Any, scenario_overrides: Optiona
                 return None
             inputs = WorkbookService.to_projectinputs(pis)
             items = apply_user_sub_lines_to_opex(inputs.opex, project_id=record.project_id, scenario_overrides=scenario_overrides)
-            raw = effective_raw(ws.draft_snapshot, get_scenario(ws.active_scenario_id) if ws.active_scenario_id else None)
+            scenario = get_scenario(ws.active_scenario_id, owner) if ws.active_scenario_id else None
+            if ws.active_scenario_id and (scenario is None or scenario.archived or scenario.project_id != record.project_id):
+                return None
+            raw = effective_raw(ws.draft_snapshot, scenario)
             if raw:
                 items = apply_annual_exceptions_to_opex(items, raw, horizon_years=inputs.info.horizon_years)
             shares = [item.percentage_of_opex for item in items if item.percentage_of_opex > 0]

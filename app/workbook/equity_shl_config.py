@@ -57,6 +57,7 @@ _TOP_KEYS = frozenset({
 #   remainder_payer  "NOBODY": the named sources must cover the project; a gap is shown and the Run is refused
 _OPTIONAL_KEYS = frozenset({"kept_shl", "remainder_payer"})
 GAP_CODE = "FUNDING_GAP_NOBODY_PAYS"
+GAP_UNCHECKED_CODE = "FUNDING_CHECK_NOT_FINISHED"
 
 _SHL_REQUIRED_KEYS = frozenset({
     "annual_coupon_pct",
@@ -405,7 +406,7 @@ def nobody_pays(raw: Any) -> bool:
 def gap_refusal(gap: float | None) -> dict[str, Any] | None:
     if gap is None or gap <= 1e-6:
         return None
-    message = (
+    message = (                        # kept in the ledger only as the amount: the same amount always gives the same sentence
         f"The sources do not cover the building costs and nobody pays the rest. {gap:,.1f} k€ is missing. "
         "Add money on Funding or choose who pays the rest. Nothing was saved."
     )
@@ -422,10 +423,19 @@ def funding_gap(raw: Any, result: Any) -> dict[str, Any] | None:
         return None
     evidence = (result.get("financing_evidence") or {}).get("equity_shl_credit_v1") or {}
     gap = (evidence.get("equity_shl_terms_evidence") or {}).get("additional_equity_keur")
-    if gap is None:
-        return {"code": "FUNDING_CHECK_NOT_FINISHED", "gap_keur": None,
-                "message": "FINCO could not check that the building costs are paid. Nothing was saved. Try again."}
+    if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(gap):
+        return refusal_of(GAP_UNCHECKED_CODE, None)
     return gap_refusal(float(gap))
+
+
+def refusal_of(code: str | None, gap_keur: float | None) -> dict[str, Any] | None:
+    """The refusal a Run recorded, from what the ledger keeps of it; None for every other kind of failure."""
+    if code == GAP_CODE and gap_keur is not None:
+        return gap_refusal(gap_keur)
+    if code == GAP_UNCHECKED_CODE:
+        return {"code": GAP_UNCHECKED_CODE, "gap_keur": None,
+                "message": "FINCO could not check that the building costs are paid. Nothing was saved. Try again."}
+    return None
 
 
 def _timeline_inputs_from_snapshot(snapshot: Mapping[str, Any]):

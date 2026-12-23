@@ -11,6 +11,8 @@ import json
 import pytest
 
 from app.workbook.equity_shl_config import GAP_CODE, canonical_json, funding_gap, gap_refusal, nobody_pays, parse_config
+from app.workbook.financing_csrf import issue_token
+from tests.model_react_test_helpers import react_workbook_tokens
 from tests.test_finco58_http_save_run_export import _eq_shl_cfg, _get_eq_shl, _post_eq_shl, _project, _run_model, env  # noqa: F401
 
 
@@ -137,3 +139,46 @@ def test_the_choice_adds_no_calculation_and_analysis_says_what_it_assumes(env, m
     monkeypatch.setattr(model_execution, "run_model_process", times_out)
     status, answer = _run_model(env, record.project_code)
     assert status == 409 and answer["outcome"] == "FAILED" and _history(record) == []
+
+
+def _send_run(client, code, intent, accept="application/json", htmx=False):
+    from types import SimpleNamespace
+    request = SimpleNamespace(cookies=client.cookies, state=SimpleNamespace())
+    return client.post("/v2/workbook/run", headers={"Accept": accept, **({"HX-Request": "true"} if htmx else {})}, follow_redirects=False, data={
+        "project": code, **intent, "csrf_token": issue_token(request, code, purpose="workbook-run-v1")})
+
+
+@pytest.mark.parametrize("lost_in", ["the same process", "a restarted server"])
+def test_the_same_run_sent_again_after_a_lost_answer_gives_the_same_reason_and_amount(env, monkeypatch, lost_in):  # noqa: F811
+    """551-03: the ledger keeps why this Run was refused; asking again never becomes a general failure and never calculates again."""
+    import uuid
+    from app.runtime import model_execution
+    from app.services import run_intent_service
+    record = _project("solar")
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _nobody()})[0].status_code == 200
+    intent = {**react_workbook_tokens(env, record.project_code), "run_intent_id": str(uuid.uuid4())}
+    first = _send_run(env, record.project_code, intent)
+    assert first.status_code == 409 and first.json()["error_code"] == GAP_CODE and first.json()["outcome"] == "REFUSED"
+
+    async def never(*args, **kwargs):
+        raise AssertionError("a repeated Run must not calculate")
+    monkeypatch.setattr(model_execution, "run_model_process", never)
+    if lost_in == "a restarted server":
+        run_intent_service._FAILURE_REASONS.clear()
+    again = _send_run(env, record.project_code, intent)
+    assert (again.status_code, again.json()) == (first.status_code, first.json())
+    assert again.json()["gap_keur"] == first.json()["gap_keur"] > 0 and again.json()["section"] == "financing"
+    # money added since then does not change what was refused then
+    assert _post_eq_shl(env, record.project_code, {"action": "save", "config": _eq_shl_cfg(**SMALL)})[0].status_code == 200
+    assert _send_run(env, record.project_code, intent).json() == first.json()
+    page = _send_run(env, record.project_code, intent, accept="text/html", htmx=True)
+    assert page.status_code == 200 and "nobody pays the rest" in page.text and page.headers["X-Finco-Run-Outcome"] == "REFUSED"
+    other = _send_run(env, record.project_code, {**intent, "content_hash": "0" * 64})
+    assert other.json()["outcome"] == "CONFLICT" and _history(record) == []
+
+
+def test_a_result_that_could_not_be_checked_is_never_an_amount():
+    result = lambda value: {"financing_evidence": {"equity_shl_credit_v1": {"equity_shl_terms_evidence": {"additional_equity_keur": value}}}}  # noqa: E731
+    chosen = canonical_json(json.dumps(_nobody()))
+    for unknown in (float("nan"), float("inf"), "x", True):
+        assert funding_gap(chosen, result(unknown)) == funding_gap(chosen, {})

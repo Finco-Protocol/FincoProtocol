@@ -29,6 +29,7 @@ def snapshot():
 def secured(tmp_path,monkeypatch):
     monkeypatch.setenv('FINCO_WORKBOOK_V2','1')
     monkeypatch.setenv('FINCO_MODEL_REACT_V1','1')
+    monkeypatch.setenv('FINCO_WORKSPACE_B1','1')
     monkeypatch.setattr(db,'DB_PATH',str(tmp_path/'mutation.db'));db.init_db()
     from app.services.project_library_service import ensure_reference_models,create_working_copy
     from app.persistence.projects_repository import get_reference_by_template_source
@@ -112,7 +113,7 @@ def request_spec(env,record,operation):
         body=env.client.get(url,params={'project':p}).json()
         column=next(c for c in body['columns'] if c['id']==sc.scenario_id)
         return url,{'project':p,'csrf_token':body['save']['csrf_token'],'workbook_version':body['save']['workbook_version'],
-                    'edits':[{'scenario_id':sc.scenario_id,'version':column['version'],'values':{'price':95}}]},True
+                    'content_hash':body['content_hash'],'edits':[{'scenario_id':sc.scenario_id,'version':column['version'],'values':{'price':95}}]},True
     if operation.startswith('scenario-'):
         sc=child(record,env.owner)
         data.update(scenario_id=sc.scenario_id,scenario_name='Attempt',new_name='Attempt',tariff_eur_mwh='95',field='tariff_eur_mwh')
