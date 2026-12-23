@@ -218,7 +218,24 @@ def test_results_without_a_loan_say_none_and_not_applicable(battery):  # noqa: F
     page.wait_for_selector("[data-results-facts]")
     fact = lambda name: page.locator(f"[data-fact='{name}'] dd").inner_text()  # noqa: E731
     assert fact("Senior loan") == "None" and fact("Lowest cover (DSCR)") == fact("Senior loan repaid") == "n/a"
+    assert page.locator("[data-insight='loan'] dd").inner_text() == "This run has none." and page.locator("[data-insight='weakest'], [data-insight='repaid']").count() == 0
     assert axe_violations(page) == []
+    go(page, "debt")
+    expect(page.locator("[data-lender-review='none']")).to_contain_text("This run has no senior loan.")
+    assert page.locator("[data-lender-clear], [data-lender-row]").count() == 0         # no loan is not a loan that passed
+
+
+def test_the_lenders_view_of_a_battery_loan_is_the_stored_review(battery, live):  # noqa: F811
+    context, page, code = battery
+    page.locator("[data-bess-ack]").check()
+    save(page); press_run(page); confirm(page)
+    stored = json.loads(context.request.get(f"{live}/v2/model-react/analysis/credit-decision?project={code}").text())["data"]["runs"][0]
+    go(page, "debt")
+    page.wait_for_selector(f"[data-lender-review='{stored['identity']['history_id']}']")
+    row = lambda key: page.locator(f"[data-lender-row='{key}'] > *").nth(1).inner_text()  # noqa: E731
+    assert float(row("amount").split()[0].replace(",", "")) == pytest.approx(stored["structure"]["commitment"]["v"], abs=0.51)
+    assert row("cover") == (stored["capacity"]["min_dscr"] or {}).get("d", "Not in this run")
+    assert "BESS_" not in page.locator("[data-lender-review]").inner_text() and axe_violations(page) == []
 
 
 @pytest.mark.parametrize("half", [0, 10])

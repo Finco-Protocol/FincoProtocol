@@ -197,3 +197,32 @@ def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, li
     page.locator("[data-dm-picker]").select_option(first["identity"]["history_id"])
     page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
     assert "share of the project" in row("amount", 2) and number(row("amount")) == pytest.approx(first["structure"]["commitment"]["v"], abs=0.51)
+
+
+def test_the_lenders_view_names_what_failed_and_stays_with_its_run_when_the_inputs_move_on(opened, live_server):  # noqa: F811
+    context, page, record = opened()
+    run_it(page)
+    body = api(context, live_server, f"/v2/model-react/analysis/credit-decision?project={record.project_code}")
+    run = body["data"]["runs"][0]["identity"]["history_id"]
+    shortfall = {**body["data"]["findings"][0], "id": f"{run}:CD-SHORTFALL", "title": "Shortfall", "status": "FAIL", "classification": "CALCULATED",
+                 "actual": {"v": 0.81, "d": "0.81x"}, "threshold": {"v": 1.0, "d": "1.00x"}, "period": "2035-12-31"}
+    late = {**shortfall, "id": f"{run}:CD-MATURITY", "status": "OBSERVED", "actual": None, "threshold": None, "period": None}
+    failed = {**body, "data": {**body["data"], "findings": [*body["data"]["findings"], shortfall, late]}}
+    page.route("**/analysis/credit-decision?*", lambda route: route.fulfill(json=failed))
+    page.reload()
+    page.wait_for_selector("[data-run-insights]")
+    assert page.locator("[data-insight='checks'] dd").inner_text() == "2 to look at"
+    go(page, "debt")
+    text = page.locator("[data-finding='CD-SHORTFALL']").inner_text()
+    assert "does not cover the loan payment" in text and "0.81x" in text and "1.00x" in text and "31 Dec 2035" in text
+    assert "not fully repaid" in page.locator("[data-finding='CD-MATURITY']").inner_text() and page.locator("[data-lender-clear]").count() == 0
+    page.unroute("**/analysis/credit-decision?*")
+    # The inputs move on without a run: the page says so, and the review is still the one of the run.
+    go(page, "funding")
+    page.evaluate("document.querySelectorAll('.wsf-page details').forEach((d) => { d.open = true })")
+    page.locator("[data-field-id='debt.senior.target_dscr']").fill("1.9")
+    page.locator("[data-frame-save]").click()
+    status(page, "Saved. Results are out of date")
+    go(page, "debt")
+    page.wait_for_selector(f"[data-lender-review='{run}']")
+    page.locator("[data-lender-clear]").wait_for()
