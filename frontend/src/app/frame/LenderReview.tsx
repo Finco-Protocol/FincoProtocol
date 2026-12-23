@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { fetchCreditDecision } from "../credit/api";
 import { Headroom } from "../credit/CreditDecisionPanel";
 import type { CreditCell, CreditFinding, CreditPayload, CreditRunView } from "../credit/types";
+import { debtMetricsHref, prepareDebtMetrics } from "../debtmetrics/debtMetricsLink";
 import { reportMetric } from "../reportFormatting";
 import { useReportPrecision } from "../ReportPrecision";
 import { PlainText } from "./PlainText";
@@ -111,14 +112,16 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
 export function RunInsights({ project, snapshotId, reloadKey }: { project: string; snapshotId: string | null; reloadKey: string | number }) {
   const { read, run } = useLenderReview(project, null, reloadKey, Boolean(snapshotId));
   if (!snapshotId || !read || !("payload" in read) || !run || run.identity.snapshot_id !== snapshotId || !read.payload.data) return null;
+  // Debt keeps the run that was chosen there last, so the link names the run these four things are about.
+  const ofThisRun = (text: ReactNode) => <a href={debtMetricsHref()} onClick={(event) => prepareDebtMetrics(event, run.identity.history_id)}>{text}</a>;
   const findings = read.payload.data.findings, look = toLookAt(findings), paid = repayment(run), low = (run.capacity.tightest ?? [])[0];
   const cards: Array<[string, string, ReactNode]> = noLoan(run) ? [["loan", "Senior loan", "This run has none."]] : [
     ["set-by", "What set the loan", setBy(run) ?? "The run does not say."],
     ["weakest", "Lowest cover", low?.dscr?.v != null ? <>{low.dscr.d} in the period to {dayOf(low.date) ?? "an unknown date"}</> : "Not in this run"],
     ["repaid", "Loan repaid", paid.last && paid.repaid ? <>{paid.last}{paid.early && paid.contract && <>. The contract ends on {paid.contract}</>}</> : run.structure.maturity?.status?.v && paid.contract ? <>Not fully repaid by {paid.contract}</> : "Not in this run"],
   ];
-  cards.push(["checks", "Checks of the loan", look.length ? <a href="#debt-metrics">{look.length} to look at</a> : unchecked(run, findings) ? <a href="#debt-metrics">None failed, {unchecked(run, findings)} could not be checked</a> : "None failed"]);
+  cards.push(["checks", "Checks of the loan", look.length ? ofThisRun(<>{look.length} to look at</>) : unchecked(run, findings) ? ofThisRun(<>None failed, {unchecked(run, findings)} could not be checked</>) : "None failed"]);
   return <section className="wsf-panel" data-run-insights={run.identity.history_id} aria-labelledby="wsf-stands-out"><h2 id="wsf-stands-out">What stands out</h2>
     <dl className="wsf-facts">{cards.map(([key, name, text]) => <div key={key} data-insight={key}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
-    <p><a href="#debt-metrics">How the loan was set</a></p></section>;
+    <p>{ofThisRun("How the loan was set")}</p></section>;
 }

@@ -280,6 +280,10 @@ const THRESHOLDS: ReadonlyArray<{ metric: string; label: string; hint: string }>
 ];
 const num4 = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-GB", { maximumFractionDigits: 4 }) : "Not available");
 
+/** "None" only when every period was compared. A breach without a date, and a check that could not be made in full, say so. */
+export const firstBreach = (c: Dict): string => (c.first_breach ? String(c.first_breach) : c.breach_count ? "Not dated"
+  : c.state === "NOT_APPLICABLE" ? "Does not apply" : c.complete === true ? "None" : "Not known");
+
 /** Hypothetical lender thresholds against the saved Runs.  Thresholds live only in this form and the request: nothing is saved, solved or run. */
 export function Headroom({ project, historyIds }: { project: string; historyIds: string[] }) {
   const framed = useFramed();
@@ -316,11 +320,11 @@ export function Headroom({ project, historyIds }: { project: string; historyIds:
           <h4 className="rcm-h4">Run {i + 1} · {run.ran_at} <small>Model checks: {run.integrity}</small></h4>
           {run.integrity !== "PASS" && <p className="cd-callout" role="alert">Review required: the model checks are not proven to pass for this Run.</p>}
           {framed ? <Table caption="Room left under the limits" testid="cd-headroom-table"
-                 head={<tr><th scope="col">Limit</th><th scope="col">Entered</th><th scope="col">Smallest room left</th><th scope="col">Tightest period</th><th scope="col">First period below</th><th scope="col">Result</th></tr>}>
+                 head={<tr><th scope="col">Limit</th><th scope="col">Entered</th><th scope="col">Smallest room left</th><th scope="col">Tightest period</th><th scope="col">First breach</th><th scope="col">Result</th></tr>}>
             {(run.constraints as Dict[]).filter((c) => c.threshold !== null).map((c) => (
               <tr key={c.metric} data-headroom-metric={c.metric}>
                 <th scope="row">{THRESHOLDS.find((t) => t.metric === c.metric)?.label ?? label(c.metric)}</th><td className="cd-num">{num4(c.threshold)}</td><td className="cd-num">{num4(c.minimum_headroom)}</td>
-                <td>{c.worst_period || "Not dated"}</td><td>{c.first_breach || "None"}</td><td>{label(c.state)}{c.reason && `, ${label(c.reason).toLowerCase()}`}</td>
+                <td>{c.worst_period || "Not dated"}</td><td data-headroom-first-breach="true">{firstBreach(c)}</td><td>{label(c.state)}{c.reason && `, ${label(c.reason).toLowerCase()}`}</td>
               </tr>))}
           </Table> : <Table caption={`Headroom of Run ${i + 1}`} testid="cd-headroom-table"
                  head={<tr><th scope="col">Constraint</th><th scope="col">Proposed threshold</th><th scope="col">Smallest headroom</th><th scope="col">Unit</th><th scope="col">Tightest period</th><th scope="col">First breach</th><th scope="col">Breaches</th><th scope="col">Evaluation</th></tr>}>

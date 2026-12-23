@@ -202,6 +202,34 @@ def test_the_lenders_view_is_the_stored_review_of_the_run_on_the_page(opened, li
     page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
     assert "share of the project" in row("amount", 2) and number(row("amount")) == pytest.approx(first["structure"]["commitment"]["v"], abs=0.51)
 
+    # Results speaks about the last run: its links open that run on Debt, whichever run was looked at there before.
+    for link in ("[data-insight='checks'] a", "[data-run-insights] > p a"):
+        page.locator("[data-dm-picker]").select_option(first["identity"]["history_id"])
+        page.wait_for_selector(f"[data-lender-review='{first['identity']['history_id']}']")
+        go(page, "results")
+        assert page.locator("[data-run-insights]").get_attribute("data-run-insights") == second["identity"]["history_id"]
+        page.locator(link).click()
+        page.wait_for_selector(f"[data-lender-review='{second['identity']['history_id']}']")
+        assert page.locator("[data-dm-picker]").input_value() == second["identity"]["history_id"]
+        page.go_back()
+        page.wait_for_selector("[data-run-insights]")
+        go(page, "debt")
+        page.wait_for_selector(f"[data-lender-review='{second['identity']['history_id']}']")
+
+    # A limit that has to stay below, one that has to stay above, and one this run says nothing about.
+    share = first["structure"]["gearing"]["v"] if first["structure"].get("gearing") else 0.7
+    page.locator("[data-lender-limits] > summary").click()
+    for name, value in {"max_gearing": f"{share / 2:.4f}", "min_dscr": "0.01", "min_llcr": "1.10", "min_equity_keur": "999999"}.items():
+        page.locator(f"[data-headroom-input='{name}']").fill(value)
+    page.locator("[data-headroom-evaluate]").click()
+    page.wait_for_selector("[data-headroom-metric='max_gearing']")
+    first_breach = {name: page.locator(f"[data-headroom-metric='{name}'] [data-headroom-first-breach]").inner_text() for name in ("max_gearing", "min_dscr", "min_llcr", "min_equity_keur")}
+    assert first_breach == {"max_gearing": "Not dated", "min_dscr": "None", "min_llcr": "Not known", "min_equity_keur": "Not dated"}
+    page.locator("[data-headroom-input='min_dscr']").fill("99")
+    page.locator("[data-headroom-evaluate]").click()
+    page.wait_for_function("() => /^\\d{4}-/.test(document.querySelector(\"[data-headroom-metric='min_dscr'] [data-headroom-first-breach]\").innerText)")
+    assert page.locator("[data-credit-section='headroom'] th", has_text="First breach").count() == 1
+
 
 def test_the_lenders_view_names_what_failed_and_stays_with_its_run_when_the_inputs_move_on(opened, live_server):  # noqa: F811
     context, page, record = opened()
