@@ -153,48 +153,71 @@ _LOAN_NOT_COVERED = "DSRA_SIMULTANEOUS_EXCESS_RELEASE_AND_SHORTFALL_POLICY_UNRES
 _TOO_MUCH_MONEY = "EQUITY_SHL_EXCESS_FUNDING"
 
 
+def _stack_error(inputs: Any) -> Exception | None:
+    """Why these inputs cannot be funded, None when they can.
+
+    A loan that the income does not cover stops the calculation before it says anything about the owners' money. The money is then
+    compared with the costs without the loan reserve, and without the loan. Only money that is too much is an answer from those."""
+    from dataclasses import replace
+
+    from financial_engine.senior_debt.models import SeniorDebtNonConvergenceError
+
+    def attempt(**terms: Any) -> Exception | None:
+        try:
+            validate_effective_financing_stack(replace(inputs, financing=replace(inputs.financing, **terms)) if terms else inputs)
+        except (ValueError, SeniorDebtNonConvergenceError) as exc:
+            return exc
+        return None
+
+    first = attempt()
+    if not _loan_stopped(first):
+        return first
+    second = attempt(dsra_months=0)
+    if _loan_stopped(second):
+        second = attempt(dsra_months=0, gearing_ratio=0.0)
+    return second if _too_much(second) else first
+
+
+def _loan_stopped(error: Exception | None) -> bool:
+    return error is not None and (not isinstance(error, ValueError) or str(error).startswith(_LOAN_NOT_COVERED))
+
+
+def _too_much(error: Exception | None) -> bool:
+    return str(error or "").startswith(_TOO_MUCH_MONEY)
+
+
 def _check_stack(cur: Any, inputs: Any, *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
     """The owners' money of these inputs. Raises ValueError.
 
-    * A bank loan that the income does not cover is not a fault of the owners' terms: it is saved, and the Run says why it stops. The
-      money itself is then still compared with the costs, without the loan reserve that stopped the calculation.
-    * The total in the snapshot does not follow the cost lines. Before money is refused as more than the costs, it is compared with the
-      lines, as a Run does, read on the caller's transaction."""
+    The money is compared with the total in the snapshot. That total does not follow the cost lines, so money that is more than the total
+    is refused only when the lines, read on the caller's transaction and folded as a Run does, do not show that it fits.
+    Two things are saved and left to the Run, which says why it stops: a loan that the income does not cover, and money that fits the
+    total but not lower cost lines."""
     from dataclasses import replace
 
-    def check(candidate: Any) -> None:
-        try:
-            validate_effective_financing_stack(candidate)
-        except ValueError as exc:
-            if not str(exc).startswith(_LOAN_NOT_COVERED):
-                raise
-            try:
-                validate_effective_financing_stack(replace(candidate, financing=replace(candidate.financing, dsra_months=0)))
-            except ValueError as other:
-                if str(other).startswith(_TOO_MUCH_MONEY):
-                    raise
-
-    try:
-        check(inputs)
-    except ValueError as refused:
-        if not str(refused).startswith(_TOO_MUCH_MONEY):
-            raise
+    refused = _stack_error(inputs)
+    if refused is None or _loan_stopped(refused):
+        return
+    if _too_much(refused):
         from app.persistence.db import _LIFECYCLE_TRANSACTION
         from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
         from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
 
         token = _LIFECYCLE_TRANSACTION.set(cur.connection)
         try:
-            check(replace(inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
-                          opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides)))
-        except ValueError as other:
-            if str(other).startswith(_TOO_MUCH_MONEY):
-                raise refused from None
-            if str(other).startswith(("SHL_", "GENERIC_SHL_", "EQUITY_SHL_")):
-                raise                                 # the money fits the lines; its terms do not
-            # Anything else is not about the owners' money: the Run says why it stops.
+            by_lines = _stack_error(replace(
+                inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
+                opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides)))
+        except ValueError as unread:
+            by_lines = unread
         finally:
             _LIFECYCLE_TRANSACTION.reset(token)
+        # It fits when the lines can be funded, or when they need still more money. Any other answer does not show that it fits.
+        if by_lines is None or str(by_lines).startswith("PR9_CONSTRUCTION_FUNDING_SHORTFALL"):
+            return
+        if str(by_lines).startswith(("SHL_", "GENERIC_SHL_")):
+            raise by_lines                            # the money fits the lines; the terms of the owners' loan do not
+    raise refused
 
 
 def check_equity_stack_in_tx(cur: Any, *, owner: str, project_id: str) -> None:

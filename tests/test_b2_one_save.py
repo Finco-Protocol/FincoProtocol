@@ -1079,3 +1079,21 @@ def test_owner_money_is_compared_with_the_cost_lines_before_it_is_refused(client
     assert _own_money(client, record, 49000, lines).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
     saved = _own_money(client, record, 4900, lines)
     assert saved.status_code == 200, saved.text[:400]
+
+
+@pytest.mark.parametrize("times", [12, 30])
+def test_running_costs_that_leave_no_room_for_a_loan_do_not_break_the_check_of_owner_money(client, times):
+    """The loan calculation gives up; the answer is still about the owners' money, on both routes, and never a server error."""
+    record = project()
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE opex_sub_lines SET amount_keur=amount_keur*? WHERE project_id=?", (times, record.project_id))
+    before = everything()
+    refused = _own_money(client, record, 50000)
+    assert refused.status_code == 422 and refused.json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before, refused.text[:400]
+    page = read(client, "/v2/model-react/financing/equity-shl", record.project_code)
+    part = equity(client, record)
+    part["config_json"] = json.dumps({**json.loads(part["config_json"]), "share_capital_keur": 50000})
+    alone = client.post("/v2/model-react/financing/equity-shl", json={**part, "project": record.project_code, "csrf_token": page["save"]["csrf_token"],
+                        "content_hash": page["save"].get("content_hash"), "workbook_version": page["save"].get("workbook_version")})
+    assert alone.status_code == 422 and everything() == before, alone.text[:400]
+    assert _own_money(client, record, 900).status_code == 200
