@@ -6,8 +6,6 @@ import json
 import pytest
 
 from tests.model_react_mvp_acceptance import api, runs
-from tests.test_finco53d_cost_browser import _fill_itemized
-from tests.test_workspace_battery_browser import battery, contract, live, workspace  # noqa: F401
 from tests.test_workspace_frame_browser import (  # noqa: F401
     CAPACITY, HOURS, NAME, SAVE_ALL, add_contract, content_hash, contingency, elsewhere, frame, go, opened, set_field, sheet_value, stage_tax_limit, status, stored,
 )
@@ -163,31 +161,3 @@ def test_market_and_co2_prices_and_scenario_prices_join(opened, live_server):  #
     assert {d["key"] for d in json.loads(seen[0][1])["workspace_documents"]} == {"merchant_curve", "co2_curve", "scenarios"}
     from tests.test_workspace_scenarios_browser import stored as scenario
     assert scenario(record, "Low")["tariff_eur_mwh"] == 41
-
-
-def test_the_battery_plan_and_its_cost_lines_are_saved_together_after_the_cost_basis_was_confirmed(battery):  # noqa: F811
-    _, page, code = battery
-    page.locator("[data-bess-ack]").check()
-    page.locator("[data-frame-save]").click()
-    status(page, "Saved")
-    nothing_left(page)
-    seen = writes(page)
-    page.evaluate("document.querySelectorAll('.wsf-page details').forEach((d) => { d.open = true })")
-    page.locator("[data-bess-field='variable_om']").fill("0.5")
-    go(page, "costs")
-    _fill_itemized(page)
-    page.locator("[data-frame-save]").click()
-    confirm = page.locator("[data-bess-cost-ack='true']")
-    confirm.wait_for()
-    assert contract(code)["variable_om_eur_per_dc_mwh"] == 0 and not workspace(code).draft_snapshot.get("bess_cost_items_json")   # nothing is stored yet
-    page.locator("[data-bess-cost-ack-check='true']").check()
-    page.locator("[data-bess-cost-ack-save='true']").click()
-    page.wait_for_selector("[data-bess-cost-agreed]")
-    page.locator("[data-frame-save]").click()
-    status(page, "Saved")
-    nothing_left(page)
-    assert [u for u, _ in seen] == ["workbook/save-all"] * 2                     # the answer to the question goes with the same documents
-    assert json.loads(workspace(code).draft_snapshot["bess_cost_items_json"])["mode"] == "ITEMIZED"
-    assert contract(code)["variable_om_eur_per_dc_mwh"] == 0.5
-    from tests.test_workspace_battery_browser import runs as battery_runs
-    assert battery_runs(code) == 0

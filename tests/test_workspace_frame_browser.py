@@ -59,6 +59,8 @@ def opened(browser, live_server, frame, request):  # noqa: F811
 
     yield make
     for context, errors in made:
+        for page in context.pages:
+            page.unroute_all(behavior="ignoreErrors")          # a read that is still under way when the test ends
         context.close()
         # Refused and cut requests are part of these tests; a script error never is.
         assert not [e for e in errors if "Failed to load resource" not in e], errors
