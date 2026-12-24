@@ -418,7 +418,10 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                 continue  # Native structured editor / Run confirmation flow owns this payload and CSRF.
             if fspec.field_id == "project_setup.bess.financing_mode" and not is_bess:
                 continue  # FINCO53C: Storage-only typed structure.
-            if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates"):
+            if fspec.field_id == "tax.assumptions.rules_by_year":
+                continue  # The Tax page owns this document.
+            if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates",
+                                  "project_setup.calendar.payment_days"):
                 continue  # RC-7B: no generic selector; the gated calendar endpoint / the construction plan owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",
@@ -1774,13 +1777,13 @@ def _build_debt_ctx(pis, ws, projection=None, *, context=None) -> dict:
     debt_fields = [f for f in debt_fields if f["field_id"] != FIELD_ID]
     for field in debt_fields:
         key = {"debt.senior.interest_rate_pct": "rates_pct", "debt.senior.target_dscr": "targets"}.get(field["field_id"])
-        if key and bankability.get("config", {}).get(key) is not None:
+        if key and any(bankability.get("config", {}).get(k) is not None for k in ((key, "cover_by_income") if key == "targets" else (key,))):
             field["editable"] = False
             field["binding_label"] = "template-locked"
             field["help_text"] = "Bankability configuration owns this input; edit or reset the configuration below."
     if bankability.get("config", {}).get("rates_pct") is not None:
         senior_pricing_mode = "WORKING_CONFIG"
-    if bankability.get("config", {}).get("targets") is not None:
+    if bankability.get("config", {}).get("targets") is not None or bankability.get("config", {}).get("cover_by_income") is not None:
         senior_dscr_mode = "WORKING_CONFIG"
     financing_evidence = build_financing_evidence(rr_for_sponsor)
     from app.workbook.multisenior_config import (

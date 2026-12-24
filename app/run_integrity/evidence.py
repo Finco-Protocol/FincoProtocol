@@ -88,6 +88,8 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
     if (getattr(clean_run, "authority_metadata", None) or {}).get("loan_repayment"):
         asked = clean_run.base_project_inputs.financing
     asked_by_period = asked.senior_sculpting_config.target_dscr_schedule
+    if by_income := (getattr(clean_run, "authority_metadata", None) or {}).get("cover_by_income"):
+        asked_by_period = [p["cover"] for p in by_income["periods"]]
     dates = {p.period_index: (p.period_start, p.period_end) for p in model.periods}
     bank_cfads = dict(zip(model.debt_sizing.period_indices, model.debt_sizing.bank_cfads_keur))
     base_cfads = dict(zip(model.post_senior_cash.period_indices, model.post_senior_cash.base_cfads_keur))
@@ -224,6 +226,8 @@ def _balance_sheet(clean_run) -> list[dict[str, Any]]:
             # financing path; evidence carries it so the identity is not falsely broken.
             "additional_equity": _num(getattr(p, "additional_equity_keur", None)),
         })
+        if hasattr(p, "receivables_keur"):
+            rows[-1].update(receivables=_num(p.receivables_keur), payables=_num(p.payables_keur))
         from financial_engine.financing.multisenior import MultiSeniorFinancingResult
         if isinstance(clean_run.g2c_result.financing_result, MultiSeniorFinancingResult):
             rows[-1]["additional_equity"] = _num(p.additional_equity_keur)
@@ -313,6 +317,17 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
                 for i, o, it, pr, ds, cl in zip(f.period_indices, f.opening_keur, f.interest_keur,
                     f.principal_keur, f.debt_service_keur, f.closing_keur)],
         }
+    if (days := getattr(g2c, "payment_days", None)) is not None:
+        evidence["payment_days"] = {
+            "method": days.method_id, "collect_days": days.collect, "pay_days": days.pay,
+            "settlement": {"date": days.settlement_date.isoformat() if days.settlement_date else None, "amount": _num(days.settlement_keur)},
+            "periods": [{"period_index": r.period_index, "to_collect": _num(r.to_collect_keur), "to_pay": _num(r.to_pay_keur),
+                         "movement": _num(r.movement_keur)} for r in days.rows]}
+    if (by_year := getattr(g2c, "tax_rules", None)) is not None:
+        evidence["tax_rules"] = {
+            "method": by_year.method_id, "not_written_off": _num(by_year.not_written_off_keur), "at_the_end": by_year.at_the_end,
+            "years": [{"year": y.year, "rules_from": y.rules_from, "taxable_profit": _num(y.taxable_profit_keur), "tax": _num(y.tax_keur)}
+                      for y in by_year.years]}
     if kept is not None:
         evidence["cash_for_coming_payments_method"] = kept.method_id      # says the section below must be there
         evidence["terminal_cash"] = {

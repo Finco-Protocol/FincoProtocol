@@ -1258,6 +1258,10 @@ def _write_balance_sheet(sheet, bundle: WorkbookExportBundle) -> None:
             *([("SHL Prefunding Cash", [getattr(p, "construction_prefunding_cash_keur", None) for p in periods], "runtime",
                 "SHL contributed ahead of construction uses, held by the SPV for construction uses (not distributable).")]
               if any(getattr(p, "construction_prefunding_cash_keur", None) for p in periods) else []),
+            *([(label, [getattr(p, key) for p in periods], "runtime", note) for label, key, note in (
+                ("Still to Collect", "receivables_keur", "Revenue of the last days before the date, not collected yet."),
+                ("Still to Pay", "payables_keur", "Operating cost of the last days before the date, not paid yet."))]
+              if any(getattr(p, "receivables_keur", None) is not None for p in periods) else []),
             ("Senior Debt Balance", [period.senior_balance_keur for period in periods], "runtime", "Offline assembled balance sheet."),
             *([("Junior Debt Balance", [p.junior_balance_keur for p in periods], "runtime", "Actual Junior closing liability.")]
               if any(getattr(p, "junior_balance_keur", None) is not None for p in periods) else []),

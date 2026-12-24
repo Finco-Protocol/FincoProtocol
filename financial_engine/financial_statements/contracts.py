@@ -254,6 +254,15 @@ class BalanceSheetPeriod:
 
 
 @dataclass(frozen=True)
+class PaymentDaysBalanceSheetPeriod(BalanceSheetPeriod):
+    """Balance sheet of a project whose revenue is collected and whose cost is paid later: assets include what is still to
+    collect, liabilities what is still to pay. The identity becomes Assets + to collect - to pay - (L+E) - tax payable = 0."""
+
+    receivables_keur: float = 0.0
+    payables_keur: float = 0.0
+
+
+@dataclass(frozen=True)
 class ConstructionFundingStatementRow:
     """One ConstructionFundingPeriod at its NATIVE grain (pass-through).
 

@@ -298,6 +298,11 @@ _ps_calendar = _section("calendar", "Operating & Debt Frequency", _PS, order=3, 
        source_of_truth=SourceOfTruth.INPUT_SET, engine_path="info.date_authority_version",
        scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
        editable=True, description="Calendar version of the project. Changed only by the user, on the construction plan, and only while exact dates are released."),
+    _f("project_setup.calendar.payment_days", "Days until collection and payment", "payment_days",
+       FieldType.TEXT, _PS, "calendar", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="payment_days",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, description="Days until revenue is collected / days until operating cost is paid, for example 45/30. Empty = in the period itself."),
 ])
 _ps_financial_core = _section("financial_core", "Valuation and SHL contract", _PS, order=4, fields=[
     _f("debt.valuation.configuration", "Valuation and SHL timing policy", "financial_core_config_json",
@@ -1208,6 +1213,13 @@ _tx_assumptions = _section("assumptions", "Tax Assumptions", _TX, order=0, field
        excel_generic_wind_reference=None, excel_generic_solar_reference=None,
        excel_evidence="UNVERIFIED",
        order=1),
+
+    _f(f"{_TX}.assumptions.rules_by_year", "Tax rules by year", "tax_rules_json",
+       FieldType.TEXT, _TX, "assumptions", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="tax_rules",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, description="Rules typed by the user for each first year, with their source. Empty = the one rate and limits of the project.",
+       order=2),
 ])
 
 _SHEET_TAX = _sheet(_TX, "Tax", [_tx_assumptions], icon="📋", order=5)

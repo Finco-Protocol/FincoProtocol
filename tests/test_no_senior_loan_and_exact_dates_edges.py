@@ -80,11 +80,11 @@ def test_a_file_never_offers_the_choice_of_dates():
     from types import SimpleNamespace
     from app.model_import.mapping import _index, validate_candidate
     from app.v2.import_router import _field_options
-    name = "project_setup.calendar.dates"
+    names = {"project_setup.calendar.dates", "project_setup.calendar.payment_days", "tax.assumptions.rules_by_year"}
     for kind in ("Solar", "Data Center", "Storage"):
-        assert name not in {o["id"] for o in _field_options(SimpleNamespace(project_type=kind, template_source=""))}
-    assert name not in {spec.field_id for spec, *_ in _index()}
-    assert validate_candidate(field_id=name, project_type="Solar", template_source="")[0] is False
+        assert not names & {o["id"] for o in _field_options(SimpleNamespace(project_type=kind, template_source=""))}
+    assert not names & {spec.field_id for spec, *_ in _index()}
+    assert not any(validate_candidate(field_id=n, project_type="Solar", template_source="")[0] for n in names)
 
 
 def test_the_present_dates_are_the_dates_the_run_uses(monkeypatch):

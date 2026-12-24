@@ -144,6 +144,7 @@ def check_balance_sheet(evidence: Mapping[str, Any], *, require_storage_operatin
     f3 = evidence.get("financing_authority") in ("F3_TWO_SENIOR_EXPLICIT_COMMITMENTS_V1", "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1")
     junior = evidence.get("financing_authority") == "F3_SINGLE_SENIOR_JUNIOR_EXPLICIT_V1"
     native_equity = evidence.get("accounting_equity_authority") == STORAGE_EQUITY_AUTHORITY
+    with_days = "payment_days" in evidence or any("receivables" in row or "payables" in row for row in rows)
     for row in rows:
         if any(isinstance(row.get(k), float) and not math.isfinite(row.get(k)) for k in _BS_KEYS):
             return _unavailable(cid, title, "BALANCE_SHEET_NON_FINITE_COMPONENT")  # never skipped as construction
@@ -175,6 +176,11 @@ def check_balance_sheet(evidence: Mapping[str, Any], *, require_storage_operatin
             if not _complete(row, "junior_debt"):
                 return _unavailable(cid, title, "F35_JUNIOR_LIABILITY_MISSING")
             liabilities_equity += row["junior_debt"]
+        if with_days:                          # money still to collect and to pay; a Run that has the method has both on every row
+            if not _complete(row, "receivables", "payables"):
+                return _unavailable(cid, title, "PAYMENT_DAYS_COMPONENTS_MISSING")
+            assets += row["receivables"]
+            liabilities_equity += row["payables"]
         deviations.append(abs(assets - liabilities_equity))
         evaluated += 1
         evaluated_indices.add(row["period_index"])

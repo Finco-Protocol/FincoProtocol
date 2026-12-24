@@ -1085,6 +1085,15 @@ def _collect_financing(inputs, sec) -> None:
     add("senior_rate_schedule.margin_rate", "Senior Margin Rate",
         interest.rate_schedule.margin_rate, "fraction_per_year")
     sculpting = fin.senior_sculpting_config
+    if inputs.payment_days is not None:
+        add("payment_days", "Days Until Revenue Is Collected / Cost Is Paid", [inputs.payment_days.collect, inputs.payment_days.pay], "days")
+    if inputs.tax_rules is not None:
+        from finco_core.inputs.tax_rules import tax_rules_to_dict
+        rules = tax_rules_to_dict(inputs.tax_rules)
+        for row in rules["rows"]:
+            add(f"tax_rules.{row['from_year']}", f"Tax Rules From {row['from_year']}", {k: v for k, v in row.items() if k != "from_year"}, "n/a")
+        add("tax_rules.write_off_pct", "Tax Write-Off By Asset Class", rules["write_off_pct"], "percent_per_year")
+        add("tax_rules.at_the_end", "Tax Value Left At The End", rules["at_the_end"], "n/a")
     add("senior_sculpting_config.enabled", "Senior Sculpting Enabled",
         sculpting.enabled, "bool")
     add("senior_sculpting_config.mode", "Senior Sculpting Mode",
@@ -1092,6 +1101,9 @@ def _collect_financing(inputs, sec) -> None:
     add("senior_sculpting_config.target_dscr_schedule",
         "Senior Sculpting Target DSCR Schedule",
         list(sculpting.target_dscr_schedule), "ratio")
+    if sculpting.cover_by_income is not None:
+        add("senior_sculpting_config.cover_by_income", "Covers of Contract and Market Income",
+            list(sculpting.cover_by_income), "ratio")
     add("senior_sculpting_config.final_repayment_policy",
         "Senior Final Repayment Policy",
         enum_text(sculpting.final_repayment_policy), "n/a")

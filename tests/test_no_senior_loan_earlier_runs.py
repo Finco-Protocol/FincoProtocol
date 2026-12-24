@@ -168,14 +168,19 @@ def test_a_scenario_with_its_own_loan_is_not_held_by_the_base(web):
     assert CODE in refusal("somebody else", record, ws, scenario)                # another user's scenario changes nothing
 
 
-def test_a_repayment_these_routes_would_lose_is_refused(web):
+@pytest.mark.parametrize("saved,words", [
+    ({"bankability_config_json": json.dumps({"version": 1, "repayment": "same_cover_full_term"})}, "same cover until the last date"),
+    ({"bankability_config_json": json.dumps({"version": 1, "bank_prices": {"start_year": 2030, "prices_eur_mwh": [40]}})}, "bank prices"),
+    ({"bankability_config_json": json.dumps({"version": 1, "cover_by_income": {"contract": 1.2, "market": 1.8}})}, "market income"),
+    ({"payment_days": "45/30"}, "revenue is collected"), ({"tax_rules_json": "{}"}, "tax rules by year")])
+def test_a_choice_these_routes_would_lose_is_refused(web, saved, words):
     record = _old_project("solar")
     ws = get_workspace_state(USER, record.project_id)
-    text = json.dumps({"version": 1, "repayment": "same_cover_full_term"})
     save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code,
-                         draft_snapshot={**ws.draft_snapshot, "bankability_config_json": text},
+                         draft_snapshot={**ws.draft_snapshot, **saved},
                          saved_snapshot={}, last_runtime_snapshot={}, last_runtime_summary={}, governance_state={})
-    _refused(web, "/run", record)
+    assert words in refusal(USER, record, get_workspace_state(USER, record.project_id))
+    _refused(web, "/save-run", record)
 
 
 def test_an_ordinary_project_is_calculated_and_stored_there_as_before(web):

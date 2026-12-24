@@ -81,7 +81,8 @@ def build_tax_contract_from_project_inputs(
       before C3B3D1/D2B. Once D2B supplies gross_accrued_interest_keur, TaxPolicy
       determines deductibility (for Generic Solar Reference: FULLY_NON_DEDUCTIBLE → deductible=0).
       This is NOT a "cancellation through fiscal reintegration."
-    * period_adjustments is returned EMPTY.
+    * period_adjustments is returned EMPTY unless the project has days of collection and payment (financial_engine.payment_days)
+      or tax rules by year (financial_engine.tax_rules).
     * Callers that need SHL in the tax input must merge it after this call.
 
     Fail-closed conditions (raises rather than silently computing wrong results):
@@ -337,9 +338,12 @@ def build_tax_contract_from_project_inputs(
         for vintage in tax.opening_tax_loss_vintages
     )
 
+    from financial_engine.payment_days import tax_inputs
+    from financial_engine.tax_rules import adjustments
+    by_rules = adjustments(project_inputs, unlevered=interest_context is FinancingInterestContext.UNLEVERED_ZERO_FINANCING_INTEREST)
     return TaxCalculationInput(
         policy=policy,
         opening_loss_vintages=opening_loss_vintages,
         period_interest=(),
-        period_adjustments=(),
+        **({"period_adjustments": by_rules} | tax_inputs(project_inputs)),
     )

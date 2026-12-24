@@ -13,7 +13,7 @@ import { buildEquityShlSection, type EquitySection } from "../financing/equitySh
  *  longer than a scalar cell may be).  The server accepts only explicitly owned Financing documents there. */
 export const SOLAR_FINANCING_DRAFT_KEY = "debt.financing.solar_layered_draft";
 export const DOCUMENT_CELL_KEYS: readonly string[] = [
-  "debt.bankability.configuration", "debt.valuation.configuration", SOLAR_FINANCING_DRAFT_KEY,
+  "debt.bankability.configuration", "debt.valuation.configuration", SOLAR_FINANCING_DRAFT_KEY, "tax.assumptions.rules_by_year",
 ];
 
 /** Server capability descriptor.  Absent or `available: false` means Save All is gated. */

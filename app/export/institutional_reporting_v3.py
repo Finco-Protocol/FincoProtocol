@@ -242,7 +242,21 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
         low, high = method.get(key), method.get(f"{key}_highest")
         return "" if low == high else f"; by period, lowest shown, highest {high:.4f}"
 
-    rows = _rows(ledger, S, [] if not method else [
+    lender = []
+    if by_income := e.get("cover_by_income"):
+        covers = [p["cover"] for p in by_income["periods"]]
+        lender += [
+            ("Cover of contract income", number(by_income["contract_cover"]), src + ".cover_by_income",
+             "Payment allowed = cash from contracts / its cover + cash from the market / its cover; cost and tax are shared by revenue", None),
+            ("Cover of market income", number(by_income["market_cover"]), src + ".cover_by_income", by_income["method_id"], None),
+            ("The two covers as one, lowest / highest period", f"{min(covers):.4f} / {max(covers):.4f}", src + ".cover_by_income",
+             "Changes with the share of contracts in the revenue of the period", None)]
+    if prices := e.get("bank_prices"):
+        last = prices["start_year"] + len(prices["prices_eur_mwh"]) - 1
+        lender.append((f"Market prices of the bank, {prices['start_year']} to {last} (EUR/MWh)",
+                       ", ".join(f"{p:g}" for p in prices["prices_eur_mwh"]), src + ".bank_prices",
+                       "They size the loan and its payments; cash and returns use the project's own prices", None))
+    rows = _rows(ledger, S, lender) + _rows(ledger, S, [] if not method else [
         ("Repayment method", method.get("method_id"), src + ".repayment_method",
          "The same cover until the last date" if method.get("limit") == "GEARING"
          else "The required cover limits the loan, so the usual repayment is kept", None),

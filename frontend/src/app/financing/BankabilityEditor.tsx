@@ -13,7 +13,7 @@ const FIELD = "debt.bankability.configuration";
 const EDIT_ID = editId("financing", FIELD);
 const KEY_LABEL: Record<string, string> = {
   sizing_mode: "sizing method", lender_case: "lender case", day_count: "day count", targets: "DSCR targets", target_scalar: "DSCR target",
-  repayment: "repayment plan", rates_pct: "period all-in rates", fees: "construction fees", reserve: "reserve policy",
+  repayment: "repayment plan", bank_prices: "bank prices", cover_by_income: "covers by income", rates_pct: "period all-in rates", fees: "construction fees", reserve: "reserve policy",
 };
 
 /** What changed, in words (the review shows this instead of the JSON document; the document itself is what is sent). */
@@ -24,6 +24,59 @@ export function bankabilityChangeSummary(savedText: string, draftText: string): 
   const keys = Array.from(new Set([...Object.keys(saved), ...Object.keys(next)])).filter((k) => k !== "version"
     && JSON.stringify(saved[k]) !== JSON.stringify(next[k]));
   return keys.length ? `Changed: ${Array.from(new Set(keys.map((k) => KEY_LABEL[k] ?? k))).join(", ")}` : "Configuration changed";
+}
+
+/** Market prices of the lender by year, beside the project's own; a column can be pasted from a spreadsheet. */
+function BankPrices({ offered, draft, disabled, set }: {
+  offered: NonNullable<BankabilityView["bank_prices"]>; draft: BankabilityDraft; disabled: boolean; set: (change: Partial<BankabilityDraft>) => void;
+}) {
+  const [percent, setPercent] = useState("90");
+  const expected = new Map(offered.expected);
+  const share = Number(percent);
+  const usable = percent.trim() !== "" && Number.isFinite(share) && share >= 0;
+  function paste(event: ClipboardEvent<HTMLInputElement>, row: number) {
+    const text = event.clipboardData.getData("text");
+    if (!/[\t\n]/.test(text)) return;
+    event.preventDefault();
+    const next = [...draft.bankPrice];
+    text.replace(/\r/g, "").split("\n").filter((line) => line.trim() !== "").forEach((line, n) => {
+      if (row + n < next.length) next[row + n] = (line.split("\t").pop() ?? "").trim();
+    });
+    set({ bankPrice: next });
+  }
+  if (offered.several_contracts && !draft.bankPrices) {
+    return <p className="rx-note" data-bank-prices="several">With several sales contracts the bank uses the prices of the contracts and of the market entered there. Prices of its own are possible with one contract and the market.</p>;
+  }
+  return <>
+    <label className="rcm-field">Market prices for the loan
+      <select data-bank="bank_prices" value={draft.bankPrices ? "own" : ""} onChange={(e) => set({ bankPrices: e.target.value === "own" })}>
+        <option value="">Same as the project</option>
+        <option value="own" disabled={!offered.available}>The bank&apos;s own prices</option>
+      </select></label>
+    {draft.bankPrices && <>
+      <p className="rx-note">These prices set the size of the loan and its payments. Cash and returns are shown with the project&apos;s own prices, on that same loan.</p>
+      <div className="rcm-grid-actions">
+        <label className="rcm-field">Share of the project&apos;s price (%)
+          <input data-bank="bank_price_share" inputMode="decimal" value={percent} onChange={(e) => setPercent(e.target.value)} /></label>
+        <button type="button" className="rx-button rx-button-secondary" data-bank-fill="prices" disabled={disabled || !usable || !expected.size}
+          onClick={() => set({ bankPrice: draft.bankPrice.map((old, i) => {
+            const price = expected.get(draft.bankPriceStart + i);
+            return price === undefined ? old : String(Number((price * share / 100).toFixed(4)));
+          }) })}>Fill from the project&apos;s prices</button>
+      </div>
+      <div className="rcm-scroll" tabIndex={0} role="region" aria-label="Bank prices by year (scrolls)">
+        <table className="rcm-table" data-bank-prices="table">
+          <thead><tr><th scope="col" className="rcm-sticky">Year</th><th scope="col">Project (EUR/MWh)</th><th scope="col">Bank (EUR/MWh)</th></tr></thead>
+          <tbody>{draft.bankPrice.map((value, i) => {
+            const year = draft.bankPriceStart + i, own = expected.get(year);
+            return <tr key={year}><th scope="row" className="rcm-sticky">{year}</th><td>{own === undefined ? "—" : own.toFixed(2)}</td>
+              <td><input aria-label={`Bank price ${year}`} data-bank-price={year} inputMode="decimal" value={value} disabled={disabled}
+                onChange={(e) => set({ bankPrice: draft.bankPrice.map((old, n) => (n === i ? e.target.value : old)) })} onPaste={(e) => paste(e, i)} /></td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </>}
+  </>;
 }
 
 /** Typed editor for the canonical bankability configuration (sizing, lender case, rates, DSCR targets, fees, reserve).
@@ -159,6 +212,8 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
               </select></label>
             : <p className="rx-note">Renewable production-yield cases do not apply to this project.</p>}
         </div>
+        {view.bank_prices && <BankPrices offered={view.bank_prices} draft={draft} disabled={disabled}
+          set={(change) => { touched.current = true; setDraft((d) => ({ ...d, ...change })); }} />}
         <p className="rx-note">Lender sizing does not replace the operating production case. Requested gearing is a cap, not funded debt. Frozen schedules and minimum-DSCR mode are not executable here.</p>
         <p className="rx-note"><Say>Repayment profile follows this saved sizing selection: DSCR sculpting with gearing cap, or level principal. There is no independent facility repayment override here. Inherit preserves the existing strategy; Save does not Run.</Say></p>
       </fieldset>
@@ -196,11 +251,21 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
               <option value="inherit">Existing target authority (no override)</option>
               <option value="scalar">Single target for all periods</option>
               <option value="periods">Period-specific targets</option>
+              {view.cover_by_income && <option value="income" disabled={!view.cover_by_income.available}>One for contract income, one for market income</option>}
             </select></label>
           <label className="rcm-field">Single target (x)
             <input data-bank="target_scalar" inputMode="decimal" value={draft.targetScalar} disabled={disabled || draft.targetsMode !== "scalar"} onChange={(e) => set("targetScalar", e.target.value)} />
           </label>
         </div>
+        {draft.targetsMode === "income" && <>
+          <div className="rcm-grid2">
+            <label className="rcm-field">Cover of contract income (x)
+              <input data-bank="cover_contract" inputMode="decimal" value={draft.coverContract} onChange={(e) => set("coverContract", e.target.value)} /></label>
+            <label className="rcm-field">Cover of market income (x)
+              <input data-bank="cover_market" inputMode="decimal" value={draft.coverMarket} onChange={(e) => set("coverMarket", e.target.value)} /></label>
+          </div>
+          <p className="rx-note">The payment of a period is the cash from contracts divided by its cover, plus the cash from the market divided by its cover. Operating cost and tax are shared by revenue. A period without cash carries no payment.</p>
+        </>}
         <div className="rcm-grid-actions">
           <button type="button" className="rx-button rx-button-secondary" disabled={disabled || !periodMode} data-bank-fill="targets" onClick={() => { const v = window.prompt("Set every period's target DSCR (x) to:", draft.targets[0] ?? ""); if (v !== null) fill("targets", v.trim()); }}>Set all targets…</button>
           <button type="button" className="rx-button rx-button-secondary" disabled={disabled || !rateMode} data-bank-fill="rates" onClick={() => { const v = window.prompt("Set every period's all-in rate (%) to:", draft.rates[0] ?? ""); if (v !== null) fill("rates", v.trim()); }}>Set all rates…</button>

@@ -96,6 +96,26 @@ def return_dates_table(dated):
     return table
 
 
+#: The bridge of a Run with tax rules by year, in the order in which it is calculated.
+TAX_RULE_LINES = (
+    ("ebitda_keur", "Income less running costs"),
+    ("depreciation_keur", "Tax depreciation"),
+    ("bank_interest_keur", "Interest of the bank loan"),
+    ("owner_interest_keur", "Interest of the owners' loan"),
+    ("above_rate_keur", "Added back: above the highest rate allowed"),
+    ("above_ratio_keur", "Added back: loan too large against paid-in capital"),
+    ("above_limit_keur", "Added back: above the yearly interest limit"),
+    ("earlier_interest_used_keur", "Interest of earlier years used"),
+    ("profit_before_losses_keur", "Taxable profit before losses"),
+    ("loss_used_keur", "Earlier losses used"),
+    ("taxable_profit_keur", "Taxable profit"),
+    ("tax_keur", "Profit tax"),
+    ("interest_limit_keur", "Yearly interest limit"),
+    ("earlier_interest_left_keur", "Interest left for later years"),
+    ("earlier_interest_lapsed_keur", "Interest that can no longer be used"),
+    ("loss_closing_keur", "Losses left for later years"),
+    ("loss_lapsed_keur", "Losses that were too old to use"),
+)
 TERMINAL_CASH_LINES = (
     ("opening_cash_keur", "Opening cash"), ("cash_needed_keur", "Needed for coming payments"), ("cash_kept_keur", "Kept"),
     ("cash_released_keur", "Released"), ("payment_keur", "Payment"), ("closing_cash_keur", "Closing cash"),

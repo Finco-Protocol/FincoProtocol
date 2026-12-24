@@ -1743,6 +1743,10 @@ class ProjectInputs:
     # Developer Economics V1: separate developer ledger. None/disabled = neutral
     # no-op (no project use, no fabricated fee, bit-exact existing outputs).
     development_economics: "DevelopmentEconomicsInput | None" = None
+    # Days until revenue is collected and operating cost is paid. None = in the period itself (every existing project).
+    payment_days: "PaymentDays | None" = None
+    # Tax rules typed by the user for each year. None = the project's own single rate and limits (every existing project).
+    tax_rules: "TaxRules | None" = None
 
     def __post_init__(self) -> None:
         from finco_core.inputs.distribution_accounting_policy import (
@@ -1898,6 +1902,16 @@ def hash_inputs_for_cache(inputs: "ProjectInputs") -> tuple:
         # Developer Economics V1: absent and disabled are the same neutral None.
         _development_economics_cache_key(inputs.development_economics),
     )
+    # Later methods: a key only when the project asks for them, so every other key is unchanged.
+    if inputs.payment_days is not None:
+        legacy_key = legacy_key + (("PAYMENT_DAYS", inputs.payment_days.collect, inputs.payment_days.pay),)
+    if inputs.tax_rules is not None:
+        legacy_key = legacy_key + (("TAX_RULES", inputs.tax_rules),)
+    if inputs.financing.senior_sculpting_config.cover_by_income is not None:
+        legacy_key = legacy_key + (("COVER_BY_INCOME", *inputs.financing.senior_sculpting_config.cover_by_income),)
+    if inputs.financing.debt_sizing_case.merchant_prices_by_calendar_year_eur_mwh:
+        case = inputs.financing.debt_sizing_case
+        legacy_key = legacy_key + (("BANK_PRICES", case.merchant_price_calendar_start_year, case.merchant_prices_by_calendar_year_eur_mwh),)
     # RC-7B: a quarterly timeline is a different economic calculation. Released
     # six-month keys are unchanged (no suffix); quarterly keys carry frequency and
     # the complete policy so a 3/3 result can never be served for a 6/6 request.

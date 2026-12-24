@@ -262,6 +262,8 @@ def build_senior_debt_contract_from_project_inputs(
         )
 
     # --- DSCR targets ---
+    if sculpting.cover_by_income is not None:            # only the calculation that resolves it may size a loan with it
+        raise ValueError("COVER_BY_INCOME_NOT_RESOLVED: the covers of contract and market income are not worked out per period")
     dscr_targets: tuple[PeriodDscrTarget, ...] = ()
     if sculpting.target_dscr_schedule:
         if len(sculpting.target_dscr_schedule) < tenor_periods:

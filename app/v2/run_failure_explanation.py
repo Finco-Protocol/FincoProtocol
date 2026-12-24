@@ -19,6 +19,7 @@ _DEBT = ("Senior debt · capital stack", "tab-debt")
 _SETUP = ("Project setup · horizon and construction timing", "tab-project-setup")
 _REVENUE = ("Revenue · PPA contracts", "tab-revenue")
 _INVESTOR = ("Investor · shareholder-loan terms", "tab-investor")
+_TAX = ("Tax · rules by year", "tab-tax")
 _RECENT = ("Inputs you changed most recently", "tab-project-setup")
 
 # (token, kind, (section label, tab id), explanation, recovery). Order matters: first match wins.
@@ -60,6 +61,45 @@ _RULES = (
      "Choose the usual repayment in Bankability, section D, then Run again."),
     ("FULL_TERM_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "Repayment with the same cover until the last date is chosen, and it is not available now.",
      "Choose the usual repayment in Bankability, section D, then Run again."),
+    ("COVER_BY_INCOME_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "One cover for contract income and another for market income are chosen, and that is not available now.",
+     "Enter one cover in Bankability, section D, then Run again."),
+    ("COVER_BY_INCOME_FULL_TERM", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "Two covers cannot be used together with repayment with the same cover until the last date.",
+     "Choose the usual repayment or enter one cover in Bankability, section D, then Run again."),
+    ("COVER_BY_INCOME_NEGATIVE_INCOME", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "In one period the contracts take more than the market sale brings, so market income (or contract income) is below zero. "
+     "How a cover applies to such income is not agreed.",
+     "Enter one cover in Bankability, section D, or review the contract prices, then Run again."),
+    ("COVER_BY_INCOME_", "FAIL_CLOSED_REFUSAL", _DEBT, "The covers of contract and market income cannot be used with this loan or these sales.",
+     "Enter one cover in Bankability, section D, then Run again."),
+    ("TAX_RULES_CLOSED", "FAIL_CLOSED_REFUSAL", _TAX, "The project has tax rules by year, and they are not available now.",
+     "Remove them on the Tax page, then Run again."),
+    ("TAX_RULES_YEAR_MISSING", "FAIL_CLOSED_REFUSAL", _TAX, "There is no rule for the first years of this project. The model does not guess one.",
+     "Add a row on the Tax page that starts in the first year of operation or earlier, then Run again."),
+    ("TAX_RULES_ASSET_CLASS_MISSING", "FAIL_CLOSED_REFUSAL", _TAX, "The tax write-off is entered for some kinds of cost and missing for others.",
+     "Enter it for every kind of cost on the Tax page, 0 for one that is never written off, then Run again."),
+    ("TAX_RULES_PROJECT_RATE", "FAIL_CLOSED_REFUSAL", _TAX, "The project's own tax rate is 0 %, and rules by year need it above 0 %.",
+     "Enter the usual tax rate on the Tax page, then Run again. The rules by year decide the tax, not this rate."),
+    ("TAX_RULES_WITH_OTHER_METHOD", "FAIL_CLOSED_REFUSAL", _TAX, "Tax rules by year cannot yet be used together with another choice of this project.",
+     "Remove the rules by year on the Tax page, or return the other choice (payment days, cover, shareholder loan interest, interest limit) to the usual one, then Run again."),
+    ("TAX_RULES_", "FAIL_CLOSED_REFUSAL", _TAX, "No loan and tax that agree with these rules were found. The model does not show an approximate result.",
+     "Review the rules by year on the Tax page, then Run again."),
+    ("PAYMENT_DAYS_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "The project has days until revenue is collected and costs are paid, and that is not available now.",
+     "Set both to 0 on the construction plan, then Run again."),
+    ("PAYMENT_DAYS_CASH_SHORT", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "Revenue is collected too late to pay costs, tax and the loan in one period. The model does not add money that nobody has agreed to pay in.",
+     "Shorten the days until collection, lengthen the days until payment, or lower the loan, then Run again."),
+    ("PAYMENT_DAYS_NO_LOAN", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "So much revenue of the first loan periods is collected later that the cash does not reach the interest, so no loan can be set.",
+     "Shorten the days until collection, then Run again."),
+    ("PAYMENT_DAYS_END_NOT_COVERED", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "After the last day of operation some bills are due before enough money is collected. Nobody has agreed to bridge them.",
+     "Shorten the days until payment, then Run again."),
+    ("PAYMENT_DAYS_BANK_CASH", "FAIL_CLOSED_REFUSAL", _DEBT,
+     "In one period the lender's case and the project's own case collect such different amounts later that the loan cannot be worked out.",
+     "Shorten the days until collection, or enter bank prices closer to the project's, then Run again."),
+    ("PAYMENT_DAYS_", "FAIL_CLOSED_REFUSAL", _DEBT, "The days until collection and payment cannot be used with the other choices of this project.",
+     "Set both to 0 on the construction plan, then Run again."),
     ("FULL_TERM_NO_LOAN", "FAIL_CLOSED_REFUSAL", _DEBT, "The gearing limit leaves no loan, so there is nothing to repay until a last date.",
      "Choose the usual repayment in Bankability, section D, then Run again."),
     ("FULL_TERM_", "FAIL_CLOSED_REFUSAL", _DEBT,

@@ -40,7 +40,7 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from fastapi import HTTPException
 
@@ -73,7 +73,7 @@ EXCLUDED_FIELDS = frozenset({"debt.financing.instruments", "debt.equity_shl.conf
 
 
 #: B1: whole-document Financing cells. They travel as ``document_cells`` and are compared with the stored text before any write.
-DOCUMENT_FIELDS = frozenset({"debt.bankability.configuration", "debt.valuation.configuration"})
+DOCUMENT_FIELDS = frozenset({"debt.bankability.configuration", "debt.valuation.configuration", "tax.assumptions.rules_by_year"})
 
 
 class SaveAllError(ValueError):
@@ -449,7 +449,13 @@ def _checked_before_the_lock(project_record: Any, data: SaveAllInput) -> tuple[A
     return parsed_lines, documents, solar_text, equity_config, counts
 
 
-def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAllResult:
+def try_save_all(*, project_record: Any, user_id: str, data: SaveAllInput, read: Callable[[str], Any]) -> Any:
+    """What ``read`` finds in the project as this Save would leave it. The Save goes through every step and check and is then taken back
+    in every case: no value, version, request record or freshness mark is stored. ``read`` gets the version the Save would have made."""
+    return save_all(project_record=project_record, user_id=user_id, data=data, read_and_undo=read)
+
+
+def save_all(*, project_record: Any, user_id: str, data: SaveAllInput, read_and_undo: Optional[Callable[[str], Any]] = None) -> Any:
     """Apply every submitted section atomically.  Raises on ANY failure with nothing persisted.
 
     A request that was stored before is answered from its record first: what it stored does not depend on switches, versions or
@@ -726,6 +732,11 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
                 check_owner_terms_in_tx(cur, owner=user_id, project_id=project_id, scenarios=let_go)
         parts.stop_if_refused()
         new_hash = finalize_identity_in_tx(cur, user_id, project_id, ws_row)               # ONE final identity
+        if read_and_undo is not None:
+            with _on_this_connection(conn):
+                found = read_and_undo(new_hash)
+            conn.execute("ROLLBACK")
+            return found
         cur.execute(
             "INSERT INTO save_all_requests (user_id, project_id, request_id, body_sha256, outcome_json, created_at) VALUES (?,?,?,?,?,?)",
             (user_id, project_id, data.request_id, body_sha,
@@ -747,4 +758,4 @@ def save_all(*, project_record: Any, user_id: str, data: SaveAllInput) -> SaveAl
 
 __all__ = ["MAX_ITEMS", "MAX_CELLS", "MAX_CONTRACTS_BYTES", "MAX_PROFILE_BYTES", "SaveAllError", "SaveAllInvalid", "SaveAllProfileNotEnabled",
            "SaveAllRequestIdReused", "SaveAllEquityShlStale", "SaveAllInput", "SaveAllResult", "profile_enabled", "recorded_outcome",
-           "save_all"]
+           "save_all", "try_save_all"]

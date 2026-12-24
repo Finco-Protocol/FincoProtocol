@@ -188,10 +188,15 @@ def _resolve_bs_period_totals(period: Mapping[str, Any]) -> tuple[Optional[float
         if pv is None:
             return None, None
         prefunding = pv
-    total_assets = (vals["net_fixed_assets_keur"] + vals["cash_keur"] + vals["dsra_balance_keur"]
+    open_items = {}
+    for k in ("receivables_keur", "payables_keur"):       # only a Run with days until collection and payment has them
+        if k in period and (v := _finite_num(period[k])) is None:
+            return None, None
+        open_items[k] = _finite_num(period[k]) if k in period else 0.0
+    total_assets = (open_items["receivables_keur"] + vals["net_fixed_assets_keur"] + vals["cash_keur"] + vals["dsra_balance_keur"]
                     + vals["distribution_account_keur"] + cit_asset + prefunding)
     total_le = (
-        vals["senior_balance_keur"]
+        vals["senior_balance_keur"] + open_items["payables_keur"]
         + vals["shl_balance_keur"]
         + vals["share_capital_keur"]
         + vals["share_premium_keur"]
@@ -324,6 +329,14 @@ FS_BS_ROW_DEFS: List[tuple] = [
     ("total_liabilities_equity_keur",  "Total Liabilities + Equity", True,  True),
     ("balance_check_keur",             "Balance Check",              False, True),
 ]
+
+
+def balance_sheet_row_defs(periods: Optional[List[Dict]]) -> List[tuple]:
+    """The lines of a balance sheet; money still to collect and to pay only for a Run that has them."""
+    if not any("receivables_keur" in p for p in periods or ()):
+        return FS_BS_ROW_DEFS
+    extra = {"cash_keur": ("receivables_keur", "Still to Collect", False, True), "net_cit_payable_keur": ("payables_keur", "Still to Pay", False, True)}
+    return [row for d in FS_BS_ROW_DEFS for row in ((d, extra[d[0]]) if d[0] in extra else (d,))]
 
 
 def _year_from_label(label: str) -> Optional[str]:
@@ -585,7 +598,7 @@ def build_runtime_projection_bundle(
         origin=_origin,
     )
     _pnl_rows    = project_rows(FS_PNL_ROW_DEFS, pnl_periods)
-    _bs_rows     = project_rows(FS_BS_ROW_DEFS, bs_periods)
+    _bs_rows     = project_rows(balance_sheet_row_defs(bs_periods), bs_periods)
     _pf_cf_rows  = project_rows(FS_PF_CF_ROW_DEFS, pf_cf_periods)
     _pnl_labels    = project_period_labels(pnl_periods)
     _bs_labels     = project_period_labels(bs_periods)

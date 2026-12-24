@@ -592,6 +592,15 @@ def run_clean_production(
     if full_term and not calculation_methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
         from app.workbook.bankability_config import FULL_TERM_CLOSED
         raise CleanProductionRunUnavailable(reason_code="FULL_TERM_CLOSED", detail=FULL_TERM_CLOSED)
+    if effective_inputs.financing.senior_sculpting_config.cover_by_income is not None and not calculation_methods.COVER_BY_INCOME_ACTIVATION_ENABLED:
+        from app.workbook.bankability_config import CLOSED
+        raise CleanProductionRunUnavailable(reason_code="COVER_BY_INCOME_CLOSED", detail=CLOSED["cover_by_income"])
+    if effective_inputs.payment_days is not None and not calculation_methods.PAYMENT_DAYS_ACTIVATION_ENABLED:
+        from app.workbook import payment_days
+        raise CleanProductionRunUnavailable(reason_code=payment_days.CLOSED, detail=payment_days.CLOSED_MESSAGE)
+    if effective_inputs.tax_rules is not None and not calculation_methods.TAX_RULES_BY_YEAR_ACTIVATION_ENABLED:
+        from app.workbook import tax_rules
+        raise CleanProductionRunUnavailable(reason_code=tax_rules.CLOSED, detail=tax_rules.CLOSED_MESSAGE)
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
@@ -604,6 +613,17 @@ def run_clean_production(
                 raise_if_stopped()                      # only an abandoned analysis; a Run that will be stored never has a mark
                 return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
 
+            from financial_engine import payment_days as days_method, tax_rules as rules_method
+            for method in (rules_method, days_method):      # with the inputs as chosen: the steps below replace some of them
+                method.require_supported(effective_inputs, kept_cash=terminal_cash is not None)
+            from financial_engine.financing.cover_by_income import with_cover_by_income
+            effective_inputs, covers = with_cover_by_income(effective_inputs)
+            if effective_inputs.payment_days is not None:
+                from financial_engine.payment_days import with_the_banks_days
+                one_run = with_the_banks_days(one_run, kept_cash=terminal_cash is not None)
+            if effective_inputs.tax_rules is not None:
+                from financial_engine.tax_rules import with_tax_rules
+                one_run = with_tax_rules(one_run, kept_cash=terminal_cash is not None)
             calculate = run_full_term if full_term else run_with_generic_financing_policy
             g2c, effective_inputs, policy_evidence, *repayment = _memoised_policy_run(
                 effective_inputs,
@@ -612,6 +632,9 @@ def run_clean_production(
                 **methods,
                 **({"full_term": FULL_TERM_METHOD_ID} if full_term else {}),
             )
+            if effective_inputs.payment_days is not None:
+                from financial_engine.payment_days import require_enough_cash
+                require_enough_cash(g2c)
             if return_dates is not None:      # reads the finished result; amounts, debt and owners' returns do not change
                 from financial_engine.dated_returns import with_return_dates
                 g2c = with_return_dates(g2c, project_inputs=effective_inputs, policy=return_dates)
@@ -676,6 +699,15 @@ def run_clean_production(
         metadata["return_dates_method"] = return_dates.method_id
     if repayment:
         metadata["loan_repayment"] = repayment[0].as_dict()
+    if covers is not None:
+        metadata["cover_by_income"] = covers.as_dict()
+    if (days := getattr(g2c, "payment_days", None)) is not None:
+        metadata["payment_days"] = {
+            "method_id": days.method_id, "collect_days": days.collect, "pay_days": days.pay, "settlement_keur": days.settlement_keur,
+            "settlement_date": days.settlement_date.isoformat() if days.settlement_date else None}
+    if (by_year := getattr(g2c, "tax_rules", None)) is not None:
+        import dataclasses
+        metadata["tax_rules"] = dataclasses.asdict(by_year)
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         EXACT_DATES_VERSION,

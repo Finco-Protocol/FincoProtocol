@@ -152,4 +152,11 @@ async def react_construction_timing(request: Request, project: str = "", start: 
     exact = _exact_dates(ws, record, saved_cod, saved_months)
     if exact is not None:                      # absent while exact dates are closed
         payload["exact_dates"] = exact
+    from app.workbook import payment_days
+    try:
+        days = payment_days.choice(ws.draft_snapshot or {}, project_type=record.project_type or (ws.draft_snapshot or {}).get("project_type"))
+    except ValueError:
+        days = None
+    if days is not None:                       # absent while the method is closed and the project does not carry it
+        payload["payment_days"] = days
     return _json(payload)

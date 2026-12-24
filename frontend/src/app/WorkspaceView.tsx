@@ -50,6 +50,7 @@ import { RevenueCurvesEditor } from "./revenue/RevenueCurvesEditor";
 import { ScenarioWorkspace } from "./workflow/ScenarioWorkspace";
 import { SheetFieldsEditor } from "./workflow/SheetFieldsEditor";
 import { InterestTaxEditor } from "./tax/InterestTaxEditor";
+import { TaxRules } from "./tax/TaxRules";
 import { WorkflowBar } from "./workflow/WorkflowBar";
 import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from "./workflow/workflowShared";
 import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type SheetFieldsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
@@ -733,6 +734,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
                   {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} rateRows={taxRows} /></div>}
+                  <div hidden={!on("tax")} data-search-page="tax"><TaxRules key={project} project={project} reloadKey={dataVersion} /></div>
                   {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
                     <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}
@@ -925,7 +927,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
             workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy || readFailed} reconciliationBlocked={runRefresh !== "idle"}
-            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
+            financingRunBlock={workspace.financing_run_block} trial={workspace.trial} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
             {extensions?.renderChanges?.(extensionContext)}

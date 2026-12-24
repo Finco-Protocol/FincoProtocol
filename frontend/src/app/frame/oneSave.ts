@@ -28,7 +28,7 @@ async function only<T>(hash: string | null, task: () => Promise<T>): Promise<T> 
   try { return await task(); } finally { stored = before; }
 }
 
-export type JointResult = StepResult & { problems?: ServerProblem[]; reload?: boolean };
+export type JointResult = StepResult & { problems?: ServerProblem[]; reload?: boolean; /** Said to every part instead of "another part has to be corrected". */ kept?: string };
 
 /** The name the server uses for the document of an editor; null when the editor cannot join and keeps its own Save. */
 export function documentOf(writerKey: string): string | null {
@@ -168,7 +168,7 @@ export function saveTogether(writers: readonly Joinable[], labels: readonly stri
         await answer(async ({ part }) => {
           const mine = named.find((p) => p.document === documentOf(part.key));
           if (mine) return refusal(part, mine.code, mine.message, mine.reload, mine.detail);
-          return outcome.reload ? refusal(part, "PROJECT_CHANGED", CHANGED, true) : refusal(part, "NOTHING_SAVED", HELD, false);
+          return outcome.reload ? refusal(part, "PROJECT_CHANGED", CHANGED, true) : refusal(part, "NOTHING_SAVED", outcome.kept ?? HELD, false);
         });
         const problems = named.map((p) => {
           const own = writers.find((w) => documentOf(w.key) === p.document);

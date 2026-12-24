@@ -29,6 +29,8 @@ ASSUMPTIONS = (
     "A shareholder loan that is short on its repayment date is repaid from later cash before anything is paid to equity, without interest after that date.",
     "Loan interest is deducted from tax in the period in which it is due, also when it is paid late or not at all.",
     "Cover (DSCR) is the cash of the period divided by what is due in it, whether or not it was paid.",
+    "Loan life cover (LLCR) uses the discount rate and method of the Run, from the first loan period to the last payment date.",
+    "Income statement and balance sheet are not shown for a changed case: how late amounts are booked is not agreed.",
 )
 
 

@@ -352,6 +352,9 @@ async def react_workspace_shell(request: Request, project: str):
             "bank_case_readiness": _workspace_r04_bank_readiness(context.workspace, owner),
             "financing_run_block": _solar_draft_run_block(context),
         }
+        from app.v2 import react_trial
+        if save_all_reason is None and react_trial.available(record):      # absent while the method is closed
+            payload["trial"] = {"url": react_trial.URL, "csrf_token": _issue_csrf_token(request, project, purpose=react_trial.CSRF_PURPOSE)}
         if context.runtime_result is not None and context.freshness.state.value != "NOT_RUN":
             from app.v2.output_workspace_projection import build_output_workspace_safe
 

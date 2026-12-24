@@ -40,6 +40,8 @@ _SENTENCES = {
     "AGREED_LOAN_CALENDAR_NOT_SUPPORTED": "This analysis covers projects with half-year periods only.",
     "AGREED_LOAN_DIVIDEND_LIMIT_NOT_SUPPORTED": "This Run limits dividends by accounting profit. The analysis does not cover that yet.",
     "AGREED_LOAN_CASH_INTEREST_NOT_SUPPORTED": "This Run earns interest on cash. The analysis does not cover that yet.",
+    "AGREED_LOAN_PAYMENT_DAYS_NOT_SUPPORTED": "This Run collects revenue and pays cost some days later. The analysis does not cover that yet.",
+    "AGREED_LOAN_TAX_RULES_NOT_SUPPORTED": "This Run follows tax rules by year. The analysis does not cover that yet.",
     "AGREED_LOAN_KEPT_CASH_NOT_SUPPORTED": "This Run keeps cash for coming payments. The analysis does not cover that yet.",
     "AGREED_LOAN_JUNIOR_NOT_SUPPORTED": "This Run has a junior loan. The analysis does not cover that yet.",
     "AGREED_LOAN_RESERVE_FACILITY_NOT_SUPPORTED": "This Run uses a reserve facility instead of a cash reserve. The analysis does not cover that yet.",
@@ -69,6 +71,54 @@ def parse_levels(raw: str, driver: str) -> tuple[float, ...]:
     return levels
 
 
+def changed_contracts(raw: str, driver: str, factor: float) -> str:
+    """The same sales contracts with other prices: dates, shares, quantities, indexation and rounding stay as signed.
+
+    The price of a contract for difference is a contract price; what the market pays for the same power is the price of its market stream.
+    """
+    book = json.loads(raw)
+    if book.get("version") == 3:
+        raise AgreedLoanRefusal("AGREED_LOAN_CONTRACT_PRODUCTS_NOT_SUPPORTED",
+                                "This project also sells products other than power. A change of prices is not available for it yet.")
+    kinds = {"price": ("ppa", "cfd", "merchant"), "contract_price": ("ppa", "cfd"), "market_price": ("merchant",)}[driver]
+    changed = [row for row in book["streams"] if row["type"] in kinds]
+    if not changed:
+        raise AgreedLoanRefusal("AGREED_LOAN_NO_EFFECT", "This project does not use what you changed, so nothing is different.")
+    for row in changed:
+        for priced in (row, *row.get("price_curve", ())):
+            priced["price_eur_mwh"] *= factor
+    from app.workbook.revenue_multistream import canonical_json
+    return canonical_json(json.dumps(book, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+
+def loan_life_cover(clean_run: Any, cfads_by_period: Mapping[int, float] | None = None) -> tuple[float | None, str | None]:
+    """(LLCR, why there is none) from the start of the first period in which the loan is owed until its last payment is due.
+
+    The method, discount rate and dates are those of the Run (``calculate_loan_life_coverage``); only the cash of the periods is another.
+    At that first date nothing can be late yet, so the balance is the agreed loan in every case.
+    """
+    from financial_engine.valuation.loan_life import LoanLifeStatus, calculate_loan_life_coverage
+    from app.run_integrity.senior_debt_evidence import build_from_clean_run
+    from finco_core.inputs.valuation import CoverageCfadsCase
+
+    run = clean_run.g2c_result
+    model, coverage = run.financing_result.project_model_result, clean_run.project_inputs.valuation.coverage
+    if coverage is not None and coverage.cfads_case is not None and coverage.cfads_case is not CoverageCfadsCase.BASE:
+        return None, "LLCR of this Run uses the cash of the bank's case, which this analysis does not change."
+    if len(facilities := getattr(run.financing_result, "facility_schedules", None) or ()) > 1:
+        return None, f"LLCR is not defined for {len(facilities)} loans together."
+    if cfads_by_period is not None and model.tax_and_cfads is not None:
+        old = model.tax_and_cfads
+        model = replace(model, tax_and_cfads=replace(old, cfads_keur=tuple(
+            cfads_by_period.get(i, v) for i, v in zip(old.period_indices, old.cfads_keur))))
+    found = calculate_loan_life_coverage(model, coverage, build_from_clean_run(clean_run),
+                                         run.return_summary.terminal.senior)
+    if found.status is LoanLifeStatus.OK:
+        return found.actual_repayment.ratio, None
+    return None, {LoanLifeStatus.NOT_CONFIGURED: "No discount rate for LLCR is set in this Run.",
+                  LoanLifeStatus.NOT_APPLICABLE_NO_SENIOR: "There is no loan."}.get(found.status, "LLCR is not available for this Run.")
+
+
 def changed_inputs(inputs: Any, driver: str, level: float) -> Any:
     """The Run's inputs with one change, in every form in which a project can hold a price or a cost.
 
@@ -84,8 +134,7 @@ def changed_inputs(inputs: Any, driver: str, level: float) -> Any:
                     annual_overrides=tuple((y, a * factor) for y, a in o.annual_overrides)) for o in inputs.opex))
     revenue = inputs.revenue
     if getattr(revenue, "multistream_config_json", ""):
-        raise AgreedLoanRefusal("AGREED_LOAN_CONTRACT_PRICES_NOT_SUPPORTED",
-                                "This project has several sales contracts. A change of all prices at once is not available for it yet.")
+        return replace(inputs, revenue=replace(revenue, multistream_config_json=changed_contracts(revenue.multistream_config_json, driver, factor)))
     scaled = lambda values: tuple(v * factor for v in values)                                         # noqa: E731
     changes: dict[str, Any] = {}
     if driver in ("price", "contract_price"):
@@ -130,7 +179,7 @@ def require_same_run(stored_evidence: Mapping[str, Any], stored_facilities: Any,
 
 # ── Worker ────────────────────────────────────────────────────────────────────
 
-def _case_json(case: Any, driver: str, level: float) -> dict[str, Any]:
+def _case_json(case: Any, driver: str, level: float, llcr: float | None = None) -> dict[str, Any]:
     day = lambda d: None if d is None else d.isoformat()                                             # noqa: E731
     owners = {o.period_index: o for o in case.owners if not o.is_construction}
     operating = {row[0]: row for row in case.operating}
@@ -138,7 +187,7 @@ def _case_json(case: Any, driver: str, level: float) -> dict[str, Any]:
         "status": "OK", "driver": driver, "level": level, "outcome": case.outcome.value, "complete": case.is_complete,
         "problems": list(case.problems),
         "summary": {
-            "min_dscr": case.min_dscr, "min_dscr_date": day(case.min_dscr_date), "average_dscr": case.average_dscr,
+            "min_dscr": case.min_dscr, "min_dscr_date": day(case.min_dscr_date), "average_dscr": case.average_dscr, "llcr": llcr,
             "first_unpaid_date": day(case.first_unpaid_date), "highest_overdue_keur": case.highest_overdue_keur,
             "overdue_at_last_due_date_keur": case.overdue_at_last_due_date_keur, "overdue_at_end_keur": case.overdue_at_end_keur,
             "reserve_used_keur": case.reserve_used_keur, "operating_shortfall_at_end_keur": case.operating_shortfall_at_end_keur,
@@ -196,13 +245,15 @@ def run_agreed_loan_cases(project_type: str, inputs: Any, stored_evidence: Mappi
             zero = run_agreed_loan_case(run, own)
             proof = require_run_reproduced(zero, run)
             facilities = facilities_of_run(run)
+            no_llcr = loan_life_cover(clean)[1]
             cases = []
             for level in levels:
                 try:
                     case = zero if level == 0.0 else run_agreed_loan_case(run, own, changed_inputs=changed_inputs(own, driver, level))
                     if level != 0.0 and [r[:4] for r in case.operating] == [r[:4] for r in zero.operating]:
                         raise AgreedLoanRefusal("AGREED_LOAN_NO_EFFECT", "This project does not use what you changed, so nothing is different.")
-                    cases.append(_case_json(case, driver, level))
+                    cover = None if no_llcr else loan_life_cover(clean, {r.period_index: r.cfads_keur for r in case.rows})[0]
+                    cases.append(_case_json(case, driver, level, cover))
                 except Exception as exc:  # noqa: BLE001 - one case that cannot be calculated does not remove the others
                     code, message = _sentence(exc)
                     cases.append({"status": "FAILED", "driver": driver, "level": level, "code": code, "message": message})
@@ -221,7 +272,7 @@ def run_agreed_loan_cases(project_type: str, inputs: Any, stored_evidence: Mappi
                 {"period": i, "date": ends[i], "interest_keur": a, "principal_keur": b}
                 for i, a, b in zip(f.period_indices, f.interest_due_keur, f.principal_due_keur)]} for f in facilities],
         },
-        "payout_limit_dscr": zero.payout_limit_dscr, "default_interest_rate": zero.default_interest_rate, "method": zero.method_id,
+        "no_llcr": no_llcr, "payout_limit_dscr": zero.payout_limit_dscr, "default_interest_rate": zero.default_interest_rate, "method": zero.method_id,
         "largest_difference_from_run": max(proof.values()), "cases": cases,
     }
 
@@ -277,8 +328,8 @@ def has_loan_record(entry: Any) -> bool:
     return bool((evidence.get("senior_debt") or {}).get("periods") and evidence.get("digest"))
 
 
-def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
-    """The engine inputs of the Run, built in the order in which the Run builds them (``app/v2/router.py``, steps 7 to 10)."""
+def inputs_as_a_run(record: Any, owner: str, pis: Any, scenario_id: str | None, scenario_name: str | None, run_key: str | None = None) -> Any:
+    """The engine inputs that a Run would build from these saved values, in the same order (``app/v2/router.py``, steps 7 to 10)."""
     from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
     from app.persistence.projects_repository import get_reference_by_template_source
     from app.persistence.scenarios_repository import get_scenario
@@ -292,13 +343,10 @@ def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
     from app.workbook.scenario_override_authority import resolve_effective_scenario_inputs
     from app.workbook.service import WorkbookService
 
-    if not inputs_are_kept(ws, owner, entry):
-        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
-    pis = WorkbookService.build_draft_input_set_from_workspace(_as_run(ws, entry))
     pi = WorkbookService.to_projectinputs(pis)
     scenario = None
-    if entry.last_runtime_scenario_id:
-        scenario = get_scenario(scenario_id=entry.last_runtime_scenario_id, user_id=owner)
+    if scenario_id:
+        scenario = get_scenario(scenario_id=scenario_id, user_id=owner)
         if scenario is None or scenario.archived or scenario.project_id != record.project_id:
             raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", "The scenario of this Run is not available any more.")
         pi, _binding = resolve_effective_scenario_inputs(pis, pi, project_id=record.project_id, sc_rec=scenario)
@@ -311,16 +359,26 @@ def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
         pi = replace(pi, opex=apply_annual_exceptions_to_opex(pi.opex, yearly, horizon_years=pi.info.horizon_years))
     if own is not None and (own.overrides or {}).get(DEVELOPER_KEY):
         pi = apply_developer(pi, own.overrides[DEVELOPER_KEY])
-    basis = svc.Basis(pis, record.project_id, overrides, "base" if own is None else own.scenario_id, entry.active_scenario_name or "Base Case",
-                      entry.last_runtime_scenario_id)
+    basis = svc.Basis(pis, record.project_id, overrides, "base" if own is None else own.scenario_id, scenario_name or "Base Case",
+                      scenario_id)
     pi = svc.materialise_financing(basis, pi, pis)
     generic = record.template_source in ("generic_solar_reference", "generic_wind_reference")
     reference = get_reference_by_template_source(record.template_source) if generic else None
     pi, _outcome = on08.apply_generic_shl_index_authority(
         pi, project_record=record, actor_user_id=owner, owner_user_id=owner,
-        runtime_project_key=svc.RUNTIME_KEYS[vertical_key(record.project_type)], canonical_reference=reference,
+        runtime_project_key=run_key or svc.RUNTIME_KEYS[vertical_key(record.project_type)], canonical_reference=reference,
         factory_reference_inputs=get_reference_inputs(record.template_source) if reference is not None else None,
         grid_last_provider=on08.effective_grid_last_index)
+    return pi
+
+
+def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
+    from app.workbook.service import WorkbookService
+
+    if not inputs_are_kept(ws, owner, entry):
+        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
+    pi = inputs_as_a_run(record, owner, WorkbookService.build_draft_input_set_from_workspace(_as_run(ws, entry)),
+                         entry.last_runtime_scenario_id, entry.active_scenario_name)
     if not inputs_are_kept(ws, owner, entry):              # a cost line or the scenario was changed while the inputs were read
         raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
     return pi
@@ -372,5 +430,5 @@ def build_payload(run: SavedRun, driver: str, levels: Sequence[float], result: M
     return payload
 
 
-__all__ = ["AgreedLoanRefusal", "DRIVERS", "MAX_CASES", "SCHEMA", "SavedRun", "build_payload", "changed_inputs", "load_saved_run",
-           "parse_levels", "require_same_run", "result_digest", "run_agreed_loan_cases"]
+__all__ = ["AgreedLoanRefusal", "DRIVERS", "MAX_CASES", "SCHEMA", "SavedRun", "build_payload", "changed_contracts", "changed_inputs",
+           "load_saved_run", "loan_life_cover", "parse_levels", "require_same_run", "result_digest", "run_agreed_loan_cases"]

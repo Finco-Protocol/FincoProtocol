@@ -351,8 +351,10 @@ def test_any_other_change_is_refused():
 def test_runs_outside_the_scope_are_refused():
     run, inputs = _run("solar")
     from finco_core.inputs import DebtServiceReserveSupportMode
+    from finco_core.inputs.payment_days import PaymentDays
     for change, code in ((_fin(inputs, dsra_support_mode=DebtServiceReserveSupportMode.DSRF), "AGREED_LOAN_RESERVE_FACILITY_NOT_SUPPORTED"),
-                         (replace(inputs, technical=replace(inputs.technical, bess_enabled=True)), "AGREED_LOAN_STORAGE_NOT_SUPPORTED")):
+                         (replace(inputs, technical=replace(inputs.technical, bess_enabled=True)), "AGREED_LOAN_STORAGE_NOT_SUPPORTED"),
+                         (replace(inputs, payment_days=PaymentDays(45, 30)), "AGREED_LOAN_PAYMENT_DAYS_NOT_SUPPORTED")):
         with pytest.raises(AgreedLoanError, match=code):
             run_agreed_loan_case(run, change)
 

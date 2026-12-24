@@ -183,6 +183,8 @@ def senior_dscr_authority(proj: "ProjectInputs") -> tuple[str, Optional[float], 
     """
     sculpt = proj.financing.senior_sculpting_config
     sched = list(getattr(sculpt, "target_dscr_schedule", None) or [])
+    if getattr(sculpt, "cover_by_income", None) is not None:      # one cover for contract income, another for market income
+        return ("CALIBRATED", None, 0)
     if not sched:
         return ("FLAT_SCALAR", proj.financing.target_dscr, 0)
     if len(set(round(t, 12) for t in sched)) == 1:
@@ -1534,6 +1536,13 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
             result = _dc.replace(result, info=_dc.replace(result.info, date_authority_version=LEGACY_DATE_AUTHORITY_VERSION))
         else:
             raise SnapshotInputError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {raw_da_ver!r}")
+    from app.workbook.payment_days import apply as apply_payment_days
+    from app.workbook.tax_rules import apply as apply_tax_rules
+    try:
+        result = apply_payment_days(result, snapshot, project_type=project_type)
+        result = apply_tax_rules(result, snapshot, project_type=project_type)
+    except ValueError as exc:
+        raise SnapshotInputError(str(exc)) from exc
     if project_type == "Storage" and snapshot.get("bess_native_config_json"):
         from app.workbook.bess_config import apply_config, financing_mode
         result = apply_config(result, snapshot["bess_native_config_json"], financing_mode(snapshot))

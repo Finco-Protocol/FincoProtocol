@@ -413,3 +413,7 @@ def _jsonable(value: Any) -> Any:
 from app.v2.react_agreed_loan import router as _agreed_loan_router  # noqa: E402 - it reads this module's helpers
 
 router.include_router(_agreed_loan_router)
+
+from app.v2.react_trial import router as _trial_router  # noqa: E402
+
+router.include_router(_trial_router)

@@ -9,11 +9,20 @@ FIELD_ID = "debt.bankability.configuration"
 SNAPSHOT_KEY = "bankability_config_json"
 from financial_engine.dsra.reserve_authority import GATED_EDITOR_MODES as GATED_RESERVE_MODES
 
-KEYS = {"version", "sizing_mode", "lender_case", "targets", "target_scalar", "rates_pct", "day_count", "fees", "reserve", "repayment"}
+KEYS = {"version", "sizing_mode", "lender_case", "targets", "target_scalar", "rates_pct", "day_count", "fees", "reserve", "repayment", "bank_prices",
+        "cover_by_income"}
 #: Repayment of a loan that the gearing limit keeps below what the cash could carry. Absent = as fast as the required cover allows.
 FULL_TERM = "same_cover_full_term"
 FULL_TERM_CLOSED = ("This project repays its loan with the same cover until the last date. That method is not available now. "
                     "Choose the usual repayment in the debt settings, save, and run again.")
+#: Methods of this document that are built but not released: what the user reads when a saved project asks for one of them.
+CLOSED = {
+    "repayment": FULL_TERM_CLOSED,
+    "bank_prices": ("This project has market prices of its own for the bank. That method is not available now. "
+                    "Remove the bank's prices in the debt settings, save, and run again."),
+    "cover_by_income": ("This project asks for one cover for contract income and another for market income. That method is not available now. "
+                        "Enter one cover in the debt settings, save, and run again."),
+}
 
 
 def number(value, name, minimum=0, maximum=100):
@@ -71,6 +80,26 @@ def parse_config(raw):
             raise ValueError("Fees require exactly commitment, structuring and arrangement percentages.")
         for key, value in fees.items():
             number(value, key, 0, 10)
+    prices = config.get("bank_prices")
+    if prices is not None:
+        if not isinstance(prices, dict) or set(prices) != {"start_year", "prices_eur_mwh"}:
+            raise ValueError("The bank's prices need exactly a first year and one price for each year.")
+        if type(prices["start_year"]) is not int or not 1990 <= prices["start_year"] <= 2200:
+            raise ValueError("The first year of the bank's prices must be a year.")
+        if not isinstance(prices["prices_eur_mwh"], list) or not 1 <= len(prices["prices_eur_mwh"]) <= 80:
+            raise ValueError("Enter one bank price for each year, for 1 to 80 years.")
+        for value in prices["prices_eur_mwh"]:
+            number(value, "Bank price", 0, 1000)
+    covers = config.get("cover_by_income")
+    if covers is not None:
+        if not isinstance(covers, dict) or set(covers) != {"contract", "market"}:
+            raise ValueError("Enter a cover for contract income and a cover for market income.")
+        number(covers["contract"], "Cover of contract income", 1, 3)
+        number(covers["market"], "Cover of market income", 1, 3)
+        if config.get("targets"):
+            raise ValueError("Covers by income and covers by period cannot be used together. Choose one.")
+        if config.get("sizing_mode") == "gearing_cap":
+            raise ValueError("Covers by income need DSCR sculpting; level principal does not follow the cover.")
     if config.get("repayment") is not None and config.get("sizing_mode") == "gearing_cap":
         raise ValueError("The same cover until the last date needs DSCR sculpting; level principal is already repaid until the last date.")
     reserve = config.get("reserve")
@@ -146,7 +175,7 @@ def workspace_fees_editable(pi, ws):
 def assert_materialized_fee_authority(pi, raw):
     """The checks that every calculation makes on the saved configuration before it starts."""
     config = parse_config(raw)
-    if config.get("repayment") is not None:
+    if any(config.get(key) is not None for key in CLOSED):
         assert_released_for_save(config)
     if config.get("fees") is not None and not fees_editable(pi):
         raise ValueError("Materialized CAPEX or explicit construction pricing owns fees. Remove the bankability fee override before Run.")
@@ -154,9 +183,27 @@ def assert_materialized_fee_authority(pi, raw):
 
 def assert_released_for_save(config):
     """A method that is closed is not stored anew and not run."""
-    from app.workbook.calculation_methods import FULL_TERM_REPAYMENT_ACTIVATION_ENABLED
-    if config.get("repayment") is not None and not FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
-        raise ValueError(FULL_TERM_CLOSED)
+    from app.workbook import calculation_methods as methods
+    released = {"repayment": methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED, "bank_prices": methods.BANK_PRICES_ACTIVATION_ENABLED,
+                "cover_by_income": methods.COVER_BY_INCOME_ACTIVATION_ENABLED}
+    for key, message in CLOSED.items():
+        if config.get(key) is not None and not released[key]:
+            raise ValueError(message)
+
+
+def _apply_bank_prices(pi, fin, prices, axis, project_type):
+    """Market prices of the bank, by calendar year. They size the loan and its payments; the project itself keeps its expected prices."""
+    if project_type not in ("Solar", "Wind"):
+        raise ValueError("The bank's own prices are available for Solar and Wind only.")
+    if getattr(pi.revenue, "multistream_config_json", ""):
+        raise ValueError("The bank's own prices are available for a project with one sales contract and the market, not for several contracts.")
+    first, last = prices["start_year"], prices["start_year"] + len(prices["prices_eur_mwh"]) - 1
+    if first > axis[0].start_date.year or last < axis[-1].end_date.year:
+        raise ValueError(f"The bank's prices must cover every year of the loan, {axis[0].start_date.year} to {axis[-1].end_date.year}. "
+                         f"They cover {first} to {last}.")
+    return replace(fin, debt_sizing_case=replace(
+        fin.debt_sizing_case, market_prices_curve_eur_mwh=(), merchant_price_calendar_start_year=first,
+        merchant_prices_by_calendar_year_eur_mwh=tuple(float(v) for v in prices["prices_eur_mwh"])))
 
 
 def _requests_full_term(pi):
@@ -183,6 +230,16 @@ def apply_config(pi, raw, *, project_type=None):
             raise ValueError("Production yield lender cases are supported for Solar and Wind only.")
         fin = replace(fin, debt_sizing_case=replace(fin.debt_sizing_case,
             production_yield_scenario=YieldScenario(config["lender_case"])))
+    if config.get("bank_prices") is not None:
+        fin = _apply_bank_prices(pi, fin, config["bank_prices"], axis, project_type)
+    if config.get("cover_by_income") is not None:
+        if project_type not in ("Solar", "Wind"):
+            raise ValueError("Covers by income are available for Solar and Wind only.")
+        if fin.debt_sizing_mode != DebtSizingMode.FLAT_DSCR_SCULPTED:
+            raise ValueError("Covers by income need DSCR sculpting; level principal does not follow the cover.")
+        covers = config["cover_by_income"]
+        fin = replace(fin, senior_sculpting_config=replace(fin.senior_sculpting_config, target_dscr_schedule=(),
+                                                           cover_by_income=(covers["contract"], covers["market"])))
     targets = config.get("targets")
     if targets is not None:
         if targets and len(targets) != len(axis):
@@ -275,6 +332,15 @@ def classify_working_reserve(fin, capex=None) -> dict:
         return {"ok": False, "error_code": exc.code, "detail": exc.detail}
 
 
+def _expected_market_prices(pi, axis):
+    """[year, EUR/MWh] of the project's own market price in each year of the loan, as the calculation reads it."""
+    found = {}
+    for period in axis:
+        found[period.end_date.year] = pi.revenue.market_price_for_period(period_end_year=period.end_date.year, operating_year=period.year_index)
+    found.setdefault(axis[0].start_date.year, found[min(found)])
+    return [[year, found[year]] for year in sorted(found)]
+
+
 def build_view(pi, raw, *, project_type=None):
     if pi is None:
         return {"available": False, "reason": "Typed financing authority unavailable."}
@@ -292,10 +358,20 @@ def build_view(pi, raw, *, project_type=None):
     fin = pi.financing
     rates = fin.senior_debt_interest_config.rate_schedule.explicit_all_in_rates
     targets = fin.senior_sculpting_config.target_dscr_schedule
-    from app.workbook.calculation_methods import full_term_repayment_available
+    from app.workbook.calculation_methods import bank_prices_available, cover_by_income_available, full_term_repayment_available
     offered = {}
+    several = bool(getattr(pi.revenue, "multistream_config_json", ""))
+    if bank_prices_available(project_type) or config.get("bank_prices"):
+        case = fin.debt_sizing_case
+        offered["bank_prices"] = {
+            "available": bank_prices_available(project_type) and not several, "several_contracts": several,
+            "first_year": axis[0].start_date.year, "last_year": axis[-1].end_date.year,
+            "expected": [] if several else _expected_market_prices(pi, axis),
+            "start_year": case.merchant_price_calendar_start_year, "prices_eur_mwh": list(case.merchant_prices_by_calendar_year_eur_mwh)}
+    if cover_by_income_available(project_type) or config.get("cover_by_income"):
+        offered["cover_by_income"] = {"available": cover_by_income_available(project_type)}
     if full_term_repayment_available(project_type) or config.get("repayment"):
-        offered = {"full_term_repayment": full_term_repayment_available(project_type)}
+        offered |= {"full_term_repayment": full_term_repayment_available(project_type)}
     mode = DebtSizingMode.FLAT_DSCR_SCULPTED if _requests_full_term(pi) else fin.debt_sizing_mode
     return offered | {"available": True, "config": config, "lender": fin.debt_sizing_case.production_yield_scenario.value,
         "renewable": project_type in ("Solar", "Wind"), "mode": mode.value,

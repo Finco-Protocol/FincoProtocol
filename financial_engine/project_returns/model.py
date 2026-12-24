@@ -287,6 +287,14 @@ def _project_return(
     for payment in tax_after_operation:
         by_date[payment.payment_date][2] += payment.amount_keur
 
+    if project_inputs.payment_days is not None:
+        from financial_engine.payment_days import amounts_of
+        days = amounts_of(project_inputs, model.periods)
+        for row in days.rows:
+            by_date[row.period_end][1] += row.movement_keur
+        if days.settlement_keur:
+            by_date[days.settlement_date][1] += days.settlement_keur
+
     rows: list[ProjectReturnCashFlow] = []
     for cash_date in sorted(by_date):
         investment, operating, tax, terminal = by_date[cash_date]

@@ -830,6 +830,8 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
             "total_liabilities_equity_keur": _f(tle),
             "balance_check_keur": _f(p.balance_check_keur),
         })
+        if hasattr(p, "receivables_keur"):
+            bs_periods[-1].update(receivables_keur=_f(p.receivables_keur), payables_keur=_f(p.payables_keur))
         if hasattr(p, "junior_debt_balance_keur"):
             bs_periods[-1]["junior_balance_keur"] = _f(p.junior_debt_balance_keur)
 
@@ -903,6 +905,12 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
     bridge = _serialize_construction_bridge(clean_run, _fmt_date, _f) if clean_run is not None else None
     if bridge is not None:
         out["construction_bridge"] = bridge
+    days = (getattr(clean_run, "authority_metadata", None) or {}).get("payment_days")
+    if days is not None:
+        out["payment_days"] = dict(days)
+    by_year = (getattr(clean_run, "authority_metadata", None) or {}).get("tax_rules")
+    if by_year is not None:
+        out["tax_rules"] = {**by_year, "years": [dict(y) for y in by_year["years"]]}
     kept = getattr(getattr(clean_run, "g2c_result", None), "terminal_cash", None)
     if kept is not None:
         out["terminal_cash"] = _serialize_terminal_cash(kept, fs, _fmt_date, _f)

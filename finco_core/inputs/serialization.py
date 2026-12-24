@@ -18,6 +18,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from finco_core.inputs.payment_days import PaymentDays
+from finco_core.inputs.tax_rules import tax_rules_from_dict, tax_rules_to_dict
 from finco_core.inputs._models import (
     AssetClass,
     CapexItem,
@@ -534,6 +536,7 @@ def _ser_senior_sculpting_config(c: SeniorSculptingConfig) -> dict:
         "final_repayment_policy": c.final_repayment_policy.value,
         "principal_cap_policy": c.principal_cap_policy.value,
         "reserve_treatment": c.reserve_treatment.value,
+        **({"cover_by_income": list(c.cover_by_income)} if c.cover_by_income is not None else {}),
     }
 
 
@@ -1006,6 +1009,9 @@ def project_inputs_to_dict(inputs: ProjectInputs) -> dict:
             {"development_economics": _ser_development_economics(inputs.development_economics)}
             if inputs.development_economics is not None else {}
         ),
+        **({"payment_days": {"collect": inputs.payment_days.collect, "pay": inputs.payment_days.pay}}
+           if inputs.payment_days is not None else {}),
+        **({"tax_rules": tax_rules_to_dict(inputs.tax_rules)} if inputs.tax_rules is not None else {}),
         **_ser_multisenior(inputs),
     }
 
@@ -1112,6 +1118,7 @@ def _deser_senior_sculpting_config(d: dict) -> SeniorSculptingConfig:
         final_repayment_policy=SeniorFinalRepaymentPolicy(d["final_repayment_policy"]),
         principal_cap_policy=SeniorPrincipalCapPolicy(d["principal_cap_policy"]),
         reserve_treatment=SeniorReserveTreatment(d["reserve_treatment"]),
+        cover_by_income=tuple(d["cover_by_income"]) if d.get("cover_by_income") is not None else None,
     )
 
 
@@ -1468,6 +1475,8 @@ def project_inputs_from_dict(d: dict) -> ProjectInputs:
         valuation=_deser_valuation_policies(d.get("valuation")),
         accounting_policy_config=_deser_accounting_policy_config(d.get("accounting_policy_config")),
         development_economics=_deser_development_economics(d.get("development_economics")),
+        payment_days=PaymentDays(**d["payment_days"]) if d.get("payment_days") else None,
+        tax_rules=tax_rules_from_dict(d["tax_rules"]) if d.get("tax_rules") else None,
     )
     if "financing_activation" not in d:
         return result

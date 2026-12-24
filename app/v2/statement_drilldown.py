@@ -48,10 +48,10 @@ TREES: dict[str, tuple] = {
     ),
     "balance_sheet": (
         _P("total_assets_keur", _P("net_fixed_assets_keur"), _P("dsra_balance_keur"),
-           _P("distribution_account_keur"), _P("cash_keur"), _P("construction_prefunding_cash_keur")),
+           _P("distribution_account_keur"), _P("cash_keur"), _P("receivables_keur"), _P("construction_prefunding_cash_keur")),
         _P("total_liabilities_equity_keur", _P("share_capital_keur"), _P("share_premium_keur"),
            _P("additional_equity_keur"), _P("legal_reserve_keur"), _P("retained_earnings_keur"),
-           _P("shl_balance_keur"), _P("senior_balance_keur"), _P("net_cit_payable_keur")),
+           _P("shl_balance_keur"), _P("senior_balance_keur"), _P("net_cit_payable_keur"), _P("payables_keur")),
         _P("balance_check_keur"),
     ),
     # Only a Run made with the coming-payments method carries this statement.

@@ -84,7 +84,7 @@ export interface CombinedSave {
   /** Why the staged changes cannot be sent now; null when they can. */
   blocked: string | null;
   /** With `joint`: the documents of the open editors travel in the same request. */
-  save: (joint?: JointRequest) => Promise<JointResult>;
+  save: (joint?: JointRequest, /** Gets the finished request in place of the Save; nothing is stored. */ instead?: (request: object) => Promise<JointResult>) => Promise<JointResult>;
   check: () => Promise<CheckResult>;
   /** Opens the list of changes. */
   review: () => void;
