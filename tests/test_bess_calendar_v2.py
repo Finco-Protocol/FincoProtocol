@@ -38,13 +38,6 @@ def opened(monkeypatch):
     monkeypatch.setattr(methods, "BESS_CALENDAR_V2_ACTIVATION_ENABLED", True)
 
 
-@pytest.fixture
-def connected(monkeypatch):
-    """What an owner-approved change of the engine source would do: the Run asks the module that knows both methods."""
-    from financial_engine import bess
-    monkeypatch.setattr(bess, "operating_evidence", operating_evidence)
-
-
 def axis(cod, years):
     """The full dated calendar: operation ends on the day before the anniversary of its start."""
     return tuple(PeriodEngine(cod - relativedelta(months=12), 12, years, 0, cod_date=cod,
@@ -229,7 +222,7 @@ def test_an_old_battery_project_runs_with_the_same_digits_while_the_method_is_op
         k: v for k, v in kpis.items() if isinstance(v, (int, float))}
 
 
-def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_its_hours(released, opened, connected):  # noqa: F811
+def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_its_hours(released, opened):  # noqa: F811
     from app.v2.react_compare import build_method_differences
     record = _prepare(released, "New hours")
     old, _ = run_storage(released, record)
@@ -262,14 +255,71 @@ def test_changing_the_method_asks_for_the_confirmation_again_and_the_run_shows_i
     assert shown[-1]["last_hour_utc"] == "2033-12-31T23:00:00Z"
 
 
-def test_an_opened_switch_alone_never_runs_a_plan_of_the_new_method(released, opened):  # noqa: F811
-    """The approved engine source is not changed here. Without the owner's change to it such a Run is refused and leaves nothing."""
-    record = _prepare(released, "Not connected")
+def test_the_engine_asks_the_module_that_knows_both_methods_and_the_release_stays_closed():
+    import inspect
+    from financial_engine import orchestrator
+    source = inspect.getsource(orchestrator.run_operating_model)
+    assert source.count("from financial_engine.bess_calendar import operating_evidence") == 1
+    assert "from financial_engine.bess import operating_evidence" not in source
+    assert (methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED, methods.BESS_CALENDAR_V2_FOR_NEW_PROJECTS) == (False, False)
+
+
+def test_a_stored_plan_of_the_new_method_does_not_run_after_the_switch_was_closed(released, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "BESS_CALENDAR_V2_ACTIVATION_ENABLED", True)
+    record = _prepare(released, "Closed again")
     p = _projection(released, record)
     assert _set(released, record, json.loads(bess_config.with_last_day(json.dumps(p["contract"]))), p).status_code == 303
+    assert run_confirmed(released, record.project_code).status_code == 200
+    stored = history(record)
+    monkeypatch.setattr(methods, "BESS_CALENDAR_V2_ACTIVATION_ENABLED", False)
     answer = run_confirmed(released, record.project_code)
-    assert "banner-error" in answer.text and "no result was produced" in answer.text
-    assert history(record) == []
+    assert "banner-error" in answer.text and history(record) == stored           # the Run made before stays as it was
+
+
+def _plan_for(env, record, cod, years, last_day):  # noqa: F811
+    """The project moved to other dates, with a plan of the new method made from the calendar above."""
+    from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
+    from app.workbook.bess_config import SNAPSHOT_KEY
+    draft = _draft(record)
+    contract = json.loads(draft[SNAPSHOT_KEY])
+    config = plan(cod, last_day)
+    config["battery"] = {**contract["configuration"]["battery"], "useful_life_years": 30}
+    for row in config["dispatch"]:
+        row["sell_price_eur_mwh"] *= 3
+    draft = {**draft, "cod_date": cod.isoformat(), "horizon_years": str(years), "tenor_years": str(max(years - 1, 1)),
+             SNAPSHOT_KEY: bess_config.writable_json(json.dumps({**contract, "configuration": config}))}
+    ws = get_workspace_state(USER, record.project_id)
+    save_workspace_state(user_id=USER, project_id=record.project_id, project_code=record.project_code, draft_snapshot=draft, saved_snapshot=draft,
+                         last_runtime_snapshot=ws.last_runtime_snapshot or {}, last_runtime_summary=ws.last_runtime_summary or {}, governance_state=ws.governance_state or {})
+    return config
+
+
+@pytest.mark.parametrize("cod,years,last_day", [
+    (date(2028, 1, 1), 2, date(2029, 12, 31)), (date(2031, 1, 1), 3, date(2033, 12, 31)),
+    (date(2031, 7, 14), 3, date(2034, 6, 30))], ids=["leap-first-year", "365-days", "partial-first-period"])      # the project's calendar ends with a half-year
+def test_a_full_run_counts_every_hour_once_and_its_revenue_is_the_plan(released, opened, cod, years, last_day):  # noqa: F811
+    """Hours, revenue and costs of the stored Run against sums made here from the plan and the calendar alone."""
+    record = _prepare(released, "Whole run")
+    _plan_for(released, record, cod, years, last_day)
+    answer = run_confirmed(released, record.project_code)
+    assert answer.status_code == 200 and len(history(record)) == 1, answer.text[-1500:]
+    summary = history(record)[0].runtime_summary
+    audit = summary["bess_operating_audit"]
+    calendar = half_years(cod, last_day)
+    assert [r["hours"] for r in audit] == [((b - a).days + 1) * 24 for a, b in calendar]
+    assert [(r["first_hour_utc"][:10], r["last_hour_utc"][:10]) for r in audit] == [(a.isoformat(), b.isoformat()) for a, b in calendar]
+    whole = (last_day - cod).days + 1
+    assert sum(r["hours"] for r in audit) == whole * 24
+    parsed_plan = parsed(json.loads(_draft(record)[bess_config.SNAPSHOT_KEY])["configuration"])
+    hours = evaluate(parsed_plan).hours
+    assert len(hours) == whole * 24
+    for row, (first, last) in zip(audit, calendar):
+        own = [h for h in hours if first <= h.start.date() <= last]
+        assert Decimal(row["gross_sale_revenue_keur"]) == sum((h.gross_sale_revenue_keur for h in own), Decimal(0))
+        assert Decimal(row["grid_export_mwh"]) == sum((h.grid_export_mwh for h in own), Decimal(0))
+    from app.persistence.workspace_repository import get_workspace_state
+    pnl = {str(r["date"]): r for r in get_workspace_state(USER, record.project_id).last_financial_statements["pnl"]["periods"]}
+    assert [pnl[r["cash_date"]]["revenues_keur"] for r in audit] == pytest.approx([float(r["gross_sale_revenue_keur"]) for r in audit], abs=0.0051)      # stored to 2 decimals
 
 
 def test_the_file_shows_the_first_and_last_working_hour():
@@ -295,3 +345,28 @@ def test_new_projects_start_with_the_present_method_until_that_is_decided(opened
     monkeypatch.setattr(methods, "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", True)
     then = react_bess._starting_contract(snapshot)["configuration"]
     assert (then["settlement_policy"], then["end"]) == (SETTLE_THROUGH_PERIOD_END_DAY, "2034-07-01T00:00:00Z")
+
+
+@pytest.mark.usefixtures("stage3_artifacts")
+@pytest.mark.parametrize("included", [False, True], ids=["earlier-hours", "last-day-included"])
+@pytest.mark.parametrize("arm", ["v10", "v11"])
+def test_a_battery_run_is_the_same_with_the_native_kernels(opened, monkeypatch, included, arm):
+    """The hours come from Python in both; what the kernels calculate from them must not differ in one bit."""
+    from financial_engine.native_v10.config import NativeConfig
+    from financial_engine.native_v11.config import Stage3Config
+    from tests.native_v10_support import evidence_of
+    from tests.test_finco39_dated_native_parity import _run_production_arm
+    from tests.test_m7_bess_canonical_finance import candidate
+    project, raw = candidate(monkeypatch)
+    if included:
+        project = bess_config.apply_config(project, bess_config.with_last_day(json.dumps(raw)))
+    off10, off11 = NativeConfig(mode="off"), Stage3Config(mode="off")
+    v10, v11 = (NativeConfig(mode="candidate", stage2_experimental=True), off11) if arm == "v10" else (off10, Stage3Config(mode="candidate"))
+    python, before10, before11 = _run_production_arm(project, "storage", off10, off11)
+    native, used10, used11 = _run_production_arm(project, "storage", v10, v11)
+    assert before10["native_solves"] == before11["native_models"] == 0
+    assert (used10["native_solves"] if arm == "v10" else used11["native_models"]) > 0, (used10, used11)
+    assert evidence_of(native) == evidence_of(python)
+    notes = [n for e in python.g2c_result.financing_result.project_model_result.provenance.derivation_evidence for n in e.notes if "bess_native_hourly_v1" in n]
+    hours = {r["period_index"]: r["hours"] for r in map(json.loads, notes)}.values()
+    assert sum(hours) == (731 if included else 730) * 24
