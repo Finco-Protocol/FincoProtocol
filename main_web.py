@@ -7089,7 +7089,8 @@ async def m4_run_scenario(request: Request, scenario_id: str):
         return JSONResponse({"error": "Scenario not found or is base case"}, status_code=422)
     from app.workbook.legacy_run_scope import refusal as _funding_refusal
     _project = get_project_record(user_id=scenario.user_id, project_id=scenario.project_id)
-    _unsupported = _project and _funding_refusal(user.user_id, _project, get_workspace_state(user.user_id, scenario.project_id), scenario_id)
+    _unsupported = _project and _funding_refusal(user.user_id, _project, get_workspace_state(user.user_id, scenario.project_id), scenario_id,
+                                                   table_run=True)
     if _unsupported:
         return JSONResponse({"error": _unsupported}, status_code=409)
 

@@ -32,19 +32,21 @@ def _choice(snapshot: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None) -> Iterator[Mapping[str, Any]]:
+def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None, table_run: bool) -> Iterator[Mapping[str, Any]]:
     """Every saved state one of these routes can start from, with the changes of the chosen scenario on top."""
     from app.persistence.scenarios_repository import get_scenario, resolve_active_scenario_runtime_snapshot
     changes: Mapping[str, Any] = {}
     scenario = get_scenario(scenario_id, user_id) if scenario_id else None
-    if scenario is not None and scenario.project_id == project.project_id:
-        # The Run of the scenario table builds on these three, an empty entry never hiding an earlier one, and takes an archived row too.
-        own: dict[str, Any] = {}
-        for layer in (scenario.base_input_set, scenario.snapshot, scenario.overrides):
-            own.update({k: v for k, v in (layer or {}).items() if v is not None and str(v).strip()})
-        yield own
-        if not scenario.archived:                     # an archived scenario is never the active one: it does not change the project's own state
-            changes = scenario.overrides or {}
+    if scenario is not None and scenario.project_id == project.project_id and (table_run or not scenario.archived):
+        changes = scenario.overrides or {}
+        if table_run:
+            # That Run builds on these three, an empty entry never hiding an earlier one, and takes an archived scenario too.
+            own: dict[str, Any] = {}
+            for layer in (scenario.base_input_set, scenario.snapshot, changes):
+                own.update({k: v for k, v in (layer or {}).items() if v is not None and str(v).strip()})
+            yield own
+        else:                                         # the other routes leave an archived scenario out, also one that is still selected
+            yield {**(scenario.snapshot or {}), **changes}
             yield resolve_active_scenario_runtime_snapshot(user_id, project.project_id, scenario_id)[1] or {}
     for state in (getattr(workspace, "draft_snapshot", None), getattr(workspace, "saved_snapshot", None),
                   getattr(project, "baseline_snapshot", None)):
@@ -52,9 +54,10 @@ def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None) 
             yield {**state, **changes}
 
 
-def refusal(user_id: str, project: Any, workspace: Any, scenario_id: str | None = None) -> str | None:
-    """The sentence with which an earlier Run route refuses this project; ``None`` for every project without such a choice. Reads only."""
-    for snapshot in _saved(user_id, project, workspace, scenario_id or getattr(workspace, "active_scenario_id", None)):
+def refusal(user_id: str, project: Any, workspace: Any, scenario_id: str | None = None, *, table_run: bool = False) -> str | None:
+    """The sentence with which an earlier Run route refuses this project; ``None`` for every project without such a choice. Reads only.
+    ``table_run`` is the Run of one scenario of the scenario table."""
+    for snapshot in _saved(user_id, project, workspace, scenario_id or getattr(workspace, "active_scenario_id", None), table_run):
         choice = _choice(snapshot)
         if choice:
             return (f"{CODE}: this project {choice}. Run it from the workbook (Run model); this earlier Run does not support it. "

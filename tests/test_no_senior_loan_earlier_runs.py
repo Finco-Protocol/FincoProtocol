@@ -133,7 +133,13 @@ def test_an_archived_scenario_is_no_way_around(web, monkeypatch, opened):
     with sqlite3.connect(db.DB_PATH) as conn:
         conn.execute("UPDATE scenarios SET archived=1 WHERE scenario_id=?", (scenario,))
     _refused(web, f"/matrix/scenario/{scenario}/run", record)
-    assert refusal(USER, record, get_workspace_state(USER, record.project_id)) is None          # the project itself is not held by it
+    # the project itself has a loan and is not held by it, also while the archived scenario is still the selected one
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE workspace_states SET active_scenario_id=? WHERE project_id=?", (scenario, record.project_id))
+    ws = get_workspace_state(USER, record.project_id)
+    assert ws.active_scenario_id == scenario and refusal(USER, record, ws) is None and refusal(USER, record, ws, scenario) is None
+    answer = web.post("/save-run", data=_form(record))
+    assert answer.status_code == 200 and "Run saved" in answer.text
 
 
 def test_an_archived_loan_does_not_excuse_a_project_without_one(web):
