@@ -18,6 +18,7 @@ those of the bridge.
 from __future__ import annotations
 
 import dataclasses as dc
+import math
 from datetime import date, timedelta
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -127,7 +128,10 @@ def bridge(facts: Iterable[YearFacts], rules: TaxRules, opening_losses: Sequence
             above_ratio = (owner - above_rate) * max(0.0, 1 - allowed / f.owner_loan_keur)
         counted = f.bank_interest_keur + owner - above_rate - above_ratio
         lapsed, limit, above, earlier = _lapse(interest, f.year), None, 0.0, 0.0
-        if r.interest_limit is not None:
+        if r.interest_limit is None:
+            # Without a limit there is room for all of it: what an earlier year set aside, and may still be used, counts now.
+            earlier = _use(interest, math.inf)
+        else:
             limit = max(r.interest_limit.floor_keur, max(0.0, f.ebitda_keur) * r.interest_limit.ebitda_pct / 100)
             above = max(0.0, counted - limit)
             earlier = _use(interest, max(0.0, limit - counted))
