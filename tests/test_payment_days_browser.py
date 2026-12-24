@@ -27,6 +27,19 @@ def test_the_days_leave_with_the_one_save(opened, monkeypatch, width):  # noqa: 
     days.locator("[data-days-pay]").fill("30")
     use.click()
     expect(page.locator("[data-days-staged]")).to_be_visible()
+    page.locator("[data-frame-undo]").click()                                  # the form follows Undo and Redo
+    expect(days.locator("[data-days-collect]")).to_have_value("0")
+    expect(page.locator("[data-days-staged]")).to_have_count(0)
+    days.locator("[data-days-collect]").fill("45")
+    days.locator("[data-days-pay]").fill("30")
+    use.click()
+    days.locator("[data-days-collect]").fill("0")
+    days.locator("[data-days-pay]").fill("0")
+    use.click()                                                                # the saved days again: nothing is left to save
+    expect(page.locator("[data-days-staged]")).to_have_count(0)
+    days.locator("[data-days-collect]").fill("45")
+    days.locator("[data-days-pay]").fill("30")
+    use.click()
     assert "payment_days" not in stored(record)                               # used on the page is not saved
     assert axe_violations(page) == []
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")

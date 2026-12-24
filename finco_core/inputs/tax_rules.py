@@ -83,6 +83,8 @@ class TaxRules:
     at_the_end: str = "write_off"                          # what is not written off by the last day of operation
     # Set only by the calculation that finds loan and tax together: (period, amount) added to the taxable profit of the engine.
     found: tuple[tuple[int, float], ...] | None = None
+    # Losses of the project from before the first year, (year, amount); the engine must not use them a second time. Set with ``found``.
+    earlier_losses: tuple[tuple[int, float], ...] = ()
 
     def __post_init__(self) -> None:
         years = [r.from_year for r in self.rows]
