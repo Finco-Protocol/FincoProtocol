@@ -135,6 +135,12 @@ async def execute_run_route(
                                 "support it. Nothing was run or saved."]},
             status_code=409,
         )
+    # The same for saved funding choices these paths would lose: refused before a scenario is selected or anything is written.
+    from app.workbook.legacy_run_scope import refusal as _funding_refusal
+    _asked = scenario_id_from_form if project_record.project_origin == "user_created" else None
+    _unsupported = _funding_refusal(user.user_id, project_record, workspace_state, _asked)
+    if _unsupported is not None:
+        return RunRouteOutcome(template_name="partials/errors.html", context={"errors": [_unsupported]}, status_code=409)
 
     # ── 2b. PILOT-HOTFIX-2: Auto-select scenario from form. ─────────────
     # Bug: prior to this fix, ``/run`` always read

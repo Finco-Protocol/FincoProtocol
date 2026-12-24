@@ -162,6 +162,10 @@ async def execute_compare_route(
     snapshot = deps.collect_form_snapshot(form)
     project_record, workspace_state = deps.project_workspace_from_snapshot(user, snapshot)
     project_code = project_record.project_code
+    from app.workbook.legacy_run_scope import refusal as _funding_refusal
+    _unsupported = _funding_refusal(user.user_id, project_record, workspace_state)
+    if _unsupported is not None:
+        return CompareRouteOutcome(template_name="partials/errors.html", context={"errors": [_unsupported]}, status_code=409)
 
     # ── 3. Runtime guard (errors.html on block) ──────────────────────────
     allow_run, runtime_origin, guard_message = deps.check_runtime_allowed(workspace_state, snapshot)
