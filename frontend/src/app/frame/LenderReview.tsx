@@ -87,7 +87,9 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
         {!c.explicit_commitments && row("by-cover", "Most the cover allows", cell(c.dscr_debt_capacity, true))}
         {!c.explicit_commitments && row("by-share", "Most the share limit allows", cell(c.gearing_debt_capacity, true))}
         {row("share", "Share of the project", cell(s.actual_gearing), s.requested_gearing?.v != null && <>Limit: {s.requested_gearing.d}</>)}
-        {row("cover", "Lowest cover (DSCR)", cell(c.min_dscr), c.target_dscr?.v != null && <>The amount was set for {c.target_dscr.d}. Mean cover: {cell(c.avg_dscr)}</>)}
+        {row("cover", "Lowest cover (DSCR)", cell(c.min_dscr), c.target_dscr?.v != null && <>{c.cover_by_income ? <>The amount was set for {c.cover_by_income.contract.d} on contract income and {c.cover_by_income.market.d} on market income.</> : <>The amount was set for {c.target_dscr.d}.</>} Mean cover: {cell(c.avg_dscr)}</>)}
+        {c.cover_by_income && row("cover-by-income", "Contracts in the lender's revenue", <>{c.cover_by_income.contract_share_lowest.d} to {c.cover_by_income.contract_share_highest.d}</>, "Each half-year has its own share, so it has its own cover.")}
+        {c.bank_prices && row("bank-prices", "Market prices of the bank", <>{c.bank_prices.lowest} to {c.bank_prices.highest} €/MWh</>, <>For {c.bank_prices.first_year} to {c.bank_prices.last_year}. They set the loan; cash and returns use the project&apos;s own prices.</>)}
         {c.repayment_method && row("repayment-method", "Repayment", c.repayment_method.limit === "GEARING" ? "Same cover until the last date" : "As fast as the cover allows",
           c.repayment_method.limit === "GEARING" ? <>In the lender's case the cover is {c.repayment_method.cover_used.d}. The lender asks for {c.repayment_method.required_cover.d}.</> : "The cover sets the loan, so the same cover until the last date changes nothing.")}
         {row("llcr", "Lowest cover over the loan's life (LLCR)", cell(c.min_llcr))}

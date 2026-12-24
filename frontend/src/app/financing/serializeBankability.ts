@@ -3,7 +3,7 @@
 // the canonical per-field writer expects, and offers advisory range checks so obvious mistakes are caught before the round trip.
 import type { BankabilityConfig, BankabilityPeriod, BankabilityView } from "./types";
 
-export type TargetsMode = "inherit" | "scalar" | "periods";
+export type TargetsMode = "inherit" | "scalar" | "periods" | "income";
 export type RatesMode = "inherit" | "periods";
 export type ReserveMode = "inherit" | "none" | "automatic_peak" | "cash_fixed" | "dsrf";
 
@@ -20,6 +20,7 @@ export const RESERVE_MODE_LABEL: Record<ReserveMode, string> = {
 
 export interface BankabilityDraft {
   repayment: string;
+  bankPrices: boolean; bankPriceStart: number; bankPrice: string[]; coverContract: string; coverMarket: string;
   sizingMode: string; lenderCase: string; dayCount: string;
   ratesMode: RatesMode; rates: string[];
   targetsMode: TargetsMode; targetScalar: string; targets: string[];
@@ -29,6 +30,16 @@ export interface BankabilityDraft {
 
 const str = (n: number | null | undefined) => (n === null || n === undefined ? "" : String(n));
 
+/** One row for each year of the loan; stored prices of other years are kept. */
+function bankPriceDraft(view: BankabilityView) {
+  const offered = view.bank_prices, stored = view.config?.bank_prices;
+  const first = Math.min(offered?.first_year ?? Infinity, stored?.start_year ?? Infinity);
+  if (!Number.isFinite(first)) return { bankPrices: false, bankPriceStart: 0, bankPrice: [] as string[] };
+  const last = Math.max(offered?.last_year ?? 0, stored ? stored.start_year + stored.prices_eur_mwh.length - 1 : 0);
+  return { bankPrices: stored !== undefined, bankPriceStart: first,
+    bankPrice: Array.from({ length: last - first + 1 }, (_, i) => str(stored?.prices_eur_mwh[first + i - stored.start_year])) };
+}
+
 /** The draft a user starts from: the saved configuration, with the project's effective values shown in the period grid. */
 export function draftFromView(view: BankabilityView): BankabilityDraft {
   const cfg: BankabilityConfig = view.config ?? {};
@@ -36,10 +47,11 @@ export function draftFromView(view: BankabilityView): BankabilityDraft {
   const reserve = cfg.reserve;
   return {
     repayment: cfg.repayment ?? "",
+    ...bankPriceDraft(view), coverContract: str(cfg.cover_by_income?.contract), coverMarket: str(cfg.cover_by_income?.market),
     sizingMode: cfg.sizing_mode ?? "", lenderCase: cfg.lender_case ?? "", dayCount: cfg.day_count ?? "",
     ratesMode: cfg.rates_pct !== undefined ? "periods" : "inherit",
     rates: periods.map((p) => str(p.rate_pct)),
-    targetsMode: cfg.targets !== undefined ? (cfg.targets.length === 0 ? "scalar" : "periods") : "inherit",
+    targetsMode: cfg.cover_by_income ? "income" : cfg.targets !== undefined ? (cfg.targets.length === 0 ? "scalar" : "periods") : "inherit",
     targetScalar: str(view.scalar_target), targets: periods.map((p) => str(p.target)),
     feesEnabled: cfg.fees !== undefined,
     fees: { commitment_pct: str(view.fees?.commitment_pct), structuring_pct: str(view.fees?.structuring_pct), arrangement_pct: str(view.fees?.arrangement_pct) },
@@ -56,6 +68,8 @@ export function serializeBankability(d: BankabilityDraft): string {
   const cfg: Record<string, unknown> = { version: 1 };
   if (d.sizingMode) cfg.sizing_mode = d.sizingMode;
   if (d.repayment) cfg.repayment = d.repayment;
+  if (d.bankPrices) cfg.bank_prices = { start_year: d.bankPriceStart, prices_eur_mwh: d.bankPrice.map(numberOrNull) };
+  if (d.targetsMode === "income") cfg.cover_by_income = { contract: numberOrNull(d.coverContract), market: numberOrNull(d.coverMarket) };
   if (d.lenderCase) cfg.lender_case = d.lenderCase;
   if (d.dayCount) cfg.day_count = d.dayCount;
   if (d.targetsMode === "periods") cfg.targets = d.targets.map(numberOrNull);
@@ -100,6 +114,16 @@ export function advisoryProblems(d: BankabilityDraft, view: BankabilityView): st
   }
   if (d.targetsMode === "scalar") checkNumber(d.targetScalar, "Scalar target DSCR", 1, 3, out);
   if (d.targetsMode === "periods") d.targets.forEach((t, i) => checkNumber(t, `Target DSCR, period ${periods[i]?.number ?? i + 1}`, 1, 3, out));
+  if (d.targetsMode === "income") {
+    checkNumber(d.coverContract, "Cover of contract income", 1, 3, out);
+    checkNumber(d.coverMarket, "Cover of market income", 1, 3, out);
+    if (view.cover_by_income?.available === false) out.push("Covers by income are not available now. Choose another target.");
+    if (d.sizingMode ? d.sizingMode !== "flat_dscr_sculpted" : view.mode !== "flat_dscr_sculpted") out.push("Covers by income need DSCR sculpting; level principal does not follow the cover.");
+  }
+  if (d.bankPrices) {
+    d.bankPrice.forEach((t, i) => checkNumber(t, `Bank price ${d.bankPriceStart + i}`, 0, 1000, out));
+    if (view.bank_prices?.available === false) out.push("The bank's own prices are not available for this project now. Choose the project's prices.");
+  }
   if (d.ratesMode === "periods") d.rates.forEach((t, i) => checkNumber(t, `All-in rate, period ${periods[i]?.number ?? i + 1}`, 0, 20, out));
   if (d.feesEnabled) {
     checkNumber(d.fees.commitment_pct, "Commitment fee", 0, 10, out);

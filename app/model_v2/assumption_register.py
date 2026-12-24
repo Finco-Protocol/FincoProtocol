@@ -1092,6 +1092,9 @@ def _collect_financing(inputs, sec) -> None:
     add("senior_sculpting_config.target_dscr_schedule",
         "Senior Sculpting Target DSCR Schedule",
         list(sculpting.target_dscr_schedule), "ratio")
+    if sculpting.cover_by_income is not None:
+        add("senior_sculpting_config.cover_by_income", "Covers of Contract and Market Income",
+            list(sculpting.cover_by_income), "ratio")
     add("senior_sculpting_config.final_repayment_policy",
         "Senior Final Repayment Policy",
         enum_text(sculpting.final_repayment_policy), "n/a")

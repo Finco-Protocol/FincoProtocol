@@ -339,7 +339,12 @@ def build_from_clean_run(clean_run: Any, *, project_type: str | None = None) -> 
         scenario = getattr(getattr(case, "production_yield_scenario", None), "value", None)
         mode = getattr(getattr(clean_run.project_inputs.financing, "debt_sizing_mode", None), "value", None)
         repayment = (getattr(clean_run, "authority_metadata", None) or {}).get("loan_repayment")
-        return ({} if repayment is None else {"repayment_method": dict(repayment)}) | build_senior_debt_evidence(
+        by_income = (getattr(clean_run, "authority_metadata", None) or {}).get("cover_by_income")
+        lender = {} if by_income is None else {"cover_by_income": dict(by_income)}
+        if case is not None and case.merchant_prices_by_calendar_year_eur_mwh:
+            lender["bank_prices"] = {"start_year": case.merchant_price_calendar_start_year,
+                                     "prices_eur_mwh": list(case.merchant_prices_by_calendar_year_eur_mwh)}
+        return lender | ({} if repayment is None else {"repayment_method": dict(repayment)}) | build_senior_debt_evidence(
             periods=model.periods, senior_debt=model.senior_debt,
             senior_axis=model.axis_contract.senior_axis,
             bank_period_indices=model.debt_sizing.period_indices,

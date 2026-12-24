@@ -24,7 +24,8 @@ BLOCKS = {"LOAN_OVERDUE": "Loan overdue", "OPERATING_SHORTFALL": "Operating shor
           "COVER_BELOW_LIMIT": "Cover below the payout limit"}
 SUMMARY = (
     ("Lowest cover (DSCR)", "min_dscr", _COVER), ("Date of the lowest cover", "min_dscr_date", DATE_FORMAT),
-    ("Average cover (DSCR)", "average_dscr", _COVER), ("Reserve used", "reserve_used_keur", KEUR_FORMAT),
+    ("Average cover (DSCR)", "average_dscr", _COVER), ("Loan life cover at the start (LLCR)", "llcr", _COVER),
+    ("Reserve used", "reserve_used_keur", KEUR_FORMAT),
     ("First unpaid date", "first_unpaid_date", DATE_FORMAT), ("Highest overdue", "highest_overdue_keur", KEUR_FORMAT),
     ("Overdue on the last payment date", "overdue_at_last_due_date_keur", KEUR_FORMAT), ("Settled on", "settled_date", DATE_FORMAT),
     ("Overdue at the end", "overdue_at_end_keur", KEUR_FORMAT),
@@ -87,7 +88,8 @@ def screen_view(payload: Mapping[str, Any]) -> dict[str, Any]:
         "loan": [["Loan amount", _text(loan["amount_keur"], KEUR_FORMAT) + " kEUR"], ["Last payment date", loan["last_due_date"] or "No loan"],
                  ["Number of loans", str(len(loan["facilities"]))],
                  ["Cover limit for payouts", "Not specified" if limit is None else _text(limit, _COVER)],
-                 ["Interest on late amounts", _text(payload["result"]["default_interest_rate"], _PCT) + " (assumption)"]],
+                 ["Interest on late amounts", _text(payload["result"]["default_interest_rate"], _PCT) + " (assumption)"],
+                 *([["Loan life cover (LLCR)", payload["result"]["no_llcr"]]] if payload["result"].get("no_llcr") else [])],
         "cases": [{"name": case_name(c["level"]), "ok": c["status"] == "OK", "complete": c.get("complete", False),
                    "outcome": OUTCOMES[c["outcome"]] if c["status"] == "OK" else "Not calculated", "failed": failed_text(c) if c.get("problems") else None, "message": c.get("message")} for c in cases],
         "rows": [{"key": key, "label": label + (" (kEUR)" if fmt == KEUR_FORMAT else ""),
@@ -134,7 +136,8 @@ def build_agreed_loan_workbook(project_name: str, payload: Mapping[str, Any]) ->
         ("Scenario of that Run", run["scenario"], None), ("Run", run["history_id"], None), ("Record of that Run (SHA-256)", run["evidence_digest"], None),
         ("Loan amount (kEUR)", loan["amount_keur"], KEUR_FORMAT), ("Last payment date of the loan", loan["last_due_date"], DATE_FORMAT),
         ("Cover limit for payouts", limit if limit is not None else "Not specified", _COVER if limit is not None else None),
-        ("Interest on late amounts", result["default_interest_rate"], _PCT), ("What changes", payload["driver"]["label"], None),
+        ("Interest on late amounts", result["default_interest_rate"], _PCT),
+        *([("Loan life cover (LLCR)", result["no_llcr"], None)] if result.get("no_llcr") else []), ("What changes", payload["driver"]["label"], None),
         ("Method", result["method"], None), ("This result (SHA-256)", payload["result_digest"], None),
     ]
     for row, (label, value, fmt) in enumerate(facts, 3):

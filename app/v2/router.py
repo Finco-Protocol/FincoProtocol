@@ -1774,13 +1774,13 @@ def _build_debt_ctx(pis, ws, projection=None, *, context=None) -> dict:
     debt_fields = [f for f in debt_fields if f["field_id"] != FIELD_ID]
     for field in debt_fields:
         key = {"debt.senior.interest_rate_pct": "rates_pct", "debt.senior.target_dscr": "targets"}.get(field["field_id"])
-        if key and bankability.get("config", {}).get(key) is not None:
+        if key and any(bankability.get("config", {}).get(k) is not None for k in ((key, "cover_by_income") if key == "targets" else (key,))):
             field["editable"] = False
             field["binding_label"] = "template-locked"
             field["help_text"] = "Bankability configuration owns this input; edit or reset the configuration below."
     if bankability.get("config", {}).get("rates_pct") is not None:
         senior_pricing_mode = "WORKING_CONFIG"
-    if bankability.get("config", {}).get("targets") is not None:
+    if bankability.get("config", {}).get("targets") is not None or bankability.get("config", {}).get("cover_by_income") is not None:
         senior_dscr_mode = "WORKING_CONFIG"
     financing_evidence = build_financing_evidence(rr_for_sponsor)
     from app.workbook.multisenior_config import (

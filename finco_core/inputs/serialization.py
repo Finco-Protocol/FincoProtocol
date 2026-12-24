@@ -534,6 +534,7 @@ def _ser_senior_sculpting_config(c: SeniorSculptingConfig) -> dict:
         "final_repayment_policy": c.final_repayment_policy.value,
         "principal_cap_policy": c.principal_cap_policy.value,
         "reserve_treatment": c.reserve_treatment.value,
+        **({"cover_by_income": list(c.cover_by_income)} if c.cover_by_income is not None else {}),
     }
 
 
@@ -1112,6 +1113,7 @@ def _deser_senior_sculpting_config(d: dict) -> SeniorSculptingConfig:
         final_repayment_policy=SeniorFinalRepaymentPolicy(d["final_repayment_policy"]),
         principal_cap_policy=SeniorPrincipalCapPolicy(d["principal_cap_policy"]),
         reserve_treatment=SeniorReserveTreatment(d["reserve_treatment"]),
+        cover_by_income=tuple(d["cover_by_income"]) if d.get("cover_by_income") is not None else None,
     )
 
 

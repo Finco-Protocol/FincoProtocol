@@ -88,6 +88,8 @@ def _senior_debt(clean_run, model) -> dict[str, Any]:
     if (getattr(clean_run, "authority_metadata", None) or {}).get("loan_repayment"):
         asked = clean_run.base_project_inputs.financing
     asked_by_period = asked.senior_sculpting_config.target_dscr_schedule
+    if by_income := (getattr(clean_run, "authority_metadata", None) or {}).get("cover_by_income"):
+        asked_by_period = [p["cover"] for p in by_income["periods"]]
     dates = {p.period_index: (p.period_start, p.period_end) for p in model.periods}
     bank_cfads = dict(zip(model.debt_sizing.period_indices, model.debt_sizing.bank_cfads_keur))
     base_cfads = dict(zip(model.post_senior_cash.period_indices, model.post_senior_cash.base_cfads_keur))

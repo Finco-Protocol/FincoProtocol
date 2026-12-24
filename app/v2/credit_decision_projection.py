@@ -338,6 +338,17 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
     method = {} if not repayment else {"repayment_method": {
         "method_id": repayment.get("method_id"), "limit": repayment.get("limit"),
         "required_cover": _cover_range(repayment, "required_cover"), "cover_used": _cover_range(repayment, "cover_used")}}
+    kept = _mapping(fe.get("senior_debt_evidence"))
+    by_income, prices = _mapping(kept.get("cover_by_income")), _mapping(kept.get("bank_prices"))
+    if by_income:
+        shares = [s for p in _rows(by_income.get("periods")) if (s := _num(p.get("contract_share"))) is not None]
+        method["cover_by_income"] = {"method_id": by_income.get("method_id"), "contract": _cell(by_income.get("contract_cover"), "x"),
+                                     "market": _cell(by_income.get("market_cover"), "x"),
+                                     "contract_share_lowest": _cell(min(shares) if shares else None, "pct"),
+                                     "contract_share_highest": _cell(max(shares) if shares else None, "pct")}
+    if values := [v for v in (_num(p) for p in prices.get("prices_eur_mwh") or ()) if v is not None]:
+        method["bank_prices"] = {"first_year": prices.get("start_year"), "last_year": prices["start_year"] + len(values) - 1,
+                                 "lowest": f"{min(values):,.2f}", "highest": f"{max(values):,.2f}"}
     return method | {
         "cfads_statement_total": statement_cfads,
         "dscr_debt_capacity": _cell(bank.get("dscr_debt_capacity_keur"), "keur", "DSCR debt capacity is not persisted for this Run."),

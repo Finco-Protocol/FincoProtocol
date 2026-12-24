@@ -183,6 +183,8 @@ def senior_dscr_authority(proj: "ProjectInputs") -> tuple[str, Optional[float], 
     """
     sculpt = proj.financing.senior_sculpting_config
     sched = list(getattr(sculpt, "target_dscr_schedule", None) or [])
+    if getattr(sculpt, "cover_by_income", None) is not None:      # one cover for contract income, another for market income
+        return ("CALIBRATED", None, 0)
     if not sched:
         return ("FLAT_SCALAR", proj.financing.target_dscr, 0)
     if len(set(round(t, 12) for t in sched)) == 1:

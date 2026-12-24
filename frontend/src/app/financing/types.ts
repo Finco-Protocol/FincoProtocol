@@ -9,6 +9,8 @@ export interface BankabilityConfig {
   targets?: number[]; target_scalar?: number; rates_pct?: number[];
   fees?: { commitment_pct: number; structuring_pct: number; arrangement_pct: number };
   repayment?: "same_cover_full_term";
+  bank_prices?: { start_year: number; prices_eur_mwh: number[] };
+  cover_by_income?: { contract: number; market: number };
   reserve?: { mode: string; months: number; requirement_keur: number; commitment_keur: number; fee_pct: number };
 }
 
@@ -23,6 +25,10 @@ export interface BankabilityView {
   scalar_target?: number;
   /** Present when the server knows the choice for this project; false = stored, but not available now. */
   full_term_repayment?: boolean;
+  /** Market prices of the lender, one for each calendar year; `expected` is the project's own price of the year. */
+  bank_prices?: { available: boolean; several_contracts: boolean; first_year: number; last_year: number;
+    expected: Array<[number, number]>; start_year: number | null; prices_eur_mwh: number[] };
+  cover_by_income?: { available: boolean };
 }
 
 export interface EvidenceMetric { label: string; value: number | null; display: string; source: string; reason: string }

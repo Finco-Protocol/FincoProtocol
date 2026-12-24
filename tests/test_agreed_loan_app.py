@@ -7,6 +7,7 @@ from io import BytesIO
 import pytest
 from openpyxl import load_workbook
 
+from app import project_factories as pf
 from app.workbook import calculation_methods as methods
 from tests.test_model_decision_workspace_v2 import env  # noqa: F401  (fixture)
 from tests.test_model_financing_f2 import run
@@ -40,6 +41,35 @@ def test_the_analysis_is_closed_and_starts_nothing(env, monkeypatch, path):  # n
     assert (answer.status_code, answer.json()["code"]) == (404, "AGREED_LOAN_NOT_AVAILABLE")
     catalog = env.client.get("/v2/model-react/analysis/sensitivity/catalog", params={"project": record.project_code}, headers=HEADERS)
     assert catalog.status_code == 200 and "agreed_loan" not in catalog.json()
+
+
+def test_a_run_with_several_sales_contracts_is_tested_with_its_own_contracts(env, opened):  # noqa: F811
+    from app.persistence.workspace_repository import get_workspace_state, save_workspace_state
+    from app.workbook.revenue_multistream import SNAPSHOT_KEY
+    from tests.test_agreed_loan_contracts import contracts
+
+    record = env.create("solar")
+    ws = get_workspace_state("decision-user", record.project_id)
+    book = contracts(pf.create_generic_solar_reference(), "solar")
+    for row in book["streams"]:
+        row.pop("price_curve", None)                      # prices by row belong to the calendar of the older templates
+    raw = json.dumps(book)
+    snapshot = ws.draft_snapshot | {SNAPSHOT_KEY: raw}
+    save_workspace_state(user_id="decision-user", project_id=record.project_id, project_code=record.project_code, draft_snapshot=snapshot,
+                         saved_snapshot=snapshot)
+    run(env, record)
+    before = _stored(record)
+    history_id = _get(env, record, "/runs").json()["runs"][0]["history_id"]
+    answer = _get(env, record, run=history_id, driver="contract_price", levels="0,-30")
+    assert answer.status_code == 200, answer.text[:400]
+    body = answer.json()
+    zero, low = body["result"]["cases"]
+    assert zero["summary"]["sponsor_irr"] == pytest.approx(
+        history(record)[0].integrity_evidence["sponsor"]["reported"]["total_sponsor_xirr"], abs=1e-9)
+    assert low["periods"][0]["revenue_keur"] < zero["periods"][0]["revenue_keur"] and low["summary"]["min_dscr"] < zero["summary"]["min_dscr"]
+    assert [p["due_keur"] for p in low["periods"]] == [p["due_keur"] for p in zero["periods"]]
+    assert zero["summary"]["llcr"] is None and ["Loan life cover (LLCR)", "No discount rate for LLCR is set in this Run."] in body["view"]["loan"]
+    assert _stored(record) == before
 
 
 @pytest.mark.parametrize("kind", ["solar", "wind"])

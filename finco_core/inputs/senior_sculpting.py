@@ -60,6 +60,8 @@ class SeniorSculptingConfig:
     final_repayment_policy: SeniorFinalRepaymentPolicy = SeniorFinalRepaymentPolicy.LEGACY_RESIDUAL
     principal_cap_policy: SeniorPrincipalCapPolicy = SeniorPrincipalCapPolicy.CAP_AT_OPENING_BALANCE
     reserve_treatment: SeniorReserveTreatment = SeniorReserveTreatment.LEGACY
+    # (cover of contract income, cover of market income); resolved into ``target_dscr_schedule`` before the loan is calculated.
+    cover_by_income: tuple[float, float] | None = None
 
 
 def validate_explicit_debt_service_schedule(

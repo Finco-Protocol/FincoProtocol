@@ -592,6 +592,9 @@ def run_clean_production(
     if full_term and not calculation_methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
         from app.workbook.bankability_config import FULL_TERM_CLOSED
         raise CleanProductionRunUnavailable(reason_code="FULL_TERM_CLOSED", detail=FULL_TERM_CLOSED)
+    if effective_inputs.financing.senior_sculpting_config.cover_by_income is not None and not calculation_methods.COVER_BY_INCOME_ACTIVATION_ENABLED:
+        from app.workbook.bankability_config import CLOSED
+        raise CleanProductionRunUnavailable(reason_code="COVER_BY_INCOME_CLOSED", detail=CLOSED["cover_by_income"])
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
@@ -604,6 +607,8 @@ def run_clean_production(
                 raise_if_stopped()                      # only an abandoned analysis; a Run that will be stored never has a mark
                 return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
 
+            from financial_engine.financing.cover_by_income import with_cover_by_income
+            effective_inputs, covers = with_cover_by_income(effective_inputs)
             calculate = run_full_term if full_term else run_with_generic_financing_policy
             g2c, effective_inputs, policy_evidence, *repayment = _memoised_policy_run(
                 effective_inputs,
@@ -675,6 +680,8 @@ def run_clean_production(
         metadata["return_dates_method"] = return_dates.method_id
     if repayment:
         metadata["loan_repayment"] = repayment[0].as_dict()
+    if covers is not None:
+        metadata["cover_by_income"] = covers.as_dict()
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         EXACT_DATES_VERSION,
