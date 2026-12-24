@@ -7,6 +7,7 @@ calculation takes covers by period. Nothing else in it changes: a period without
 
 The shares are those of the bank's case (its production and its prices), because its cash is what the loan is sized on.
 A contract for difference is contract income at its strike price; the market sale it refers to is taken out of market income.
+Where one of the two is below zero (a contract refers to a higher price than the plant achieves), the split is refused: no rule is agreed for it.
 Certificates sold without a contract are market income. The cost of balancing is an operating cost here and is shared like the others.
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ from datetime import date
 from typing import Any
 
 COVER_BY_INCOME_METHOD_ID = "COVER_BY_INCOME_V1"
+_ROUNDING_KEUR = 1e-6
 
 
 class CoverByIncomeError(ValueError):
@@ -50,10 +52,13 @@ class CoverByIncome:
 
 def one_cover(contract_keur: float, market_keur: float, contract_cover: float, market_cover: float) -> tuple[float | None, float]:
     """(share of contracts in revenue, the one cover that allows the same payment)."""
+    if min(contract_keur, market_keur) < -_ROUNDING_KEUR:
+        raise CoverByIncomeError("COVER_BY_INCOME_NEGATIVE_INCOME", f"contract income {contract_keur:,.2f} kEUR and market income {market_keur:,.2f} kEUR")
+    contract_keur, market_keur = max(0.0, contract_keur), max(0.0, market_keur)
     total = contract_keur + market_keur
     if total <= 0.0:
         return None, max(contract_cover, market_cover)
-    share = min(1.0, max(0.0, contract_keur / total))
+    share = contract_keur / total
     if share in (0.0, 1.0):
         return share, contract_cover if share else market_cover
     return share, 1.0 / (share / contract_cover + (1.0 - share) / market_cover)
@@ -114,7 +119,10 @@ def with_cover_by_income(project_inputs: Any) -> tuple[Any, CoverByIncome | None
     count = fin.senior_tenor_years * 2
     rows = []
     for period, contract, market in income_of_bank_case(project_inputs)[:count]:
-        share, cover = one_cover(contract, market, contract_cover, market_cover)
+        try:
+            share, cover = one_cover(contract, market, contract_cover, market_cover)
+        except CoverByIncomeError as exc:
+            raise CoverByIncomeError(exc.code, f"in the period to {period.end_date.isoformat()}: {str(exc).split(': ', 1)[1]}") from None
         rows.append(IncomePeriod(period.index, period.end_date, contract, market, share, cover))
     config = dc.replace(fin.senior_sculpting_config, cover_by_income=None, target_dscr_schedule=tuple(r.cover for r in rows))
     lowest = min(r.cover for r in rows)                    # where one figure is shown it is the lowest cover of a period

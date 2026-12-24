@@ -4,7 +4,8 @@ Revenue and cost belong to the day on which power is sold or a service is used. 
 money moves: the revenue of a day is collected ``collect`` days later and its cost is paid ``pay`` days later. What is not yet collected is an
 asset and what is not yet paid is a liability. Within a period revenue and cost are spread evenly over its days.
 
-After the last day of operation the rest is collected and paid. It is settled once, on the day the last bill is due, and goes to the owners.
+After the last day of operation the rest is collected and paid, day by day; bills must be covered on each of these days by what was collected
+until then. What is left is paid to the owners once, on the day of the last movement: returns use that day, not the earlier days of collection.
 Nothing is lost and nobody is asked for money: a project whose cash does not reach is refused and the refusal names the date and the amount.
 
 How it enters the calculation: the cash of a period is already "EBITDA + other cash income - tax paid". The movement of money still to
@@ -94,22 +95,38 @@ def open_amounts(periods: Sequence[Any], start: date, days: PaymentDays) -> tupl
     return tuple(out)
 
 
+def _open_by_day(lengths: Sequence[int], amounts: Sequence[float], days: int) -> list[float]:
+    """What each of the last ``days`` days still has open, the oldest first; a day before the start of operation has nothing."""
+    out: list[float] = []
+    for length, amount in zip(reversed(lengths), reversed(amounts)):
+        out += [amount / length] * min(length, days - len(out))
+    return ([0.0] * (days - len(out)) + out[::-1]) if days else []
+
+
 def _settlement(rows: Sequence[OpenAmounts], lengths: Sequence[int], days: PaymentDays) -> tuple[date | None, float]:
-    """(day, amount) of what is left after the last day. Bills that fall due earlier must be covered by what is collected until then."""
-    last = rows[-1]
-    net = last.to_collect_keur - last.to_pay_keur
+    """(day, amount) of what is left after the last day of operation.
+
+    The money of the last days moves day by day. The cash kept from it may never be below zero on any of these days: nobody has agreed to
+    bridge a bill, also when enough is collected later. What is left goes to the owners once, on the day of the last movement, never earlier.
+    """
     if not days.collect and not days.pay:
         return None, 0.0
-    early = min(days.collect, days.pay)
-    collected = last.to_collect_keur - (open_at_period_ends(lengths, [r.revenue_keur for r in rows], days.collect - early)[-1] if early else
-                                        last.to_collect_keur)
-    paid = last.to_pay_keur - (open_at_period_ends(lengths, [r.cost_keur for r in rows], days.pay - early)[-1] if early else last.to_pay_keur)
-    short = min(net, collected - paid)
-    if short < -SHORT_KEUR:
+    last = rows[-1]
+    collected = _open_by_day(lengths, [r.revenue_keur for r in rows], days.collect)
+    paid = _open_by_day(lengths, [r.cost_keur for r in rows], days.pay)
+    cash, lowest, first, worst = 0.0, 0.0, None, None
+    for n in range(max(days.collect, days.pay)):
+        cash += (collected[n] if n < days.collect else 0.0) - (paid[n] if n < days.pay else 0.0)
+        if cash < -SHORT_KEUR and first is None:
+            first = last.period_end + timedelta(days=n + 1)
+        if cash < lowest:
+            lowest, worst = cash, last.period_end + timedelta(days=n + 1)
+    if first is not None:
         raise PaymentDaysError(
             "PAYMENT_DAYS_END_NOT_COVERED",
-            f"after {last.period_end.isoformat()} the bills still to pay are {-short:,.2f} kEUR more than the money still to collect by then")
-    return last.period_end + timedelta(days=max(days.collect, days.pay)), net
+            f"after {last.period_end.isoformat()} the money collected does not cover the bills from {first.isoformat()}; "
+            f"on {worst.isoformat()} {-lowest:,.2f} kEUR is missing")
+    return last.period_end + timedelta(days=max(days.collect, days.pay)), last.to_collect_keur - last.to_pay_keur
 
 
 def amounts_of(project_inputs: Any, periods: Sequence[Any]) -> PaymentDaysResult | None:

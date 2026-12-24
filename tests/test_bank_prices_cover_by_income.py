@@ -11,7 +11,7 @@ from app import project_factories as pf
 from app.services import production_financial_authority as pfa
 from app.workbook import calculation_methods as methods
 from app.workbook.bankability_config import CLOSED, apply_config, assert_materialized_fee_authority, build_view, parse_config
-from financial_engine.financing.cover_by_income import one_cover
+from financial_engine.financing.cover_by_income import CoverByIncomeError, income_of_bank_case, one_cover
 
 START, LOW = 2020, [30.0 + (i % 4) for i in range(60)]
 PRICES = {"start_year": START, "prices_eur_mwh": LOW}
@@ -111,6 +111,40 @@ def test_one_cover_by_hand():
     assert one_cover(100, 0, 1.2, 1.8) == (1.0, 1.2) and one_cover(0, 100, 1.2, 1.8) == (0.0, 1.8)
     assert one_cover(0, 0, 1.2, 1.8) == (None, 1.8)
     assert one_cover(60, 40, 1.2, 1.8)[1] < one_cover(40, 60, 1.2, 1.8)[1]
+
+
+def _with_cfd(capture, share):
+    from app.workbook.revenue_multistream import apply_config as with_contracts
+    from tests.test_agreed_loan_contracts import contracts
+    project = pf.create_generic_solar_reference()
+    document = contracts(project, "solar")
+    market, cfd = (next(s for s in document["streams"] if s["id"] == n) for n in ("market", "cfd"))
+    market |= {"price_eur_mwh": 100.0, "indexation_rate": 0.0, "capture_rate": capture}
+    cfd |= {"price_eur_mwh": 80.0, "volume_share": share, "end_date": market["end_date"]}
+    project = with_contracts(project, json.dumps({**document, "streams": [market, cfd]}), project_type="solar")
+    return apply_config(project, _config(cover_by_income=COVERS), project_type="Solar")
+
+
+def test_income_below_zero_is_not_given_a_cover():
+    # 100 MWh, reference 100, achieved 90, strike 80, all under contract: 7 kEUR in all, 8 from the contract and -1 from the market.
+    with pytest.raises(CoverByIncomeError, match="COVER_BY_INCOME_NEGATIVE_INCOME"):
+        one_cover(8.0, -1.0, 1.2, 1.8)
+    with pytest.raises(CoverByIncomeError, match="COVER_BY_INCOME_NEGATIVE_INCOME"):
+        one_cover(-1.0, 8.0, 1.2, 1.8)
+    assert one_cover(8.0, -1e-9, 1.2, 1.8) == (1.0, 1.2)                    # rounding is not income
+    all_sold = _with_cfd(0.9, 1.0)
+    for _period, contract, market in income_of_bank_case(all_sold):
+        assert contract > 0 and market == pytest.approx(-contract / 8, rel=1e-9)
+    with pytest.raises(pfa.CleanProductionRunUnavailable, match="COVER_BY_INCOME_NEGATIVE_INCOME: in the period to 20"):
+        pfa.run_clean_production(all_sold, project_type="solar")
+
+
+def test_a_contract_for_difference_and_the_market_add_up_to_the_sales():
+    project = _with_cfd(0.9, 0.5)                                           # half at 80, half at 90 less 5 of the reference it does not reach
+    for _period, contract, market in income_of_bank_case(project):
+        assert contract / market == pytest.approx(80 * 0.5 / (90 - 100 * 0.5), rel=1e-9)
+    run = pfa.run_clean_production(project, project_type="solar")
+    assert all(abs(p.balance_check_keur) < 1e-4 for p in run.financial_statements_result.balance_sheet_periods)
 
 
 def test_the_plan_is_refused_or_entered_as_a_reader_expects():

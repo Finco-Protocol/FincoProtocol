@@ -42,6 +42,42 @@ def test_interest_above_the_limit_is_used_later_and_lapses():
     assert [v.profit_before_losses_keur for v in y] == pytest.approx([70, 70, 70, 100])
 
 
+def test_interest_set_aside_counts_in_full_once_there_is_no_limit():
+    # 2031: 50 of interest, 20 % of 100 counts, 30 waits. 2032: no limit, so the 30 count: 100 - 30 = 70, tax 14.
+    rules = TaxRules((row(2031, interest_limit=InterestLimit(20, 0, 3)), row(2032)))
+    y = bridge([facts(2031, 100, 0, 50), facts(2032, 100), facts(2033, 100)], rules)
+    assert [v.earlier_interest_used_keur for v in y] == pytest.approx([0, 30, 0])
+    assert [v.earlier_interest_left_keur for v in y] == pytest.approx([30, 0, 0])
+    assert [v.taxable_profit_keur for v in y] == pytest.approx([80, 70, 100]) and [v.tax_keur for v in y] == pytest.approx([16, 14, 20])
+
+
+@pytest.mark.parametrize("rows,life,used,lapsed,taxable", [
+    # no limit, then one: nothing waits from before, and 20 of 50 count from then on
+    ((row(2031), row(2032, interest_limit=InterestLimit(20, 0, 3))), [(100, 50), (100, 50), (100, 5)], [0, 0, 15], [0, 0, 0], [50, 80, 80]),
+    # what waited too long is gone on the day the limit is, and the rest still counts
+    ((row(2031, interest_limit=InterestLimit(20, 0, 1)), row(2032, interest_limit=InterestLimit(20, 0, 9)), row(2033)),
+     [(100, 50), (100, 60), (100, 0)], [0, 0, 40], [0, 0, 30], [80, 80, 60]),
+    # interest above a limit without years to wait is lost at once and never comes back
+    ((row(2031, interest_limit=InterestLimit(20, 0, 0)), row(2032)), [(100, 50), (100, 0)], [0, 0], [30, 0], [80, 100]),
+    # no room, a little room, all room; the oldest first
+    ((row(2031, interest_limit=InterestLimit(20, 0, 9)), row(2034)), [(100, 50), (100, 20), (100, 10), (100, 5)], [0, 0, 10, 20], [0] * 4, [80, 80, 80, 75])])
+def test_the_limit_comes_and_goes(rows, life, used, lapsed, taxable):
+    y = bridge([facts(2031 + n, e, 0, i) for n, (e, i) in enumerate(life)], TaxRules(rows))
+    assert [v.earlier_interest_used_keur for v in y] == pytest.approx(used)
+    assert [v.earlier_interest_lapsed_keur for v in y] == pytest.approx(lapsed)
+    assert [v.taxable_profit_keur for v in y] == pytest.approx(taxable)
+
+
+def test_only_interest_that_waits_comes_back_and_what_it_does_not_need_becomes_a_loss():
+    # Owners' interest 80 at 8 %, cap 5 %: 30 never count. Of the other 50, 20 count and 30 wait. 2032 without a limit has 10 of profit:
+    # 30 are used, 20 become a loss, which 2033 uses: 100 - 20 = 80.
+    rules = TaxRules((row(2031, owner_rate_cap_pct=5.0, interest_limit=InterestLimit(20, 0, 5)), row(2032)))
+    y = bridge([facts(2031, 100, 0, 0, 80, 8), facts(2032, 10), facts(2033, 100)], rules)
+    assert (y[0].above_rate_keur, y[0].earlier_interest_left_keur) == pytest.approx((30, 30))
+    assert (y[1].earlier_interest_used_keur, y[1].loss_closing_keur, y[1].tax_keur) == pytest.approx((30, 20, 0))
+    assert [v.taxable_profit_keur for v in y] == pytest.approx([80, 0, 80])
+
+
 def test_a_loss_year_pays_nothing_and_old_losses_lapse():
     y = bridge([facts(2031, -100), facts(2032, -50), facts(2033, 30), facts(2034, 200)], TaxRules((row(losses=2),)))
     assert [v.tax_keur for v in y] == pytest.approx([0, 0, 0, (200 - 50) * .2])
@@ -87,16 +123,16 @@ def oracle(rows, rules, opening=()):
         if r.owner_loan_ratio is not None and f.owner_loan_keur:
             owner *= min(1.0, r.owner_loan_ratio * f.paid_in_keur / f.owner_loan_keur)
         interest = f.bank_interest_keur + owner
-        if r.interest_limit is not None:
-            room = max(r.interest_limit.floor_keur, max(0, f.ebitda_keur) * r.interest_limit.ebitda_pct / 100)
-            now = min(interest, room)
-            if interest > now and r.interest_limit.carry_years:
-                deferred[f.year], keep[f.year] = interest - now, r.interest_limit.carry_years
-            for y in sorted(deferred):
-                if y < f.year <= y + keep[y]:
-                    take = min(deferred[y], room - now)
-                    deferred[y], now = deferred[y] - take, now + take
-            interest = now
+        limit = r.interest_limit                                       # a year without a limit has room for everything
+        room = float("inf") if limit is None else max(limit.floor_keur, max(0, f.ebitda_keur) * limit.ebitda_pct / 100)
+        now = min(interest, room)
+        if interest > now and limit.carry_years:
+            deferred[f.year], keep[f.year] = interest - now, limit.carry_years
+        for y in sorted(deferred):
+            if y < f.year <= y + keep[y]:
+                take = min(deferred[y], room - now)
+                deferred[y], now = deferred[y] - take, now + take
+        interest = now
         profit = f.ebitda_keur - f.depreciation_keur - interest
         if profit <= 0:
             lost[f.year], life[f.year], taxes[f.year] = -profit, r.loss_years, 0.0
@@ -167,6 +203,24 @@ def test_the_rules_the_project_already_has_change_nothing(monkeypatch, kind):
     assert after.financing_result.final_senior_commitment_keur == pytest.approx(before.financing_result.final_senior_commitment_keur, abs=1e-6)
     assert after.return_summary.project.project_xirr == pytest.approx(before.return_summary.project.project_xirr, abs=1e-9)
     assert after.total_sponsor_xirr == pytest.approx(before.total_sponsor_xirr, abs=1e-9)
+
+
+def test_a_run_in_which_the_limit_ends_counts_the_interest_that_waited(monkeypatch):
+    first = pf.create_generic_solar_reference().info.cod_date.year
+    tight, free = InterestLimit(10, 0, 20), row(first + 3)
+    ended = _run("solar", TaxRules((row(2000, interest_limit=tight), free)), monkeypatch)
+    never = _run("solar", TaxRules((row(2000),)), monkeypatch)
+    years = {y.year: y for y in ended.g2c_result.tax_rules.years}
+    waited = years[first + 2].earlier_interest_left_keur
+    assert waited > 100 and years[first + 3].earlier_interest_used_keur == pytest.approx(waited) and years[first + 3].earlier_interest_left_keur == 0
+    assert sum(y.earlier_interest_lapsed_keur for y in years.values()) == 0
+    for run in (ended, never):                                              # everything paid counts once, sooner or later
+        rows = run.g2c_result.tax_rules.years
+        assert sum(y.profit_before_losses_keur for y in rows) == pytest.approx(
+            sum(y.ebitda_keur - y.depreciation_keur - y.bank_interest_keur - y.owner_interest_keur for y in rows), abs=1e-6)
+        tax = run.g2c_result.financing_result.project_model_result.tax_and_cfads
+        assert sum(tax.corporate_tax_cash_keur) == pytest.approx(sum(y.tax_keur for y in rows), abs=1e-3)
+        assert all(abs(p.balance_check_keur) < 1e-4 for p in run.financial_statements_result.balance_sheet_periods)
 
 
 @pytest.mark.parametrize("kind", ["solar", "wind"])

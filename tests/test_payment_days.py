@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import random
 from collections import defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
+from fractions import Fraction
 from functools import lru_cache
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +16,7 @@ from app import project_factories as pf
 from app.services import production_financial_authority as pfa
 from app.workbook import calculation_methods as methods
 from app.workbook.equity_shl_config import apply_config
-from financial_engine.payment_days import open_at_period_ends
+from financial_engine.payment_days import PaymentDaysError, open_at_period_ends
 from finco_core.inputs import YieldScenario
 from finco_core.inputs.payment_days import PaymentDays
 from finco_core.sponsor.xirr import robust_xirr
@@ -124,6 +127,56 @@ def test_open_amounts_by_hand():
     assert open_at_period_ends([10, 20, 5], [100.0, 40.0, 30.0], 0) == [0.0, 0.0, 0.0]
     assert open_at_period_ends([10, 20, 5], [100.0, 40.0, 30.0], 4) == [40.0, 8.0, 24.0]
     assert open_at_period_ends([10, 20, 5], [100.0, 40.0, 30.0], 30) == [100.0, 140.0, 120.0]       # longer than a period
+
+
+def _end(lengths, income, cost, collect, pay):
+    """The settlement of made-up periods; ``lengths`` in days, amounts in kEUR."""
+    from financial_engine.payment_days import _settlement, open_amounts
+    start = day = date(2055, 1, 1)
+    periods = []
+    for n, (length, i, c) in enumerate(zip(lengths, income, cost)):
+        periods.append(SimpleNamespace(is_operation=True, period_index=n, period_start=day, period_end=day + timedelta(days=length - 1),
+                                       revenue_keur=i, opex_keur=c))
+        day += timedelta(days=length)
+    days = PaymentDays(collect, pay)
+    return periods[-1].period_end, _settlement(open_amounts(periods, start, days), lengths, days)
+
+
+def test_a_bill_due_before_the_money_is_refused_although_the_end_is_positive():
+    # Two half-years of 180 days, both paid 360 days later: costs of 150 fall due in the first 180 days, income of 200 comes in the next 180.
+    with pytest.raises(PaymentDaysError, match="PAYMENT_DAYS_END_NOT_COVERED") as told:
+        _end([180, 180], [0.0, 200.0], [150.0, 0.0], 360, 360)
+    text = str(told.value)                                                 # from the first day after operation; the most, 150, on its 180th day
+    assert "from 2055-12-27" in text and "on 2056-06-23 150.00 kEUR is missing" in text
+    last, (when, net) = _end([180, 180], [200.0, 0.0], [0.0, 150.0], 360, 360)
+    assert net == pytest.approx(50) and when == last + timedelta(days=360)
+    assert _end([180, 180], [150.0, 0.0], [0.0, 150.0], 360, 360)[1][1] == pytest.approx(0)        # exactly covered
+
+
+def test_the_end_agrees_with_a_ledger_of_every_day():
+    rnd, refused, paid = random.Random(559), 0, 0
+    for _ in range(400):
+        lengths = [rnd.choice((6, 90, 181, 182, 184)) for _ in range(rnd.randint(1, 5))]
+        income, cost = ([rnd.choice((0.0, rnd.uniform(-20, 300))) for _ in lengths], [rnd.choice((0.0, rnd.uniform(0, 200))) for _ in lengths])
+        collect, pay = rnd.choice((0, 30, 60, 200, 360, 365)), rnd.choice((0, 30, 90, 360, 365))
+        ledger, day, total = defaultdict(Fraction), 0, sum(lengths)
+        for length, i, c in zip(lengths, income, cost):                    # days are counted from the first day of operation
+            for _day in range(length):
+                ledger[day + collect] += Fraction(i) / length
+                ledger[day + pay] -= Fraction(c) / length
+                day += 1
+        balance, lowest = Fraction(0), Fraction(0)
+        for d in range(total, total + 366):
+            balance += ledger[d]
+            lowest = min(lowest, balance)
+        if lowest < Fraction(-1, 1000):
+            with pytest.raises(PaymentDaysError, match=f"{float(-lowest):,.2f} kEUR is missing"):
+                _end(lengths, income, cost, collect, pay)
+            refused += 1
+        elif lowest > Fraction(-9, 10000):
+            assert _end(lengths, income, cost, collect, pay)[1][1] == pytest.approx(float(balance), abs=1e-8)
+            paid += 1
+    assert refused > 50 and paid > 50
 
 
 def test_no_days_are_the_project_as_it_is():

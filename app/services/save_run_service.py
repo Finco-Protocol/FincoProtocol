@@ -291,6 +291,10 @@ async def execute_save_run_route(
     _storage_refusal = legacy_run_refusal(project_record)
     if _storage_refusal is not None:
         return SaveRunRouteOutcome(context={"success": False, "error": _storage_refusal}, status_code=409)
+    from app.workbook.legacy_run_scope import refusal as _funding_refusal
+    _unsupported = _funding_refusal(user.user_id, project_record, workspace_state)
+    if _unsupported is not None:
+        return SaveRunRouteOutcome(context={"success": False, "error": _unsupported}, status_code=409)
     from app.persistence.project_lifecycle_repository import admit
     admit(project_record)
     project_code = project_record.project_code
