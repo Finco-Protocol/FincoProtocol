@@ -2807,6 +2807,9 @@ def _zero_senior_pre_run_refusal(override, runtime_project_key: str) -> "dict | 
     from finco_core.inputs.multisenior import MultiSeniorProjectInputs
     if isinstance(override, (JuniorProjectInputs, MultiSeniorProjectInputs)):
         return None
+    from app.workbook import no_senior
+    if no_senior.used(override):      # the explicit choice, not a zero typed as a loan share
+        return None
     gearing = getattr(getattr(override, "financing", None), "gearing_ratio", None)
     try:
         if gearing is None or float(gearing) > 0.0:
@@ -3664,6 +3667,20 @@ async def v2_workbook_run(
     _kpis_enriched["effective_input_evidence"] = build_effective_input_evidence(
         overrides=dict(_scenario_overrides_for_fold or {}), scenario_revenue_input=_scenario_revenue_input,
         q4_effective_input=_q4_effective_binding, interest_tax_input=_interest_tax_input)
+    from app.workbook import no_senior as _no_senior
+    if _no_senior.used(override) and not getattr(override.technical, "bess_native_config_json", ""):
+        from app.workbook.bess_config import apply_no_senior_evidence
+        try:
+            _structure = _no_senior.record(override, _kpis_enriched)
+            apply_no_senior_evidence(override, result)
+        except (ValueError, TypeError, KeyError) as exc:
+            msg = f"NO_SENIOR_LOAN_EVIDENCE_INVALID: {exc}. No Run was committed."
+            _ri.mark_failed(_ri_reservation, "FINANCIAL_REFUSED")
+            _ri_failure = _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+            if _ri_decision is not None:
+                return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
+            return _ri_failure
+        _kpis_enriched.update(_structure)
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json

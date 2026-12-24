@@ -215,10 +215,11 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
 
   const typed = (id: string) => String(store?.get("financing", id)?.value ?? fields.fields.find(f => f.field_id === id)?.value ?? "");
   const storage = String(w.project.project_type ?? "").toLowerCase() === "storage";
-  const noLoan = storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
+  const view = owners?.project === project && owners.scenarioId === scenarioId ? owners.view : null;
+  const noLoan = view?.draft.noSenior || storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
   return <section className="fin-workflow" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
     {framed && <FundingSources studio={studio} storage={storage} loading={refreshing} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
-      owners={owners?.project === project && owners.scenarioId === scenarioId ? owners.view : null}
+      owners={view}
       senior={{ none: noLoan, share: typed("debt.senior.gearing_pct"), cover: typed("debt.senior.target_dscr"),
         method: activePair ? "Two loans with fixed amounts" : (studio.bankability.config?.sizing_mode || studio.bankability.mode) === "gearing_cap" ? `The loan share: at most ${typed("debt.senior.gearing_pct") || "—"} % of the building costs` : "" }} />}
     {!framed && <FinancingFundingSummary sourcesUses={studio.sources_uses}
@@ -243,7 +244,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
       <section id={FINANCING_GROUP_ID.senior} tabIndex={-1} className="fin-group fin-basic-card pr3b2" data-fin-group="senior" aria-label="Senior loan">
         {!framed && <p className="fin-eyebrow">01 / Lender</p>}
         <h3>Senior loan</h3>
-        {framed ? <p className="fin-card-lead">The loan share is a limit, not the amount borrowed.</p>
+        {framed && view?.draft.noSenior ? <p className="fin-card-lead" data-loan-unused="true">Not used: the owners pay this project alone. The terms stay here for later.</p>
+          : framed ? <p className="fin-card-lead">The loan share is a limit, not the amount borrowed.</p>
           : <p className="fin-card-lead">Gearing is a limit, not the amount borrowed. The sizing target is not the achieved debt-service coverage or a covenant.</p>}
         <p className="fin-authority" data-fin-senior-sizing="true" hidden={framed}><strong>{sizing}</strong>
           {amortization && !activePair && <span> · Repayment: {amortization.replace(/_/g, " ")}</span>}</p>

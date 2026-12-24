@@ -16,6 +16,7 @@ BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery 
 FULL_TERM_REPAYMENT_ACTIVATION_ENABLED = False      # a loan limited by gearing is repaid with one cover until its last date
 EXACT_DATES_ACTIVATION_ENABLED = False        # operation from the actual start to the contractual end, for every technology
 EXACT_DATES_FOR_NEW_PROJECTS = False          # starting value of a new project; a separate decision, needs the one above
+NO_SENIOR_LOAN_ACTIVATION_ENABLED = False     # solar and wind paid by the owners alone, with or without a shareholder loan
 AGREED_LOAN_STRESS_ACTIVATION_ENABLED = False # the loan of a saved Run under other prices or costs; an analysis, never part of a Run
 
 _TERMINAL_CASH_TECHNOLOGIES = frozenset({"solar", "wind", "generic solar reference", "generic wind reference"})

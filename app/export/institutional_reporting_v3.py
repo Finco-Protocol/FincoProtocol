@@ -304,6 +304,16 @@ def _write_lender(wb: Workbook, ev: RunEvidence, ledger: _Ledger) -> None:
     bank = ev.financing_evidence.get("bankability") if isinstance(ev.financing_evidence.get("bankability"), dict) else {}
     diag = ((ev.integrity_evidence.get("senior_debt") or {}).get("diagnostics")) or {}
     sd_int = ev.integrity_evidence.get("senior_debt") or {}
+    from app.workbook.no_senior import MODE, recorded
+    structure = recorded(rs)
+    if structure is not None and structure["mode"] == MODE:
+        cur.section("0. This project has no senior loan")
+        cur.kv(_rows(ledger, S, [
+            ("Funding", structure["mode"], "runtime_summary.financing_structure", structure["sources"], None),
+            ("Method", structure["method"], "runtime_summary.financing_structure", "Chosen by the user; never inferred from a loan of zero", None),
+            ("Debt cover (DSCR, LLCR, PLCR), lock-up and reserve", "n/a", "runtime_summary.financing_structure.metric_status",
+             "Not applicable: there is no senior loan to cover. This is not a pass.", None),
+        ]))
     cur.section("1. Senior facility and sizing evidence")
     cur.kv(_rows(ledger, S, [
         ("Final senior commitment", number(bank.get("final_senior_commitment_keur")), "financing_evidence.bankability",

@@ -131,7 +131,8 @@ export function EquityShlEditor({
   }, [onFundingMode, visibleMode]);
   const lastRunTerms = projData?.last_run;
   useEffect(() => {
-    onOwners?.(!historical && projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms } : null);
+    onOwners?.(!historical && projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms,
+      canBeAlone: projData.capabilities?.solar_wind_zero_senior_supported === true } : null);
   }, [onOwners, draft, historical, projData, lastRunTerms]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
   const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
@@ -225,7 +226,8 @@ export function EquityShlEditor({
       {action !== "save" && <p className="wsf-alert" role="status" data-eqshl-action-staged={action}>{action === "clear" ? "The template's terms will be used after you save." : "The base terms will be used after you save."}</p>}
       {parseError && <p className="wsf-alert" role="alert">The stored terms cannot be read. Use the template's terms, save, and enter them again.</p>}
       <div data-equity-shl-editor="true">
-        <WhoPays draft={draft} saved={authoredOn} disabled={disabled} update={updateDraft} periods={opPeriods} />
+        <WhoPays draft={draft} saved={authoredOn} disabled={disabled} update={updateDraft} periods={opPeriods}
+          canBeAlone={projData.capabilities?.solar_wind_zero_senior_supported === true} />
         {problems.length > 0 && <ul className="wsf-problems" role="alert" data-eqshl-problems="true">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
         <div className="wsf-actions">
           {dirty && <button type="button" className="fm-btn" data-eqshl-discard="true" onClick={() => store?.revertSection(EQUITY_SECTION)}>Undo these changes</button>}

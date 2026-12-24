@@ -165,13 +165,13 @@ def developer_uses_itemised(ctx: Context) -> Outcome:
 
 # ── C. Senior debt / bankability ─────────────────────────────────────────────────────────────
 def _no_senior_facility(ctx: Context) -> bool:
-    """FINCO53C: an explicit all-equity Storage Run has no Senior facility (declared structure of the committed Run)."""
-    structure = ctx.summary.get("bess_financing_structure")
-    return isinstance(structure, Mapping) and structure.get("mode") == "ALL_EQUITY"
+    """A Run whose committed structure states that there is no senior loan (battery, solar or wind)."""
+    from app.workbook.no_senior import recorded
+    return recorded(ctx.summary) is not None
 
 
 _NO_SENIOR = Outcome(CheckStatus.NOT_APPLICABLE, "NOT_APPLICABLE_NO_SENIOR_DEBT",
-                     detail="all-equity Run: there is no Senior facility, so this Senior check does not apply (never a pass)")
+                     detail="the owners pay this Run alone: there is no Senior facility, so this Senior check does not apply (never a pass)")
 
 
 def solver_authority(ctx: Context) -> Outcome:

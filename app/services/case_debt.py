@@ -194,6 +194,8 @@ def _loan_view(output: Optional[Mapping[str, Any]]) -> dict[str, Any]:
 
 NOBODY_PAYS = ("In this project nobody pays the rest, so a run stops when money is missing. "
                "These cases do not stop: they are calculated as if share capital paid whatever is missing.")
+OWNERS_LIMIT = ("In this project the owners pay up to a stated amount, so a run stops when it needs more. "
+                "These cases do not stop: they are calculated as if the owners paid whatever is missing.")
 
 
 def basis_of(outputs: Iterable[Optional[Mapping[str, Any]]], *, nobody_pays: bool = False) -> dict[str, str]:
@@ -201,4 +203,4 @@ def basis_of(outputs: Iterable[Optional[Mapping[str, Any]]], *, nobody_pays: boo
     seen = {(o.get("debt") or {}).get("basis", UNKNOWN) for o in outputs if o is not None and "error" not in o}
     known = seen - {UNKNOWN}
     key = UNKNOWN if not known else MIXED if len(known) > 1 else PARTLY if UNKNOWN in seen else known.pop()
-    return {"key": key, "label": BASIS_TEXT[key][0], "text": f"{BASIS_TEXT[key][1]} {NOBODY_PAYS}" if nobody_pays else BASIS_TEXT[key][1]}
+    return {"key": key, "label": BASIS_TEXT[key][0], "text": f"{BASIS_TEXT[key][1]} {OWNERS_LIMIT if key == NONE else NOBODY_PAYS}" if nobody_pays else BASIS_TEXT[key][1]}
