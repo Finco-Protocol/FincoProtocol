@@ -15,6 +15,7 @@ CLASS_NAMES = {"solar_panels": "Solar panels", "wind_turbines": "Wind turbines",
 def get_tax_rules(request: Request, project: str) -> Any:
     from app.persistence.workspace_repository import get_workspace_state
     from app.services.project_library_service import is_protected_reference
+    from app.v2.react_goal_seek import _freshness
     from app.v2.react_workspace_router import _json, _resolve_project
     from app.v2.statement_presentation import TAX_RULE_LINES
     from app.workbook import tax_rules
@@ -31,12 +32,10 @@ def get_tax_rules(request: Request, project: str) -> Any:
     saved = str(snapshot.get(tax_rules.SNAPSHOT_KEY) or "")
     if not tax_rules.available(kind) and not saved:
         return _json({"ok": True, "offered": False})
-    classes, years, stale = [], None, True
+    classes, years = [], None
     try:
-        from app.workbook.runtime_authority import resolve_runtime_freshness
         from financial_engine.tax_rules import _items
         pis = WorkbookService.build_draft_input_set_from_workspace(ws)
-        stale = resolve_runtime_freshness(ws, current_composite_hash=getattr(pis, "content_hash", "") or "").is_stale
         project_inputs = pis.to_projectinputs()
         totals: dict[str, float] = {}
         for name, amount in _items(project_inputs):
@@ -51,4 +50,4 @@ def get_tax_rules(request: Request, project: str) -> Any:
     return _json({
         "ok": True, "offered": True, "available": tax_rules.available(kind), "field_id": tax_rules.FIELD_ID, "saved": saved,
         "editable": user.user_id == owner and not is_protected_reference(record), "classes": classes, "years": years,
-        "run": None if not run else {**run, "stale": stale, "lines": [list(line) for line in TAX_RULE_LINES]}})
+        "run": None if not run else {**run, "stale": _freshness(owner, record) != "CURRENT", "lines": [list(line) for line in TAX_RULE_LINES]}})

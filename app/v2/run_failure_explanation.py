@@ -19,6 +19,7 @@ _DEBT = ("Senior debt · capital stack", "tab-debt")
 _SETUP = ("Project setup · horizon and construction timing", "tab-project-setup")
 _REVENUE = ("Revenue · PPA contracts", "tab-revenue")
 _INVESTOR = ("Investor · shareholder-loan terms", "tab-investor")
+_TAX = ("Tax · rules by year", "tab-tax")
 _RECENT = ("Inputs you changed most recently", "tab-project-setup")
 
 # (token, kind, (section label, tab id), explanation, recovery). Order matters: first match wins.
@@ -64,6 +65,18 @@ _RULES = (
      "Enter one cover in Bankability, section D, then Run again."),
     ("COVER_BY_INCOME_", "FAIL_CLOSED_REFUSAL", _DEBT, "The covers of contract and market income cannot be used with this loan or these sales.",
      "Enter one cover in Bankability, section D, then Run again."),
+    ("TAX_RULES_CLOSED", "FAIL_CLOSED_REFUSAL", _TAX, "The project has tax rules by year, and they are not available now.",
+     "Remove them on the Tax page, then Run again."),
+    ("TAX_RULES_YEAR_MISSING", "FAIL_CLOSED_REFUSAL", _TAX, "There is no rule for the first years of this project. The model does not guess one.",
+     "Add a row on the Tax page that starts in the first year of operation or earlier, then Run again."),
+    ("TAX_RULES_ASSET_CLASS_MISSING", "FAIL_CLOSED_REFUSAL", _TAX, "The tax write-off is entered for some kinds of cost and missing for others.",
+     "Enter it for every kind of cost on the Tax page, 0 for one that is never written off, then Run again."),
+    ("TAX_RULES_PROJECT_RATE", "FAIL_CLOSED_REFUSAL", _TAX, "The project's own tax rate is 0 %, and rules by year need it above 0 %.",
+     "Enter the usual tax rate on the Tax page, then Run again. The rules by year decide the tax, not this rate."),
+    ("TAX_RULES_WITH_OTHER_METHOD", "FAIL_CLOSED_REFUSAL", _TAX, "Tax rules by year cannot yet be used together with another choice of this project.",
+     "Remove the rules by year on the Tax page, or return the other choice (payment days, cover, shareholder loan interest, interest limit) to the usual one, then Run again."),
+    ("TAX_RULES_", "FAIL_CLOSED_REFUSAL", _TAX, "No loan and tax that agree with these rules were found. The model does not show an approximate result.",
+     "Review the rules by year on the Tax page, then Run again."),
     ("PAYMENT_DAYS_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "The project has days until revenue is collected and costs are paid, and that is not available now.",
      "Set both to 0 on the construction plan, then Run again."),
     ("PAYMENT_DAYS_CASH_SHORT", "FAIL_CLOSED_REFUSAL", _DEBT,

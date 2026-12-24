@@ -38,6 +38,8 @@ STRUCTURED_FIELD_OWNERS = {
     "debt.financing.instruments": (FINANCING_INSTRUMENT, "Capital Stack workspace"),
     "debt.bankability.configuration": (FINANCING_INSTRUMENT, "Bankability configuration"),
 }
+# Choices made on the construction plan or the Tax page, which explain them; a file never sets them.
+PLAN_OWNED_FIELDS = frozenset({"project_setup.calendar.dates", "project_setup.calendar.payment_days", "tax.assumptions.rules_by_year"})
 OWNER_TEXT = {
     CAPEX_LINE: "CAPEX sheet (existing line items and atomic cost Save)",
     OPEX_LINE: "OPEX sheet (existing line items and atomic cost Save)",
@@ -177,7 +179,7 @@ class Candidate:
 def _eligible(spec) -> bool:
     return (spec.binding_status == BindingStatus.BOUND and spec.kind == FieldKind.INPUT
             and spec.source_of_truth == SourceOfTruth.INPUT_SET and spec.editable and spec.persisted
-            and not spec.runtime_only)
+            and not spec.runtime_only and spec.field_id not in PLAN_OWNED_FIELDS)
 
 
 _CACHE: dict[str, Any] = {}
@@ -340,7 +342,7 @@ def classify_cell(*, label: str, unit: str | None, sheet: str = "", section: str
 
 def validate_candidate(*, field_id: str, project_type: str, template_source: str) -> tuple[bool, str]:
     """Single gate for ANY proposed target (ranker, user choice, or a future opt-in assistant)."""
-    if field_id in STRUCTURED_FIELD_OWNERS:
+    if field_id in STRUCTURED_FIELD_OWNERS or field_id in PLAN_OWNED_FIELDS:
         return False, UNSUPPORTED_FOR_APPLY
     try:
         spec = WORKBOOK.field(field_id)

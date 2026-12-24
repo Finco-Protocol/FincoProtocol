@@ -17,7 +17,7 @@ from app.auth import (
     generate_csrf_token, resolve_request_session, validate_csrf_token,
 )
 from app.model_import.intake import MAX_UPLOAD_BYTES, IntakeError, extract_proposals
-from app.model_import.mapping import STRUCTURED_FIELD_OWNERS
+from app.model_import.mapping import PLAN_OWNED_FIELDS, STRUCTURED_FIELD_OWNERS
 from app.model_import.migration_ux import scenario_review_matrix, scenario_review_acknowledged, manual_scalar_mapping_allowed
 from app.persistence.projects_repository import resolve_accessible_project
 from app.persistence.workspace_repository import get_workspace_state
@@ -36,7 +36,7 @@ _templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] /
 def _field_options(project) -> list[dict]:
     options = []
     for spec in WORKBOOK.all_fields():
-        if spec.field_id in STRUCTURED_FIELD_OWNERS:
+        if spec.field_id in PLAN_OWNED_FIELDS or spec.field_id in STRUCTURED_FIELD_OWNERS:
             continue            # structured documents keep their own writers (Revenue contracts / Financing)
         if (spec.binding_status != BindingStatus.BOUND
                 or spec.kind != FieldKind.INPUT

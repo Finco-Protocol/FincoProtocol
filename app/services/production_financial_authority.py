@@ -617,7 +617,7 @@ def run_clean_production(
             effective_inputs, covers = with_cover_by_income(effective_inputs)
             if effective_inputs.payment_days is not None:
                 from financial_engine.payment_days import with_the_banks_days
-                one_run = with_the_banks_days(one_run)
+                one_run = with_the_banks_days(one_run, kept_cash=terminal_cash is not None)
             if effective_inputs.tax_rules is not None:
                 from financial_engine.tax_rules import with_tax_rules
                 one_run = with_tax_rules(one_run, kept_cash=terminal_cash is not None)
@@ -657,6 +657,7 @@ def run_clean_production(
             and fin is not None
             and getattr(info, "horizon_years", None) is not None
             and getattr(fin, "senior_tenor_years", None) is not None
+            and getattr(getattr(fin, "debt_sizing_mode", None), "name", "") != "NO_SENIOR_FACILITY"     # its tenor is not used
             and float(info.horizon_years) <= float(fin.senior_tenor_years)
         ):
             prefix = (

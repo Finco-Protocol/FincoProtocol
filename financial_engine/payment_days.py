@@ -178,7 +178,61 @@ def _bank_difference(project_inputs: Any) -> dict[int, float]:
             for b, o in zip(open_amounts(bank, start, days), open_amounts(own, start, days))}
 
 
-def with_the_banks_days(run: Callable[[Any], Any]) -> Callable[[Any], Any]:
+def _require_scope(project_inputs: Any, kept_cash: bool) -> None:
+    """What the days of collection and payment were not designed with is refused before calculation."""
+    accounting = getattr(project_inputs, "distribution_accounting_policy", None)
+    if kept_cash:
+        raise PaymentDaysError("PAYMENT_DAYS_WITH_KEPT_CASH", "how kept cash and money still to collect work together is not agreed")
+    if getattr(project_inputs, "cash_reserve_interest_policy", None) is not None or getattr(accounting, "enabled", False):
+        raise PaymentDaysError("PAYMENT_DAYS_NOT_SUPPORTED", "interest on cash or a limit on dividends is also set")
+
+
+def _with_the_settlement(project_inputs: Any, result: Any) -> Any:
+    """The finished run with the money collected and paid after the last day of operation in the owners' cash and returns.
+
+    What is owed or kept on the last day of operation stays as the engine reports it; the amount never repays a loan.
+    """
+    from financial_engine.shareholder_waterfall.contracts import PaymentDaysWaterfallResult
+    from financial_engine.sponsor_returns.contracts import ReturnMetricStatus
+    from financial_engine.sponsor_returns.model import compute_gated_sponsor_return_metrics
+
+    financing = without_the_tax_correction(project_inputs, result.financing_result)
+    days = amounts_of(project_inputs, financing.project_model_result.periods)
+    changes: dict[str, Any] = {"financing_result": financing, "payment_days": days}
+    amount = days.settlement_keur
+    if amount:
+        rows = (*result.waterfall_periods, owners_settlement_row(result.waterfall_periods[-1], days))
+        changes["waterfall_periods"] = rows
+        dividends = sum(r.legal_equity_distribution_keur for r in rows)
+        receipts = dividends + result.total_shl_cash_interest_received_keur + result.total_shl_principal_received_keur
+        changes |= {"total_legal_equity_distributions_keur": dividends, "total_gross_dividend_paid_keur": dividends,
+                    "total_net_dividend_received_keur": dividends, "total_sponsor_receipts_keur": receipts}
+        names = ("pure_equity_xirr", "pure_equity_xirr_status", "pure_equity_moic", "pure_equity_moic_status",
+                 "total_sponsor_xirr", "total_sponsor_xirr_status", "total_sponsor_moic", "total_sponsor_moic_status")
+        withheld = (ReturnMetricStatus.UNPAID_SHL_AT_CONTRACTUAL_MATURITY, ReturnMetricStatus.UPSTREAM_FINANCIAL_FEEDBACK_NOT_CLOSED)
+        found = {n: getattr(result, n) for n in names}
+        if result.pure_equity_xirr_status not in withheld:              # a return the engine withholds stays withheld
+            found = dict(zip(names, compute_gated_sponsor_return_metrics(
+                cashflow_dates=[r.cashflow_date for r in rows], pure_equity_cashflows=[r.pure_equity_net_cashflow_keur for r in rows],
+                total_sponsor_cashflows=[r.total_sponsor_net_cashflow_keur for r in rows],
+                total_legal_equity_contributed_keur=result.total_legal_equity_contributed_keur,
+                total_sponsor_contributed_keur=result.total_sponsor_contributed_keur)))
+        changes |= found
+        old = result.return_summary
+
+        def metric(before: Any, prefix: str, receipts: float) -> Any:
+            return dc.replace(before, xirr=found[f"{prefix}_xirr"], xirr_status=found[f"{prefix}_xirr_status"], moic=found[f"{prefix}_moic"],
+                              moic_status=found[f"{prefix}_moic_status"], total_receipts_keur=receipts,
+                              net_cashflow_keur=receipts - before.total_contributions_keur)
+        summary = dc.replace(old, legal_equity=metric(old.legal_equity, "pure_equity", dividends), total_sponsor=metric(old.total_sponsor, "total_sponsor", receipts))
+        object.__setattr__(summary, "_shl_schedule_reconciliation", old.shl_schedule_reconciliation)
+        changes["return_summary"] = summary
+    finished = PaymentDaysWaterfallResult(**{f.name: getattr(result, f.name) for f in dc.fields(result)} | changes)
+    object.__setattr__(finished, "_shl_schedule_reconciliation", result.shl_schedule_reconciliation)
+    return finished
+
+
+def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Callable[[Any], Any]:
     """One run of the engine whose loan is sized on the lender's cash with the lender's own amounts still to collect and to pay.
 
     The engine moves the lender's cash by the project's amounts. The cover of each period is set so that the payment is the right cash divided
@@ -189,6 +243,7 @@ def with_the_banks_days(run: Callable[[Any], Any]) -> Callable[[Any], Any]:
     def sized(project_inputs: Any) -> Any:
         if project_inputs.payment_days is None:
             return run(project_inputs)
+        _require_scope(project_inputs, kept_cash)
         days = dc.replace(project_inputs.payment_days, resolved=True)
         project_inputs = dc.replace(project_inputs, payment_days=days)
         difference = _bank_difference(project_inputs)
@@ -199,7 +254,7 @@ def with_the_banks_days(run: Callable[[Any], Any]) -> Callable[[Any], Any]:
         order = sorted(difference)[:count]
         relevant = any(abs(difference[i]) > _SIZING_TOLERANCE_KEUR for i in order)
         if not relevant or fin.debt_sizing_mode is DebtSizingMode.NO_SENIOR_FACILITY:
-            return _run_named(run, project_inputs)
+            return _with_the_settlement(project_inputs, _run_named(run, project_inputs))
         sculpted = fin.debt_sizing_mode is DebtSizingMode.FLAT_DSCR_SCULPTED
         asked = config.target_dscr_schedule[:count] or (fin.target_dscr,) * count
         shares = config.debt_service_availability_schedule[:count] or (1.0,) * count
@@ -223,7 +278,7 @@ def with_the_banks_days(run: Callable[[Any], Any]) -> Callable[[Any], Any]:
                       for i, used, have, cover, part in zip(order, covers, parts, asked, shares))
             seen.update({i: found[i] for i in order})
             if off <= _SIZING_TOLERANCE_KEUR or not sculpted:
-                return _with_the_banks_cash(result, difference)
+                return _with_the_banks_cash(_with_the_settlement(applied, result), difference)
         raise PaymentDaysError("PAYMENT_DAYS_NOT_FOUND", f"the loan was not found in {_MAX_RUNS} calculations")
 
     return sized

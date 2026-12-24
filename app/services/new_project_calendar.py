@@ -64,9 +64,11 @@ def stamp_new_project_date_authority(snapshot: dict, *, project_type: str | None
                                      template_source: str | None = None, names=()) -> dict:
     """Return the creation snapshot with ``date_authority_version`` set when (and only when) it is eligible."""
     from app.workbook import exact_dates
-    if exact_dates.for_new_projects() and not str(snapshot.get(SNAPSHOT_KEY) or "").strip() and not _is_quarterly(snapshot):
+    if exact_dates.for_new_projects() and dated_default_enabled() and not str(snapshot.get(SNAPSHOT_KEY) or "").strip() and not _is_quarterly(snapshot):
         kind = _TEMPLATE_TYPES.get(template_source) if template_source is not None else project_type or snapshot.get("project_type")
-        if exact_dates.covers(kind):
+        from app.workbook import calculation_methods
+        battery_ready = str(kind or "").strip().lower() != "storage" or calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
+        if exact_dates.covers(kind) and battery_ready:           # a battery on exact dates also needs the hours of its last day
             return {**snapshot, SNAPSHOT_KEY: exact_dates.EXACT_DATES_VERSION}
     if not dated_default_enabled():
         return snapshot

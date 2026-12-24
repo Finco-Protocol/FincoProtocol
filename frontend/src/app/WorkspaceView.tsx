@@ -50,6 +50,7 @@ import { RevenueCurvesEditor } from "./revenue/RevenueCurvesEditor";
 import { ScenarioWorkspace } from "./workflow/ScenarioWorkspace";
 import { SheetFieldsEditor } from "./workflow/SheetFieldsEditor";
 import { InterestTaxEditor } from "./tax/InterestTaxEditor";
+import { TaxRules } from "./tax/TaxRules";
 import { WorkflowBar } from "./workflow/WorkflowBar";
 import { DirtyProvider, useLeaveGuard, useDirtyTotal, useReportPending } from "./workflow/workflowShared";
 import { isRecoveryPayload, type InputsPayload, type RecoveryPayload, type RevenueContractsPayload, type SheetFieldsPayload, type StatementsPayload, type WorkspacePayload } from "./types";
@@ -733,6 +734,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
                       <StagedTiming project={project} protectedReference={protectedReference || !displayedInputs.save.csrf_token} reloadKey={dataVersion} fields={projectFields} onSaved={afterMutation} /></div>
                   </div>
                   {ledgerTechnology && <div hidden={!on("tax")} data-search-page="tax"><InterestTaxEditor key={project} project={project} scenarioId={workspace.workbook.scenario_id} reloadKey={dataVersion} onSaved={afterMutation} rateRows={taxRows} /></div>}
+                  <div hidden={!on("tax")} data-search-page="tax"><TaxRules key={project} project={project} reloadKey={dataVersion} /></div>
                   {!(isStorageProject && bessActive) && <div data-revenue-assumptions="true" hidden={!on("revenue", "battery")}>
                     <SheetFieldsEditor project={project} sheet="revenue" title="Other revenue settings" reloadKey={dataVersion} onSaved={afterMutation} coveredByGrid={coveredByGrid}
                       showField={ledgerTechnology ? notInCurveEditor : undefined} /></div>}

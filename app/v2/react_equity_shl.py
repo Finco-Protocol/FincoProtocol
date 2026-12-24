@@ -205,7 +205,9 @@ def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_
     refused, _ = _stack_answer(inputs)
     if refused is None or _loan_stopped(refused):
         return
-    if _too_much(refused):
+    from app.workbook import no_senior
+    owner_loan_alone = no_senior.used(inputs) and str(refused).startswith(_OWNER_LOAN_TERMS)      # it pays by the cost lines, as the Run does
+    if _too_much(refused) or owner_loan_alone:
         from types import SimpleNamespace
 
         from app.capex_profiles.runtime import apply_snapshot_profiles

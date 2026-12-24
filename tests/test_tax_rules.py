@@ -218,3 +218,7 @@ def test_closed_and_other_methods_are_refused_by_name(monkeypatch):
     monkeypatch.setattr(methods, "PAYMENT_DAYS_ACTIVATION_ENABLED", True)
     with pytest.raises(pfa.CleanProductionRunUnavailable, match="days of collection and payment"):
         _run("solar", LIMITED, monkeypatch, payment_days=PaymentDays(30, 30))
+    from finco_core.inputs._models import ShlInterestDeductibilityMode
+    base = pf.create_generic_solar_reference()
+    with pytest.raises(pfa.CleanProductionRunUnavailable, match="a share of the owners' loan interest"):
+        _run("solar", LIMITED, monkeypatch, tax=dc.replace(base.tax, shl_interest_deductibility=ShlInterestDeductibilityMode.FULLY_NON_DEDUCTIBLE))

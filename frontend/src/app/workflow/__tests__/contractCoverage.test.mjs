@@ -169,3 +169,9 @@ test("OD-TIME reporting period end is converted once to the contractual exclusiv
   assert.deepEqual(operatingContractWindow(window,false),window);
   assert.equal(operatingContractWindow({start:"2031-02-28",end:"2031-02-29"},true),null);
 });
+
+test("both dated calendars let a contract run through the last day of operation",async()=>{
+  const {isDatedCalendar,operatingContractWindow}=await import(pathToFileURL(join(dir,"contractCoverage.mjs")));
+  for(const [version,dated] of [["OD-TIME-01/v1",true],["OD-TIME-02/v1",true],["",false],[undefined,false],["LEGACY_CALENDAR/v0",false]]) assert.equal(isDatedCalendar(version),dated);
+  assert.equal(operatingContractWindow({start:"2031-06-24",end:"2056-06-23"},isDatedCalendar("OD-TIME-02/v1")).end,"2056-06-24");
+});

@@ -170,13 +170,15 @@ def _no_senior_facility(ctx: Context) -> bool:
     return recorded(ctx.summary) is not None
 
 
-_NO_SENIOR = Outcome(CheckStatus.NOT_APPLICABLE, "NOT_APPLICABLE_NO_SENIOR_DEBT",
-                     detail="the owners pay this Run alone: there is no Senior facility, so this Senior check does not apply (never a pass)")
+def _no_senior(ctx: Context) -> Outcome:
+    who = "all-equity Run" if ctx.summary.get("bess_financing_structure") else "the owners pay this Run alone"
+    return Outcome(CheckStatus.NOT_APPLICABLE, "NOT_APPLICABLE_NO_SENIOR_DEBT",
+                   detail=f"{who}: there is no Senior facility, so this Senior check does not apply (never a pass)")
 
 
 def solver_authority(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     sd = (ctx.ev.integrity_evidence or {}).get("senior_debt")
     diag = sd.get("diagnostics") if isinstance(sd, Mapping) else None
     if not isinstance(diag, Mapping) or "termination_reason" not in diag:
@@ -188,7 +190,7 @@ def solver_authority(ctx: Context) -> Outcome:
 
 def actual_vs_requested_gearing(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     actual, cap = _num(ctx.summary.get("actual_gearing_pct")), _num(ctx.summary.get("gearing_cap_pct"))
     if actual is None or cap is None:
         return _unavailable("ACTUAL_OR_REQUESTED_GEARING_MISSING")
@@ -202,7 +204,7 @@ def actual_vs_requested_gearing(ctx: Context) -> Outcome:
 
 def minimum_dscr(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     worst, target, source = ctx.min_dscr()
     if worst is None:
         return _unavailable("DSCR_EVIDENCE_MISSING")
@@ -239,7 +241,7 @@ def dsra_funding_vs_target(ctx: Context) -> Outcome:
 # ── E. Covenants (only against supplied thresholds) ──────────────────────────────────────────
 def covenant_min_dscr(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     covenant = ctx.ev.terms.min_dscr_covenant
     if covenant is None:
         return _unavailable("MIN_DSCR_COVENANT_NOT_SUPPLIED")
@@ -253,7 +255,7 @@ def covenant_min_dscr(ctx: Context) -> Outcome:
 
 def lockup_dscr(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     lockup = ctx.ev.terms.lockup_dscr
     if lockup is None:
         return _unavailable("LOCKUP_DSCR_NOT_SUPPLIED")
@@ -267,7 +269,7 @@ def lockup_dscr(ctx: Context) -> Outcome:
 
 def llcr_requirement(ctx: Context) -> Outcome:
     if _no_senior_facility(ctx):
-        return _NO_SENIOR
+        return _no_senior(ctx)
     requirement = ctx.ev.terms.min_llcr
     if requirement is None:
         return _unavailable("LLCR_REQUIREMENT_NOT_SUPPLIED")

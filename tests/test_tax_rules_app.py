@@ -84,9 +84,9 @@ def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch, kin
 def test_years_without_a_rule_and_a_missing_class_are_named(env, opened):  # noqa: F811
     record = env.create("solar")
     save(env, record, json.dumps({**RULES, "rows": [{**ROW, "from_year": 2045}]}), field=FIELD)
-    assert "there is no rule for" in _run_text(env, record)
+    assert "There is no rule for the first years" in _run_text(env, record)
     save(env, record, json.dumps({**RULES, "write_off_pct": {"soft_costs": 10}}), field=FIELD)
-    assert "how fast these are written off" in _run_text(env, record) and history(record) == []
+    assert "entered for some kinds of cost and missing for others" in _run_text(env, record) and history(record) == []
 
 
 def test_a_battery_keeps_its_own_tax():

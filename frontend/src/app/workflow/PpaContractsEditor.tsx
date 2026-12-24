@@ -24,7 +24,7 @@ import { plain } from "../productLanguage";
 import { calendarFrom, dateGuidance, type DateGuidance } from "./contractDates";
 import { RevenueCoveragePanel } from "./RevenueCoveragePanel";
 import { CommissioningPreview } from "./CommissioningPreview";
-import { operatingContractWindow, type coverageProjectBasis } from "./contractCoverage";
+import { isDatedCalendar, operatingContractWindow, type coverageProjectBasis } from "./contractCoverage";
 import { R04CapReview, useRevenuePhysicalReview } from "./R04CapReview";
 import {
   applyPpaType, buildContractPayload, contractClass, countContractEdits, duplicatePpa, newRevenueStream, parseContractModel,
@@ -108,8 +108,8 @@ export function PpaContractsEditor({ project, protectedReference, contracts, sav
   const commissioning = canPreviewCommissioning ? <CommissioningPreview project={project} cod={projectCod}
     months={coverageBasis?.cod === projectCod ? coverageBasis.constructionMonths : null} savedHash={refreshing ? "" : save.content_hash} /> : null;
   const scope = plain(String(contracts.scope ?? "Project / Base case"));
-  // Exact-date contracts on OD-TIME-01 may switch inside a reporting period. Only legacy mode requires row boundaries.
-  const datedCalendar = String(contracts.date_authority_version ?? "") === "OD-TIME-01/v1";
+  // Contracts on both dated calendars may switch inside a reporting period. Only legacy mode requires row boundaries.
+  const datedCalendar = isDatedCalendar(contracts.date_authority_version);
   const operatingWindow = operatingContractWindow(contracts.operating_window, datedCalendar);
   const calendar = useMemo(() => datedCalendar ? null : calendarFrom(contracts), [contracts, datedCalendar]);
   // FINCO46: per-row price curves are a legacy-calendar feature; the server says so (with its typed reason) before Save.

@@ -296,10 +296,10 @@ def test_the_server_still_refuses_period_targets_without_sculpting_through_the_o
     assert _ledger_rows(rec) == 0
 
 
-def test_document_cells_accept_only_the_two_financing_documents_and_no_duplicates(client):
+def test_document_cells_accept_only_the_known_documents_and_no_duplicates(client):
     rec = _project("solar")
     other = client.post(URL, json=_body(client, rec, documents=[("debt.senior.target_dscr", "1.3", "")]))
-    assert other.status_code == 422                                  # request validation: only the two document fields
+    assert other.status_code == 422                                  # request validation: only the document fields
     dup = client.post(URL, json=_body(client, rec, cells=[(BANK, "")], documents=[(BANK, _bank_doc())]))
     assert dup.status_code == 422 and dup.json()["code"] == "SAVE_ALL_DUPLICATE_CELL"
     assert _ledger_rows(rec) == 0

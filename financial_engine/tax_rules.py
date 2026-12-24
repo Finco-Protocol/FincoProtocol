@@ -290,6 +290,7 @@ def _without_loans(project_inputs: Any) -> tuple[tuple[int, float], ...]:
 
 
 def _refuse_other_methods(project_inputs: Any, kept_cash: bool) -> None:
+    from finco_core.inputs._models import ShlInterestDeductibilityMode
     from financial_engine.financing.full_term_repayment import requests_full_term
     fin, tax = project_inputs.financing, project_inputs.tax
     accounting = getattr(project_inputs, "distribution_accounting_policy", None)
@@ -301,6 +302,8 @@ def _refuse_other_methods(project_inputs: Any, kept_cash: bool) -> None:
         "interest on cash": getattr(project_inputs, "cash_reserve_interest_policy", None) is not None,
         "a limit on dividends by profit": bool(getattr(accounting, "enabled", False)),
         "four periods a year": getattr(project_inputs.info, "operating_calendar_policy", None) is not None,
+        "a share of the owners' loan interest that lowers the tax":
+            getattr(tax.shl_interest_deductibility, "value", tax.shl_interest_deductibility) != ShlInterestDeductibilityMode.FULLY_DEDUCTIBLE.value,
         "interest rules typed on the project": tax.interest_limitation_policy is not None or tax.atad_enabled or tax.thin_cap_enabled,
     }
     named = [name for name, used in others.items() if used]

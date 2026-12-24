@@ -56,7 +56,10 @@ def _axis(cod, months: int, horizon: int, *, dated: bool) -> tuple:
 def operating_periods(cod, months: int, horizon: int, snapshot: Mapping[str, Any] | None) -> tuple:
     """The operating periods of these dates in the calendar the snapshot names."""
     version = str((snapshot or {}).get(SNAPSHOT_KEY) or "").strip()
-    return _axis(cod, months, horizon, dated=version in (DATE_AUTHORITY_VERSION, EXACT_DATES_VERSION))
+    if version not in (DATE_AUTHORITY_VERSION, EXACT_DATES_VERSION):      # contracts with amounts by calendar year are dated on every calendar
+        from finco_core.engine.date_authority import date_authority_active_for_config
+        return _axis(cod, months, horizon, dated=date_authority_active_for_config((snapshot or {}).get("rev_multistream_config_json")))
+    return _axis(cod, months, horizon, dated=True)
 
 
 def choice(snapshot: Mapping[str, Any], *, project_type: Any, cod, months: int | None, horizon: int | None) -> dict[str, Any] | None:

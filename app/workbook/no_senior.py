@@ -36,9 +36,19 @@ def chosen(document: Mapping[str, Any] | None) -> bool:
     return bool(document) and document.get("senior_facility") == NONE
 
 
+def chosen_in(snapshot: Mapping[str, Any]) -> bool:
+    """The saved funding terms say that there is no senior loan, whether or not that may be used now."""
+    import json
+    try:
+        document = json.loads(snapshot.get("equity_shl_config_json") or "null")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(document, Mapping) and chosen(document)
+
+
 def apply(inputs: Any) -> Any:
     """The same project with no senior facility: no loan, no lender fees or interest, no reserve. Costs typed by hand are refused."""
-    from finco_core.inputs._models import DebtServiceReserveSupportMode, DebtSizingMode, GearingBasisMode
+    from finco_core.inputs._models import DebtServiceReserveSupportMode, DebtSizingMode, GearingBasisMode, GearingCapRepaymentMethod
 
     require_released()
     fin, capex = inputs.financing, inputs.capex
@@ -52,7 +62,7 @@ def apply(inputs: Any) -> Any:
         raise ValueError("NO_SENIOR_LOAN_RESERVE: the building costs contain a reserve for a senior loan. Remove it, or choose a senior loan.")
     return replace(inputs, financing=replace(
         fin, debt_sizing_mode=DebtSizingMode.NO_SENIOR_FACILITY, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
-        gearing_ratio=0.0, fixed_debt_keur=None, senior_debt_amount_keur=0.0, dsra_months=0, dsra_target_policy=None,
+        gearing_cap_repayment_method=GearingCapRepaymentMethod.LEVEL_PRINCIPAL, gearing_ratio=0.0, fixed_debt_keur=None, senior_debt_amount_keur=0.0, dsra_months=0, dsra_target_policy=None,
         dsra_support_mode=DebtServiceReserveSupportMode.NONE, debt_service_reserve_requirement_keur=0.0,
         dsrf_commitment_keur=0.0, dsrf_commitment_fee_rate_pa=0.0))
 

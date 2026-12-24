@@ -3684,6 +3684,7 @@ async def v2_workbook_run(
                 return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
             return _ri_failure
         _kpis_enriched.update(_structure)
+        result["kpis"].update(_structure)     # the summary kept with the scenario says the same as the Run
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json

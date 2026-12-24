@@ -161,6 +161,12 @@ body:has(.wsf) { margin: 0; }
 .wsf-field small { color: var(--w-muted); font-size: 13px; }
 .wsf-field input, .wsf-field select { width: 100%; box-sizing: border-box; min-height: 36px; padding: 4px 8px; border: 1px solid #7d8fa1; border-radius: 5px; background: #fff; color: var(--w-ink); font: inherit; }
 .wsf-field input[inputmode] { text-align: right; }
+.wsf-field.wsf-wide { max-width: 720px; }
+.wsf-rule { margin: 12px 0; padding: 12px 14px; min-width: 0; border: 1px solid var(--w-line, #d5dde5); border-radius: 6px; }
+.wsf-rule .fm-btn { margin: 8px 0; }
+.wsf-rule select { text-overflow: ellipsis; }
+.wsf-rule .wsf-fields { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: end; }
+.wsf-rule legend { padding: 0 6px; font-weight: 600; }
 .wsf-field output { min-height: 36px; display: flex; align-items: center; justify-content: flex-end; padding: 0 8px; background: var(--w-soft); border-radius: 5px; }
 .wsf-field :is(input, select):focus-visible { outline: 2px solid #2f6fb7; outline-offset: 1px; }
 .wsf-choice { border: 0; padding: 0; margin: 0 0 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; min-width: 0; }
