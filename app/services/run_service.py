@@ -126,11 +126,12 @@ async def execute_run_route(
         if isinstance(_source, dict) and _source.get("date_authority_version"):
             _stored = _source
             break
-    if str(_stored.get("date_authority_version") or "").strip() == "OD-TIME-01/v1":
+    _calendar = str(_stored.get("date_authority_version") or "").strip()
+    if _calendar in ("OD-TIME-01/v1", "OD-TIME-02/v1"):
         return RunRouteOutcome(
             template_name="partials/errors.html",
             context={"errors": ["LEGACY_RUN_DATED_UNSUPPORTED: this project uses the dated contractual calendar "
-                                "(OD-TIME-01/v1). Run it from the workbook (Run model); the legacy Run does not "
+                                f"({_calendar}). Run it from the workbook (Run model); the legacy Run does not "
                                 "support it. Nothing was run or saved."]},
             status_code=409,
         )

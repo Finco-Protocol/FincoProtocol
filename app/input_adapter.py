@@ -1513,8 +1513,16 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     # grid (REVENUE_V2_AXIS refusals for contracts aligned to the dated grid). Legacy/no-key snapshots are unchanged.
     raw_da_ver = str(snapshot.get("date_authority_version") or "").strip()
     if raw_da_ver:
-        from finco_core.engine.date_authority import DATE_AUTHORITY_VERSION, LEGACY_DATE_AUTHORITY_VERSION
-        if raw_da_ver == DATE_AUTHORITY_VERSION:
+        from finco_core.engine.date_authority import DATE_AUTHORITY_VERSION, EXACT_DATES_VERSION, LEGACY_DATE_AUTHORITY_VERSION
+        if raw_da_ver == EXACT_DATES_VERSION:
+            import dataclasses as _dc
+            from app.workbook.exact_dates import require_available
+            try:
+                require_available(project_type)
+            except ValueError as exc:
+                raise SnapshotInputError(str(exc)) from exc
+            result = _dc.replace(result, info=_dc.replace(result.info, date_authority_version=EXACT_DATES_VERSION))
+        elif raw_da_ver == DATE_AUTHORITY_VERSION:
             if project_type not in {"Solar", "Wind"}:
                 raise SnapshotInputError(
                     f"DATE_AUTHORITY_TECHNOLOGY_UNSUPPORTED: {project_type!r} is not admitted to {DATE_AUTHORITY_VERSION}"
@@ -1604,7 +1612,7 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     # RC-7B: an explicit 3/3 operating/debt frequency selection (release-closed).
     # Absent/empty is the released 6/6 contract and returns the same object.
     from app.workbook.quarterly_frequency_config import SNAPSHOT_KEY as Q_KEY, apply_config as apply_quarterly
-    if str(snapshot.get(Q_KEY) or "").strip() and getattr(result.info, "date_authority_version", None) == "OD-TIME-01/v1":
+    if str(snapshot.get(Q_KEY) or "").strip() and getattr(result.info, "date_authority_version", None) in ("OD-TIME-01/v1", "OD-TIME-02/v1"):
         # FINCO45B: the dated authority is admitted on the released semi-annual 6/6 grid only; the release-closed 3/3
         # selection stays a LEGACY_CALENDAR feature. Typed refusal, never a silent dated/quarterly mix.
         from app.workbook.quarterly_frequency_config import canonical_json as _q_canon
@@ -1614,7 +1622,7 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
             _q_active = True
         if _q_active:
             raise SnapshotInputError("DATE_AUTHORITY_FREQUENCY_UNSUPPORTED: the 3/3 operating frequency is available on "
-                                     "LEGACY_CALENDAR/v0 projects only; OD-TIME-01/v1 projects use the 6/6 grid")
+                                     "LEGACY_CALENDAR/v0 projects only; " + result.info.date_authority_version + " projects use the 6/6 grid")
     try:
         result = apply_quarterly(result, snapshot.get(Q_KEY), project_type)
     except ValueError as exc:

@@ -100,6 +100,16 @@ def plan(*, start: Optional[date], months: Optional[int], end: Optional[date], s
             "cells": [{"field_id": COD_FIELD, "value": cod.isoformat()}, {"field_id": MONTHS_FIELD, "value": str(months)}]}
 
 
+def _exact_dates(ws, record, cod: Optional[date], months: Optional[int]) -> Optional[dict[str, Any]]:
+    from app.workbook import exact_dates
+    snapshot = ws.draft_snapshot or {}
+    try:
+        horizon = int(float(str(snapshot.get("horizon_years") or 0)))
+        return exact_dates.choice(snapshot, project_type=record.project_type or snapshot.get("project_type"), cod=cod, months=months, horizon=horizon)
+    except (ValueError, OverflowError, IndexError):
+        return None                             # dates the model cannot use are named by the plan above
+
+
 @router.get("/model-react/construction-timing")
 async def react_construction_timing(request: Request, project: str = "", start: str = "", months: str = "", end: str = ""):
     user = resolve_request_session(request)
@@ -139,4 +149,7 @@ async def react_construction_timing(request: Request, project: str = "", start: 
             month_count = None
         payload["plan"] = plan(start=parse_iso(start), months=month_count, end=parse_iso(end) if end.strip() else None,
                                saved_cod=saved_cod, saved_months=saved_months)
+    exact = _exact_dates(ws, record, saved_cod, saved_months)
+    if exact is not None:                      # absent while exact dates are closed
+        payload["exact_dates"] = exact
     return _json(payload)

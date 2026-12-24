@@ -72,13 +72,12 @@ async def inputs(request: Request, project: str, _: None = Depends(require_v2_ac
             contract = json.loads(bess_config.canonical_json(raw))
         else:
             from domain.bess.synthetic import example
-            from finco_core.engine.period_engine import PeriodEngine
             snapshot = ws.draft_snapshot or {}
             cod = date.fromisoformat(str(snapshot.get('cod_date') or '2031-01-01'))
-            from dateutil.relativedelta import relativedelta
             months = int(snapshot.get('construction_months') or 12)
             horizon = int(snapshot.get('horizon_years') or 25)
-            axis = tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods() if p.is_operation)
+            from app.workbook.exact_dates import operating_periods
+            axis = operating_periods(cod, months, horizon, snapshot)
             config = example(axis[0].start_date.isoformat() + 'T00:00:00Z', axis[-1].end_date.isoformat() + 'T00:00:00Z')
             config['battery']['useful_life_years'] = horizon
             contract = {'version': 1, 'configuration': config, 'variable_om_eur_per_dc_mwh': 0}

@@ -68,14 +68,12 @@ def _closed():
 
 def _operating_periods(snapshot: dict) -> tuple:
     """The operating periods of the project's own calendar for the dates in ``snapshot``."""
-    from dateutil.relativedelta import relativedelta
-    from finco_core.engine.period_engine import PeriodEngine
+    from app.workbook.exact_dates import operating_periods
 
     cod = date.fromisoformat(str(snapshot.get("cod_date") or "2031-01-01"))
     months = int(snapshot.get("construction_months") or 12)
     horizon = int(snapshot.get("horizon_years") or 25)
-    return tuple(p for p in PeriodEngine(cod - relativedelta(months=months), months, horizon, 0, cod_date=cod).periods()
-                 if p.is_operation)
+    return operating_periods(cod, months, horizon, snapshot)
 
 
 def _starting_contract(snapshot: dict) -> dict:
@@ -86,8 +84,9 @@ def _starting_contract(snapshot: dict) -> dict:
     axis = _operating_periods(snapshot)
     from app.workbook import calculation_methods
     from domain.bess.calendar_v2 import SETTLE_BEFORE_PERIOD_END_DAY, SETTLE_THROUGH_PERIOD_END_DAY, operating_end
+    from app.workbook import exact_dates
     policy = (SETTLE_THROUGH_PERIOD_END_DAY if calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
-              and calculation_methods.BESS_CALENDAR_V2_FOR_NEW_PROJECTS else SETTLE_BEFORE_PERIOD_END_DAY)
+              and (calculation_methods.BESS_CALENDAR_V2_FOR_NEW_PROJECTS or exact_dates.uses(snapshot)) else SETTLE_BEFORE_PERIOD_END_DAY)
     config = example(axis[0].start_date.isoformat() + "T00:00:00Z",
                      operating_end(axis[-1].end_date, policy).strftime("%Y-%m-%dT%H:%M:%SZ"))
     config["settlement_policy"] = policy
@@ -262,6 +261,12 @@ def _typed_dates(params) -> dict[str, str]:
             limit = f" A battery project can run for at most {bess_config.STORAGE_MAX_HORIZON_YEARS} years." if key == "horizon_years" else ""
             raise ValueError(f"{name} cannot be used for the battery plan.{limit}") from None
         out[key] = text
+    from app.workbook import exact_dates
+    choice = (params.get("calendar") or "").strip()
+    if choice:
+        if choice != exact_dates.EXACT_DATES_VERSION or not exact_dates.released():
+            raise ValueError("Exact operating dates are not available for this project.")
+        out[exact_dates.SNAPSHOT_KEY] = choice
     return out
 
 
@@ -282,7 +287,8 @@ async def react_bess_plan_dates(request: Request, project: str):
     ws, failure = _workspace_or_404(record, owner)
     if failure is not None:
         return failure
-    from domain.bess.calendar_v2 import operating_end, operating_windows, policy_of
+    from app.workbook import exact_dates
+    from domain.bess.calendar_v2 import SETTLE_THROUGH_PERIOD_END_DAY, operating_end, operating_windows, policy_of
     from domain.bess.contracts import DispatchMode
     from finco_core.inputs.bess_native import parse_native_contract
 
@@ -294,7 +300,8 @@ async def react_bess_plan_dates(request: Request, project: str):
     try:
         config = parse_native_contract(raw or json.dumps(_starting_contract(snapshot))).configuration
         axis = _operating_periods({**snapshot, **typed})
-        policy = policy_of(config)
+        dated = {**snapshot, **typed}
+        policy = SETTLE_THROUGH_PERIOD_END_DAY if exact_dates.uses(dated) else policy_of(config)
         start, end = operating_windows(axis, policy)[0][0], operating_end(axis[-1].end_date, policy)
         windows = operating_windows(axis, policy)
         scenarios = [s for s in list_scenarios(owner, record.project_id) if not s.is_base_case]
@@ -325,7 +332,8 @@ async def react_bess_plan_dates(request: Request, project: str):
     return _json({
         "ok": True, "contract_sha256": _contract_sha(raw), "dates": typed, "mode": "hourly" if hourly else "daily",
         "present": {"start": stamp(config.start), "end": stamp(config.end)}, "required": {"start": stamp(start), "end": stamp(end)},
-        "changed": moved or (config.start, config.end) != (start, end), "blocked": blocked,
+        "changed": moved or (config.start, config.end) != (start, end) or policy != policy_of(config), "blocked": blocked,
+        **({"settlement_policy": policy} if policy != policy_of(config) else {}),
         "own_plans": [s.scenario_name for s in scenarios if s is not active and (s.overrides or {}).get(bess_config.SNAPSHOT_KEY)],
         "hours": {"present": hours(config.start, config.end), "required": needed, "kept": kept(start, end)},
         "added": without(start, end, config.start, config.end), "removed": without(config.start, config.end, start, end),

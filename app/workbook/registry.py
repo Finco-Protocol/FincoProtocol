@@ -292,7 +292,12 @@ _ps_calendar = _section("calendar", "Operating & Debt Frequency", _PS, order=3, 
        FieldType.TEXT, _PS, "calendar", kind=FieldKind.INPUT, persisted=True,
        source_of_truth=SourceOfTruth.INPUT_SET, engine_path="info.operating_calendar_policy",
        scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
-       editable=True, description="Empty = released 6/6. RC-7B matched 3/3 is release-closed pending independent financial review.")
+       editable=True, description="Empty = released 6/6. RC-7B matched 3/3 is release-closed pending independent financial review."),
+    _f("project_setup.calendar.dates", "Operating dates", "date_authority_version",
+       FieldType.TEXT, _PS, "calendar", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="info.date_authority_version",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, description="Calendar version of the project. Changed only by the user, on the construction plan, and only while exact dates are released."),
 ])
 _ps_financial_core = _section("financial_core", "Valuation and SHL contract", _PS, order=4, fields=[
     _f("debt.valuation.configuration", "Valuation and SHL timing policy", "financial_core_config_json",

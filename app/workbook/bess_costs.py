@@ -309,13 +309,15 @@ def mode_of(snapshot: Mapping[str, Any] | None) -> str:
 
 def construction_periods(project) -> tuple:
     """The construction columns the generic construction funding uses (same PeriodEngine arguments)."""
+    from finco_core.engine.date_authority import exact_dates_end
     from finco_core.engine.period_engine import PeriodEngine, PeriodFrequency as EnginePeriodFrequency
     info = project.info
     engine = PeriodEngine(
         financial_close=info.financial_close, construction_months=info.construction_months,
         horizon_years=info.horizon_years, ppa_years=project.revenue.ppa_term_years,
         frequency=EnginePeriodFrequency.SEMESTRIAL, cod_date=info.cod_date,
-        period_axis_convention=getattr(info.period_axis_convention, "value", info.period_axis_convention))
+        period_axis_convention=getattr(info.period_axis_convention, "value", info.period_axis_convention),
+        dated_life_end_exclusive=exact_dates_end(info))
     return tuple(p for p in engine.periods() if p.is_construction)
 
 

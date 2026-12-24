@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable
 
+from finco_core.engine.date_authority import exact_dates_end
 from finco_core.engine.period_engine import PeriodEngine
 from finco_core.engine.period_engine import PeriodFrequency as EnginePeriodFrequency
 from finco_core.inputs import DebtServiceReserveSupportMode, ProjectInputs
@@ -206,6 +207,8 @@ def derive_construction_financing(pi: ProjectInputs) -> ConstructionFinancingInp
         cod_date=info.cod_date,
         period_axis_convention=getattr(
             info.period_axis_convention, "value", info.period_axis_convention),
+        # OD-TIME-02: construction ends, and its interest stops, on the actual start of operation. None on every other calendar.
+        dated_life_end_exclusive=exact_dates_end(info),
     )
     construction = [p for p in engine.periods() if p.is_construction]
     n = len(construction)

@@ -271,6 +271,13 @@ class WorkbookUpdateService:
                 return FieldValidationResult(field_id=field_id, raw_value=raw_value, typed_value=None,
                                              spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)
 
+        if field_id == "project_setup.calendar.dates":
+            from app.workbook import exact_dates
+            if (raw_value or "").strip() != exact_dates.EXACT_DATES_VERSION:
+                raise NonEditableFieldError(f"{exact_dates.CHOICE_INVALID}: a project can only be moved to exact dates")
+            if not exact_dates.released():
+                raise NonEditableFieldError(exact_dates.CLOSED_MESSAGE)
+
         # --- 3. Type coercion -------------------------------------------
         stripped = raw_value.strip() if raw_value else ""
         if not stripped:

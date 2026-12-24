@@ -418,6 +418,10 @@ def apply_config(project, raw, mode=SENIOR_DEBT):
     from financial_engine.adapters.project_inputs import from_project_inputs
     from financial_engine.orchestrator import _build_period_engine
     periods = tuple(p for p in _build_period_engine(from_project_inputs(project)).periods() if p.is_operation)
+    from app.workbook.exact_dates import EXACT_DATES_VERSION, HOURS_REQUIRED
+    from domain.bess.calendar_v2 import last_day_included
+    if project.info.date_authority_version == EXACT_DATES_VERSION and not last_day_included(config):
+        raise ValueError(f"{HOURS_REQUIRED}: with exact dates the battery plan includes its last day of operation.")
     require_complete_hours(config, periods[0].start_date, periods[-1].end_date)
     return project
 
