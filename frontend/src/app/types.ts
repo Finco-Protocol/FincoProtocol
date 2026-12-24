@@ -127,6 +127,8 @@ export interface WorkspacePayload {
   bank_case_readiness?: R04BankCaseReadiness | null;
   /** A read-only echo of a specific existing Run refusal; absence is not a readiness certificate. */
   financing_run_block?: { code: string; message: string } | null;
+  /** Present only while the server offers a calculation of unsaved changes. */
+  trial?: { url: string; csrf_token: string };
 }
 
 export interface LibraryProject {

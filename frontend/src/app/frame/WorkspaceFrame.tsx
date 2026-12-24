@@ -14,6 +14,7 @@ import { BatteryCheck } from "./BatteryCheck";
 import { changeCount, outsideList } from "./count";
 import { FrameSearch } from "./FrameSearch";
 import { PlainText } from "./PlainText";
+import { askTrial, TRIED, TrialDialog, type TrialOffer, type TrialOutcome } from "./Trial";
 import { pageDestination, pageLabel, pageOf, pageOfEdit, pagesFor, type PageId } from "./pages";
 import { reportText, saveInOrder, statusSentence, type SaveReport, type SaveStep } from "./saveInOrder";
 import { offeredBy, planText, type SavePlan, type SaveSupport } from "./capability";
@@ -58,6 +59,8 @@ export interface FrameHeaderProps {
   refreshing: boolean;
   reconciliationBlocked: boolean;
   financingRunBlock?: WorkspacePayload["financing_run_block"];
+  /** Offered by the server: unsaved changes can be calculated without a Save. */
+  trial?: TrialOffer;
   onRan: (run: ConfirmedRun) => Promise<void>;
   onReload: () => void;
   /** Something was stored outside the ordered save: read the project again, without a page reload. */
@@ -212,6 +215,27 @@ export function FrameHeader(props: FrameHeaderProps) {
       setSaving(false);
     }
   };
+  /** The request of a Save, sent to be calculated only. The same editors, checks and parts; every draft stays as it is. */
+  const tryNow = async (signal: AbortSignal): Promise<TrialOutcome> => {
+    const no = (message: string): TrialOutcome => ({ kind: "refused", message });
+    const offer = props.trial, support = await heard();
+    if (!offer || !support) return no("The server did not say how this project is saved. Try again.");
+    if (support.state === "refused") return no(support.reason);
+    if (latest.current.changes.edits.some((e) => e.error || e.conflict)) return no("Some values have to be corrected first. Press Save to see them.");
+    const { changes: now, staged: listed } = latest.current, dirty = dirtyWriters(), offered = offeredBy(support);
+    const apart = dirty.filter((w) => !canJoin(w, offered)).map((w) => w.label);
+    const known = new Set([...dirty.map((w) => w.key), "revenue-curves", ...(now.edits.some((e) => !isSingleField(e.key)) ? ["changes"] : [])]);
+    apart.push(...outsideList(getLiveState().breakdown, listed).filter((e) => !known.has(e.key)).map((e) => describeDirtyKey(e.key)));
+    if (apart.length) return no(`These changes cannot be tried before they are saved: ${Array.from(new Set(apart)).join(", ")}.`);
+    await until(() => dirty.every((w) => separateWriter(w.key)?.hash === live.current.contentHash), WAIT_MS);
+    let outcome: TrialOutcome | null = null;
+    const instead = async (request: object) => { outcome = await askTrial(offer, request, signal); return TRIED; };
+    const result = dirty.length ? await saveTogether(dirty.map((w) => separateWriter(w.key) ?? w), [], live.current.contentHash,
+      async (joint) => await combinedSave()?.save(joint, instead) ?? { kind: "refused", message: "The changes cannot be tried now." })
+      : await combinedSave()?.save(undefined, instead);
+    return outcome ?? no((result && result.kind !== "saved" && result.message) || "The changes cannot be tried now.");
+  };
+  const [trying, setTrying] = useState(false);
   const saveNow = useRef(saveAll);
   saveNow.current = saveAll;
   // The page is closed first and the Save starts a moment later: the last keystroke reaches the shared changes through its editor.
@@ -320,6 +344,7 @@ export function FrameHeader(props: FrameHeaderProps) {
               {changes.total > 0 && <button type="button" className="wsf-btn" data-frame-review="true" aria-haspopup="dialog" disabled={locked} onClick={review}>See changes</button>}
               <button type="button" className="wsf-btn" data-frame-undo="true" disabled={!changes.canUndo || locked} onClick={changes.undo}>Undo</button>
               <button type="button" className="wsf-btn" data-frame-redo="true" disabled={!changes.canRedo || locked} onClick={changes.redo}>Redo</button>
+              {props.trial && <button type="button" className="wsf-btn" data-frame-try="true" aria-haspopup="dialog" disabled={locked || count === 0 || refreshing} onClick={() => setTrying(true)}>Try without saving</button>}
               <button type="button" className="wsf-btn" data-frame-save="true" disabled={locked || count === 0} onClick={() => startSave(false)}>Save</button>
               <button type="button" className="wsf-btn" data-frame-run="true" disabled={locked || Boolean(runBlock)} aria-describedby={runBlock ? "wsf-run-why" : undefined}
                 onClick={() => void control.run()}>Run</button>
@@ -352,6 +377,7 @@ export function FrameHeader(props: FrameHeaderProps) {
               {pages.filter((p) => p.side === side).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</optgroup>)}
           </select></label>
       </header>
+      {trying && <TrialDialog version={`${project}|${contentHash}`} outdated={props.freshness === "STALE"} start={tryNow} onClose={() => setTrying(false)} />}
       <section className="wsf-notes" aria-label="Save and run messages">
         {!protectedReference && runBlock && count === 0 && !busy && <p id="wsf-run-why" className="wsf-hint" data-financing-run-gate={props.financingRunBlock?.code}>{runBlock}
           {props.financingRunBlock && runBlock === props.financingRunBlock.message && <> <a href="#financing">Open Funding</a></>}</p>}

@@ -251,7 +251,7 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
     return result;
   }, [settle, framed, markMoved]);
 
-  const save = useCallback(async (joint?: JointRequest): Promise<JointResult> => {
+  const save = useCallback(async (joint?: JointRequest, instead?: (request: object) => Promise<JointResult>): Promise<JointResult> => {
     if (framed && unchecked.current) {
       await markMoved();
       return { kind: "refused", message: unchecked.current ? "The saved values could not be read. Your changes are kept." : "The saved values were read again. Look at your changes, then save." };
@@ -282,6 +282,10 @@ function Ws2Drawer({ context }: { context: WorkspaceExtensionContext }) {
       content_hash: id.contentHash, scenario_id: id.activeScenario, request_id: "pending", cells: [], contracts_json: null, cost_lines: [] } } : buildSaveAllRequest(framed ? { ...changes.state, edits: Object.fromEntries(Object.entries(changes.state.edits).filter(([, e]) => !isSingleField(e.key))) }
       : changes.state, id, availability.csrfToken, "pending");
     if (!built.ok) { setIssue({ kind: "rejected", message: built.reason }); return { kind: "refused", message: built.reason }; }
+    if (instead) {
+      inFlight.current = true; setSaving(true);
+      try { return await instead({ ...built.request, ...joint, request_id: `try-${crypto.randomUUID()}` }); } finally { inFlight.current = false; setSaving(false); }
+    }
     const request = session.current.next({ ...built.request, ...joint }, () => `sa-${crypto.randomUUID()}`);
     inFlight.current = true; setSaving(true); setIssue(null);
     const ids = listed.map((e) => e.id);

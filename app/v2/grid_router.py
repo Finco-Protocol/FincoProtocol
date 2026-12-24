@@ -461,9 +461,10 @@ def _solar_document_refusal(body: SaveAllBody, user: Any) -> Optional[JSONRespon
     return None
 
 
-def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception]) -> JSONResponse:
+def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exception], *, purpose: str = SAVE_ALL_CSRF_PURPOSE, trial: Any = None) -> Any:
+    """``trial``: called with (record, owner, version) while the project is as this Save would leave it; its answer is returned and nothing is stored."""
     # Session-, project- and operation-bound token with its own purpose (the existing bound-token primitive).
-    if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=SAVE_ALL_CSRF_PURPOSE)):
+    if not validate_csrf_token(extract_bound_token(request, body.project, body.csrf_token, purpose=purpose)):
         return _json({"ok": False, "code": "CSRF_INVALID"}, 403)
     resolved = _resolve(request, body.project)
     if isinstance(resolved, JSONResponse):
@@ -477,7 +478,7 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
         CapexCommandError, CapexProtectedReferenceError, CapexStaleIdentityError, CapexVersionMismatchError)
     from app.v2.cost_batch_commands import CostBatchConflictError, CostBatchInvalidError
     from app.v2.opex_commands import OpexProtectedReferenceError, OpexStaleIdentityError, OpexVersionMismatchError
-    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllRequestIdReused, save_all
+    from app.v2.save_all_commands import SaveAllDocumentStale, SaveAllEquityShlStale, SaveAllError, SaveAllRequestIdReused, save_all, try_save_all
     from app.v2.save_documents import DocumentsRefused
     from app.workbook.revenue_contracts_service import ContractsTokenError, RevenueContractConflict
     from app.capex_profiles.runtime import CapexProfileBindingError
@@ -491,6 +492,8 @@ def _save_all_answer(body: SaveAllBody, request: Request, refused: list[Exceptio
                                                      "your staged edits were not saved."}
     try:
         try:
+            if trial is not None:
+                return try_save_all(project_record=record, user_id=user.user_id, data=data, read=lambda version: trial(record, owner, version))
             result = save_all(project_record=record, user_id=user.user_id, data=data)
         except Exception as exc:
             refused.append(exc)

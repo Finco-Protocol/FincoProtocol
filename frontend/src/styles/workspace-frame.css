@@ -236,3 +236,6 @@ body:has(.wsf) { margin: 0; }
 .wsf .fin-basic-grid,.wsf .fin-basic-grid>*,.wsf .fin-sponsor-panel{min-width:0}
 .wsf fieldset{min-inline-size:0;max-width:100%}
 .wsf select,.wsf input{max-width:100%}
+.wsf-trial-scroll { overflow-x: auto; }
+@media (max-width: 480px) { .wsf-trial { font-size: 13px; } .wsf-trial th, .wsf-trial td { padding: 0 4px; } }
+.wsf-trial td, .wsf-trial thead th:not(:first-child) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

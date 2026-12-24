@@ -925,7 +925,7 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
           <FrameHeader project={project} projectName={workspace.project.name} technology={technology} scenarioName={workspace.workbook.scenario_name || "Base Case"}
             protectedReference={Boolean(workspace.project.protected_reference)} freshness={workspace.freshness.state} contentHash={workspace.workbook.composite_hash}
             workbookVersion={workspace.workbook.version} destination={destination} refreshing={identityReads > 0 || busy || readFailed} reconciliationBlocked={runRefresh !== "idle"}
-            financingRunBlock={workspace.financing_run_block} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
+            financingRunBlock={workspace.financing_run_block} trial={workspace.trial} onRan={reconcileRun} onReload={refreshAll} onStored={afterMutation} onLock={setHeld} onNavigate={navigateTo}
             onLibrary={() => confirmIfDirty(onNavigateToLibrary)} inputs={displayedInputs} projectFields={projectFields} onSearch={() => setSearched(true)} />
           <div className="rx-page wsv2-page wsf-page" role="main" id="rx-main-content" tabIndex={-1} data-react-workspace-version={workspace.react_workspace.version}>
             {extensions?.renderChanges?.(extensionContext)}

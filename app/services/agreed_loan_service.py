@@ -326,8 +326,8 @@ def has_loan_record(entry: Any) -> bool:
     return bool((evidence.get("senior_debt") or {}).get("periods") and evidence.get("digest"))
 
 
-def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
-    """The engine inputs of the Run, built in the order in which the Run builds them (``app/v2/router.py``, steps 7 to 10)."""
+def inputs_as_a_run(record: Any, owner: str, pis: Any, scenario_id: str | None, scenario_name: str | None, run_key: str | None = None) -> Any:
+    """The engine inputs that a Run would build from these saved values, in the same order (``app/v2/router.py``, steps 7 to 10)."""
     from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
     from app.persistence.projects_repository import get_reference_by_template_source
     from app.persistence.scenarios_repository import get_scenario
@@ -341,13 +341,10 @@ def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
     from app.workbook.scenario_override_authority import resolve_effective_scenario_inputs
     from app.workbook.service import WorkbookService
 
-    if not inputs_are_kept(ws, owner, entry):
-        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
-    pis = WorkbookService.build_draft_input_set_from_workspace(_as_run(ws, entry))
     pi = WorkbookService.to_projectinputs(pis)
     scenario = None
-    if entry.last_runtime_scenario_id:
-        scenario = get_scenario(scenario_id=entry.last_runtime_scenario_id, user_id=owner)
+    if scenario_id:
+        scenario = get_scenario(scenario_id=scenario_id, user_id=owner)
         if scenario is None or scenario.archived or scenario.project_id != record.project_id:
             raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", "The scenario of this Run is not available any more.")
         pi, _binding = resolve_effective_scenario_inputs(pis, pi, project_id=record.project_id, sc_rec=scenario)
@@ -360,16 +357,26 @@ def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
         pi = replace(pi, opex=apply_annual_exceptions_to_opex(pi.opex, yearly, horizon_years=pi.info.horizon_years))
     if own is not None and (own.overrides or {}).get(DEVELOPER_KEY):
         pi = apply_developer(pi, own.overrides[DEVELOPER_KEY])
-    basis = svc.Basis(pis, record.project_id, overrides, "base" if own is None else own.scenario_id, entry.active_scenario_name or "Base Case",
-                      entry.last_runtime_scenario_id)
+    basis = svc.Basis(pis, record.project_id, overrides, "base" if own is None else own.scenario_id, scenario_name or "Base Case",
+                      scenario_id)
     pi = svc.materialise_financing(basis, pi, pis)
     generic = record.template_source in ("generic_solar_reference", "generic_wind_reference")
     reference = get_reference_by_template_source(record.template_source) if generic else None
     pi, _outcome = on08.apply_generic_shl_index_authority(
         pi, project_record=record, actor_user_id=owner, owner_user_id=owner,
-        runtime_project_key=svc.RUNTIME_KEYS[vertical_key(record.project_type)], canonical_reference=reference,
+        runtime_project_key=run_key or svc.RUNTIME_KEYS[vertical_key(record.project_type)], canonical_reference=reference,
         factory_reference_inputs=get_reference_inputs(record.template_source) if reference is not None else None,
         grid_last_provider=on08.effective_grid_last_index)
+    return pi
+
+
+def _inputs_of_run(record: Any, owner: str, ws: Any, entry: Any) -> Any:
+    from app.workbook.service import WorkbookService
+
+    if not inputs_are_kept(ws, owner, entry):
+        raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
+    pi = inputs_as_a_run(record, owner, WorkbookService.build_draft_input_set_from_workspace(_as_run(ws, entry)),
+                         entry.last_runtime_scenario_id, entry.active_scenario_name)
     if not inputs_are_kept(ws, owner, entry):              # a cost line or the scenario was changed while the inputs were read
         raise AgreedLoanRefusal("AGREED_LOAN_INPUTS_NOT_KEPT", NOT_KEPT)
     return pi

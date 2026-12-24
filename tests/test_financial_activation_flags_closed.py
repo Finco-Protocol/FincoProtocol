@@ -47,6 +47,7 @@ KNOWN_CLOSED = {
     ("app/workbook/calculation_methods.py", "BANK_PRICES_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "COVER_BY_INCOME_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "PAYMENT_DAYS_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "EXACT_DATES_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "EXACT_DATES_FOR_NEW_PROJECTS"),
     ("app/workbook/calculation_methods.py", "NO_SENIOR_LOAN_ACTIVATION_ENABLED"),
