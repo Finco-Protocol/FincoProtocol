@@ -105,9 +105,10 @@ def test_time_over_also_ends_the_calculation(tmp_path):
 def test_every_engine_run_looks_for_the_stop():
     from app import project_factories as pf
     from app.runtime.stop_request import CalculationStopped, StopMark, StoppableCall
-    from app.services.production_financial_authority import run_clean_production
+    from app.services.production_financial_authority import _POLICY_RUN_CACHE, run_clean_production
     from app.services.sensitivity_matrix import run_matrix_points
 
+    _POLICY_RUN_CACHE.clear()                                                   # an answer already known needs no engine and no stop
     mark, inputs = StopMark(), pf.create_generic_solar_reference()
     seen = []
 

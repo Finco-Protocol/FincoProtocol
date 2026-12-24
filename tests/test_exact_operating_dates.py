@@ -185,6 +185,8 @@ def test_new_projects_need_the_second_decision(opened, monkeypatch):
     from app.services.new_project_calendar import stamp_new_project_date_authority as stamp
     assert stamp({}, project_type="Data Center") == {} and stamp({}, project_type="Solar")["date_authority_version"] == DATE_AUTHORITY_VERSION
     monkeypatch.setattr(methods, "EXACT_DATES_FOR_NEW_PROJECTS", True)
+    assert stamp({}, project_type="Storage") == {}                                        # a battery also needs the hours of its last day
+    monkeypatch.setattr(methods, "BESS_CALENDAR_V2_ACTIVATION_ENABLED", True)
     for kind in ("Solar", "Wind", "Data Center", "Ev Charging", "Storage"):
         assert stamp({}, project_type=kind)["date_authority_version"] == EXACT_DATES_VERSION
     assert stamp({}, template_source="generic_ev_charging_reference")["date_authority_version"] == EXACT_DATES_VERSION

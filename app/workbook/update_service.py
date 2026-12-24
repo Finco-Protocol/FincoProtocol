@@ -941,7 +941,8 @@ def validate_proposed_financing_horizon_snapshot(proposed_snapshot: Mapping[str,
             tenor_f = float(str(raw_tenor).strip())
         except (TypeError, ValueError):
             return
-        if horizon_f <= tenor_f and not all_equity:   # FINCO53C: no Senior facility, so no Senior tenor constraint
+        from app.workbook.no_senior import chosen_in
+        if horizon_f <= tenor_f and not all_equity and not chosen_in(proposed_snapshot):   # no Senior facility, so no Senior tenor constraint
             raise FieldValidationError(
                 f"DEBT_TENOR_EXCEEDS_HORIZON: project horizon ({int(horizon_f)} years) "
                 f"must be strictly longer than senior debt tenor ({int(tenor_f)} years).",

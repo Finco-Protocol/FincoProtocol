@@ -637,6 +637,7 @@ def run_clean_production(
             and fin is not None
             and getattr(info, "horizon_years", None) is not None
             and getattr(fin, "senior_tenor_years", None) is not None
+            and getattr(getattr(fin, "debt_sizing_mode", None), "name", "") != "NO_SENIOR_FACILITY"     # its tenor is not used
             and float(info.horizon_years) <= float(fin.senior_tenor_years)
         ):
             prefix = (
