@@ -29,8 +29,10 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from app.runtime.model_execution import stops_with_its_caller
 from app.auth import resolve_request_session, validate_csrf_token
 from app.workbook.financing_csrf import extract_bound_token, issue_token
 
@@ -238,6 +240,7 @@ def _construct(record, owner: str, ws):
 
 
 @router.get("/model-react/analysis/goal-seek/solve")
+@stops_with_its_caller
 async def react_goal_seek_solve(request: Request, project: str, target_metric: str = "", target_value: str = ""):
     user, record, owner, refused = _scope(request, project, header=True)
     if refused is not None:

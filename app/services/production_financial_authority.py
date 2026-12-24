@@ -599,7 +599,9 @@ def run_clean_production(
         # policy owns the initial-DSRA fixed point around the single engine entry.
         with engine_run_scope():
             _decline_native_on_dated_grid(effective_inputs, project_type)
+            from app.runtime.stop_request import raise_if_stopped
             def one_run(applied):
+                raise_if_stopped()                      # only an abandoned analysis; a Run that will be stored never has a mark
                 return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
 
             calculate = run_full_term if full_term else run_with_generic_financing_policy

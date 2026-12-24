@@ -76,7 +76,7 @@ def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch):  #
     file = post_valid_mutation(env.client, "/v2/workbook/export", data={"project": record.project_code})
     assert file.status_code == 200
     rows = {row[0]: row[1] for row in load_workbook(BytesIO(file.content))["Lender_Overview"].iter_rows(values_only=True)}
-    assert rows["Repayment method"] == "SAME_COVER_FULL_TERM_V1" and rows["Cover the lender asks for"] == 1.2
+    assert rows["Repayment method"] == "SAME_COVER_FULL_TERM_V2" and rows["Cover the lender asks for"] == 1.2
     assert rows["Cover used for the repayment plan"] == pytest.approx(full["repayment_method"]["cover_used"])
 
     # the files that calculate again show the same plan as the Run

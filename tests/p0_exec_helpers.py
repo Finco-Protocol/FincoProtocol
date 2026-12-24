@@ -63,3 +63,14 @@ def hold_until_released() -> int:
     """Occupy an execution slot until the test releases it (thread mode only)."""
     RELEASE.wait(timeout=120)
     return os.getpid()
+
+
+def engine_steps(folder: str, steps: int, seconds: float) -> int:
+    """An analysis of ``steps`` engine runs; like the engine it looks for a stop before each of them and leaves a file per run."""
+    from app.runtime.stop_request import raise_if_stopped
+    for n in range(steps):
+        raise_if_stopped()
+        with open(os.path.join(folder, f"step-{n}"), "w"):
+            pass
+        time.sleep(seconds)
+    return steps
