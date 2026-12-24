@@ -85,6 +85,7 @@ def _bs_complete_totals(period: Any) -> tuple[float | None, float | None]:
         + vals["unrestricted_cash_keur"]
         + vals["dsra_balance_keur"]
         + vals["distribution_account_balance_keur"]
+        + float(getattr(period, "receivables_keur", 0.0))
         + (_finite(prefunding) or 0.0)   # D-6 SHL prefunding cash (construction columns only)
         + cit_asset
     )
@@ -97,6 +98,7 @@ def _bs_complete_totals(period: Any) -> tuple[float | None, float | None]:
         + vals["legal_reserve_keur"]
         + vals["retained_earnings_keur"]
         + junior
+        + float(getattr(period, "payables_keur", 0.0))
         + cit_liab
     )
     return total_assets, total_le
@@ -228,6 +230,8 @@ def serialize_clean_statements(
         "share_capital_keur": "share_capital_keur",
         "net_cit_payable_keur": "net_cit_payable_keur",
         "legal_reserve_keur": "legal_reserve_keur",
+        **({k: k for k in ("receivables_keur", "payables_keur")} if fs.balance_sheet_periods
+           and hasattr(fs.balance_sheet_periods[0], "receivables_keur") else {}),
         "junior_balance_keur": ("junior_debt_balance_keur" if fs.balance_sheet_periods
             and hasattr(fs.balance_sheet_periods[0], "junior_debt_balance_keur") else None),
     })

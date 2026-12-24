@@ -418,7 +418,8 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                 continue  # Native structured editor / Run confirmation flow owns this payload and CSRF.
             if fspec.field_id == "project_setup.bess.financing_mode" and not is_bess:
                 continue  # FINCO53C: Storage-only typed structure.
-            if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates"):
+            if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates",
+                                  "project_setup.calendar.payment_days"):
                 continue  # RC-7B: no generic selector; the gated calendar endpoint / the construction plan owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",

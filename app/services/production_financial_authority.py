@@ -595,6 +595,9 @@ def run_clean_production(
     if effective_inputs.financing.senior_sculpting_config.cover_by_income is not None and not calculation_methods.COVER_BY_INCOME_ACTIVATION_ENABLED:
         from app.workbook.bankability_config import CLOSED
         raise CleanProductionRunUnavailable(reason_code="COVER_BY_INCOME_CLOSED", detail=CLOSED["cover_by_income"])
+    if effective_inputs.payment_days is not None and not calculation_methods.PAYMENT_DAYS_ACTIVATION_ENABLED:
+        from app.workbook import payment_days
+        raise CleanProductionRunUnavailable(reason_code=payment_days.CLOSED, detail=payment_days.CLOSED_MESSAGE)
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
@@ -609,6 +612,9 @@ def run_clean_production(
 
             from financial_engine.financing.cover_by_income import with_cover_by_income
             effective_inputs, covers = with_cover_by_income(effective_inputs)
+            if effective_inputs.payment_days is not None:
+                from financial_engine.payment_days import with_the_banks_days
+                one_run = with_the_banks_days(one_run)
             calculate = run_full_term if full_term else run_with_generic_financing_policy
             g2c, effective_inputs, policy_evidence, *repayment = _memoised_policy_run(
                 effective_inputs,
@@ -617,6 +623,9 @@ def run_clean_production(
                 **methods,
                 **({"full_term": FULL_TERM_METHOD_ID} if full_term else {}),
             )
+            if effective_inputs.payment_days is not None:
+                from financial_engine.payment_days import require_enough_cash
+                require_enough_cash(g2c)
             if return_dates is not None:      # reads the finished result; amounts, debt and owners' returns do not change
                 from financial_engine.dated_returns import with_return_dates
                 g2c = with_return_dates(g2c, project_inputs=effective_inputs, policy=return_dates)
@@ -682,6 +691,10 @@ def run_clean_production(
         metadata["loan_repayment"] = repayment[0].as_dict()
     if covers is not None:
         metadata["cover_by_income"] = covers.as_dict()
+    if (days := getattr(g2c, "payment_days", None)) is not None:
+        metadata["payment_days"] = {
+            "method_id": days.method_id, "collect_days": days.collect, "pay_days": days.pay, "settlement_keur": days.settlement_keur,
+            "settlement_date": days.settlement_date.isoformat() if days.settlement_date else None}
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         EXACT_DATES_VERSION,

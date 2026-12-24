@@ -1536,6 +1536,11 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
             result = _dc.replace(result, info=_dc.replace(result.info, date_authority_version=LEGACY_DATE_AUTHORITY_VERSION))
         else:
             raise SnapshotInputError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {raw_da_ver!r}")
+    from app.workbook.payment_days import apply as apply_payment_days
+    try:
+        result = apply_payment_days(result, snapshot, project_type=project_type)
+    except ValueError as exc:
+        raise SnapshotInputError(str(exc)) from exc
     if project_type == "Storage" and snapshot.get("bess_native_config_json"):
         from app.workbook.bess_config import apply_config, financing_mode
         result = apply_config(result, snapshot["bess_native_config_json"], financing_mode(snapshot))

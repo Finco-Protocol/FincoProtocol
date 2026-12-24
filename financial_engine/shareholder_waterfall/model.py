@@ -44,6 +44,7 @@ from financial_engine.shl.maturity_authority import ShlMaturityContext, current_
 from financial_engine.shareholder_waterfall.contracts import (
     CovenantGatedWaterfallPeriod,
     CovenantGatedWaterfallResult,
+    PaymentDaysWaterfallResult,
     TerminalCashWaterfallResult,
     DistributionGateStatus,
     ReserveSupportGateStatus,
@@ -424,6 +425,16 @@ def _require_terminal_cash_scope(project_inputs: ProjectInputs, policy: object) 
             "the closed final-state maturity candidate does not settle kept cash")
 
 
+def _require_payment_days_scope(project_inputs: ProjectInputs, terminal_cash: object) -> None:
+    """What the days of collection and payment were not designed with is refused before calculation."""
+    from financial_engine.payment_days import PaymentDaysError
+    accounting = getattr(project_inputs, "distribution_accounting_policy", None)
+    if terminal_cash is not None:
+        raise PaymentDaysError("PAYMENT_DAYS_WITH_KEPT_CASH", "how kept cash and money still to collect work together is not agreed")
+    if getattr(project_inputs, "cash_reserve_interest_policy", None) is not None or getattr(accounting, "enabled", False):
+        raise PaymentDaysError("PAYMENT_DAYS_NOT_SUPPORTED", "interest on cash or a limit on dividends is also set")
+
+
 def _terminal_cash_payments(project_inputs: ProjectInputs, model_result: ProjectModelResult, policy) -> tuple:
     """Dated tax after operation of the current state. No contract is built when nothing is unpaid."""
     tax_schedules = model_result.tax_and_cfads
@@ -481,6 +492,8 @@ def run_project_shareholder_waterfall_model(
     """
     if terminal_cash is not None:
         _require_terminal_cash_scope(project_inputs, terminal_cash)
+    if project_inputs.payment_days is not None:
+        _require_payment_days_scope(project_inputs, terminal_cash)
     # G2C_JUNIOR_DEBT_WATERFALL_NOT_IMPLEMENTED: junior debt service (G95) is modeled
     # as CF95=0 in G2C. If junior debt is configured, the waterfall is unsupported.
     _junior_keur = getattr(project_inputs.financing, "junior_or_other_project_funding_keur", 0.0) or 0.0
@@ -2097,6 +2110,14 @@ def run_project_shareholder_waterfall_model(
             payments=payments_after_operation,
         )
 
+    payment_days_result = None
+    if project_inputs.payment_days is not None:
+        from financial_engine.payment_days import amounts_of, owners_settlement_row, without_the_tax_correction
+        payment_days_result = amounts_of(project_inputs, financing.project_model_result.periods)
+        financing = without_the_tax_correction(project_inputs, financing)
+        if payment_days_result.settlement_keur:
+            waterfall_periods = [*waterfall_periods, owners_settlement_row(waterfall_periods[-1], payment_days_result)]
+
     # ── Aggregate totals ──────────────────────────────────────────────────────
     total_sc = sum(p.share_capital_contribution_keur for p in waterfall_periods)
     total_sp = sum(p.share_premium_contribution_keur for p in waterfall_periods)
@@ -2210,7 +2231,10 @@ def run_project_shareholder_waterfall_model(
         senior_terminal=return_summary.terminal.senior,
     )
 
-    _result = (CovenantGatedWaterfallResult if terminal_cash_result is None else TerminalCashWaterfallResult)(
+    _kind = (PaymentDaysWaterfallResult if payment_days_result is not None else
+             CovenantGatedWaterfallResult if terminal_cash_result is None else TerminalCashWaterfallResult)
+    _result = _kind(
+        **({} if payment_days_result is None else {"payment_days": payment_days_result}),
         **({} if terminal_cash_result is None else {"terminal_cash": terminal_cash_result}),
         financing_result=financing,
         distribution_lockup_dscr=distribution_lockup_dscr,

@@ -41,6 +41,7 @@ from financial_engine.financial_statements.contracts import (
     FinancialStatementsResult,
     IncomeStatementPeriod,
     LineAuthority,
+    PaymentDaysBalanceSheetPeriod,
     PFCashWaterfallPeriod,
     RetainedEarningsPeriod,
     StatementStatus,
@@ -422,6 +423,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
     pnl_periods: list[IncomeStatementPeriod] = []
     tax_periods: list[TaxBridgePeriod] = []
     pf_periods: list[PFCashWaterfallPeriod] = []
+    _days = getattr(g2c_result, "payment_days", None)
+    payment_days = {} if _days is None else _days.by_index()       # money still to collect and to pay at the end of each period
+    days_before = 0.0, 0.0
     fa_periods: list[FixedAssetRollForwardPeriod] = []
     re_periods: list[RetainedEarningsPeriod] = []
     bs_periods: list[BalanceSheetPeriod] = []
@@ -860,6 +864,7 @@ def _assemble_statements_checked(g2c_result, project_inputs):
         #                           post-Senior boundary) — a DIFFERENT
         #                           concept, never used as FCF Banks.
         base_cfads = _at(tax.cfads_keur, ti) or 0.0
+        days_row = payment_days.get(int(idx))
         post_senior = float(getattr(wp, "signed_post_senior_keur", 0.0) or 0.0)
         senior_ds = _at(senior.senior_debt_service_keur, si) or 0.0
         pf_periods.append((JuniorPFCashWaterfallPeriod if junior_active else PFCashWaterfallPeriod)(
@@ -870,9 +875,9 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             period_index=int(idx),
             cashflow_date=getattr(mp, "period_end", None),
             is_construction=bool(getattr(mp, "is_construction", False)),
-            revenue_cash_keur=revenue,
-            opex_cash_keur=opex,
-            ebitda_keur=ebitda,
+            revenue_cash_keur=revenue if days_row is None else revenue + days_before[0] - days_row.to_collect_keur,
+            opex_cash_keur=opex if days_row is None else opex + days_before[1] - days_row.to_pay_keur,
+            ebitda_keur=ebitda if days_row is None else ebitda + days_row.movement_keur,
             cash_tax_keur=_at(tax.corporate_tax_cash_keur, ti) or 0.0,
             fcf_banks_keur=base_cfads,
             senior_debt_service_keur=senior_ds,
@@ -898,6 +903,8 @@ def _assemble_statements_checked(g2c_result, project_inputs):
                 getattr(wp, "legal_equity_distribution_keur", 0.0) or 0.0),
         ))
 
+        if days_row is not None:
+            days_before = days_row.to_collect_keur, days_row.to_pay_keur
         # Fixed assets: accumulated BOOK depreciation roll-forward is causal.
         # GFA is computed from ConstructionFinancingResult when available
         # (policy-defined projects with a senior construction financing run);
@@ -1303,8 +1310,15 @@ def _assemble_statements_checked(g2c_result, project_inputs):
             )
             if isinstance(_bsp_orig, JuniorBalanceSheetPeriod):
                 _total_le_excl_cit += _bsp_orig.junior_debt_balance_keur
+            _days_row = payment_days.get(int(_bidx))
+            if _days_row is not None:
+                _total_assets += _days_row.to_collect_keur
+                _total_le_excl_cit += _days_row.to_pay_keur
             _balance_check = _total_assets - _total_le_excl_cit - _net_cit
-        bs_periods.append((JuniorBalanceSheetPeriod if isinstance(_bsp_orig, JuniorBalanceSheetPeriod) else BalanceSheetPeriod)(
+        _open = payment_days.get(int(_bidx))
+        bs_periods.append((PaymentDaysBalanceSheetPeriod if payment_days
+                           else JuniorBalanceSheetPeriod if isinstance(_bsp_orig, JuniorBalanceSheetPeriod) else BalanceSheetPeriod)(
+            **({"receivables_keur": _open.to_collect_keur, "payables_keur": _open.to_pay_keur} if _open is not None else {}),
             **({"junior_debt_balance_keur": _bsp_orig.junior_debt_balance_keur}
                if isinstance(_bsp_orig, JuniorBalanceSheetPeriod) else {}),
             period_index=_bidx,

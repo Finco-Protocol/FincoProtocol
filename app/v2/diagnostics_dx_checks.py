@@ -386,7 +386,13 @@ def _eval_opex(facts: Facts) -> tuple[list[dict], Optional[dict]]:
                  "senior_interest_financing_cost": _comp(_num(pnl.get("senior_interest_expense_keur")), "pnl.senior_interest_expense_keur", ROUNDED),
                  "shl_interest_financing_cost": _comp(_num(pnl.get("shl_interest_expense_keur")), "pnl.shl_interest_expense_keur", ROUNDED),
                  "cash_tax": _comp(_num(pf.get("cash_tax_keur")), "pf_cash_waterfall.cash_tax_keur", ROUNDED)}
-        ids = [("OPEX(P&L) = OPEX(cash)", v["operating_expenses_keur"], c["opex_cash_keur"],
+        unpaid = _still_open(facts, i, "payables_keur")
+        if unpaid is None:
+            out.append(_period(i, facts, UNAVAILABLE, reason="STATEMENT_LINE_MISSING"))
+            continue
+        if unpaid:
+            comps["change_of_cost_still_to_pay"] = _comp(unpaid, "balance_sheet.payables_keur[i] - [i-1]", ROUNDED)
+        ids = [("OPEX(P&L) = OPEX(cash)" + (" + change of cost still to pay" if unpaid else ""), v["operating_expenses_keur"], c["opex_cash_keur"] + unpaid,
                 _tol([v["operating_expenses_keur"], c["opex_cash_keur"]])),
                ("EBITDA = revenue - OPEX", c["ebitda_cash_keur"], c["revenue_cash_keur"] - c["opex_cash_keur"],
                 _tol([c["ebitda_cash_keur"], c["revenue_cash_keur"], c["opex_cash_keur"]])),
@@ -395,6 +401,15 @@ def _eval_opex(facts: Facts) -> tuple[list[dict], Optional[dict]]:
                 _tol(list(v.values())))]
         out.append(_verdict(i, facts, ids, comps))
     return out, None
+
+
+def _still_open(facts: Facts, i: int, key: str) -> Optional[float]:
+    """Change of money still to collect or to pay in the period; 0 for a Run that has no days until collection and payment."""
+    cur, prev = facts.bs.get(i) or {}, facts.bs.get(i - 1) or {}
+    if key not in cur:
+        return 0.0
+    now, before = _num(cur[key]), _num(prev.get(key, 0.0))
+    return None if now is None or before is None else now - before
 
 
 def _eval_dep(facts: Facts) -> tuple[list[dict], Optional[dict]]:
@@ -662,7 +677,14 @@ def _eval_rev(facts: Facts) -> tuple[list[dict], Optional[dict]]:
             out.append(_period(i, facts, UNAVAILABLE, reason="REVENUE_LINE_MISSING"))
             continue
         comps = {"revenue_pnl": _comp(rev_pnl, "pnl.revenues_keur", ROUNDED), "revenue_cash": _comp(rev_cash, "pf_cash_waterfall.revenue_cash_keur", ROUNDED)}
-        ids = [("revenue(P&L) = revenue(cash)", rev_pnl, rev_cash, _tol([rev_pnl, rev_cash]))]
+        uncollected = _still_open(facts, i, "receivables_keur")
+        if uncollected is None:
+            out.append(_period(i, facts, UNAVAILABLE, reason="REVENUE_LINE_MISSING"))
+            continue
+        if uncollected:
+            comps["change_of_revenue_still_to_collect"] = _comp(uncollected, "balance_sheet.receivables_keur[i] - [i-1]", ROUNDED)
+        ids = [("revenue(P&L) = revenue(cash)" + (" + change of revenue still to collect" if uncollected else ""), rev_pnl, rev_cash + uncollected,
+                _tol([rev_pnl, rev_cash]))]
         row = audit.get(i)
         if i in dup:
             out.append(_period(i, facts, UNAVAILABLE, reason="DUPLICATE_REVENUE_CONTRACT_PERIOD"))

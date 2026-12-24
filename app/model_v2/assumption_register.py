@@ -1085,6 +1085,8 @@ def _collect_financing(inputs, sec) -> None:
     add("senior_rate_schedule.margin_rate", "Senior Margin Rate",
         interest.rate_schedule.margin_rate, "fraction_per_year")
     sculpting = fin.senior_sculpting_config
+    if inputs.payment_days is not None:
+        add("payment_days", "Days Until Revenue Is Collected / Cost Is Paid", [inputs.payment_days.collect, inputs.payment_days.pay], "days")
     add("senior_sculpting_config.enabled", "Senior Sculpting Enabled",
         sculpting.enabled, "bool")
     add("senior_sculpting_config.mode", "Senior Sculpting Mode",
