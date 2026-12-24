@@ -218,6 +218,8 @@ def _facts(project_inputs: Any, periods: Sequence[Any], depreciation: Mapping[in
     balance: dict[int, float] = {}
     days: dict[int, int] = {}
     for p in periods:
+        if not p.is_operation:                             # the average loan of the days on which its interest is counted
+            continue
         for year in shares_of_years(p.period_start, p.period_end):
             n = (min(p.period_end, date(year + 1, 1, 1)) - max(p.period_start, date(year, 1, 1))).days
             balance[year] = balance.get(year, 0.0) + loan.get(p.period_index, 0.0) * n
@@ -231,6 +233,8 @@ def _facts(project_inputs: Any, periods: Sequence[Any], depreciation: Mapping[in
 # ── the engine is told the tax of the rules ─────────────────────────────────
 
 def _opening(project_inputs: Any) -> tuple[tuple[int, float], ...]:
+    if project_inputs.tax_rules.found is not None:
+        return project_inputs.tax_rules.earlier_losses
     return tuple((v.origin_tax_year, float(v.opening_amount_keur)) for v in project_inputs.tax.opening_tax_loss_vintages)
 
 
@@ -289,7 +293,10 @@ def _without_loans(project_inputs: Any) -> tuple[tuple[int, float], ...]:
     return _spread({y.year: y.tax_keur / rate - (e.get(y.year, 0.0) - d.get(y.year, 0.0)) for y in years}, periods)
 
 
-def _refuse_other_methods(project_inputs: Any, kept_cash: bool) -> None:
+def require_supported(project_inputs: Any, *, kept_cash: bool = False) -> None:
+    """Refuses, before anything is calculated, what these rules were not designed with. Needs the inputs as the user chose them."""
+    if project_inputs.tax_rules is None:
+        return
     from finco_core.inputs._models import ShlInterestDeductibilityMode
     from financial_engine.financing.full_term_repayment import requests_full_term
     fin, tax = project_inputs.financing, project_inputs.tax
@@ -318,7 +325,7 @@ def with_tax_rules(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Cal
     def ruled(project_inputs: Any) -> Any:
         if project_inputs.tax_rules is None:
             return run(project_inputs)
-        _refuse_other_methods(project_inputs, kept_cash)
+        require_supported(project_inputs, kept_cash=kept_cash)
         from finco_core.inputs import DebtSizingMode
         rate = _engine_rate(project_inputs)
         fin = project_inputs.financing
@@ -333,7 +340,8 @@ def with_tax_rules(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Cal
         for attempt in range(1, _MAX_RUNS + 1):
             covers = tuple(state[size:])
             applied = dc.replace(
-                project_inputs, tax=engine_tax, tax_rules=dc.replace(project_inputs.tax_rules, found=tuple(zip(places, state[:size]))),
+                project_inputs, tax=engine_tax, tax_rules=dc.replace(project_inputs.tax_rules, found=tuple(zip(places, state[:size])),
+                                                                          earlier_losses=_opening(project_inputs)),
                 financing=fin if not sculpted else dc.replace(fin, senior_sculpting_config=dc.replace(config, target_dscr_schedule=covers)))
             result = run(applied)
             read = _read(project_inputs, result)
@@ -470,4 +478,4 @@ def _finished(result: Any, read: dict[str, Any], runs: int) -> Any:
     return out
 
 
-__all__ = ["TAX_RULES_METHOD_ID", "TaxRulesError", "TaxRulesResult", "YearFacts", "YearTax", "adjustments", "bridge", "tax_of", "with_tax_rules", "written_off"]
+__all__ = ["TAX_RULES_METHOD_ID", "TaxRulesError", "TaxRulesResult", "YearFacts", "YearTax", "adjustments", "bridge", "require_supported", "tax_of", "with_tax_rules", "written_off"]

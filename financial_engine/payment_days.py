@@ -178,8 +178,15 @@ def _bank_difference(project_inputs: Any) -> dict[int, float]:
             for b, o in zip(open_amounts(bank, start, days), open_amounts(own, start, days))}
 
 
-def _require_scope(project_inputs: Any, kept_cash: bool) -> None:
+def require_supported(project_inputs: Any, *, kept_cash: bool = False) -> None:
     """What the days of collection and payment were not designed with is refused before calculation."""
+    from finco_core.inputs.junior_debt import JuniorProjectInputs
+    if project_inputs.payment_days is None:
+        return
+    if isinstance(project_inputs, JuniorProjectInputs):
+        raise PaymentDaysError("PAYMENT_DAYS_NOT_SUPPORTED", "a junior loan is also set")
+    if project_inputs.financing.senior_sculpting_config.cover_by_income is not None:
+        raise PaymentDaysError("PAYMENT_DAYS_NOT_SUPPORTED", "one cover for each kind of income is also set")
     accounting = getattr(project_inputs, "distribution_accounting_policy", None)
     if kept_cash:
         raise PaymentDaysError("PAYMENT_DAYS_WITH_KEPT_CASH", "how kept cash and money still to collect work together is not agreed")
@@ -243,7 +250,7 @@ def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -
     def sized(project_inputs: Any) -> Any:
         if project_inputs.payment_days is None:
             return run(project_inputs)
-        _require_scope(project_inputs, kept_cash)
+        require_supported(project_inputs, kept_cash=kept_cash)
         days = dc.replace(project_inputs.payment_days, resolved=True)
         project_inputs = dc.replace(project_inputs, payment_days=days)
         difference = _bank_difference(project_inputs)
@@ -267,6 +274,10 @@ def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -
                     if engine <= 0.0 < right:
                         raise PaymentDaysError("PAYMENT_DAYS_BANK_CASH", f"the lender's cash of period {index} cannot be worked out with these days")
                     usable = engine > 0.0 and right > 0.0
+                    if usable and cover * engine / right <= 1.0:   # the engine takes no such cover; nothing approximate is put in its place
+                        raise PaymentDaysError(
+                            "PAYMENT_DAYS_BANK_CASH", f"in period {index} so much less is still to collect in the lender's case than in the "
+                            "project's own that the loan calculation cannot follow it")
                     covers.append(cover * engine / right if usable else cover)
                     parts.append(part if usable or engine <= 0.0 else 0.0)
                 applied = dc.replace(project_inputs, financing=dc.replace(fin, senior_sculpting_config=dc.replace(
@@ -320,5 +331,5 @@ def require_enough_cash(result: Any) -> None:
 
 
 __all__ = ["OpenAmounts", "PAYMENT_DAYS_METHOD_ID", "PaymentDays", "PaymentDaysError", "PaymentDaysResult", "amounts_of", "open_amounts",
-           "open_at_period_ends", "owners_settlement_row", "require_enough_cash", "tax_inputs", "with_the_banks_days",
+           "open_at_period_ends", "owners_settlement_row", "require_enough_cash", "require_supported", "tax_inputs", "with_the_banks_days",
            "without_the_tax_correction"]

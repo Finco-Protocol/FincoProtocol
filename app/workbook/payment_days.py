@@ -55,7 +55,7 @@ def choice(snapshot: Mapping[str, Any], *, project_type: Any) -> dict[str, Any] 
     if not available(project_type) and days is None:
         return None
     return {"available": available(project_type), "collect": days.collect if days else 0, "pay": days.pay if days else 0,
-            "max": MAX_DAYS, "field_id": FIELD_ID}
+            "max": MAX_DAYS, "field_id": FIELD_ID, "saved": str(snapshot.get(SNAPSHOT_KEY) or "")}
 
 
 __all__ = ["CLOSED", "CLOSED_MESSAGE", "FIELD_ID", "SNAPSHOT_KEY", "apply", "available", "choice", "covers", "parse"]

@@ -104,7 +104,9 @@ def with_cover_by_income(project_inputs: Any) -> tuple[Any, CoverByIncome | None
     from financial_engine.financing.full_term_repayment import requests_full_term
     if isinstance(project_inputs, (MultiSeniorProjectInputs, JuniorProjectInputs)):
         raise CoverByIncomeError("COVER_BY_INCOME_FIXED_LOANS", "loans with their own amounts are not worked out again")
-    if fin.debt_sizing_mode is not DebtSizingMode.FLAT_DSCR_SCULPTED and not requests_full_term(project_inputs):
+    if requests_full_term(project_inputs):
+        raise CoverByIncomeError("COVER_BY_INCOME_FULL_TERM", "repayment with one cover until the last date is also chosen")
+    if fin.debt_sizing_mode is not DebtSizingMode.FLAT_DSCR_SCULPTED:
         raise CoverByIncomeError("COVER_BY_INCOME_NEEDS_SCULPTING", "the repayment plan must follow the cover")
     if fin.senior_sculpting_config.target_dscr_schedule:
         raise CoverByIncomeError("COVER_BY_INCOME_TWO_TARGETS", "covers by period are also entered")

@@ -64,7 +64,8 @@ def apply(inputs: Any) -> Any:
         fin, debt_sizing_mode=DebtSizingMode.NO_SENIOR_FACILITY, gearing_basis_mode=GearingBasisMode.TOTAL_PROJECT_USES,
         gearing_cap_repayment_method=GearingCapRepaymentMethod.LEVEL_PRINCIPAL, gearing_ratio=0.0, fixed_debt_keur=None, senior_debt_amount_keur=0.0, dsra_months=0, dsra_target_policy=None,
         dsra_support_mode=DebtServiceReserveSupportMode.NONE, debt_service_reserve_requirement_keur=0.0,
-        dsrf_commitment_keur=0.0, dsrf_commitment_fee_rate_pa=0.0))
+        dsrf_commitment_keur=0.0, dsrf_commitment_fee_rate_pa=0.0,
+        senior_sculpting_config=replace(fin.senior_sculpting_config, cover_by_income=None)))
 
 
 def used(inputs: Any) -> bool:

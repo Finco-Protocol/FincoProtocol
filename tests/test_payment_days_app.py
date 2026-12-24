@@ -42,7 +42,7 @@ def test_closed_the_days_are_neither_shown_nor_saved(env):  # noqa: F811
 def test_saved_run_shown_exported_and_closed_again(env, opened, monkeypatch, kind):  # noqa: F811
     record = env.create(kind)
     before, _ = run(env, record)
-    assert _plan(env, record)["payment_days"] == {"available": True, "collect": 0, "pay": 0, "max": 365, "field_id": FIELD}
+    assert _plan(env, record)["payment_days"] == {"available": True, "collect": 0, "pay": 0, "max": 365, "field_id": FIELD, "saved": ""}
     for bad in ("45", "400/0", "-1/3", "1.5/2", "abc"):
         assert "whole number" in save(env, record, bad, field=FIELD).text
     assert save(env, record, "30/45", field=FIELD).status_code == 200

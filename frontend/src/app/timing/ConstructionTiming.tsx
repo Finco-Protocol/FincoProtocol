@@ -15,7 +15,7 @@ interface Plan {
 }
 interface Span { first_day: string; last_day: string }
 interface ExactDates { used: boolean; present: Span; exact: Span; present_last_construction_day: string; exact_last_construction_day: string; cell: { field_id: string; value: string } }
-interface PaymentDays { available: boolean; collect: number; pay: number; max: number; field_id: string }
+interface PaymentDays { available: boolean; collect: number; pay: number; max: number; field_id: string; saved: string }
 interface Payload { ok: true; payment_days?: PaymentDays; exact_dates?: ExactDates; project: { code: string; protected_reference: boolean }; saved: Saved; limits: { min_months: number; max_months: number }; plan: Plan | null; basis: string }
 type Failure = { code: string; message?: string };
 
@@ -31,12 +31,13 @@ async function load(project: string, query: Record<string, string>): Promise<Pay
   }
 }
 
-function DaysUntilPaid({ days, disabled, staged, onUse }: { days: PaymentDays; disabled: boolean; staged: boolean; onUse: (value: string) => void }) {
-  const [collect, setCollect] = useState(String(days.collect));
-  const [pay, setPay] = useState(String(days.pay));
+function DaysUntilPaid({ days, disabled, staged, onUse }: { days: PaymentDays; disabled: boolean; staged?: string; onUse: (value: string) => void }) {
+  const now = staged || `${days.collect}/${days.pay}`;                 // what the next Save would keep
+  const [collect, setCollect] = useState(now.split("/")[0]);
+  const [pay, setPay] = useState(now.split("/")[1]);
   const good = [collect, pay].every((v) => /^\d{1,3}$/.test(v.trim()) && Number(v) <= days.max);
   const value = good ? `${Number(collect)}/${Number(pay)}` : "";
-  const same = value === `${days.collect}/${days.pay}`;
+  const same = value === now;
   return <div data-payment-days={days.available ? "offered" : "closed"}>
     <h4>When money moves</h4>
     {!days.available && <p className="rx-note" role="status">These days are not available now. Set both to 0 to run this project.</p>}
@@ -49,18 +50,19 @@ function DaysUntilPaid({ days, disabled, staged, onUse }: { days: PaymentDays; d
     <p className="rx-note">Profit and tax stay in the period of the sale. The loan is sized on the money that has arrived. What is left is collected and paid after the last day of operation.</p>
     {!good && <p className="rx-status rx-status-error" role="status" data-days-invalid="true">Enter whole numbers of days from 0 to {days.max}.</p>}
     <div className="rcm-controls-actions"><button type="button" className="rx-button rx-button-secondary" data-days-use="true" disabled={disabled || !good || same} onClick={() => onUse(value)}>Use these days</button>
-      {staged && <span role="status" data-days-staged="true">These days are used but not saved yet.</span>}</div>
+      {staged !== undefined && <span role="status" data-days-staged="true">These days are used but not saved yet.</span>}</div>
   </div>;
 }
 
-export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false, exactStaged = false, daysStaged = false }: {
+export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false, exactStaged = false, daysStaged }: {
   project: string; protectedReference: boolean; reloadKey: number;
   onSaveCells?: (cells: Array<{ field_id: string; value: string }>) => Promise<GridSaveOutcome>; onSaved: () => void;
   /** New workspace: the planned dates join the other unsaved changes instead of being saved here. */
-  onStage?: (cells: Array<{ field_id: string; value: string }>) => void;
+  onStage?: (cells: Array<{ field_id: string; value: string; saved?: string }>) => void;
   staged?: boolean;
   exactStaged?: boolean;
-  daysStaged?: boolean;
+  /** The days among the unsaved changes, if any. */
+  daysStaged?: string;
 }) {
   const [base, setBase] = useState<Payload | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -134,12 +136,12 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
     else setOutcome({ tone: "error", text: (result as { message?: string }).message ?? "The timing was not saved. Nothing was changed." });
   }
 
-  async function saveCells(cells: Array<{ field_id: string; value: string }>, done: string, failed: string) {
+  async function saveCells(cells: Array<{ field_id: string; value: string; saved?: string }>, done: string, failed: string) {
     if (saving) return;
     if (onStage) { onStage(cells); return; }
     if (!onSaveCells) return;
     setSaving(true); setOutcome(null);
-    const result = await onSaveCells(cells);
+    const result = await onSaveCells(cells.map(({ field_id, value }) => ({ field_id, value })));
     setSaving(false);
     if (result.kind === "saved") { setOutcome({ tone: "ok", text: done }); onSaved(); }
     else setOutcome({ tone: "error", text: (result as { message?: string }).message ?? failed });
@@ -217,7 +219,7 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
               <div className="rcm-controls-actions"><button type="button" className="rx-button rx-button-secondary" data-exact-use="true" disabled={saving || exactStaged} onClick={() => void useExact()}>Use exact dates</button>
                 {exactStaged && <span role="status" data-exact-staged="true">Exact dates are used but not saved yet.</span>}</div></>}
           </div>}
-          {days && <DaysUntilPaid key={`${days.collect}/${days.pay}`} days={days} disabled={saving} staged={daysStaged} onUse={(value) => void saveCells([{ field_id: days.field_id, value }],
+          {days && <DaysUntilPaid key={daysStaged ?? `${days.collect}/${days.pay}`} days={days} disabled={saving} staged={daysStaged} onUse={(value) => void saveCells([{ field_id: days.field_id, value, saved: days.saved || "0/0" }],
             "Days saved. Your results are now out of date until you run the model.", "The days were not saved. Nothing was changed.")} />}
           {outcome && <p className={`rx-status ${outcome.tone === "ok" ? "rx-status-saved" : "rx-status-error"}`} role="status" data-timing-outcome={outcome.tone}>{outcome.text}</p>}
         </>

@@ -613,6 +613,9 @@ def run_clean_production(
                 raise_if_stopped()                      # only an abandoned analysis; a Run that will be stored never has a mark
                 return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
 
+            from financial_engine import payment_days as days_method, tax_rules as rules_method
+            for method in (rules_method, days_method):      # with the inputs as chosen: the steps below replace some of them
+                method.require_supported(effective_inputs, kept_cash=terminal_cash is not None)
             from financial_engine.financing.cover_by_income import with_cover_by_income
             effective_inputs, covers = with_cover_by_income(effective_inputs)
             if effective_inputs.payment_days is not None:
