@@ -416,3 +416,14 @@ test('one Save: after a missing answer the record of the server decides, a later
   assert.equal((await One.checkTogether([record, part('unknown')])).kind, 'unknown');
   assert.deepEqual(await One.checkTogether([part('not_saved')], [{ kind: 'saved', hash: 'h2', recorded: true }]), { kind: 'settled', message: One.SAVED_THEN_CHANGED });
 });
+
+test('owners alone: the limit is asked, one document leaves, and the loan can come back', () => {
+  const { Doc, Pays } = M;
+  const saved = Doc.draftFromProjection(OWNERS());
+  const alone = { ...saved, ...Pays.chooseLoan(true, saved) };
+  assert.equal(Doc.buildConfigDoc(alone).ok, false);                                  // missing is not zero
+  const doc = Doc.buildConfigDoc({ ...alone, ownerLimitKeur: '32000' }).doc;
+  assert.equal(doc.senior_facility, 'NONE'); assert.equal(doc.shl.timing_basis, 'COD_RELATIVE'); assert.equal(doc.owner_limit_keur, 32000); assert.equal('remainder_payer' in doc, false);
+  assert.deepEqual(Doc.draftFromProjection({ ...OWNERS(), config: doc }).ownerLimitKeur, '32000');
+  assert.deepEqual(Doc.buildConfigDoc({ ...alone, ownerLimitKeur: '32000', ...Pays.chooseLoan(false, saved) }).doc, OWNERS().config);
+});

@@ -91,8 +91,12 @@ def _unavailable_evaluation(terms: T.RunTerms, reason: str) -> dict[str, Any]:
 def evaluate_run(entry: Any) -> tuple[T.RunTerms, list[dict[str, Any]], dict[str, Any], Optional[str]]:
     """(terms, test rows, evaluation, evidence_problem) of one committed Run.  ``evidence_problem`` is set when verdicts are withheld."""
     terms = T.read_run_terms(getattr(entry, "last_runtime_identity", None))
-    structure = _map(_map(getattr(entry, "runtime_summary", None) or getattr(entry, "last_runtime_summary", None)).get("bess_financing_structure"))
-    if structure.get("mode") == "ALL_EQUITY":
+    from app.workbook.no_senior import recorded
+    structure = recorded(getattr(entry, "runtime_summary", None) or getattr(entry, "last_runtime_summary", None))
+    if structure is not None and structure["mode"] != "ALL_EQUITY":
+        reason = "NOT_APPLICABLE_NO_SENIOR_DEBT: the owners pay this project alone; there is no senior loan to cover."
+        return terms, [], _unavailable_evaluation(terms, reason), reason
+    if structure is not None:
         # FINCO53C: an explicit all-equity Storage Run has no Senior facility: coverage is not applicable (never a pass, 0 or inf).
         reason = "NOT_APPLICABLE_NO_SENIOR_DEBT: this Run is financed 100% by ordinary equity; there is no Senior debt to cover."
         return terms, [], _unavailable_evaluation(terms, reason), reason

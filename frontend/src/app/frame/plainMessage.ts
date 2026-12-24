@@ -4,6 +4,8 @@
 import { friendlyMessage } from "../productLanguage";
 
 const BATTERY: Array<[RegExp, string]> = [
+  [/NO_SENIOR_LOAN_NOT_RELEASED/, "A project without a senior loan is not available yet. Choose a senior loan on Funding."],
+  [/NO_SENIOR_LOAN_(LENDER_COSTS|RESERVE)/, "The building costs contain interest, fees or a reserve of a senior loan. Remove them on Building costs, or choose a senior loan on Funding."],
   [/BESS_CALENDAR_V2_RELEASE_CLOSED/, "This way of counting the last day is not available yet."],
   [/BESS_LAST_DAY_PRICES_MISSING/, "Add prices for the last day."],
   [/BESS_MINIMUM_SOH_BREACHED|BESS_SOH/, "The battery ages below the lowest allowed capacity before the project ends. Use fewer cycles a day, less ageing or a lower limit on the Battery page."],

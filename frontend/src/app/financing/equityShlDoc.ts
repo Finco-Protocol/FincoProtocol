@@ -38,6 +38,9 @@ export interface EquityShlDraft {
   keepShlTerms: boolean;
   /** Without a shareholder loan: nobody pays the rest (B1c). */
   nobodyPays: boolean;
+  /** Solar and wind: no senior loan. The owners then state the most they will pay beyond the fixed capital. */
+  noSenior: boolean;
+  ownerLimitKeur: string;
 }
 
 export const EMPTY_DRAFT: EquityShlDraft = {
@@ -56,6 +59,8 @@ export const EMPTY_DRAFT: EquityShlDraft = {
   maturityPeriodIndex: "",
   keepShlTerms: false,
   nobodyPays: false,
+  noSenior: false,
+  ownerLimitKeur: "",
 };
 
 export function draftFromProjection(proj: EquityShlProjection | null): EquityShlDraft {
@@ -84,6 +89,8 @@ export function draftFromProjection(proj: EquityShlProjection | null): EquityShl
     maturityPeriodIndex: matPeriod !== null ? String(matPeriod) : "",
     keepShlTerms: Boolean(cfg.kept_shl),
     nobodyPays: cfg.remainder_payer === "NOBODY",
+    noSenior: cfg.senior_facility === "NONE",
+    ownerLimitKeur: cfg.owner_limit_keur === undefined ? "" : String(cfg.owner_limit_keur),
   };
 }
 
@@ -134,6 +141,10 @@ export function buildConfigDoc(
   const otherEq = parseNonNegNumber(draft.otherEquityBeforeShlKeur, "Other Committed Equity (kEUR)");
   if (!otherEq.ok) return otherEq;
 
+  const limit = draft.noSenior ? parseNonNegNumber(draft.ownerLimitKeur, "The most the owners pay (kEUR)") : null;
+  if (limit && !limit.ok) return limit;
+  const alone = limit ? { senior_facility: "NONE" as const, owner_limit_keur: limit.value } : {};
+
   if (draft.sponsorFundingMode === "EQUITY_ONLY" && !draft.keepShlTerms) {
     return {
       ok: true,
@@ -147,7 +158,7 @@ export function buildConfigDoc(
         other_equity_before_shl_keur: otherEq.value,
         sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
         shl: null,
-        ...(draft.nobodyPays ? { remainder_payer: "NOBODY" as const } : {}),
+        ...(draft.nobodyPays && !draft.noSenior ? { remainder_payer: "NOBODY" as const } : {}), ...alone,
       },
     };
   }
@@ -199,7 +210,7 @@ export function buildConfigDoc(
       sponsor_funding_timing_policy: draft.sponsorFundingTimingPolicy,
       shl: live ? terms : null,
       ...(live ? {} : { kept_shl: terms }),
-      ...(!live && draft.nobodyPays ? { remainder_payer: "NOBODY" as const } : {}),
+      ...(!live && draft.nobodyPays && !draft.noSenior ? { remainder_payer: "NOBODY" as const } : {}), ...alone,
     },
   };
 }
@@ -214,12 +225,14 @@ export const CONFIRM_KEY = "__confirm_discard_shl_terms";
 export type EquityAction = "save" | "clear" | "inherit";
 
 type DraftKey = keyof EquityShlDraft;
-interface FieldMeta { key: DraftKey; label: string; unit: string; options?: Record<string, string>; shl?: boolean; absolute?: boolean; pik?: boolean }
+interface FieldMeta { key: DraftKey; label: string; unit: string; options?: Record<string, string>; shl?: boolean; absolute?: boolean; pik?: boolean; alone?: boolean }
 
 export const EQUITY_FIELDS: readonly FieldMeta[] = [
   { key: "sponsorFundingMode", label: "Sponsor funding", unit: "", options: {
     SHARE_CAPITAL_THEN_SHL: "Share capital, then shareholder loan (SHL) for the rest",
     EQUITY_ONLY: "Sponsor equity only, no shareholder loan (Senior debt unchanged)" } },
+  { key: "noSenior", label: "Senior loan", unit: "", options: { false: "Yes", true: "No: the owners pay alone" } },
+  { key: "ownerLimitKeur", label: "The most the owners pay beyond the fixed capital", unit: "kEUR", alone: true },
   { key: "nobodyPays", label: "Who pays the rest", unit: "", options: { false: "The owners", true: "Nobody: the run shows the gap and stops" } },
   { key: "keepShlTerms", label: "Shareholder loan terms", unit: "", options: { false: "Not kept", true: "Kept for later" } },
   { key: "shareCapitalKeur", label: "Share capital", unit: "kEUR" },
@@ -248,6 +261,7 @@ const display = (meta: FieldMeta, code: string): string => (meta.options ? meta.
 /** Whether a term is part of the document for this draft (inactive SHL terms are never staged or sent). */
 export function fieldApplies(meta: FieldMeta, draft: EquityShlDraft): boolean {
   if ((meta.key === "nobodyPays" || meta.key === "keepShlTerms") && draft.sponsorFundingMode !== "EQUITY_ONLY") return false;
+  if (meta.alone && !draft.noSenior || meta.key === "nobodyPays" && draft.noSenior) return false;
   if (meta.shl && draft.sponsorFundingMode !== "SHARE_CAPITAL_THEN_SHL" && !draft.keepShlTerms) return false;
   if (meta.absolute && draft.timingBasis !== "ABSOLUTE_INDEX") return false;
   if (meta.pik && !draft.constructionPikEnabled) return false;
@@ -321,7 +335,7 @@ export function draftFromEdits(baseline: EquityShlDraft, edits: readonly Pending
     if (e.key === CONFIRM_KEY) { confirmed = v === "true"; continue; }
     if (!(e.key in draft)) continue;
     const key = e.key as DraftKey;
-    (draft as unknown as Record<string, unknown>)[key] = ["constructionPikEnabled", "keepShlTerms", "nobodyPays"].includes(key) ? v === "true" : v;
+    (draft as unknown as Record<string, unknown>)[key] = ["constructionPikEnabled", "keepShlTerms", "nobodyPays", "noSenior"].includes(key) ? v === "true" : v;
   }
   return { draft, confirmed, action };
 }

@@ -27,6 +27,8 @@ ENV = "FINCO_NEW_PROJECT_DATE_AUTHORITY"
 SNAPSHOT_KEY = "date_authority_version"
 ELIGIBLE_PROJECT_TYPES = frozenset({"Solar", "Wind"})
 ELIGIBLE_TEMPLATE_SOURCES = frozenset({"generic_solar_reference", "generic_wind_reference"})
+_TEMPLATE_TYPES = {"generic_solar_reference": "Solar", "generic_wind_reference": "Wind", "generic_data_center_reference": "Data Center",
+                   "generic_ev_charging_reference": "Ev Charging"}
 _ROLLBACK_VALUES = frozenset({"legacy", "legacy_calendar/v0", "0", "off", "false", "no"})
 
 
@@ -61,6 +63,13 @@ def _engine_would_refuse(snapshot: dict, names) -> bool:
 def stamp_new_project_date_authority(snapshot: dict, *, project_type: str | None = None,
                                      template_source: str | None = None, names=()) -> dict:
     """Return the creation snapshot with ``date_authority_version`` set when (and only when) it is eligible."""
+    from app.workbook import exact_dates
+    if exact_dates.for_new_projects() and dated_default_enabled() and not str(snapshot.get(SNAPSHOT_KEY) or "").strip() and not _is_quarterly(snapshot):
+        kind = _TEMPLATE_TYPES.get(template_source) if template_source is not None else project_type or snapshot.get("project_type")
+        from app.workbook import calculation_methods
+        battery_ready = str(kind or "").strip().lower() != "storage" or calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
+        if exact_dates.covers(kind) and battery_ready:           # a battery on exact dates also needs the hours of its last day
+            return {**snapshot, SNAPSHOT_KEY: exact_dates.EXACT_DATES_VERSION}
     if not dated_default_enabled():
         return snapshot
     if str(snapshot.get(SNAPSHOT_KEY) or "").strip():

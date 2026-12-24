@@ -482,9 +482,10 @@ def apply_ev_charging_runtime_adapter(pi, drivers: EVChargingDrivers | None = No
         drivers: y1 + Y2/Y3 sustained steps + escalation.
     """
     import dataclasses
-    from finco_core.engine.date_authority import date_authority_active
+    from finco_core.engine.date_authority import EXACT_DATES_VERSION, date_authority_active
 
-    if date_authority_active(pi):
+    # OD-TIME-02 reads the price and electricity curves below by year since the start of operation, so the ramp keeps its years.
+    if getattr(pi.info, "date_authority_version", None) != EXACT_DATES_VERSION and date_authority_active(pi):
         raise ValueError(
             "EV_DATED_CALENDAR_UNSUPPORTED: EV Charging operating-year ramp requires legacy "
             "period indexing and does not support OD-TIME-01/v1."

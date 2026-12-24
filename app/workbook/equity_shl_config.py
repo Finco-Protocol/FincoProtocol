@@ -55,7 +55,10 @@ _TOP_KEYS = frozenset({
 # Only beside EQUITY_ONLY, and absent from every document that does not use them (stored bytes and hashes stay as they were):
 #   kept_shl         terms of a removed shareholder loan, kept for later; checked like live terms, never applied to a Run
 #   remainder_payer  "NOBODY": the named sources must cover the project; a gap is shown and the Run is refused
-_OPTIONAL_KEYS = frozenset({"kept_shl", "remainder_payer"})
+#   senior_facility  "NONE": no senior loan (solar and wind); owner_limit_keur is then the most the owners pay beyond the fixed
+#                    capital, as more capital or as the shareholder loan. A Run that needs more is refused.
+_NO_LOAN_KEYS = frozenset({"senior_facility", "owner_limit_keur"})
+_OPTIONAL_KEYS = frozenset({"kept_shl", "remainder_payer"}) | _NO_LOAN_KEYS
 GAP_CODE = "FUNDING_GAP_NOBODY_PAYS"
 GAP_UNCHECKED_CODE = "FUNDING_CHECK_NOT_FINISHED"
 
@@ -235,9 +238,16 @@ def parse_config(raw: Any) -> dict[str, Any] | None:
                 raise ValueError("EQUITY_SHL_REMAINDER_PAYER_INVALID: only 'NOBODY' can be stored")
             extra["remainder_payer"] = "NOBODY"
     else:
-        if _OPTIONAL_KEYS & set(doc):
+        if (_OPTIONAL_KEYS - _NO_LOAN_KEYS) & set(doc):
             raise ValueError("EQUITY_SHL_KEYS_INVALID: kept terms and 'nobody pays' apply only without a shareholder loan")
         shl_norm = _parse_shl_terms(shl_raw)
+    if _NO_LOAN_KEYS & set(doc):
+        if not _NO_LOAN_KEYS <= set(doc) or doc["senior_facility"] != "NONE":
+            raise ValueError("EQUITY_SHL_SENIOR_FACILITY_INVALID: without a senior loan the most the owners pay must be entered")
+        if "remainder_payer" in doc:
+            raise ValueError("EQUITY_SHL_SENIOR_FACILITY_INVALID: without a senior loan the owners' limit says who pays the rest")
+        extra["senior_facility"] = "NONE"
+        extra["owner_limit_keur"] = _strict_non_neg_float(doc["owner_limit_keur"], name="owner_limit_keur")
 
     return {
         "schema_version": VERSION,
@@ -255,6 +265,9 @@ def parse_config(raw: Any) -> dict[str, Any] | None:
 
 def canonical_json(raw: Any) -> str:
     parsed = parse_config(raw)
+    if parsed is not None and "senior_facility" in parsed:
+        from app.workbook.no_senior import require_released
+        require_released()
     return "" if parsed is None else json.dumps(parsed, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
@@ -295,7 +308,11 @@ def apply_config(inputs: Any, raw: Any) -> Any:
 
     from financial_engine.adapters.project_inputs import from_project_inputs
     from financial_engine.orchestrator import run_operating_model
+    from app.workbook import no_senior
 
+    without_loan = no_senior.chosen(parsed)
+    if without_loan:
+        inputs = no_senior.apply(inputs)
     mode = SponsorFundingMode[parsed["sponsor_funding_mode"]]
     timing_policy = SponsorFundingTimingPolicy[parsed["sponsor_funding_timing_policy"]]
     fin = inputs.financing
@@ -339,6 +356,9 @@ def apply_config(inputs: Any, raw: Any) -> Any:
             raise ValueError(
                 f"SHL_MATURITY_NOT_ON_PERIOD_GRID_FAILS_CLOSED: maturity period {mat_idx} is outside operating grid ({first_op}..{last_op})"
             )
+    elif without_loan:
+        # Nothing is repaid ahead of the owners, so "follow the start of operation" is the first to the last half-year of operation.
+        timing_basis, elig_idx, mat_idx = ShlTimingBasis.ABSOLUTE_INDEX, first_op, last_op
     else:
         elig_idx = None
         mat_idx = None
@@ -403,7 +423,7 @@ def nobody_pays(raw: Any) -> bool:
         doc = parse_config(raw)
     except ValueError:
         return False
-    return bool(doc) and doc.get("remainder_payer") == "NOBODY"
+    return bool(doc) and (doc.get("remainder_payer") == "NOBODY" or doc.get("senior_facility") == "NONE")
 
 
 def gap_refusal(gap: float | None) -> dict[str, Any] | None:
@@ -425,7 +445,10 @@ def funding_gap(raw: Any, result: Any) -> dict[str, Any] | None:
     if not nobody_pays(raw):
         return None
     evidence = (result.get("financing_evidence") or {}).get("equity_shl_credit_v1") or {}
-    gap = (evidence.get("equity_shl_terms_evidence") or {}).get("additional_equity_keur")
+    terms = evidence.get("equity_shl_terms_evidence") or {}
+    from app.workbook import no_senior
+    document = parse_config(raw)
+    gap = no_senior.missing_keur(document, terms) if no_senior.chosen(document) else terms.get("additional_equity_keur")
     if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not math.isfinite(gap):
         return refusal_of(GAP_UNCHECKED_CODE, None)
     return gap_refusal(float(gap))
@@ -758,6 +781,7 @@ def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> d
     """Build complete server-authoritative GET projection for Equity & SHL terms."""
     from app.persistence.scenarios_repository import get_scenario, resolve_scenario_snapshot
     from app.ui.protected_reference_service import is_protected_reference
+    from app.workbook import no_senior
     from app.workbook.input_set import ProjectInputSet
     from app.workbook.registry import WORKBOOK
     from app.workbook.runtime_authority import resolve_runtime_freshness
@@ -859,8 +883,8 @@ def build_equity_shl_projection(pis: Any, ws: Any, record: Any, owner: str) -> d
         "last_run": _last_run_equity_shl_summary(ws),
         "capabilities": {
             "construction_cash_pay_supported": False,
-            "solar_wind_zero_senior_supported": False,
-            "solar_wind_zero_senior_note": "100% Pure Equity without SHL (zero SHL) is supported for Solar/Wind; removing Senior debt altogether remains closed to Storage candidate mode.",
+            "solar_wind_zero_senior_supported": no_senior.available(project_type),
+            "solar_wind_zero_senior_note": "The owners can pay a solar or wind project alone, with capital or with capital and a shareholder loan." if no_senior.available(project_type) else "100% Pure Equity without SHL (zero SHL) is supported for Solar/Wind; removing Senior debt altogether remains closed to Storage candidate mode.",
         },
         "base_token": base_token,
         "shl_timing_authority": shl_timing_authority(effective, raw_cfg, parse_error, config_doc),

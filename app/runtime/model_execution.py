@@ -15,7 +15,9 @@ loop alive but serialises concurrent runs on the GIL (measured: two runs take 43
 This module changes WHEN and WHERE a calculation runs, never WHAT it calculates. It never touches
 ``financial_engine`` internals and never cancels a calculation midway: once admitted a calculation
 runs to completion; if the client goes away the result is discarded and the slot is released when
-the calculation actually finishes (so capacity reflects real CPU use and can never leak).
+the calculation actually finishes (so capacity reflects real CPU use and can never leak). One exception:
+an analysis route marked ``stops_with_its_caller`` stores nothing, so its calculation ends before its next
+run of the engine once nobody waits for it. A Run that will be stored always runs to completion.
 
 Scope: the bound is PROCESS-LOCAL. Each Uvicorn worker owns its own gate and pool, so the host-wide
 ceiling is ``workers x FINCO_MODEL_EXECUTION_CONCURRENCY``. No shared/global limiter is built.
@@ -26,6 +28,7 @@ import asyncio
 import atexit
 import contextlib
 import contextvars
+import functools
 import logging
 import multiprocessing
 import os
@@ -87,6 +90,10 @@ class ModelExecutionTimeout(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__(TIMEOUT_CODE)
+
+
+class ModelExecutionAbandoned(BaseException):
+    """Whoever asked for this analysis has gone. Not an ``Exception``: it is no failed case, and no loop goes on after it."""
 
 
 class ModelExecutionConfigError(ValueError):
@@ -474,8 +481,12 @@ class ModelExecutor:
         shadow = None
         if self._shadow_observer is not None or os.environ.get(ENV_NATIVE_SHADOW) is not None:
             shadow = await self._native_shadow_begin(fn, args, kwargs)      # OFF: never reached
+        caller = _CURRENT_CALLER.get()
         try:
-            value = await self._await(self._submit_in_lane("process", fn, args, kwargs, _CURRENT_LANE.get()))
+            if caller is not None:
+                value = await self._await_for(caller, fn, args, kwargs)
+            else:
+                value = await self._await(self._submit_in_lane("process", fn, args, kwargs, _CURRENT_LANE.get()))
         except (ModelExecutionBusy, ModelExecutionTimeout, ModelExecutionFailed, asyncio.CancelledError):
             raise                                   # not a calculation outcome: never shadowed
         except Exception as exc:
@@ -635,6 +646,34 @@ class ModelExecutor:
                 return False
 
         return _Admission()
+
+    async def _await_for(self, caller: Any, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
+        """As ``_await``, for an analysis of ``caller`` (an HTTP request): when the caller has gone, or the time is over, the worker
+        ends before its next run of the engine and the slot is free again. Nothing is stored either way."""
+        from app.runtime.stop_request import StopMark, StoppableCall
+
+        mark = StopMark()
+        future = self._submit_in_lane("process", StoppableCall(fn, mark.path), args, kwargs, _CURRENT_LANE.get())
+        future.add_done_callback(lambda _f: mark.remove())
+        waiting = asyncio.ensure_future(self._await(future))
+        gone = asyncio.ensure_future(_has_gone(caller))
+        try:
+            await asyncio.wait({waiting, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not waiting.done() and not gone.cancelled() and gone.exception() is None:
+                raise ModelExecutionAbandoned()
+            return await waiting                 # also when the connection cannot be watched: then as for any other call
+        except (ModelExecutionAbandoned, ModelExecutionTimeout, asyncio.CancelledError) as exc:
+            mark.set()
+            if future.done():                # it ended in between: its own clean-up has already run
+                mark.remove()
+            waiting.cancel()
+            if not isinstance(exc, ModelExecutionTimeout):
+                with self._lock:
+                    self._counters["abandoned"] = self._counters.get("abandoned", 0) + 1
+                LOG.info("model_execution analysis abandoned by its caller")
+            raise
+        finally:
+            gone.cancel()
 
     async def _await(self, future: Future) -> Any:
         wrapped = asyncio.wrap_future(future)
@@ -806,6 +845,31 @@ class AdmissionLane:
         with self._lock:
             self.active -= 1
         self._gate.release()
+
+
+async def _has_gone(request: Any) -> None:
+    """Ends when the connection of ``request`` is closed. Waits for the event itself: ``request.is_disconnected()`` always says no
+    behind the HTTP middleware of the application."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+_CURRENT_CALLER: "contextvars.ContextVar[Any]" = contextvars.ContextVar("finco_model_execution_caller", default=None)
+
+
+def stops_with_its_caller(route: Callable[..., Any]) -> Callable[..., Any]:
+    """For an analysis route that stores nothing: its calculations stop when the browser no longer waits for them."""
+    @functools.wraps(route)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        token = _CURRENT_CALLER.set(kwargs.get("request") or args[0])
+        try:
+            return await route(*args, **kwargs)
+        except ModelExecutionAbandoned:
+            from fastapi.responses import Response
+            return Response(status_code=499)             # nobody reads it
+        finally:
+            _CURRENT_CALLER.reset(token)
+    return wrapped
 
 
 _CURRENT_LANE: "contextvars.ContextVar[AdmissionLane | None]" = contextvars.ContextVar("finco_model_execution_lane", default=None)

@@ -78,6 +78,7 @@ def _map_legacy_financing(project_inputs: ProjectInputs) -> LegacyFinancingMappi
     if not isinstance(info.period_axis_convention, PeriodAxisConvention):
         raise FinancingError(UNRESOLVED, "calendar axis convention needs its typed authority")
     # Calendar metadata only: no production, debt, tax or cash calculation.
+    from finco_core.engine.date_authority import exact_dates_end
     from finco_core.engine.period_engine import PeriodEngine
     try:
         calendar = PeriodEngine(
@@ -85,6 +86,7 @@ def _map_legacy_financing(project_inputs: ProjectInputs) -> LegacyFinancingMappi
             horizon_years=info.horizon_years, ppa_years=project_inputs.revenue.ppa_term_years,
             frequency=info.period_frequency, cod_date=info.cod_date,
             period_axis_convention=info.period_axis_convention.value,
+            dated_life_end_exclusive=exact_dates_end(info),
         )
     except (TypeError, ValueError, OverflowError, AttributeError) as exc:
         raise FinancingError(UNRESOLVED, f"canonical calendar authority: {exc}") from exc

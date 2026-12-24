@@ -17,11 +17,19 @@ export function choosePayer(payer: Payer, draft: EquityShlDraft, saved: EquitySh
   return { ...kept, sponsorFundingMode: "EQUITY_ONLY", nobodyPays: payer === "NOBODY", keepShlTerms: terms !== null };
 }
 
-export function WhoPays({ draft, saved, disabled, update, periods }: {
+/** With or without a senior loan. Without one somebody has to pay the rest, up to an amount the owners state, and the
+ *  shareholder loan no longer waits for the lender. With a lender again, its saved repayment dates come back. */
+export const chooseLoan = (none: boolean, saved: EquityShlDraft): Partial<EquityShlDraft> =>
+  none ? { noSenior: true, nobodyPays: false, timingBasis: "COD_RELATIVE" }
+    : { noSenior: false, ownerLimitKeur: "", ...(saved.noSenior ? {} : { timingBasis: saved.timingBasis }) };
+
+export function WhoPays({ draft, saved, disabled, update, periods, canBeAlone }: {
+  /** The server offers a solar or wind project without a senior loan. */
+  canBeAlone: boolean;
   draft: EquityShlDraft; saved: EquityShlDraft; disabled: boolean; update: (patch: Partial<EquityShlDraft>) => void; periods: EquityShlOperatingPeriod[];
 }) {
   const payer = payerOf(draft), used = payer === "LOAN";
-  const money = (key: "shareCapitalKeur" | "sharePremiumKeur" | "otherEquityBeforeShlKeur", field: string, label: string) =>
+  const money = (key: "shareCapitalKeur" | "sharePremiumKeur" | "otherEquityBeforeShlKeur" | "ownerLimitKeur", field: string, label: string) =>
     <label className="wsf-field"><span>{label} <small>k€</small></span><input type="text" inputMode="decimal" value={draft[key]} disabled={disabled}
       data-eqshl-field={field} onChange={(e) => update({ [key]: e.target.value })} /></label>;
   const choice = (value: Payer, title: string, text: string) => <label><input type="radio" name="who-pays" checked={payer === value} disabled={disabled}
@@ -30,18 +38,27 @@ export function WhoPays({ draft, saved, disabled, update, periods }: {
     <label className="wsf-field"><span>{label}</span><select value={String(draft[key])} disabled={disabled || off} data-eqshl-field={field}
       onChange={(e) => update(map(e.target.value))}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>;
   const dated = periods.map((p): [string, string] => [String(p.period_index), `${p.period_start} to ${p.period_end}`]);
-  return <div data-who-pays-editor={payer}>
+  const alone = draft.noSenior;
+  const loan = (none: boolean, title: string, text: string) => <label><input type="radio" name="senior-loan" checked={alone === none} disabled={disabled || (none && !canBeAlone)}
+    data-senior-loan={none ? "NO" : "YES"} onChange={() => update(chooseLoan(none, saved))} /><span><strong>{title}</strong> {text}</span></label>;
+  return <div data-who-pays-editor={payer} data-owners-alone={alone || undefined}>
+    {(canBeAlone || alone) && <fieldset className="wsf-choice" disabled={disabled}><legend>Is there a senior loan?</legend>
+      {loan(false, "Yes", "A lender pays part of the costs and is repaid first.")}
+      {loan(true, "No", "The owners pay everything. There are no lender fees and no reserve, and debt cover does not apply.")}
+    </fieldset>}
     <div className="wsf-fields">
       {money("shareCapitalKeur", "share_capital_keur", "Share capital")}
       {money("sharePremiumKeur", "share_premium_keur", "Share premium")}
       {money("otherEquityBeforeShlKeur", "other_equity_before_shl_keur", "Other capital")}
-      {pick("sponsorFundingTimingPolicy", "sponsor_funding_timing_policy", "When the owners pay", [["PRO_RATA_CONSTRUCTION", "Together with the loan, as costs arise"], ["ALL_AT_FC", "Everything at the start of building"]])}
+      {pick("sponsorFundingTimingPolicy", "sponsor_funding_timing_policy", "When the owners pay", [["PRO_RATA_CONSTRUCTION", alone ? "As costs arise" : "Together with the loan, as costs arise"], ["ALL_AT_FC", "Everything at the start of building"]])}
     </div>
     <fieldset className="wsf-choice" disabled={disabled}><legend>Who pays whatever is left?</legend>
-      {choice("LOAN", "Shareholder loan", "The owners lend the rest. It is repaid after the senior loan and the reserves.")}
+      {choice("LOAN", "Shareholder loan", alone ? `The owners lend the rest. It is repaid ${draft.timingBasis === "COD_RELATIVE" ? "from the first half-year of operation" : "on the dates chosen below"}.` : "The owners lend the rest. It is repaid after the senior loan and the reserves.")}
       {choice("CAPITAL", "Share capital", "The owners pay the rest as capital. There is no shareholder loan.")}
-      {choice("NOBODY", "Nobody. Show me the gap", "The amounts above are all there is. The run shows what is missing and stops.")}
+      {!alone && choice("NOBODY", "Nobody. Show me the gap", "The amounts above are all there is. The run shows what is missing and stops.")}
     </fieldset>
+    {alone && <div className="wsf-fields" data-owner-limit="true">{money("ownerLimitKeur", "owner_limit_keur", used ? "The largest shareholder loan" : "The most the owners add as capital")}
+      <p>Only what the project needs is used. If it needs more, the run stops and shows how much is missing.</p></div>}
     {payer === "NOBODY" && <p data-who-pays-note="true">Save and press Run: FINCO shows how much is missing. There are no results until somebody pays the rest.</p>}
     <details className="fin-shl-detail" data-fin-target="shl-detail" open={used || undefined}>
       <summary>Shareholder loan terms{!used && <small> · {draft.keepShlTerms ? "not used, kept for later" : "not used"}</small>}</summary>

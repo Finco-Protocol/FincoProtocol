@@ -13,7 +13,9 @@ interface Plan {
   ok: boolean; message?: string; suggestions?: string[]; cod_date?: string; construction_months?: number; duration?: string; derived_start?: string;
   month_end_adjusted?: boolean; changed?: boolean; cells?: Array<{ field_id: string; value: string }>;
 }
-interface Payload { ok: true; project: { code: string; protected_reference: boolean }; saved: Saved; limits: { min_months: number; max_months: number }; plan: Plan | null; basis: string }
+interface Span { first_day: string; last_day: string }
+interface ExactDates { used: boolean; present: Span; exact: Span; present_last_construction_day: string; exact_last_construction_day: string; cell: { field_id: string; value: string } }
+interface Payload { ok: true; exact_dates?: ExactDates; project: { code: string; protected_reference: boolean }; saved: Saved; limits: { min_months: number; max_months: number }; plan: Plan | null; basis: string }
 type Failure = { code: string; message?: string };
 
 async function load(project: string, query: Record<string, string>): Promise<Payload | Failure> {
@@ -28,12 +30,13 @@ async function load(project: string, query: Record<string, string>): Promise<Pay
   }
 }
 
-export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false }: {
+export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false, exactStaged = false }: {
   project: string; protectedReference: boolean; reloadKey: number;
   onSaveCells?: (cells: Array<{ field_id: string; value: string }>) => Promise<GridSaveOutcome>; onSaved: () => void;
   /** New workspace: the planned dates join the other unsaved changes instead of being saved here. */
   onStage?: (cells: Array<{ field_id: string; value: string }>) => void;
   staged?: boolean;
+  exactStaged?: boolean;
 }) {
   const [base, setBase] = useState<Payload | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -107,6 +110,19 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
     else setOutcome({ tone: "error", text: (result as { message?: string }).message ?? "The timing was not saved. Nothing was changed." });
   }
 
+  async function useExact() {
+    const exact = base?.exact_dates;
+    if (!exact || saving) return;
+    if (onStage) { onStage([exact.cell]); return; }
+    if (!onSaveCells) return;
+    setSaving(true); setOutcome(null);
+    const result = await onSaveCells([exact.cell]);
+    setSaving(false);
+    if (result.kind === "saved") { setOutcome({ tone: "ok", text: "Exact dates saved. Your results are now out of date until you run the model." }); onSaved(); }
+    else setOutcome({ tone: "error", text: (result as { message?: string }).message ?? "Exact dates were not saved. Nothing was changed." });
+  }
+
+  const exact = base.exact_dates;
   return (
     <section className="rx-card rcm-analysis" data-timing="ready" aria-label="Construction timing">
       <h3>Construction timing</h3>
@@ -164,6 +180,16 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
             : <button type="button" className="rx-button" data-timing-save="true" disabled={!plan?.ok || !plan.changed || saving} aria-busy={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save timing"}</button>}
             {onStage && staged && <span role="status" data-timing-staged="true">These dates are used but not saved yet.</span>}
           </div>
+          {exact && <div data-exact-dates={exact.used ? "used" : "offered"}>
+            <h4>First and last day of operation</h4>
+            {exact.used ? <p className="rx-note">This project uses exact dates: it operates from {exact.exact.first_day} to {exact.exact.last_day}.</p> : <>
+              <div className="wsf-scroll" tabIndex={0} role="region" aria-label="Operating dates before and after"><table className="wsf-table"><thead><tr><th scope="col">Saved dates</th><th scope="col">Interest during construction until</th><th scope="col">First day of operation</th><th scope="col">Last day of operation</th></tr></thead><tbody>
+                <tr data-exact-row="present"><th scope="row">Now</th><td>{exact.present_last_construction_day}</td><td>{exact.present.first_day}</td><td>{exact.present.last_day}</td></tr>
+                <tr data-exact-row="exact"><th scope="row">With exact dates</th><td>{exact.exact_last_construction_day}</td><td>{exact.exact.first_day}</td><td>{exact.exact.last_day}</td></tr></tbody></table></div>
+              <p className="rx-note">Exact dates can change income, costs and the loan. Earlier runs stay as they are.</p>
+              <div className="rcm-controls-actions"><button type="button" className="rx-button rx-button-secondary" data-exact-use="true" disabled={saving || exactStaged} onClick={() => void useExact()}>Use exact dates</button>
+                {exactStaged && <span role="status" data-exact-staged="true">Exact dates are used but not saved yet.</span>}</div></>}
+          </div>}
           {outcome && <p className={`rx-status ${outcome.tone === "ok" ? "rx-status-saved" : "rx-status-error"}`} role="status" data-timing-outcome={outcome.tone}>{outcome.text}</p>}
         </>
       )}

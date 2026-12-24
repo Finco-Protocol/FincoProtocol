@@ -20,6 +20,10 @@ from finco_core.engine.contractual_calendar import (
 
 DATE_AUTHORITY_VERSION = "OD-TIME-01/v1"
 LEGACY_DATE_AUTHORITY_VERSION = "LEGACY_CALENDAR/v0"
+# The same dated grid for every technology, with construction (and its interest) counted to the actual start of operation.
+# OD-TIME-01/v1 keeps its own meaning: Solar/Wind only, construction columns of the earlier calendar.
+EXACT_DATES_VERSION = "OD-TIME-02/v1"
+DATED_VERSIONS = frozenset({DATE_AUTHORITY_VERSION, EXACT_DATES_VERSION})
 _ADMITTED_TECHNOLOGIES = frozenset({"solar", "wind"})
 
 
@@ -74,6 +78,8 @@ def date_authority_active(inputs) -> bool:
             return date_authority_active_for_config(
                 getattr(getattr(inputs, "revenue", None), "multistream_config_json", "") or ""
             )
+        if version == EXACT_DATES_VERSION:
+            return True
         if version != DATE_AUTHORITY_VERSION:
             raise ValueError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {version!r}")
         _assert_admitted_technology_for_dated(inputs)
@@ -90,13 +96,20 @@ def dated_life_end_exclusive(
 ) -> date | None:
     """Exclusive end of the contractual operating life for admitted projects, else None (legacy grid)."""
     if date_authority_version is not None:
-        if date_authority_version == DATE_AUTHORITY_VERSION:
+        if date_authority_version in DATED_VERSIONS:
             return operating_horizon_interval(cod, int(horizon_years)).end_exclusive
         if date_authority_version != LEGACY_DATE_AUTHORITY_VERSION:
             raise ValueError(f"DATE_AUTHORITY_VERSION_UNSUPPORTED: {date_authority_version!r}")
     if not date_authority_active_for_config(raw_config_json):
         return None
     return operating_horizon_interval(cod, int(horizon_years)).end_exclusive
+
+
+def exact_dates_end(info) -> date | None:
+    """Exclusive end of operation when the project uses OD-TIME-02/v1, else None. ``info`` is ``ProjectInputs.info``."""
+    if getattr(info, "date_authority_version", None) != EXACT_DATES_VERSION:
+        return None
+    return dated_life_end_exclusive(info.cod_date, int(info.horizon_years), date_authority_version=EXACT_DATES_VERSION)
 
 
 def legacy_operating_intervals(engine, cod: date) -> dict[int, ContractualInterval]:

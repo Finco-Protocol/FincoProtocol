@@ -38,6 +38,9 @@ export interface EquityShlConfigDoc {
   kept_shl?: EquityShlShlDoc;
   /** Only without a shareholder loan: nobody pays the rest, so a gap refuses the Run. */
   remainder_payer?: "NOBODY";
+  /** Solar and wind without a senior loan, with the most the owners pay beyond the fixed capital. A Run that needs more is refused. */
+  senior_facility?: "NONE";
+  owner_limit_keur?: number;
 }
 
 export interface EquityShlOperatingPeriod {

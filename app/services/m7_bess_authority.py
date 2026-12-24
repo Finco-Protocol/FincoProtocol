@@ -49,12 +49,14 @@ def propose_financial_handoff(project_inputs, config: BessConfiguration, result:
         blockers.append("BESS_POST_COD_ASSET_COMMISSIONING_BOOK_TAX_AND_FUNDING_UNRESOLVED")
     if config.battery.initial_energy_mwh or config.battery.terminal_energy_mwh:
         blockers.append("BESS_INITIAL_TERMINAL_INVENTORY_FINANCIAL_BASIS_UNRESOLVED")
+    from finco_core.engine.date_authority import exact_dates_end
     from finco_core.engine.period_engine import PeriodEngine
     info = project_inputs.info
     proposed = ()
     try:
         engine = PeriodEngine(info.financial_close, info.construction_months, info.horizon_years, 0,
-            frequency=info.period_frequency, cod_date=info.cod_date, period_axis_convention=info.period_axis_convention.value)
+            frequency=info.period_frequency, cod_date=info.cod_date, period_axis_convention=info.period_axis_convention.value,
+            dated_life_end_exclusive=exact_dates_end(info))
         proposed = aggregate_to_financial_periods(result, engine.periods(), settlement_policy=policy_of(config))
     except ValueError as exc:
         blockers.append("BESS_CANONICAL_AXIS_UNAVAILABLE: " + str(exc))

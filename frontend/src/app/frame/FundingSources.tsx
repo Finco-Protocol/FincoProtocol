@@ -7,7 +7,7 @@ import { useReportPrecision } from "../ReportPrecision";
 import { reportAmount } from "../reportFormatting";
 import { payerOf } from "./WhoPays";
 
-export interface OwnersView { draft: EquityShlDraft; lastRun: EquityShlLastRunSummary | undefined }
+export interface OwnersView { draft: EquityShlDraft; lastRun: EquityShlLastRunSummary | undefined; canBeAlone: boolean }
 const num = (row: SuRow | number | string | null | undefined): number | null => {
   const v = typeof row === "object" && row !== null ? row.value : row;
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -26,6 +26,7 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
   const show = (v: number | null | undefined) => (typeof v === "number" ? reportAmount(v, precision) : "—");
   const own = run && owners?.lastRun?.terms_persisted ? owners.lastRun : null;
   const payer = owners ? payerOf(owners.draft) : storage ? "CAPITAL" : null;
+  const most = owners?.draft.noSenior ? `. At most ${owners.draft.ownerLimitKeur || "—"} k€` : "";
   const entered = (v: string) => (v.trim() === "" ? "Not entered" : `${v} k€`);
   const row = (key: string, name: string, how: ReactNode, amount: ReactNode) => <tr key={key} data-funding-source={key}><th scope="row">{name}</th><td>{how}</td><td className="num">{amount}</td></tr>;
   const loan = senior.none ? "Not used" : <>The most the project can repay{senior.cover && <> at a cover of {senior.cover}</>}, and at most {senior.share || "—"} % of all that has to be paid</>;
@@ -39,8 +40,8 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
           {row("capital", "Share capital", `Fixed amount: ${entered(owners.draft.shareCapitalKeur)}`, show(own?.share_capital_keur))}
           {row("premium", "Share premium", `Fixed amount: ${entered(owners.draft.sharePremiumKeur)}`, show(own?.share_premium_keur))}
           {row("other", "Other capital", `Fixed amount: ${entered(owners.draft.otherEquityBeforeShlKeur)}`, show(own?.other_equity_keur))}
-          {row("rest", "More share capital", payer === "CAPITAL" ? "Pays the rest" : "Not used", show(own?.additional_equity_keur))}
-          {row("shl", "Shareholder loan", payer === "LOAN" ? "Pays the rest" : owners.draft.keepShlTerms ? "Not used. Its terms are kept" : "Not used", show(of("shareholder_loan_cash_keur")))}
+          {row("rest", "More share capital", payer === "CAPITAL" ? `Pays the rest${most}` : "Not used", show(own?.additional_equity_keur))}
+          {row("shl", "Shareholder loan", payer === "LOAN" ? `Pays the rest${most}` : owners.draft.keepShlTerms ? "Not used. Its terms are kept" : "Not used", show(of("shareholder_loan_cash_keur")))}
           {payer === "NOBODY" && row("gap", "Nobody", "The rest stays open. The run stops and shows the gap", "—")}
         </> : <>
           {row("capital", "Share capital", storage ? "Pays the rest" : "Loading", show(of("share_capital_and_other_equity_keur")))}
@@ -52,6 +53,6 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
     {!run && (loading ? <p role="status">Loading the last run.</p> : <p data-funding-no-run="true">{su.different_case ? "The last run belongs to another scenario." : "Amounts appear after a run."}</p>)}
     {run && run.balance_status !== "BALANCED" && residual !== null && <p role="alert" data-funding-unbalanced="true"><strong>The sources of this run do not match the need.</strong> Difference: {show(residual)} k€.</p>}
     <p data-funding-cover={senior.none ? "n/a" : "used"}>{senior.none ? <>Debt cover: <strong>n/a</strong>, because there is no senior loan.</>
-      : storage ? "A battery can also be paid with share capital only." : "Solar and wind projects need a senior loan. A project without one is not available."}</p>
+      : storage ? "A battery can also be paid with share capital only." : owners?.canBeAlone ? "The owners can also pay the project alone. Choose it under Owners." : "Solar and wind projects need a senior loan. A project without one is not available."}</p>
   </section>;
 }

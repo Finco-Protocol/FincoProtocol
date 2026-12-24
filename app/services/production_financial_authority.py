@@ -476,7 +476,7 @@ def _dated_native_vertical(project_type) -> str | None:
 def _is_dated_native_proved(inputs, project_type="") -> bool:
     """True only for dated grids with empirically proved V10/V11 bit-identity vs canonical Python.
 
-    Proved scope (FINCO39 Slice D): admitted Solar/Wind semi-annual dated grids (OD-TIME-01/v1
+    Proved scope (FINCO39 Slice D): admitted Solar/Wind semi-annual dated grids (OD-TIME-01/v1, OD-TIME-02/v1
     and R04 ABSOLUTE_ANNUAL, with or without annual OPEX overrides). Non-semestrial frequencies
     and non-Solar/Wind technologies stay declined run-locally with DATE_AUTHORITY_NATIVE_UNSUPPORTED.
 
@@ -599,7 +599,9 @@ def run_clean_production(
         # policy owns the initial-DSRA fixed point around the single engine entry.
         with engine_run_scope():
             _decline_native_on_dated_grid(effective_inputs, project_type)
+            from app.runtime.stop_request import raise_if_stopped
             def one_run(applied):
+                raise_if_stopped()                      # only an abandoned analysis; a Run that will be stored never has a mark
                 return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
 
             calculate = run_full_term if full_term else run_with_generic_financing_policy
@@ -635,6 +637,7 @@ def run_clean_production(
             and fin is not None
             and getattr(info, "horizon_years", None) is not None
             and getattr(fin, "senior_tenor_years", None) is not None
+            and getattr(getattr(fin, "debt_sizing_mode", None), "name", "") != "NO_SENIOR_FACILITY"     # its tenor is not used
             and float(info.horizon_years) <= float(fin.senior_tenor_years)
         ):
             prefix = (
@@ -675,13 +678,15 @@ def run_clean_production(
         metadata["loan_repayment"] = repayment[0].as_dict()
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
+        EXACT_DATES_VERSION,
         LEGACY_DATE_AUTHORITY_VERSION,
         date_authority_active as _date_authority_active,
     )
     from finco_core.engine.contractual_calendar import CALENDAR_CONTRACT_VERSION
     if _date_authority_active(effective_inputs):
         metadata.update(
-            date_authority_version=DATE_AUTHORITY_VERSION,
+            date_authority_version=(EXACT_DATES_VERSION if getattr(effective_inputs.info, "date_authority_version", None)
+                                    == EXACT_DATES_VERSION else DATE_AUTHORITY_VERSION),
             calendar_contract_version=CALENDAR_CONTRACT_VERSION,
             calendar_mode="DATED_CONTRACTUAL",
         )

@@ -584,6 +584,9 @@ if FINCO_MOUNT_RADAR:
 
 def _friendly_error(exc: Exception, context: str = "") -> str:
     """Return a user-safe error message; log the raw exception server-side."""
+    from app.workbook.legacy_run_scope import FundingUnsupported
+    if isinstance(exc, FundingUnsupported):      # its sentence is written for the user
+        return str(exc)
     _logger.exception("Runtime error%s: %s", f" in {context}" if context else "", exc)
     ctx = f" while running {context}" if context else ""
     return f"An error occurred{ctx}. Please check your inputs or contact support if the problem persists."
@@ -5498,7 +5501,8 @@ async def scenario_sensitivity_export_endpoint(
 def _resolve_lender_project(user, project: str, scenario_id: str = ""):
     """Resolve ProjectInputs for lender case / covenant runs."""
     from app.services.sensitivity_service import _resolve_sensitivity_project as _rsp
-    return _rsp(user, project, scenario_id)
+    from app.workbook.legacy_run_scope import require_senior_loan
+    return require_senior_loan(_rsp(user, project, scenario_id))
 
 
 @app.get("/scenarios/lender-case")
@@ -5697,7 +5701,8 @@ async def scenario_credit_summary_endpoint(
 def _resolve_report_project(user, project: str, scenario_id: str = ""):
     """Resolve ProjectInputs for IC / credit reporting."""
     from app.services.sensitivity_service import _resolve_sensitivity_project as _rsp
-    return _rsp(user, project, scenario_id)
+    from app.workbook.legacy_run_scope import require_senior_loan
+    return require_senior_loan(_rsp(user, project, scenario_id))
 
 
 def _run_base_result(proj):
@@ -7082,6 +7087,12 @@ async def m4_run_scenario(request: Request, scenario_id: str):
     scenario = get_scenario(scenario_id, user.user_id)
     if scenario is None or scenario.is_base_case:
         return JSONResponse({"error": "Scenario not found or is base case"}, status_code=422)
+    from app.workbook.legacy_run_scope import refusal as _funding_refusal
+    _project = get_project_record(user_id=scenario.user_id, project_id=scenario.project_id)
+    _unsupported = _project and _funding_refusal(user.user_id, _project, get_workspace_state(user.user_id, scenario.project_id), scenario_id,
+                                                   table_run=True)
+    if _unsupported:
+        return JSONResponse({"error": _unsupported}, status_code=409)
 
     col_key = request.query_params.get("col", "downside")
 

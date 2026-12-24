@@ -30,6 +30,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.runtime.model_execution import stops_with_its_caller
 from app.auth import resolve_request_session
 
 router = APIRouter()
@@ -195,6 +196,7 @@ def _request_error(exc) -> JSONResponse:
 
 
 @router.get("/model-react/analysis/sensitivity/strip")
+@stops_with_its_caller
 async def react_sensitivity_strip(request: Request, project: str, driver: str = "", levels: str = "", scenario_id: str = ""):
     record, owner, vertical, refused = _scope(request, project)
     if refused is not None:
@@ -274,6 +276,7 @@ TORNADO_METRICS = ("project_irr", "equity_irr", "sponsor_irr", "min_dscr")
 
 
 @router.get("/model-react/analysis/sensitivity/tornado")
+@stops_with_its_caller
 async def react_sensitivity_tornado(request: Request, project: str):
     """N-03: every driver of this project type, once down and once up, against ONE shared base, in one bounded batch.
 
@@ -360,6 +363,7 @@ async def react_sensitivity_tornado(request: Request, project: str):
 
 
 @router.get("/model-react/analysis/sensitivity/matrix")
+@stops_with_its_caller
 async def react_sensitivity_matrix(request: Request, project: str, driver_a: str = "", driver_b: str = "", metric: str = "",
                                    grid: str = "", levels_a: str = "", levels_b: str = "", threshold: str = "",
                                    scenario_id: str = ""):

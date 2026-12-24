@@ -14,6 +14,8 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from app.runtime.model_execution import stops_with_its_caller
+
 router = APIRouter()
 log = logging.getLogger(__name__)
 RUN_LIMIT = 25
@@ -105,6 +107,7 @@ async def _calculate(request: Request, project: str, run: str, driver: str, leve
 
 
 @router.get("/model-react/analysis/agreed-loan")
+@stops_with_its_caller
 async def react_agreed_loan(request: Request, project: str, run: str = "", driver: str = "price", levels: str = ""):
     from app.v2.react_analysis import _json
 
@@ -116,6 +119,7 @@ async def react_agreed_loan(request: Request, project: str, run: str = "", drive
 
 
 @router.get("/model-react/analysis/agreed-loan/export")
+@stops_with_its_caller
 async def react_agreed_loan_export(request: Request, project: str, run: str = "", driver: str = "price", levels: str = ""):
     record, out = await _calculate(request, project, run, driver, levels)
     if isinstance(out, JSONResponse):

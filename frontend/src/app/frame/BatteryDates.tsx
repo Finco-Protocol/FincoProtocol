@@ -13,7 +13,8 @@ type Read = { for: string; preview: DatesPreview } | { for: string; problem: str
 export function useTypedDates(): string {
   const store = useOptionalChanges();
   const typed = FIELDS.flatMap((key) => { const edit = store?.get("inputs", `project_setup.technical.${key}`); return edit ? [[key, edit.value] as const] : []; });
-  return new URLSearchParams(typed.map(([k, v]) => [k, v])).toString();
+  const exact = store?.get("inputs", "project_setup.calendar.dates");
+  return new URLSearchParams([...typed.map(([k, v]) => [k, v]), ...(exact ? [["calendar", exact.value]] : [])]).toString();
 }
 
 export function BatteryDates({ project, contractKey, typed, window: accepted, batteryLife, disabled, onProject, onAccept, onOpen }: {
@@ -72,7 +73,7 @@ export function BatteryDates({ project, contractKey, typed, window: accepted, ba
     {preview.own_plans.length > 0 && !preview.blocked && <p className="wsf-note" data-dates-own-plans="true">{preview.own_plans.length > 1 ? "Scenarios" : "Scenario"} with a battery plan of {preview.own_plans.length > 1 ? "their" : "its"} own: {preview.own_plans.join(", ")}. FINCO does not change {preview.own_plans.length > 1 ? "those plans" : "that plan"}. It has to get the new dates before that scenario can run.</p>}
     {preview.blocked ? <p className="wsf-alert" role="alert" data-dates-blocked="true">{preview.blocked}</p>
       : done ? <p className="wsf-actions"><span role="status">Save stores the dates and the plan together. It does not run the model.</span> <button type="button" className="fm-btn" disabled={disabled} data-dates-undo="true" onClick={() => onAccept(null)}>Take back</button></p>
-        : <p className="wsf-actions"><button type="button" className="fm-btn fm-btn-primary" disabled={disabled} data-dates-accept="true" onClick={() => onAccept({ ...preview.required, made })}>Use the same 24 hours for the new dates</button>{" "}
+        : <p className="wsf-actions"><button type="button" className="fm-btn fm-btn-primary" disabled={disabled} data-dates-accept="true" onClick={() => onAccept({ ...preview.required, ...(preview.settlement_policy ? { settlement_policy: preview.settlement_policy } : {}), made })}>Use the same 24 hours for the new dates</button>{" "}
           <span>To keep the present dates, undo them on the <a href="#inputs/project">Project page</a>.</span></p>}
   </section>;
 }

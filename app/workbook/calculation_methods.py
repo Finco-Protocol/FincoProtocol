@@ -14,6 +14,9 @@ DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three I
 BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation
 BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery plan; a separate decision, needs the one above
 FULL_TERM_REPAYMENT_ACTIVATION_ENABLED = False      # a loan limited by gearing is repaid with one cover until its last date
+EXACT_DATES_ACTIVATION_ENABLED = False        # operation from the actual start to the contractual end, for every technology
+EXACT_DATES_FOR_NEW_PROJECTS = False          # starting value of a new project; a separate decision, needs the one above
+NO_SENIOR_LOAN_ACTIVATION_ENABLED = False     # solar and wind paid by the owners alone, with or without a shareholder loan
 AGREED_LOAN_STRESS_ACTIVATION_ENABLED = False # the loan of a saved Run under other prices or costs; an analysis, never part of a Run
 
 _TERMINAL_CASH_TECHNOLOGIES = frozenset({"solar", "wind", "generic solar reference", "generic wind reference"})
@@ -61,5 +64,6 @@ def identity_methods(scalar_snapshot: Mapping[str, Any]) -> dict[str, str]:
 
 __all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED", "BESS_CALENDAR_V2_ACTIVATION_ENABLED",
            "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", "full_term_repayment_available",
+           "EXACT_DATES_ACTIVATION_ENABLED", "EXACT_DATES_FOR_NEW_PROJECTS",
            "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", "agreed_loan_stress_available",
            "identity_methods", "return_dates_policy", "terminal_cash_policy"]

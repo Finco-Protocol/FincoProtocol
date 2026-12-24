@@ -418,8 +418,8 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
                 continue  # Native structured editor / Run confirmation flow owns this payload and CSRF.
             if fspec.field_id == "project_setup.bess.financing_mode" and not is_bess:
                 continue  # FINCO53C: Storage-only typed structure.
-            if fspec.field_id == "project_setup.calendar.operating_frequency":
-                continue  # RC-7B: no generic selector; the gated calendar endpoint owns it.
+            if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates"):
+                continue  # RC-7B: no generic selector; the gated calendar endpoint / the construction plan owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",
                 # Storage has no P50 production hours, so the P90-10y production hours derived from them have no meaning
@@ -1436,7 +1436,7 @@ def _build_revenue_contract_editor(pis, ws):
             axis = []
             calendar_preview = {}
             rounding_preview = {}
-    if price_curve_supported and technology in ("solar", "wind") and date_authority_version.startswith("OD-TIME-01"):
+    if price_curve_supported and technology in ("solar", "wind") and date_authority_version.startswith("OD-TIME-0"):
         # FINCO46 (review): the engine path above could not run; the persisted version alone decides, as at Save.
         price_curve_supported = False
         price_curve_unsupported_reason = (
@@ -2807,6 +2807,9 @@ def _zero_senior_pre_run_refusal(override, runtime_project_key: str) -> "dict | 
     from finco_core.inputs.multisenior import MultiSeniorProjectInputs
     if isinstance(override, (JuniorProjectInputs, MultiSeniorProjectInputs)):
         return None
+    from app.workbook import no_senior
+    if no_senior.used(override):      # the explicit choice, not a zero typed as a loan share
+        return None
     gearing = getattr(getattr(override, "financing", None), "gearing_ratio", None)
     try:
         if gearing is None or float(gearing) > 0.0:
@@ -3305,7 +3308,7 @@ async def v2_workbook_run(
             from app.v2.run_failure_explanation import explain_run_failure
             return (_htmx_error(_q_msg, ws, explain_run_failure(_build_exc, message=_q_msg, ws=ws, pis=pis_draft))
                     if is_htmx else _non_htmx_error(_q_msg))
-        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_", "BESS_COST_")):
+        if str(_build_exc).startswith(("BESS_ALL_EQUITY_", "BESS_FINANCING_MODE_", "BESS_COST_", "EXACT_DATES_")):
             # FINCO53C: a typed Storage financing-structure refusal before any calculation or commit; surface the code.
             _fm_msg = f"{_build_exc} The previous Last Run is unchanged."
             return _htmx_error(_fm_msg, ws) if is_htmx else _non_htmx_error(_fm_msg)
@@ -3664,6 +3667,21 @@ async def v2_workbook_run(
     _kpis_enriched["effective_input_evidence"] = build_effective_input_evidence(
         overrides=dict(_scenario_overrides_for_fold or {}), scenario_revenue_input=_scenario_revenue_input,
         q4_effective_input=_q4_effective_binding, interest_tax_input=_interest_tax_input)
+    from app.workbook import no_senior as _no_senior
+    if _no_senior.used(override) and not getattr(override.technical, "bess_native_config_json", ""):
+        from app.workbook.bess_config import apply_no_senior_evidence
+        try:
+            _structure = _no_senior.record(override, _kpis_enriched)
+            apply_no_senior_evidence(override, result)
+        except (ValueError, TypeError, KeyError) as exc:
+            msg = f"NO_SENIOR_LOAN_EVIDENCE_INVALID: {exc}. No Run was committed."
+            _ri.mark_failed(_ri_reservation, "FINANCIAL_REFUSED")
+            _ri_failure = _htmx_error(msg, ws) if is_htmx else _non_htmx_error(msg)
+            if _ri_decision is not None:
+                return _run_intent_response(request, _ri_decision, is_htmx, project, outcome="FAILED", existing=_ri_failure)
+            return _ri_failure
+        _kpis_enriched.update(_structure)
+        result["kpis"].update(_structure)     # the summary kept with the scenario says the same as the Run
     if getattr(override.technical, "bess_native_config_json", ""):
         _kpis_enriched["bess_operating_audit"] = result["bess_operating_audit"]
         _kpis_enriched["bess_input_contract"] = override.technical.bess_native_config_json

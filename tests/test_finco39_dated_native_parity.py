@@ -8,7 +8,7 @@ import pytest
 
 from app import project_factories as pf
 from app.services import production_financial_authority as pfa
-from finco_core.engine.date_authority import DATE_AUTHORITY_VERSION, dated_life_end_exclusive
+from finco_core.engine.date_authority import DATE_AUTHORITY_VERSION, EXACT_DATES_VERSION, dated_life_end_exclusive
 from finco_core.engine.period_engine import PeriodEngine, PeriodFrequency
 from financial_engine.native_v10.config import NativeConfig, native_run
 from financial_engine.native_v11.config import Stage3Config, stage3_run
@@ -18,10 +18,11 @@ from tests.test_fable_batch3_date_authority_generation import _with_r04
 pytestmark = pytest.mark.usefixtures("stage3_artifacts")
 
 
-def _make_dated(base, cod: date, start: date, months: int = 12, *, with_opex_override: bool = False):
+def _make_dated(base, cod: date, start: date, months: int = 12, *, with_opex_override: bool = False,
+                version: str = DATE_AUTHORITY_VERSION):
     info = replace(
         base.info,
-        date_authority_version=DATE_AUTHORITY_VERSION,
+        date_authority_version=version,
         cod_date=cod,
         financial_close=start,
         construction_months=months,
@@ -34,7 +35,7 @@ def _make_dated(base, cod: date, start: date, months: int = 12, *, with_opex_ove
         frequency=PeriodFrequency.SEMESTRIAL,
         cod_date=cod,
         dated_life_end_exclusive=dated_life_end_exclusive(
-            cod, info.horizon_years, date_authority_version=DATE_AUTHORITY_VERSION
+            cod, info.horizon_years, date_authority_version=version
         ),
     )
     fin = replace(base.financing, shl_maturity_period_index=eng.periods()[-1].index)
@@ -64,6 +65,10 @@ def _run_production_arm(inputs, project_type: str, v10_cfg: NativeConfig, v11_cf
         ("solar_opex_override_dated", "solar", lambda: _make_dated(pf.create_generic_solar_reference(), date(2031, 5, 15), date(2030, 5, 15), with_opex_override=True)),
         ("wind_sep1_dated", "wind", lambda: _make_dated(pf.create_generic_wind_reference(), date(2031, 9, 1), date(2030, 3, 1), 18)),
         ("wind_r04_dated", "wind", lambda: _with_r04(pf.create_generic_wind_reference(), "wind")),
+        ("solar_exact_last_week", "solar", lambda: _make_dated(pf.create_generic_solar_reference(), date(2031, 6, 24), date(2030, 6, 24), version=EXACT_DATES_VERSION)),
+        ("solar_exact_mid_month", "solar", lambda: _make_dated(pf.create_generic_solar_reference(), date(2031, 5, 15), date(2030, 5, 15), version=EXACT_DATES_VERSION)),
+        ("solar_exact_leap_day", "solar", lambda: _make_dated(pf.create_generic_solar_reference(), date(2032, 2, 29), date(2031, 1, 29), 13, version=EXACT_DATES_VERSION)),
+        ("wind_exact_year_end", "wind", lambda: _make_dated(pf.create_generic_wind_reference(), date(2031, 12, 25), date(2030, 6, 25), 18, version=EXACT_DATES_VERSION)),
     ],
 )
 def test_dated_solar_wind_v10_and_v11_native_bit_identical_to_python(label, project_type, builder):

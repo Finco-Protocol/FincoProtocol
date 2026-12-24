@@ -38,7 +38,12 @@ export function isCoverageWindow(value: unknown): value is Window {
   return typeof start === "string" && typeof end === "string" && isIsoDate(start) && isIsoDate(end) && start < end;
 }
 
-/** PeriodMeta.end_date is inclusive on OD-TIME-01. The half-open contract
+/** Both calendars with real dates; a contract on them may start on any day. */
+export function isDatedCalendar(version: unknown): boolean {
+  return ["OD-TIME-01/v1", "OD-TIME-02/v1"].includes(String(version ?? ""));
+}
+
+/** PeriodMeta.end_date is inclusive on a dated calendar. The half-open contract
  * lifetime ends the next UTC day; do not extend legacy contractual boundaries. */
 export function operatingContractWindow(value: unknown, datedCalendar: boolean): Window | null {
   if (!isCoverageWindow(value)) return null;

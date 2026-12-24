@@ -1,4 +1,4 @@
-"""The same cover until the last date (``SAME_COVER_FULL_TERM_V1``): closed by default; checked with arithmetic of its own."""
+"""The same cover until the last date (``SAME_COVER_FULL_TERM_V2``): closed by default; checked with arithmetic of its own."""
 from __future__ import annotations
 
 import json
@@ -85,7 +85,7 @@ def test_a_loan_set_by_gearing_is_repaid_with_one_cover_until_its_last_date(name
     fin, note = usual.base_project_inputs.financing, full.authority_metadata["loan_repayment"]
     before, after = (r.g2c_result.financing_result for r in (usual, full))
     old, new = before.project_model_result.senior_debt, after.project_model_result.senior_debt
-    assert "loan_repayment" not in usual.authority_metadata and note["method_id"] == "SAME_COVER_FULL_TERM_V1" and note["limit"] == "GEARING"
+    assert "loan_repayment" not in usual.authority_metadata and note["method_id"] == "SAME_COVER_FULL_TERM_V2" and note["limit"] == "GEARING"
     # the usual plan ends early, this one on the contractual date, exactly
     assert old.senior_principal_keur[-1] == 0.0 and new.period_indices == old.period_indices
     assert min(new.senior_principal_keur) > 0.0 and new.senior_debt_closing_keur[-1] == 0.0

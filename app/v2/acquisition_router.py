@@ -79,7 +79,7 @@ def _calendar_authority(entry) -> dict[str, str]:
     summary = getattr(entry, "runtime_summary", None) or {}
     version = str(summary.get("date_authority_version") or "").strip() or "LEGACY_CALENDAR/v0"
     mode = str(summary.get("calendar_mode") or "").strip() or (
-        "DATED_CONTRACTUAL" if version == "OD-TIME-01/v1" else "LEGACY"
+        "DATED_CONTRACTUAL" if version in ("OD-TIME-01/v1", "OD-TIME-02/v1") else "LEGACY"
     )
     contract = str(summary.get("calendar_contract_version") or "").strip()
     return {

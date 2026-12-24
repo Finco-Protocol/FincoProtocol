@@ -108,7 +108,7 @@ function readDraft(base: BessContract, draft: Draft): { contract: BessContract }
   if (!draft.sourceRef.trim()) return { error: "Source reference: describe where the plan comes from (required)." };
   const { window } = draft;
   return { contract: { ...base, variable_om_eur_per_dc_mwh: variable,
-    configuration: { ...base.configuration, ...(window ? { start: window.start, end: window.end } : {}), source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
+    configuration: { ...base.configuration, ...(window ? { start: window.start, end: window.end, ...(window.settlement_policy ? { settlement_policy: window.settlement_policy } : {}) } : {}), source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
 }
 
 /** Parse an Excel/CSV paste: 24 lines x 7 columns in the table's column order (an optional header line is ignored). */

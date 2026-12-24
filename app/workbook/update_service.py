@@ -271,6 +271,13 @@ class WorkbookUpdateService:
                 return FieldValidationResult(field_id=field_id, raw_value=raw_value, typed_value=None,
                                              spec=spec, error=str(exc), error_class=FieldErrorClass.INVALID)
 
+        if field_id == "project_setup.calendar.dates":
+            from app.workbook import exact_dates
+            if (raw_value or "").strip() != exact_dates.EXACT_DATES_VERSION:
+                raise NonEditableFieldError(f"{exact_dates.CHOICE_INVALID}: a project can only be moved to exact dates")
+            if not exact_dates.released():
+                raise NonEditableFieldError(exact_dates.CLOSED_MESSAGE)
+
         # --- 3. Type coercion -------------------------------------------
         stripped = raw_value.strip() if raw_value else ""
         if not stripped:
@@ -934,7 +941,8 @@ def validate_proposed_financing_horizon_snapshot(proposed_snapshot: Mapping[str,
             tenor_f = float(str(raw_tenor).strip())
         except (TypeError, ValueError):
             return
-        if horizon_f <= tenor_f and not all_equity:   # FINCO53C: no Senior facility, so no Senior tenor constraint
+        from app.workbook.no_senior import chosen_in
+        if horizon_f <= tenor_f and not all_equity and not chosen_in(proposed_snapshot):   # no Senior facility, so no Senior tenor constraint
             raise FieldValidationError(
                 f"DEBT_TENOR_EXCEEDS_HORIZON: project horizon ({int(horizon_f)} years) "
                 f"must be strictly longer than senior debt tenor ({int(tenor_f)} years).",

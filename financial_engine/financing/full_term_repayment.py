@@ -7,6 +7,9 @@ fees and owners' funding settle together. Nothing is changed when the required c
 
 The request is a value of its own in the inputs (``SAME_COVER_FULL_TERM``). Only ``run_full_term`` understands it; the loan solver refuses it,
 so no path can answer it with another method.
+
+Without a reserve V2 finds the same loan in about half the runs of the engine; with one it searches as V1 did (V1 was never released). The conditions that end the search are those of V1;
+within them the last digits of cover and payments differ, so V2 is a version of its own and not a copy of V1's figures.
 """
 from __future__ import annotations
 
@@ -27,10 +30,13 @@ from financial_engine.financing.generic_product_policy import (
 from financial_engine.shl.maturity_authority import SHL_MATURITY_POLICY_CANONICAL
 from finco_core.inputs import DebtSizingMode, GearingBasisMode, GearingCapRepaymentMethod
 
-FULL_TERM_METHOD_ID = "SAME_COVER_FULL_TERM_V1"
+FULL_TERM_METHOD_ID = "SAME_COVER_FULL_TERM_V2"
 CAPACITY_TOLERANCE_KEUR = 1e-4      # the precision of the loan calculation itself (``SeniorDebtPolicy.convergence_tolerance_keur``)
 _AIM_KEUR = 3e-5                    # stay on the side on which the gearing limit decides: the last payment then clears the loan exactly
 _FIRST_STEP = 0.975                 # a longer loan saves more tax than the first run knows
+_FIRST_STEP_ALONE = 0.94            # without a reserve: start on the side on which the gearing limit decides, where one run is far shorter
+_KEEP_SIDE = 0.05                   # and stay on that side until the distance is small
+_MEASURABLE_KEUR = 1e-2             # a hundred times the precision of the loan calculation
 PRINCIPAL_TOLERANCE_KEUR = 1e-6
 MAX_RUNS = 30
 
@@ -94,6 +100,17 @@ def _peak_at_full_term(result: Any, applied: Any) -> float:
     return max([max(0.0, cash[i]) / cover * part for i, cover, part in zip(periods, covers, parts)][1:], default=0.0)
 
 
+def _slope(before: tuple[float, float] | None, now: tuple[float, float], through_zero: float) -> float:
+    """How fast the distance to the limit moves with 1 / factor: measured from the last two runs of the search, or a line through zero.
+
+    Two runs too near to each other say nothing: their difference is the rounding of the loan calculation.
+    """
+    if before is None or abs(now[1] - before[1]) < _MEASURABLE_KEUR or now[0] == before[0]:
+        return through_zero
+    measured = (now[1] - before[1]) / (now[0] - before[0])
+    return measured if through_zero / 2.0 < measured < through_zero * 2.0 else through_zero
+
+
 def _with_limits(result: Any, at_required: float) -> Any:
     """The finished run with the limits that decided the loan. At the raised cover both limits meet by construction, which says nothing."""
     fin = result.financing_result
@@ -144,10 +161,11 @@ def run_full_term(
     share = project_inputs.financing.gearing_ratio
     shortening = 0.0
     funding = evidence.initial_dsra_funding_keur * cap / capacity
-    x_next = cap / capacity / _FIRST_STEP
+    x_next = cap / capacity / (_FIRST_STEP if evidence.cash_dsra_applied else _FIRST_STEP_ALONE)
     if x_next >= 1.0:                  # never try a cover below the required one
         x_next = (1.0 + cap / capacity) / 2.0
     aim = _AIM_KEUR
+    before = None
     while runs < MAX_RUNS:
         inputs = _with_factor(project_inputs, 1.0 / x_next)
         applied, construction_on, dsra_on = apply_generic_financing_policy(inputs, policy, initial_dsra_keur=funding)
@@ -178,7 +196,9 @@ def run_full_term(
             x_next = x - (gap - aim - share * (full - funding)) / slope
             funding = full
         else:
-            x_next = x - step
+            # One condition only, so the last two runs show the way: about half the runs of a line through zero.
+            slope, before = _slope(before, (x, gap), slope), (x, gap)
+            x_next = x - (gap - max(aim, _KEEP_SIDE * abs(gap) if abs(gap) > 1.0 else 0.0)) / slope
         if x_next >= 1.0:
             x_next = (1.0 + x) / 2.0
         if x_next <= 0.0:
