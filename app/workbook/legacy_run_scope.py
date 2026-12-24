@@ -44,10 +44,15 @@ def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None) 
     from app.persistence.scenarios_repository import get_scenario, resolve_active_scenario_runtime_snapshot
     changes: Mapping[str, Any] = {}
     scenario = get_scenario(scenario_id, user_id) if scenario_id else None
-    if scenario is not None and not scenario.archived and scenario.project_id == project.project_id:
-        changes = scenario.overrides or {}
-        yield {**(scenario.snapshot or {}), **changes}
-        yield resolve_active_scenario_runtime_snapshot(user_id, project.project_id, scenario_id)[1] or {}
+    if scenario is not None and scenario.project_id == project.project_id:
+        # The Run of the scenario table builds on these three, an empty entry never hiding an earlier one, and takes an archived row too.
+        own: dict[str, Any] = {}
+        for layer in (scenario.base_input_set, scenario.snapshot, scenario.overrides):
+            own.update({k: v for k, v in (layer or {}).items() if v is not None and str(v).strip()})
+        yield own
+        if not scenario.archived:                     # an archived scenario is never the active one: it does not change the project's own state
+            changes = scenario.overrides or {}
+            yield resolve_active_scenario_runtime_snapshot(user_id, project.project_id, scenario_id)[1] or {}
     for state in (getattr(workspace, "draft_snapshot", None), getattr(workspace, "saved_snapshot", None),
                   getattr(project, "baseline_snapshot", None)):
         if isinstance(state, Mapping):

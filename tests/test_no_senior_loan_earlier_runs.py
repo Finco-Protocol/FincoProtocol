@@ -125,6 +125,35 @@ def test_the_scenario_decides_and_is_not_selected_by_a_refusal(web):
         _refused(web, path, record)
 
 
+@pytest.mark.parametrize("opened", [True, False])
+def test_an_archived_scenario_is_no_way_around(web, monkeypatch, opened):
+    record = _old_project("solar", base=BANK)
+    scenario = _scenario(record, {"equity_shl_config_json": alone(False, 100.0)})
+    monkeypatch.setattr(methods, "NO_SENIOR_LOAN_ACTIVATION_ENABLED", opened)
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE scenarios SET archived=1 WHERE scenario_id=?", (scenario,))
+    _refused(web, f"/matrix/scenario/{scenario}/run", record)
+    assert refusal(USER, record, get_workspace_state(USER, record.project_id)) is None          # the project itself is not held by it
+
+
+def test_an_archived_loan_does_not_excuse_a_project_without_one(web):
+    record = _old_project("solar", base=alone(False, 100.0))
+    scenario = _scenario(record, {"equity_shl_config_json": BANK})
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE scenarios SET archived=1 WHERE scenario_id=?", (scenario,))
+    _refused(web, "/run", record, scenario_id=scenario)
+
+
+def test_what_a_scenario_was_made_from_counts_where_nothing_replaces_it(web):
+    record = _old_project("solar", base=BANK)
+    scenario = _scenario(record, {"equity_shl_config_json": ""})
+    with sqlite3.connect(db.DB_PATH) as conn:
+        snapshot = {k: v for k, v in get_workspace_state(USER, record.project_id).draft_snapshot.items() if k != "equity_shl_config_json"}
+        conn.execute("UPDATE scenarios SET base_input_set_json=?, snapshot_json=? WHERE scenario_id=?",
+                     (json.dumps({"equity_shl_config_json": alone(False, 100.0)}), json.dumps(snapshot), scenario))
+    _refused(web, f"/matrix/scenario/{scenario}/run", record)
+
+
 def test_a_scenario_with_its_own_loan_is_not_held_by_the_base(web):
     record = _old_project("solar", base=alone(False, 100.0))
     scenario = _scenario(record, {"equity_shl_config_json": BANK})
