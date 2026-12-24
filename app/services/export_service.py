@@ -437,6 +437,8 @@ def _resolve_canonical_last_run_path(project_record, user_id, ws) -> "ResolvedEx
         export_snapshot = resolve_scenario_snapshot(dict(export_snapshot), {key: signed_overrides[key]})
         if ProjectInputSet.from_snapshot(export_snapshot).get(field_id) != q4_run["value"]:
             raise ValueError("CANONICAL_LAST_RUN_UNAVAILABLE: Q4 effective input mismatch.")
+    from app.workbook.bankability_config import SNAPSHOT_KEY, assert_released_for_save, parse_config
+    assert_released_for_save(parse_config(export_snapshot.get(SNAPSHOT_KEY)))      # these files calculate again: never with another method
     pis = WorkbookService.build_input_set(export_snapshot)
     project_inputs = pis.to_projectinputs()
     if isinstance(revenue_evidence, dict) and revenue_evidence.get("authority") == "materialized_project_inputs":

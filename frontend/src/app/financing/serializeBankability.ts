@@ -19,6 +19,7 @@ export const RESERVE_MODE_LABEL: Record<ReserveMode, string> = {
 };
 
 export interface BankabilityDraft {
+  repayment: string;
   sizingMode: string; lenderCase: string; dayCount: string;
   ratesMode: RatesMode; rates: string[];
   targetsMode: TargetsMode; targetScalar: string; targets: string[];
@@ -34,6 +35,7 @@ export function draftFromView(view: BankabilityView): BankabilityDraft {
   const periods: BankabilityPeriod[] = view.periods ?? [];
   const reserve = cfg.reserve;
   return {
+    repayment: cfg.repayment ?? "",
     sizingMode: cfg.sizing_mode ?? "", lenderCase: cfg.lender_case ?? "", dayCount: cfg.day_count ?? "",
     ratesMode: cfg.rates_pct !== undefined ? "periods" : "inherit",
     rates: periods.map((p) => str(p.rate_pct)),
@@ -53,6 +55,7 @@ const numberOrNull = (text: string): number | null => (text.trim() === "" ? null
 export function serializeBankability(d: BankabilityDraft): string {
   const cfg: Record<string, unknown> = { version: 1 };
   if (d.sizingMode) cfg.sizing_mode = d.sizingMode;
+  if (d.repayment) cfg.repayment = d.repayment;
   if (d.lenderCase) cfg.lender_case = d.lenderCase;
   if (d.dayCount) cfg.day_count = d.dayCount;
   if (d.targetsMode === "periods") cfg.targets = d.targets.map(numberOrNull);
@@ -112,6 +115,10 @@ export function advisoryProblems(d: BankabilityDraft, view: BankabilityView): st
     checkNumber(d.commitment, "DSRF commitment", 0, 1000000, out);
     checkNumber(d.feePct, "DSRF commitment fee", 0, 10, out);
     if (Number(d.commitment) < Number(d.requirement)) out.push("DSRF commitment must cover the reserve requirement.");
+  }
+  if (d.repayment && view.full_term_repayment === false) out.push("The same cover until the last date is not available now. Choose the usual repayment.");
+  if (d.repayment && (d.sizingMode ? d.sizingMode !== "flat_dscr_sculpted" : view.mode !== "flat_dscr_sculpted")) {
+    out.push("The same cover until the last date needs DSCR sculpting. Level principal already runs until the last date.");
   }
   if (d.targetsMode === "periods" && (d.sizingMode ? d.sizingMode !== "flat_dscr_sculpted" : view.mode !== "flat_dscr_sculpted")) {
     out.push("Period-specific targets require DSCR sculpting; choose that sizing method or use a scalar target.");

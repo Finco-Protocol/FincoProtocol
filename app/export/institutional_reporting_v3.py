@@ -236,7 +236,23 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
     dscr = e.get("dscr") or {}
     ds, dr = dscr.get("sizing") or {}, dscr.get("reported") or {}
     src = "financing_evidence.senior_debt_evidence"
-    rows = _rows(ledger, S, [
+    method = e.get("repayment_method") or {}
+
+    def by_period(key):
+        low, high = method.get(key), method.get(f"{key}_highest")
+        return "" if low == high else f"; by period, lowest shown, highest {high:.4f}"
+
+    rows = _rows(ledger, S, [] if not method else [
+        ("Repayment method", method.get("method_id"), src + ".repayment_method",
+         "The same cover until the last date" if method.get("limit") == "GEARING"
+         else "The required cover limits the loan, so the usual repayment is kept", None),
+        ("Cover the lender asks for", number(method.get("required_cover")), src + ".repayment_method",
+         "Sets the most the cash can carry" + by_period("required_cover"), None),
+        ("Cover used for the repayment plan", number(method.get("cover_used")), src + ".repayment_method",
+         "In the sizing case; at this cover the last payment falls on the contractual date" + by_period("cover_used"), None),
+        ("Debt capacity at the cover the lender asks for", number(method.get("capacity_at_required_cover_keur")), src + ".repayment_method",
+         "Above the gearing limit when the gearing limit sets the loan", KEUR_FULL_FORMAT),
+    ]) + _rows(ledger, S, [
         ("Contractual repayment start (period index / date)",
          f"{rp['contractual_repayment_start_period_index']} / {rp['contractual_repayment_start_date']}" if rp else None,
          src + ".repayment", "Model period index and period start", None),
@@ -262,7 +278,8 @@ def _write_senior_debt_evidence(cur, ledger: _Ledger, rs: dict) -> None:
          ", ".join(str(r["period_index"]) for r in sz.get("limiting_rows") or []) or (None if not sz else "none (gearing sets the amount)"),
          src + ".sizing.limiting_rows",
          "Rows where the DSCR budget covers interest only (no amortisation headroom)", None),
-        ("Sizing DSCR target / basis", ds.get("target_dscr"), src + ".dscr.sizing",
+        ("Cover used for the repayment plan / basis" if method else "Sizing DSCR target / basis",
+         method.get("cover_used") if method else ds.get("target_dscr"), src + (".repayment_method" if method else ".dscr.sizing"),
          (f"{ds.get('basis') or NOT_AVAILABLE}; merchant dispatch plan (no production-yield scenario applies)" if _is_bess(cur.ev)
           else f"{ds.get('basis') or NOT_AVAILABLE}; requested yield scenario {ds.get('production_yield_scenario_requested') or NOT_AVAILABLE}"), None),
         ("Minimum realised sizing-case DSCR", number(ds.get("min_realised_dscr")), src + ".dscr.sizing", ds.get("definition") or "", None),

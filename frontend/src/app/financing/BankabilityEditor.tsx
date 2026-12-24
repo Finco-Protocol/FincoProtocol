@@ -13,7 +13,7 @@ const FIELD = "debt.bankability.configuration";
 const EDIT_ID = editId("financing", FIELD);
 const KEY_LABEL: Record<string, string> = {
   sizing_mode: "sizing method", lender_case: "lender case", day_count: "day count", targets: "DSCR targets", target_scalar: "DSCR target",
-  rates_pct: "period all-in rates", fees: "construction fees", reserve: "reserve policy",
+  repayment: "repayment plan", rates_pct: "period all-in rates", fees: "construction fees", reserve: "reserve policy",
 };
 
 /** What changed, in words (the review shows this instead of the JSON document; the document itself is what is sent). */
@@ -182,6 +182,14 @@ export function BankabilityEditor({ project, view, editable, rawBaseline }: {
 
       <fieldset className="rcm-fieldset" disabled={disabled}>
         <legend>D · Repayment &amp; sculpting</legend>
+        {view.full_term_repayment !== undefined && <>
+          <label className="rcm-field">When the share limit sets the loan
+            <select data-bank="repayment" value={draft.repayment} onChange={(e) => set("repayment", e.target.value)}>
+              <option value="">Repay as fast as the cover allows (usual)</option>
+              <option value="same_cover_full_term" disabled={!view.full_term_repayment}>Same cover until the last date</option>
+            </select></label>
+          <p className="rx-note">Repaid as fast as the cover allows, such a loan ends before its last date. With the same cover until the last date the payments are lower and the cover is higher than the lender asks for. When the cover sets the loan, both give the same plan.</p>
+        </>}
         <div className="rcm-grid2">
           <label className="rcm-field"><Say>Target DSCR authority</Say>
             <select data-bank="targets_mode" value={draft.targetsMode} onChange={(e) => set("targetsMode", e.target.value as TargetsMode)}>

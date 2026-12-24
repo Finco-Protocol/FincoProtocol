@@ -271,7 +271,7 @@ def _clone_cached_policy_value(value: tuple) -> tuple:
     return copy.deepcopy(value)
 
 
-def _memoised_policy_run(effective_inputs, policy, compute, *, terminal_cash=None):
+def _memoised_policy_run(effective_inputs, policy, compute, *, terminal_cash=None, full_term=None):
     """Deterministic in-process memo of the policy-wrapped engine run.
 
     The engine is a pure function of (inputs, policy); the H-1 fixed points make one run
@@ -318,6 +318,8 @@ def _memoised_policy_run(effective_inputs, policy, compute, *, terminal_cash=Non
         material += "|native_v11:" + repr(_native_v11)
     if terminal_cash is not None:
         material += "|terminal_cash:" + repr(terminal_cash)
+    if full_term is not None:
+        material += "|full_term:" + full_term
     key = hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     with _POLICY_RUN_CACHE_LOCK:
@@ -584,6 +586,12 @@ def run_clean_production(
     from app.workbook.calculation_methods import return_dates_policy, terminal_cash_policy
     terminal_cash = terminal_cash_policy(project_type)      # None while the method is not released
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
+    from app.workbook import calculation_methods
+    from financial_engine.financing.full_term_repayment import FULL_TERM_METHOD_ID, requests_full_term, run_full_term
+    full_term = requests_full_term(effective_inputs)        # the request is in the inputs, so every caller gets this method or a refusal
+    if full_term and not calculation_methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED:
+        from app.workbook.bankability_config import FULL_TERM_CLOSED
+        raise CleanProductionRunUnavailable(reason_code="FULL_TERM_CLOSED", detail=FULL_TERM_CLOSED)
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
@@ -591,17 +599,16 @@ def run_clean_production(
         # policy owns the initial-DSRA fixed point around the single engine entry.
         with engine_run_scope():
             _decline_native_on_dated_grid(effective_inputs, project_type)
-            g2c, effective_inputs, policy_evidence = _memoised_policy_run(
+            def one_run(applied):
+                return run_project_shareholder_waterfall_model(applied, source_id="pr8_clean_production_authority", **methods)
+
+            calculate = run_full_term if full_term else run_with_generic_financing_policy
+            g2c, effective_inputs, policy_evidence, *repayment = _memoised_policy_run(
                 effective_inputs,
                 policy,
-                lambda: run_with_generic_financing_policy(
-                    effective_inputs,
-                    lambda applied: run_project_shareholder_waterfall_model(
-                        applied, source_id="pr8_clean_production_authority", **methods
-                    ),
-                    policy,
-                ),
+                lambda: calculate(effective_inputs, one_run, policy),
                 **methods,
+                **({"full_term": FULL_TERM_METHOD_ID} if full_term else {}),
             )
             if return_dates is not None:      # reads the finished result; amounts, debt and owners' returns do not change
                 from financial_engine.dated_returns import with_return_dates
@@ -664,6 +671,8 @@ def run_clean_production(
         metadata["cash_for_coming_payments_method"] = terminal_cash.method_id
     if return_dates is not None:
         metadata["return_dates_method"] = return_dates.method_id
+    if repayment:
+        metadata["loan_repayment"] = repayment[0].as_dict()
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         LEGACY_DATE_AUTHORITY_VERSION,

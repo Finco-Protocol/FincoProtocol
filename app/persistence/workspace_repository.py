@@ -1588,8 +1588,12 @@ def v2_apply_batch_draft_update_in_tx(
                 raise FieldValidationError(str(exc)) from exc
 
     if "debt.bankability.configuration" in seen_ids:
-        from app.workbook.bankability_config import parse_config, workspace_fees_editable
+        from app.workbook.bankability_config import assert_released_for_save, parse_config, workspace_fees_editable
         cfg = parse_config(candidate.get("debt.bankability.configuration"))
+        try:
+            assert_released_for_save(cfg)              # again under the write lock: the release may have closed since the first check
+        except ValueError as exc:
+            raise FieldValidationError(str(exc)) from exc
         if cfg.get("fees") is not None:
             ws = WorkspaceStateRecord.from_row(row)
             # B1: the fee-authority read (scenario, CAPEX sub-lines, contingency) runs on THIS transaction's connection.

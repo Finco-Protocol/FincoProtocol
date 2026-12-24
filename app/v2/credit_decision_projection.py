@@ -300,6 +300,12 @@ def _structure(inp: RunInput) -> dict[str, Any]:
     }
 
 
+def _cover_range(repayment: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """One cover, or its lowest and highest value when the lender asks for a cover by period."""
+    low, high = _cell(repayment.get(key), "x"), _cell(repayment.get(f"{key}_highest"), "x")
+    return low if low["d"] == high["d"] else low | {"d": f"{low['d']} to {high['d']}", "highest": high["v"]}
+
+
 def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
     entry = inp.entry
     rs = _mapping(entry.runtime_summary)
@@ -318,6 +324,8 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
         c = _cell(math.fsum(values))
         c["basis"] = f"Sum of {n} committed Senior-debt period values."
         return c
+    # The same cover until the last date: the lender asks for one cover, the plan is repaid with a higher one.
+    repayment = _mapping(_mapping(fe.get("senior_debt_evidence")).get("repayment_method"))
     binding = bank.get("binding_senior_constraint")
     explicit = fe.get("facility_authority") == TWO_SENIOR_AUTHORITY
     pf = [r for r in _rows(_mapping(_mapping(entry.financial_statements).get("pf_cash_waterfall")).get("periods"))]
@@ -327,7 +335,10 @@ def _capacity(inp: RunInput, structure: Mapping[str, Any]) -> dict[str, Any]:
         statement_cfads["basis"] = f"Sum of 'FCF to banks' (CFADS) over {len(pf)} committed statement periods."
     else:
         statement_cfads = _cell(None, "keur", "FCF-to-banks statement series not persisted for this Run.")
-    return {
+    method = {} if not repayment else {"repayment_method": {
+        "method_id": repayment.get("method_id"), "limit": repayment.get("limit"),
+        "required_cover": _cover_range(repayment, "required_cover"), "cover_used": _cover_range(repayment, "cover_used")}}
+    return method | {
         "cfads_statement_total": statement_cfads,
         "dscr_debt_capacity": _cell(bank.get("dscr_debt_capacity_keur"), "keur", "DSCR debt capacity is not persisted for this Run."),
         "gearing_debt_capacity": _cell(bank.get("gearing_debt_capacity_keur"), "keur", "Gearing debt capacity is not persisted for this Run."),

@@ -559,6 +559,8 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
             view.period_frequency_months = 3
     dscr_values = [p.dscr for p in period_views if p.dscr is not None]
     target_dscr = getattr(clean_run.project_inputs.financing, "target_dscr", None)
+    if (getattr(clean_run, "authority_metadata", None) or {}).get("loan_repayment"):
+        target_dscr = clean_run.base_project_inputs.financing.target_dscr       # what the lender asks for, not the higher cover of the plan
 
     equity_irr = g2c.pure_equity_xirr
     equity_irr_status = g2c.pure_equity_xirr_status
