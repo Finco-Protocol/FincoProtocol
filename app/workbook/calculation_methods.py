@@ -20,6 +20,7 @@ NO_SENIOR_LOAN_ACTIVATION_ENABLED = False     # solar and wind paid by the owner
 BANK_PRICES_ACTIVATION_ENABLED = False        # the bank's own market prices size the loan; the expected prices pay it
 COVER_BY_INCOME_ACTIVATION_ENABLED = False    # one cover for contract income and another for market income
 PAYMENT_DAYS_ACTIVATION_ENABLED = False       # revenue is collected and cost is paid some days later
+TAX_RULES_BY_YEAR_ACTIVATION_ENABLED = False   # the user's own tax rules for each year; FINCO confirms no country's rules
 TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED = False   # unsaved changes are calculated and compared with the last Run; nothing is stored
 AGREED_LOAN_STRESS_ACTIVATION_ENABLED = False # the loan of a saved Run under other prices or costs; an analysis, never part of a Run
 
@@ -80,6 +81,6 @@ __all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED
            "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", "full_term_repayment_available",
            "EXACT_DATES_ACTIVATION_ENABLED", "EXACT_DATES_FOR_NEW_PROJECTS",
            "BANK_PRICES_ACTIVATION_ENABLED", "bank_prices_available", "COVER_BY_INCOME_ACTIVATION_ENABLED", "cover_by_income_available",
-           "PAYMENT_DAYS_ACTIVATION_ENABLED", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED",
+           "PAYMENT_DAYS_ACTIVATION_ENABLED", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED", "TAX_RULES_BY_YEAR_ACTIVATION_ENABLED",
            "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", "agreed_loan_stress_available",
            "identity_methods", "return_dates_policy", "terminal_cash_policy"]

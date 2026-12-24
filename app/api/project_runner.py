@@ -908,6 +908,9 @@ def _serialize_financial_statements(fs, *, clean_run=None) -> dict:
     days = (getattr(clean_run, "authority_metadata", None) or {}).get("payment_days")
     if days is not None:
         out["payment_days"] = dict(days)
+    by_year = (getattr(clean_run, "authority_metadata", None) or {}).get("tax_rules")
+    if by_year is not None:
+        out["tax_rules"] = {**by_year, "years": [dict(y) for y in by_year["years"]]}
     kept = getattr(getattr(clean_run, "g2c_result", None), "terminal_cash", None)
     if kept is not None:
         out["terminal_cash"] = _serialize_terminal_cash(kept, fs, _fmt_date, _f)

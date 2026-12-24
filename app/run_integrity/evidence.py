@@ -323,6 +323,11 @@ def build_run_integrity_evidence(clean_run) -> dict[str, Any]:
             "settlement": {"date": days.settlement_date.isoformat() if days.settlement_date else None, "amount": _num(days.settlement_keur)},
             "periods": [{"period_index": r.period_index, "to_collect": _num(r.to_collect_keur), "to_pay": _num(r.to_pay_keur),
                          "movement": _num(r.movement_keur)} for r in days.rows]}
+    if (by_year := getattr(g2c, "tax_rules", None)) is not None:
+        evidence["tax_rules"] = {
+            "method": by_year.method_id, "not_written_off": _num(by_year.not_written_off_keur), "at_the_end": by_year.at_the_end,
+            "years": [{"year": y.year, "rules_from": y.rules_from, "taxable_profit": _num(y.taxable_profit_keur), "tax": _num(y.tax_keur)}
+                      for y in by_year.years]}
     if kept is not None:
         evidence["cash_for_coming_payments_method"] = kept.method_id      # says the section below must be there
         evidence["terminal_cash"] = {

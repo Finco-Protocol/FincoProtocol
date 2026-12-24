@@ -39,6 +39,7 @@ from financial_engine.valuation.contracts import DecisionCompleteValuationSummar
 from financial_engine.financing.contracts import ProjectFinancingResult
 from financial_engine.sponsor_returns.contracts import ReturnMetricStatus
 from financial_engine.payment_days import PaymentDaysResult
+from financial_engine.tax_rules import TaxRulesResult
 from financial_engine.terminal_cash.contracts import TerminalCashResult
 
 
@@ -297,6 +298,13 @@ class PaymentDaysWaterfallResult(CovenantGatedWaterfallResult):
     """Result of a run whose revenue is collected and whose cost is paid some days later."""
 
     payment_days: PaymentDaysResult
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaxRulesWaterfallResult(CovenantGatedWaterfallResult):
+    """Result of a run whose tax follows the user's own rules for each year."""
+
+    tax_rules: TaxRulesResult
 
 
 @dataclass(frozen=True)

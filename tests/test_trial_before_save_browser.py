@@ -68,9 +68,10 @@ def test_stop_and_a_refusal_keep_every_change(opened, switched_on):  # noqa: F81
     page.route("**/v2/model-react/trial", lambda route: held.append(route))  # the model is still working
     page.locator(TRY).click()
     expect(page.locator("[data-trial='running']")).to_be_visible()
-    page.locator("[data-trial-close]").click()
+    with page.expect_event("requestfailed", lambda request: request.url.endswith("/trial")):
+        page.locator("[data-trial-close]").click()
     expect(page.locator(BOX)).to_have_count(0)
-    assert len(held) == 1 and held[0].request.failure                        # the page no longer waits, so the server stops
+    assert len(held) == 1                        # the page no longer waits, so the server stops
     page.unroute("**/v2/model-react/trial")
     page.route("**/v2/model-react/trial", lambda route: route.fulfill(status=422, json={"ok": False, "code": "TRIAL_REFUSED", "message": "The loan does not fit."}))
     page.locator(TRY).click()

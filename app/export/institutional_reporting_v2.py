@@ -742,6 +742,16 @@ def _write_tax(wb: Workbook, ev: RunEvidence) -> None:
     header = cur.grid("Tax bridge by period", labels, _phases(periods),
                       [(a, u, _col(periods, k), f) for a, u, k, f in keep],
                       note="Opening/closing tax-loss rows are balances (not totalled).")
+    by_year = (ev.financial_statements or {}).get("tax_rules")
+    if by_year:      # only a Run made with the method carries this section
+        from app.v2.statement_presentation import TAX_RULE_LINES
+        years = by_year["years"]
+        cur.grid("Tax by year, from the user's own rules", [str(y["year"]) for y in years], None,
+                 [(label, "kEUR", _col(years, key), KEUR_FORMAT) for key, label in TAX_RULE_LINES if any(y.get(key) is not None for y in years)],
+                 note="The rules and their sources were typed by the user. FINCO does not confirm that they are the law of any country.")
+        cur.kv([(f"Rule used in {y['year']}", f"The row from {y['rules_from']}", "financial_statements.tax_rules", y["source"]) for y in years])
+        cur.kv([("Cost not yet written off for tax after the last day", number(by_year["not_written_off_keur"]), "financial_statements.tax_rules",
+                 "Deducted in the last year" if by_year["at_the_end"] == "write_off" else "Not deducted", KEUR_FORMAT)])
     tot = number((ev.tax_schedule.get("summary") or {}).get("total_tax_keur")) \
         if isinstance(ev.tax_schedule.get("summary"), dict) else None
     cur.kv([("Total tax (persisted summary)", tot if tot is not None else number(ev.runtime_summary.get("total_tax_keur")),

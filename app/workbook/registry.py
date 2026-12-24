@@ -1213,6 +1213,13 @@ _tx_assumptions = _section("assumptions", "Tax Assumptions", _TX, order=0, field
        excel_generic_wind_reference=None, excel_generic_solar_reference=None,
        excel_evidence="UNVERIFIED",
        order=1),
+
+    _f(f"{_TX}.assumptions.rules_by_year", "Tax rules by year", "tax_rules_json",
+       FieldType.TEXT, _TX, "assumptions", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="tax_rules",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, description="Rules typed by the user for each first year, with their source. Empty = the one rate and limits of the project.",
+       order=2),
 ])
 
 _SHEET_TAX = _sheet(_TX, "Tax", [_tx_assumptions], icon="📋", order=5)

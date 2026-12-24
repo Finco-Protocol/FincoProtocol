@@ -19,6 +19,7 @@ from datetime import date
 from typing import Any
 
 from finco_core.inputs.payment_days import PaymentDays
+from finco_core.inputs.tax_rules import tax_rules_from_dict, tax_rules_to_dict
 from finco_core.inputs._models import (
     AssetClass,
     CapexItem,
@@ -1010,6 +1011,7 @@ def project_inputs_to_dict(inputs: ProjectInputs) -> dict:
         ),
         **({"payment_days": {"collect": inputs.payment_days.collect, "pay": inputs.payment_days.pay}}
            if inputs.payment_days is not None else {}),
+        **({"tax_rules": tax_rules_to_dict(inputs.tax_rules)} if inputs.tax_rules is not None else {}),
         **_ser_multisenior(inputs),
     }
 
@@ -1474,6 +1476,7 @@ def project_inputs_from_dict(d: dict) -> ProjectInputs:
         accounting_policy_config=_deser_accounting_policy_config(d.get("accounting_policy_config")),
         development_economics=_deser_development_economics(d.get("development_economics")),
         payment_days=PaymentDays(**d["payment_days"]) if d.get("payment_days") else None,
+        tax_rules=tax_rules_from_dict(d["tax_rules"]) if d.get("tax_rules") else None,
     )
     if "financing_activation" not in d:
         return result

@@ -40,6 +40,7 @@ _SENTENCES = {
     "AGREED_LOAN_CALENDAR_NOT_SUPPORTED": "This analysis covers projects with half-year periods only.",
     "AGREED_LOAN_DIVIDEND_LIMIT_NOT_SUPPORTED": "This Run limits dividends by accounting profit. The analysis does not cover that yet.",
     "AGREED_LOAN_CASH_INTEREST_NOT_SUPPORTED": "This Run earns interest on cash. The analysis does not cover that yet.",
+    "AGREED_LOAN_TAX_RULES_NOT_SUPPORTED": "This Run follows tax rules by year. The analysis does not cover that yet.",
     "AGREED_LOAN_KEPT_CASH_NOT_SUPPORTED": "This Run keeps cash for coming payments. The analysis does not cover that yet.",
     "AGREED_LOAN_JUNIOR_NOT_SUPPORTED": "This Run has a junior loan. The analysis does not cover that yet.",
     "AGREED_LOAN_RESERVE_FACILITY_NOT_SUPPORTED": "This Run uses a reserve facility instead of a cash reserve. The analysis does not cover that yet.",

@@ -73,7 +73,7 @@ EXCLUDED_FIELDS = frozenset({"debt.financing.instruments", "debt.equity_shl.conf
 
 
 #: B1: whole-document Financing cells. They travel as ``document_cells`` and are compared with the stored text before any write.
-DOCUMENT_FIELDS = frozenset({"debt.bankability.configuration", "debt.valuation.configuration"})
+DOCUMENT_FIELDS = frozenset({"debt.bankability.configuration", "debt.valuation.configuration", "tax.assumptions.rules_by_year"})
 
 
 class SaveAllError(ValueError):

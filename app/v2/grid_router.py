@@ -357,7 +357,8 @@ class SaveAllCostLine(BaseModel):
 class SaveAllDocumentCell(BaseModel):
     """B1: a whole-document Financing cell (bankability / valuation configuration). Joins the SAME cell batch (same validators,
     same ownership guards) as the scalar cells; only the value bound differs, because the value is a JSON document."""
-    field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration", "debt.financing.solar_layered_draft"]
+    field_id: Literal["debt.bankability.configuration", "debt.valuation.configuration", "debt.financing.solar_layered_draft",
+                      "tax.assumptions.rules_by_year"]
     value: str = Field("", max_length=70_000)
     #: The stored text the editor read ("" when not configured). Compared inside the transaction before the first write.
     base: str = Field(..., max_length=70_000)
@@ -396,7 +397,7 @@ class SaveAllBody(BaseModel):
     opex_annual_exceptions_base_token: Optional[str] = Field(None, max_length=128)
     cost_lines: list[SaveAllCostLine] = Field(default_factory=list, max_length=200)
     equity_shl: Optional[SaveAllEquityShl] = None
-    document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=3)
+    document_cells: list[SaveAllDocumentCell] = Field(default_factory=list, max_length=4)
     workspace_documents: list[SaveAllWorkspaceDocument] = Field(default_factory=list, max_length=20)
 
 

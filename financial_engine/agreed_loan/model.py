@@ -100,6 +100,8 @@ def _require_scope(run, base_inputs) -> None:
         _refuse("AGREED_LOAN_CASH_INTEREST_NOT_SUPPORTED", "the Run earns interest on cash")
     if getattr(run, "terminal_cash", None) is not None:
         _refuse("AGREED_LOAN_KEPT_CASH_NOT_SUPPORTED", "the Run keeps cash for coming payments")
+    if base_inputs.tax_rules is not None:
+        _refuse("AGREED_LOAN_TAX_RULES_NOT_SUPPORTED", "the Run follows tax rules by year")
     if current_attempt() is not None:
         _refuse("AGREED_LOAN_MATURITY_CANDIDATE_NOT_SUPPORTED", "the closed final-state maturity candidate is active")
     if isinstance(run.financing_result, JuniorFinancingResult):

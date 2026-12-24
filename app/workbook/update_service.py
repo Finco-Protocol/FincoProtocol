@@ -288,6 +288,16 @@ class WorkbookUpdateService:
             if days is not None and not calculation_methods.PAYMENT_DAYS_ACTIVATION_ENABLED:
                 raise NonEditableFieldError(payment_days.CLOSED_MESSAGE)
 
+        if field_id == "tax.assumptions.rules_by_year":
+            from app.workbook import calculation_methods, tax_rules
+            try:
+                rules = tax_rules.parse(raw_value)
+            except ValueError as exc:
+                return FieldValidationResult(field_id=field_id, raw_value=raw_value, typed_value=None,
+                                             spec=spec, error=str(exc).split(": ", 1)[-1], error_class=FieldErrorClass.INVALID)
+            if rules is not None and not calculation_methods.TAX_RULES_BY_YEAR_ACTIVATION_ENABLED:
+                raise NonEditableFieldError(tax_rules.CLOSED_MESSAGE)
+
         # --- 3. Type coercion -------------------------------------------
         stripped = raw_value.strip() if raw_value else ""
         if not stripped:

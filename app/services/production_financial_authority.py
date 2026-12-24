@@ -598,6 +598,9 @@ def run_clean_production(
     if effective_inputs.payment_days is not None and not calculation_methods.PAYMENT_DAYS_ACTIVATION_ENABLED:
         from app.workbook import payment_days
         raise CleanProductionRunUnavailable(reason_code=payment_days.CLOSED, detail=payment_days.CLOSED_MESSAGE)
+    if effective_inputs.tax_rules is not None and not calculation_methods.TAX_RULES_BY_YEAR_ACTIVATION_ENABLED:
+        from app.workbook import tax_rules
+        raise CleanProductionRunUnavailable(reason_code=tax_rules.CLOSED, detail=tax_rules.CLOSED_MESSAGE)
     return_dates = return_dates_policy()                    # None while the method is not released
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
@@ -615,6 +618,9 @@ def run_clean_production(
             if effective_inputs.payment_days is not None:
                 from financial_engine.payment_days import with_the_banks_days
                 one_run = with_the_banks_days(one_run)
+            if effective_inputs.tax_rules is not None:
+                from financial_engine.tax_rules import with_tax_rules
+                one_run = with_tax_rules(one_run, kept_cash=terminal_cash is not None)
             calculate = run_full_term if full_term else run_with_generic_financing_policy
             g2c, effective_inputs, policy_evidence, *repayment = _memoised_policy_run(
                 effective_inputs,
@@ -695,6 +701,9 @@ def run_clean_production(
         metadata["payment_days"] = {
             "method_id": days.method_id, "collect_days": days.collect, "pay_days": days.pay, "settlement_keur": days.settlement_keur,
             "settlement_date": days.settlement_date.isoformat() if days.settlement_date else None}
+    if (by_year := getattr(g2c, "tax_rules", None)) is not None:
+        import dataclasses
+        metadata["tax_rules"] = dataclasses.asdict(by_year)
     from finco_core.engine.date_authority import (
         DATE_AUTHORITY_VERSION,
         EXACT_DATES_VERSION,
