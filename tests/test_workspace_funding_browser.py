@@ -62,6 +62,7 @@ def test_one_question_decides_who_pays_and_the_loan_keeps_its_terms(opened, live
     status(page, "Results are up to date", 90000)
     funding(page)
     expect(page.locator(ROW % "need" + " td.num")).not_to_have_text("—", timeout=20000)
+    expect(page.locator(ROW % "capital" + " td.num")).not_to_have_text("—", timeout=20000)         # the owners' amounts come with a second read
     shot(page, "funding-loan")
     need, total = amount(page, "need"), amount(page, "total")
     parts = [amount(page, k) for k in ("senior", "capital", "premium", "other", "rest", "shl")]
@@ -103,6 +104,34 @@ def test_one_question_decides_who_pays_and_the_loan_keeps_its_terms(opened, live
     assert term(page, "annual_coupon_pct").input_value() == "7.25"
     save(page)
     assert owners(record) == first
+
+
+def test_the_owners_amounts_are_never_those_of_an_earlier_run(opened, live_server):  # noqa: F811
+    """The totals and the owners' amounts are two reads. While the second one is on its way, the amounts of the run before must not stand in."""
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    late, hold = [], [False]
+    page.route("**/financing/equity-shl**", lambda route: late.append(route) if hold[0] else route.continue_())
+    keys = ("capital", "premium", "other", "rest")
+    funding(page)
+    for capital in (600.0, 900.0):
+        term(page, "share_capital_keur").fill(f"{capital:.0f}")
+        save(page)
+        expect(page.locator("[data-frame-run]")).to_be_enabled()
+        page.wait_for_load_state("networkidle")
+        loan = amount(page, "shl")
+        hold[0] = True
+        page.locator("[data-frame-run]").click()
+        status(page, "Results are up to date", 90000)
+        page.wait_for_selector("[data-funding-owners-pending]")
+        assert amount(page, "need") > 0 and amount(page, "shl") not in (None, loan) and [amount(page, k) for k in keys] == [None] * 4
+        hold[0] = False
+        for route in late:
+            route.continue_()
+        late.clear()
+        expect(page.locator(ROW % "capital" + " td.num")).to_have_text(f"{capital:.0f}")
+        assert page.locator("[data-funding-owners-pending]").count() == 0
+        assert abs(sum(amount(page, k) for k in ("senior", "shl", *keys)) - amount(page, "need")) <= 3
 
 
 def test_money_above_the_need_is_refused_and_missing_interest_is_named(opened, live_server):  # noqa: F811

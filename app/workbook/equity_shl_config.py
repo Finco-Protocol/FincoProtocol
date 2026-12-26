@@ -684,6 +684,7 @@ def _last_run_equity_shl_summary(ws: Any) -> dict[str, Any]:
         "pure_equity_npv_keur": kpis.get("pure_equity_npv_keur"),
         "sponsor_npv_keur": kpis.get("sponsor_npv_keur"),
         "terms_persisted": bool(terms),
+        "run_snapshot_id": getattr(ws, "last_runtime_snapshot_id", None) or None,      # whose amounts these are
     }
 
 
