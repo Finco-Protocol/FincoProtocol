@@ -19,6 +19,19 @@ MODEL_VERSION = "FINCO Protocol 4.5"
 
 # ─── Data assembly ────────────────────────────────────────────────────────────
 
+def calculated_capital(result: Any) -> dict[str, Optional[float]]:
+    """The money raised in this calculation. A loan is never estimated from costs and a loan share: without the calculated
+    sources and uses every amount is None, and the report says that it is not available."""
+    money = getattr(result, "sources_and_uses", None)
+    if money is None:
+        return dict.fromkeys(("total_uses_keur", "debt_keur", "junior_keur", "shareholder_loan_keur", "equity_keur", "gearing_pct", "equity_pct"))
+    uses = money.total_uses_keur
+    share = lambda amount: amount / uses * 100.0 if uses > 0 else None  # noqa: E731
+    return {"total_uses_keur": uses, "debt_keur": money.senior_debt_keur, "junior_keur": money.junior_or_other_keur,
+            "shareholder_loan_keur": money.shareholder_loan_cash_keur, "equity_keur": money.share_capital_and_other_equity_keur,
+            "gearing_pct": share(money.senior_debt_keur), "equity_pct": share(money.share_capital_and_other_equity_keur)}
+
+
 def build_exec_summary(
     proj: Any,
     result: Any,
@@ -36,13 +49,9 @@ def build_exec_summary(
     rev = proj.revenue
     tax = proj.tax
 
-    gearing = getattr(fin, "gearing_ratio", 0.0) or 0.0
-    total_capex = proj.capex.total_capex
-    debt_keur = total_capex * gearing
-    equity_keur = total_capex * (1.0 - gearing)
-
+    capital = calculated_capital(result)
     # Payback: first period where cum_distribution >= equity invested
-    payback_years = _calc_payback(result, equity_keur)
+    payback_years = _calc_payback(result, capital["equity_keur"], info.cod_date)
     kpis = build_canonical_report_kpis(result)
 
     # Technology detection
@@ -73,11 +82,8 @@ def build_exec_summary(
         "engine_version": ENGINE_VERSION,
         "model_version": MODEL_VERSION,
         # Capital structure
-        "total_capex_keur": total_capex,
-        "debt_keur": debt_keur,
-        "equity_keur": equity_keur,
-        "gearing_pct": gearing * 100.0,
-        "equity_pct": (1.0 - gearing) * 100.0,
+        "total_capex_keur": proj.capex.total_capex,
+        **capital,
         "senior_tenor_years": getattr(fin, "senior_tenor_years", None),
         "corporate_tax_rate_pct": tax.corporate_rate * 100.0,
         # KPIs
@@ -285,9 +291,12 @@ def export_report_xlsx(
         ("", ""),
         ("CAPITAL STRUCTURE", ""),
         ("Total CAPEX (kEUR)", exec_s["total_capex_keur"]),
+        ("Total project uses (kEUR)", exec_s["total_uses_keur"]),
         ("Senior Debt (kEUR)", exec_s["debt_keur"]),
+        ("Other loans (kEUR)", exec_s["junior_keur"]),
+        ("Shareholder loan (kEUR)", exec_s["shareholder_loan_keur"]),
         ("Equity (kEUR)", exec_s["equity_keur"]),
-        ("Gearing (%)", exec_s["gearing_pct"]),
+        ("Senior debt / total uses (%)", exec_s["gearing_pct"]),
         ("Tenor (yrs)", exec_s["senior_tenor_years"]),
         ("", ""),
         ("RETURNS", ""),
@@ -316,13 +325,15 @@ def export_report_xlsx(
             ws1.cell(row=i, column=1).fill = sub_fill
         if val != "" and isinstance(val, float):
             cell = ws1.cell(row=i, column=2, value=val)
-            if "IRR" in label or "DSCR" in label or "LLCR" in label or "PLCR" in label or "%" in label:
+            if "IRR" in label:                                   # a fraction
                 cell.number_format = "0.00%"
+            elif "DSCR" in label or "LLCR" in label or "PLCR" in label:
+                cell.number_format = '0.00"x"'
             else:
                 cell.number_format = "#,##0.0"
             cell.alignment = num_align
         elif val != "":
-            ws1.cell(row=i, column=2, value=val)
+            ws1.cell(row=i, column=2, value="Not available" if val is None else val)
 
     # ── Sheet 2: Covenant Schedule ──
     ws2 = wb.create_sheet("Covenant Schedule")
@@ -389,11 +400,11 @@ def export_report_xlsx(
     for r_idx, p in enumerate(op_periods, 2):
         ws4.cell(r_idx, 1, p.period)
         ws4.cell(r_idx, 2, str(p.date)[:7] if p.date else "")
-        open_bal = prev_bal if prev_bal is not None else getattr(p, "senior_balance_keur", 0)
+        close_bal, paid = getattr(p, "senior_balance_keur", None), getattr(p, "senior_principal_keur", None)
+        open_bal = prev_bal if prev_bal is not None or None in (close_bal, paid) else close_bal + paid
         _num(ws4, r_idx, 3, open_bal, "#,##0.0")
         _num(ws4, r_idx, 4, getattr(p, "senior_interest_keur", None), "#,##0.0")
         _num(ws4, r_idx, 5, getattr(p, "senior_principal_keur", None), "#,##0.0")
-        close_bal = getattr(p, "senior_balance_keur", None)
         _num(ws4, r_idx, 6, close_bal, "#,##0.0")
         prev_bal = close_bal
 
@@ -568,9 +579,12 @@ def export_report_docx(
     # Section 2 — Capital Structure
     _section_heading("2. Capital Structure")
     _kv("Total CAPEX", _fmt_keur(exec_s["total_capex_keur"]))
+    _kv("Total project uses", _fmt_keur(exec_s["total_uses_keur"]))
     _kv("Senior Debt", _fmt_keur(exec_s["debt_keur"]))
+    _kv("Other loans", _fmt_keur(exec_s["junior_keur"]))
+    _kv("Shareholder loan", _fmt_keur(exec_s["shareholder_loan_keur"]))
     _kv("Equity", _fmt_keur(exec_s["equity_keur"]))
-    _kv("Gearing", f"{exec_s['gearing_pct']:.1f}%")
+    _kv("Senior debt / total uses", f"{exec_s['gearing_pct']:.1f}%" if exec_s["gearing_pct"] is not None else "Not available")
     _kv("Senior Tenor", f"{exec_s['senior_tenor_years']} years" if exec_s["senior_tenor_years"] else "—")
     _kv("Corporate Tax Rate", f"{exec_s['corporate_tax_rate_pct']:.1f}%")
 
@@ -649,29 +663,25 @@ def _detect_technology(info: Any) -> str:
     return "Renewable"
 
 
-def _calc_payback(result: Any, equity_keur: float) -> Optional[float]:
-    """Return years from COD to payback (cum_distribution >= equity)."""
+def _calc_payback(result: Any, equity_keur: Optional[float], start: Any) -> Optional[float]:
+    """Years from the start of operation to the date on which all payouts so far reach the equity."""
     if not equity_keur or equity_keur <= 0:
         return None
     op_periods = [p for p in result.periods if p.is_operation]
     if not op_periods:
         return None
-    first_op = op_periods[0]
     for p in op_periods:
         cum = getattr(p, "cum_distribution_keur", 0.0) or 0.0
         if cum >= equity_keur:
-            # Years from first operation period
-            return (p.period - first_op.period) * 0.5  # semiannual periods
+            return (p.date - start).days / 365.25 if getattr(p, "date", None) and start else None
     return None
 
 
 def _build_debt_summary(result: Any, proj: Any) -> dict[str, Any]:
     fin = proj.financing
-    gearing = getattr(fin, "gearing_ratio", 0.0) or 0.0
-    total_capex = proj.capex.total_capex
     kpis = build_canonical_report_kpis(result)
     return {
-        "debt_keur": total_capex * gearing,
+        "debt_keur": calculated_capital(result)["debt_keur"],
         "senior_tenor_years": getattr(fin, "senior_tenor_years", None),
         "total_senior_ds_keur": kpis["total_senior_ds_keur"],
         "min_dscr": kpis["min_dscr"],
@@ -728,7 +738,7 @@ def _build_key_assumptions(proj: Any) -> list[dict[str, str]]:
         ("Plant Availability", f"{tech.plant_availability*100:.1f}%"),
         ("PPA Tariff", f"{rev.ppa_base_tariff:.2f} EUR/MWh"),
         ("PPA Term", f"{rev.ppa_term_years} years"),
-        ("Gearing", f"{getattr(fin, 'gearing_ratio', 0)*100:.1f}%"),
+        ("Loan share entered (upper limit)", f"{getattr(fin, 'gearing_ratio', 0)*100:.1f}%"),
         ("Senior Tenor", f"{getattr(fin, 'senior_tenor_years', '?')} years"),
     ]
     return [{"label": l, "value": v} for l, v in rows]
@@ -736,9 +746,10 @@ def _build_key_assumptions(proj: Any) -> list[dict[str, str]]:
 
 def _build_key_risks(proj: Any, result: Any) -> list[dict[str, str]]:
     risks = []
-    if result.min_dscr and result.min_dscr < 1.20:
+    min_dscr = build_canonical_report_kpis(result)["min_dscr"]
+    if min_dscr and min_dscr < 1.20:
         risks.append({"risk": "Debt service headroom", "severity": "medium",
-                      "note": f"Min DSCR {result.min_dscr:.2f}x is below 1.20x buffer"})
+                      "note": f"Min DSCR {min_dscr:.2f}x is below 1.20x buffer"})
     if result.periods_in_lockup and result.periods_in_lockup > 0:
         risks.append({"risk": "Lockup periods", "severity": "medium",
                       "note": f"{result.periods_in_lockup} periods with restricted distributions"})
@@ -773,7 +784,7 @@ def _build_stress_delta(base_result: Any, lender_result: dict) -> dict[str, Any]
     return {
         "equity_irr_base": base_result.equity_irr,
         "equity_irr_stress": lk.get("equity_irr"),
-        "min_dscr_base": base_result.min_dscr,
+        "min_dscr_base": build_canonical_report_kpis(base_result)["min_dscr"],
         "min_dscr_stress": lk.get("min_dscr"),
         "min_llcr_base": base_result.min_llcr,
         "min_llcr_stress": lk.get("min_llcr"),

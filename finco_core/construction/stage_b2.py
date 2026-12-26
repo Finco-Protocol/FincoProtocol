@@ -692,6 +692,20 @@ def _waterfall_senior_draws(
     return tuple(senior_draws)
 
 
+#: Construction funding rounding, OD-FUND-ROUND-01/v1 (owner decision 2026-12-26). The loan and the costs it causes are found by
+#: repetition, so the last step can leave a difference far below one cent. Up to this share of all uses, and never more than the
+#: amount below, it is not a shortfall. No source is increased; the difference stays visible in the period residuals.
+FUNDING_ROUNDING_SHARE = 1e-12
+FUNDING_ROUNDING_LIMIT_KEUR = 1e-6          # 0.001 EUR
+
+
+def funding_tolerance_keur(uses_keur: float, sources_keur: float, tolerance_keur: float) -> float:
+    """The tolerance of the final funding check. It differs from ``tolerance_keur`` only for a project that would otherwise be
+    refused for a difference within the rounding limit, so every project that already runs keeps its exact figures."""
+    limit = min(FUNDING_ROUNDING_SHARE * uses_keur, FUNDING_ROUNDING_LIMIT_KEUR)
+    return limit if tolerance_keur < uses_keur - sources_keur <= limit else tolerance_keur
+
+
 def _run_stage_b2_inner(
     config: ConstructionRuntimeConfig,
     provisional: bool,
@@ -860,6 +874,8 @@ def _run_stage_b2_inner(
     if not provisional:
         # Strict path: final canonical allocation — raises FundingShortfallError on shortfall.
         # PR9_ACTUAL_SENIOR_FACILITY_CAP: uses exact senior_commitment_keur, no buffer.
+        _sources = (config.equity_available_keur + config.share_premium_keur + config.other_committed_equity_keur
+                    + config.additional_equity_keur + config.shl_available_keur + config.junior_keur + config.senior_commitment_keur)
         try:
             _alloc_final = allocate_construction_sources_per_period(
                 period_uses=period_uses,
@@ -870,7 +886,7 @@ def _run_stage_b2_inner(
                 shl_cash_keur=config.shl_available_keur,
                 junior_keur=config.junior_keur,
                 senior_commitment_keur=config.senior_commitment_keur,
-                tolerance_keur=config.convergence_tolerance_keur,
+                tolerance_keur=funding_tolerance_keur(sum(period_uses), _sources, config.convergence_tolerance_keur),
             )
         except ValueError as exc:
             raise FundingShortfallError(str(exc)) from exc

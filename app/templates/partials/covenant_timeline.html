@@ -70,7 +70,7 @@
 DSCR: {{ '%.4f'|format(p['dscr']) if p['dscr'] is not none else '—' }}x
 LLCR: {{ '%.4f'|format(p['llcr']) if p['llcr'] is not none else '—' }}x
 Status: {{ p['rag'].upper() }}{% if p['lockup'] %} / LOCKED{% endif %}
-Distribution: {{ '{:,.1f}'|format(p['distribution_keur']) if p['distribution_keur'] > 0 else '—' }} kEUR</title>
+Distribution: {{ '{:,.1f}'.format(p['distribution_keur']) if p['distribution_keur'] and p['distribution_keur'] > 0 else '—' }} kEUR</title>
           </rect>
 
           {# Year label every ~4 periods or first/last #}
