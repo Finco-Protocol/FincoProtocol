@@ -127,9 +127,9 @@ def test_two_loans_are_named_and_no_cover_test_is_invented(env):  # noqa: F811
         con.commit()
     run(env, record)
     facts, tables, _ = read(ask(env, record, last(record)).content)
-    assert facts["What set the amount"] == "Amounts entered by the user" and "Most the cover allows, kEUR" not in facts
+    assert facts["What set the amount"] == "Amounts entered by the user" and not {"Most the cover allows, kEUR", "Cover the lender asks for", "Limit on that share"} & set(facts)
     loans = next(t for t in tables if t[0][0] == "Loan")
-    assert len(loans) == 3 and sum(float(r[1].replace(",", "")) for r in loans[1:]) == pytest.approx(float(facts["Loan, kEUR"].replace(",", "")), abs=1)
+    assert [r[0] for r in loans[1:]] == ["Senior 1", "Senior 2"] and sum(float(r[1].replace(",", "")) for r in loans[1:]) == pytest.approx(float(facts["Loan, kEUR"].replace(",", "")), abs=1)
 
 
 def test_a_run_that_cannot_be_read_or_is_not_yours_gives_no_report(env):  # noqa: F811
@@ -152,13 +152,51 @@ def _parts(entry, record):
     return ev, build_credit_decision([RunInput(entry=entry, state=HISTORICAL, scenario_label=None, terms=None, working=None)], project_code="p")
 
 
+def test_a_cover_never_reads_as_equal_to_a_limit_it_misses():
+    assert [R.cover(v) for v in (0.9996, 1.0, 1.0 - 1e-9, 1.31, None)] == ["0.9996", "1.000", "1.000", "1.310", R.NONE]
+    assert R.cover(1.1996, 1.2) == "1.1996" and R.cover(1.19999999, 1.2) == "1.200" and R.cover(0.99999, 1.2) == "0.99999"
+
+
+def test_a_remainder_smaller_than_shown_does_not_contradict_the_check(env):  # noqa: F811
+    record = env.create("solar")
+    run(env, record)
+    ev, credit = _parts(last(record), record)
+    r = credit["runs"][0]
+    r["structure"]["maturity"]["status"]["v"], r["structure"]["maturity"]["balance_at_maturity"]["v"] = "OUTSTANDING_AT_MATURITY", 1.33e-5
+    credit["findings"] = [{"id": "x:CD-MATURITY", "status": "FAIL", "actual": {"v": "OUTSTANDING_AT_MATURITY", "d": "OUTSTANDING_AT_MATURITY"}, "threshold": {"v": None}},
+                          {"id": "x:CD-INTEGRITY", "status": "FAIL", "actual": {"v": "FAIL", "d": "FAIL"}, "threshold": None}]
+    content = R.report_content(ev, credit)
+    text = json.dumps(content)
+    assert "0.0000133 kEUR left" in text and "OUTSTANDING" not in text and '"FAIL"' not in text and "This run did not pass all its checks" in text
+    plan = content[5][1][-1][1]
+    assert plan[-1][5:8] == ("—", "—", "—")                                       # nothing is owed after the contract
+    credit["findings"], r["identity"]["integrity"] = [], "UNAVAILABLE"
+    assert "checks of the loan could not be read" in json.dumps(R.report_content(ev, credit))
+
+
+def test_the_only_run_is_not_called_an_earlier_one(env):  # noqa: F811
+    from app.persistence.scenarios_repository import select_scenario
+    from tests.test_no_senior_loan_earlier_runs import save_scenario
+    record = env.create("solar")
+    ws, _ = run(env, record)
+    other = [save_scenario(OWNER, record.project_id, name, record.project_code, record.template_source, dict(ws.draft_snapshot)) for name in ("Base Case", "Low price")][1]
+    with get_connection() as con:
+        con.execute("UPDATE scenarios SET overrides_json=?, is_base_case=0 WHERE scenario_id=?", ('{"tariff_eur_mwh": 70.0}', other.scenario_id))
+        con.commit()
+    select_scenario(user_id=OWNER, project_id=record.project_id, scenario_id=other.scenario_id)
+    only = last(record)
+    assert read(ask(env, record, only).content)[0]["This is"] == "The newest run. Another scenario is in use now"
+    run(env, record)
+    assert read(ask(env, record, only).content)[0]["This is"] == "An earlier run. A newer one exists"
+
+
 def test_missing_and_zero_are_told_apart_and_a_failed_run_says_so(env):  # noqa: F811
     from dataclasses import replace
     record = env.create("solar")
     run(env, record)
     ev, credit = _parts(last(record), record)
     flat = lambda e, c: json.dumps(R.report_content(e, c))   # noqa: E731
-    assert R.money(0) == "0" and R.money(-0.2) == "0" and R.money(None) == R.money("x") == R.NONE and R.cover(0.9996) == "1.000" and R.cover(0.9994) == "0.999"
+    assert R.money(0) == "0" and R.money(-0.2) == "0" and R.money(None) == R.money("x") == R.NONE and R.cover(0.9994) == "0.999"
     summary = json.loads(json.dumps(ev.runtime_summary))
     summary["project_irr"] = None
     del summary["financing_evidence"]["sources_uses"]["capitalized_idc_keur"]
@@ -177,5 +215,6 @@ def test_missing_and_zero_are_told_apart_and_a_failed_run_says_so(env):  # noqa:
 def test_the_words_of_the_report_are_plain(env):  # noqa: F811
     record = env.create("solar")
     run(env, record)
-    _facts, _tables, text = read(ask(env, record, last(record)).content)
-    assert not re.search(r"[a-z]_[a-z]|UNAVAILABLE|None|\bnan\b", text), text
+    _facts, tables, text = read(ask(env, record, last(record)).content)
+    text += "\n".join(c for t in tables[:-1] for row in t for c in row)
+    assert not re.search(r"[A-Za-z]_[A-Za-z]|UNAVAILABLE|None|\bnan\b", text), text

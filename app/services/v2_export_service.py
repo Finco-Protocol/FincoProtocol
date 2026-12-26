@@ -559,13 +559,15 @@ def build_canonical_last_run_institutional_workbook_export(
 def _committee_report(entry: Any, evidence: Any, project_record: Any, user_id: str) -> bytes:
     """The Word report of the same stored row. The terms of the present project are never bound to it, also not for the last Run."""
     from app.export.committee_report import build_committee_report
+    from app.persistence.run_history_repository import get_latest_history_entry
     from app.persistence.scenario_insight_reads import resolve_last_run_scenario
     from app.v2.credit_decision_projection import HISTORICAL, RunInput, build_credit_decision
 
     label = evidence.scenario_name or resolve_last_run_scenario(user_id, project_record.project_id, entry.last_runtime_scenario_id).label
     credit = build_credit_decision([RunInput(entry=entry, state=HISTORICAL, scenario_label=label, terms=None, working=None)],
                                    project_code=project_record.project_code, working_proposal=None)
-    return build_committee_report(evidence, credit)
+    newest = get_latest_history_entry(user_id, project_record.project_id)
+    return build_committee_report(evidence, credit, newest=newest is not None and newest.history_id == entry.history_id)
 
 
 def build_historical_run_workbook_export(

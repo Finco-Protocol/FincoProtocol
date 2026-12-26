@@ -2,7 +2,8 @@
 
 Every figure is one that the immutable Run History row holds, read through the two read-only projections that the workspace already uses
 (``evidence_from_history_entry`` and ``build_credit_decision``). No model runs, nothing is written, and the saved project inputs are never
-read: a report on an older Run stays the same after the project is changed. A figure the Run does not hold is "Not available", never zero.
+read: the figures of an older Run stay the same after the project is changed. Only the name of the project, which a Run does not store, is
+today's name. A figure the Run does not hold is "Not available", never zero.
 """
 from __future__ import annotations
 
@@ -46,10 +47,21 @@ def share(value: Any) -> str:
     return NONE if found is None else f"{found * 100:.2f}%"
 
 
-def cover(value: Any) -> str:
-    """Three decimals, so that 0.9996 is not read as 1.00."""
+def cover(value: Any, asked: Any = None) -> str:
+    """At least three decimals, and as many as it takes that a cover under 1 or under the cover asked for never reads as equal to it."""
+    from app.workbook.dscr_contract_terms import format_ratio
     found = number(value)
-    return NONE if found is None else f"{found:.3f}"
+    if found is None:
+        return NONE
+    limits = [1.0] + ([number(asked)] if number(asked) is not None else [])
+    found = next((r for r in limits if abs(found - r) < 1e-6), found)               # the last decimals of the calculation are not a difference
+    return format_ratio(found, limits, min_digits=3)[:-1]
+
+
+def rest(value: Any) -> str:
+    """What is left of a loan. An amount too small for whole thousands is written out, so that it is not read as nothing."""
+    found = number(value)
+    return money(value) if found is None or abs(found) >= 0.5 or abs(found) < 1e-7 else f"{found:.7f}".rstrip("0")
 
 
 def day(value: Any) -> str:
@@ -101,11 +113,12 @@ def _findings(credit: Mapping[str, Any]) -> tuple[list[tuple[str, str, str]], li
             if title not in unknown:
                 unknown.append(title)
         elif (str(f.get("id") or "").split(":")[-1] in _OBSERVED_TO_LOOK_AT) if f.get("status") == "OBSERVED" else f.get("status") not in _CLEAR:
-            look.append((title, _shown(f.get("actual")), _shown(f.get("threshold"))))
+            look.append((title, *(_shown(f.get(k)) if number(_of(f.get(k))) is not None else "See the name of the check" if k == "actual" else "—"
+                                  for k in ("actual", "threshold"))))
     return look, unknown
 
 
-def _periods(ev: RunEvidence, no_loan_after: str | None) -> list[tuple[str, ...]]:
+def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None) -> list[tuple[str, ...]]:
     """One line for each half-year of operation, as stored. The three schedules are matched by the end of the period, never by their order.
     ``no_loan_after``: the day from which the Run itself says that nothing is owed. Until then a missing figure of the loan is named as missing."""
     cash = {str(p.get("date"))[:10]: p for p in ev.statement_periods("pf_cash_waterfall") if not p.get("is_construction")}
@@ -119,29 +132,32 @@ def _periods(ev: RunEvidence, no_loan_after: str | None) -> list[tuple[str, ...]
             loan = ("—", "—", "—")
         else:
             kept = exact.get(d.get("period"))                    # the loan schedule itself is stored with two decimals only
-            shown = cover(kept) if kept is not None else NONE if number(d.get("dscr")) is None else f"{d['dscr']:.2f}"
+            shown = cover(kept, asked) if kept is not None else NONE if number(d.get("dscr")) is None else f"{d['dscr']:.2f}"
             loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, money(d.get("senior_balance_keur")))
         rows.append((day(when), money(c.get("revenue_cash_keur")), money(c.get("opex_cash_keur")), money(c.get("cash_tax_keur")), money(c.get("fcf_banks_keur")),
                      *loan, money(c.get("fcf_for_distribution_keur"))))
     return rows
 
 
-def report_content(ev: RunEvidence, credit: Mapping[str, Any]) -> list[tuple[str, list[Any]]]:
-    """The report as plain sections: a paragraph is text, a table is (heads, rows). The document below only sets it in type."""
+def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = False) -> list[tuple[str, list[Any]]]:
+    """The report as plain sections: a paragraph is text, a table is (heads, rows). The document below only sets it in type.
+    ``newest``: no Run of the project is newer. The last Run of the scenario in use can be an older one, or none."""
     run = credit["runs"][0]
     if run["identity"]["history_id"] != ev.history_id or run["identity"]["snapshot_id"] != ev.snapshot_id:
         raise ValueError("COMMITTEE_REPORT_RUN_MISMATCH: the two readings are not of the same run.")
     s, c, rs = run["structure"], run["capacity"], ev.runtime_summary
     su = _section(ev.financing_evidence.get("sources_uses")) if s["state"] == "AVAILABLE" else {}
-    loan = _of(s["commitment"])
+    loan, entered = _of(s["commitment"]), bool(c["explicit_commitments"])
+    asked = None if entered else _of(c["target_dscr"])
     look, unknown = _findings(credit)
     scenario = run["identity"]["scenario"]
     facts = ("What", "Value")
 
     about: list[Any] = [(facts, [
-        ("Project", ev.project_name or NONE), ("Scenario", scenario if scenario != "UNAVAILABLE" else NONE),
+        ("Project, present name", ev.project_name or NONE), ("Scenario", scenario if scenario != "UNAVAILABLE" else NONE),
         ("Run of", f"{day(ev.ran_at)}, {ev.ran_at[11:16]} UTC" if len(ev.ran_at) >= 16 else day(ev.ran_at)),
-        ("This is", "An earlier run. A newer one exists" if ev.state == STATE_HISTORICAL
+        ("This is", "The newest run. Another scenario is in use now" if ev.state == STATE_HISTORICAL and newest
+         else "An earlier run. A newer one exists" if ev.state == STATE_HISTORICAL
          else "The last run" + (". The inputs were changed after it" if ev.state == "STALE" else "")),
         *_methods(ev, c)]), _CHECKS.get(str(run["identity"]["integrity"]), "The main checks of this run could not be read.")]
 
@@ -149,8 +165,8 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any]) -> list[tuple[str
         ("Project IRR", share(rs.get("project_irr"))), ("IRR of all money of the owners", share(rs.get("total_sponsor_xirr"))),
         ("IRR of the share capital alone", share(rs.get("equity_irr"))),
         ("Senior loan, kEUR", money(loan)), ("All that has to be paid, kEUR", money(su.get("total_uses_keur"))),
-        ("Lowest cover (DSCR)", "No senior loan" if loan == 0 else cover(rs.get("min_dscr"))),
-        ("Average cover (DSCR)", "No senior loan" if loan == 0 else cover(rs.get("avg_dscr")))])]
+        ("Lowest cover (DSCR)", "No senior loan" if loan == 0 else cover(rs.get("min_dscr"), asked)),
+        ("Average cover (DSCR)", "No senior loan" if loan == 0 else cover(rs.get("avg_dscr"), asked))])]
 
     if su:
         uses = [("Building costs", "base_project_capex_keur"), ("Interest while building", "capitalized_idc_keur"), ("Fee for the loan not yet drawn", "commitment_fee_keur"),
@@ -170,28 +186,34 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any]) -> list[tuple[str
     if loan == 0:
         lender: list[Any] = ["This run has no senior loan, so there is no debt cover."]
     else:
-        tenor, rate = s["tenor"], s["interest"]
+        tenor, rate, left = s["tenor"], s["interest"], _of(s["maturity"]["balance_at_maturity"])
+        roles = [str(f["role"]).replace("_", " ").capitalize() for f in s["facilities"] or ()]
+        names = [f"{r} {roles[:i + 1].count(r)}" if roles.count(r) > 1 else r for i, r in enumerate(roles)]
         low, high = _shown(rate["annual_rate_min"]), _shown(rate["annual_rate_max"])
         lender = [(facts, [
             ("Loan, kEUR", money(loan)),
-            ("What set the amount", "Amounts entered by the user" if c["explicit_commitments"] else _SET_BY.get(str(_of(c["binding_constraint"])), NONE)),
-            *([] if c["explicit_commitments"] else [("Most the cover allows, kEUR", money(_of(c["dscr_debt_capacity"]))),
+            ("What set the amount", "Amounts entered by the user" if entered else _SET_BY.get(str(_of(c["binding_constraint"])), NONE)),
+            *([] if entered else [("Most the cover allows, kEUR", money(_of(c["dscr_debt_capacity"]))),
                                                     ("Most the share limit allows, kEUR", money(_of(c["gearing_debt_capacity"])))]),
-            ("Share of the project", _shown(s["actual_gearing"])), ("Limit on that share", _shown(s["requested_gearing"])),
-            ("Cover the amount was set for", _shown(c["target_dscr"])), ("Lowest cover over the loan's life (LLCR)", _shown(c["min_llcr"])),
+            ("Share of the project", _shown(s["actual_gearing"])),
+            *([] if entered else [("Limit on that share", _shown(s["requested_gearing"])), ("Cover the lender asks for", _shown(c["target_dscr"]))]),
+            ("Lowest cover over the loan's life (LLCR)", _shown(c["min_llcr"])),
             ("First loan payment", day(_of(tenor["first_debt_service_date"]))), ("Last loan payment", day(_of(tenor["last_debt_service_date"]))),
             ("End of the loan contract", day(_of(tenor["contractual_maturity_date"]))),
-            ("Left to pay at the end of the contract, kEUR", money(_of(s["maturity"]["balance_at_maturity"]))),
+            ("Left to pay at the end of the contract, kEUR", rest(left)),
             ("Interest rate a year", low if low == high else f"{low} to {high}"),
             ("First loan reserve, kEUR", money(_of(s["reserve"]["initial_dsra_funding"])))])]
         if s["facilities"]:
             lender.append((("Loan", "Amount, kEUR", "Drawn, kEUR", "Interest while building, kEUR"),
-                           [(str(f["role"]).replace("_", " ").capitalize(), money(_of(f["commitment"])), money(_of(f["drawn"])), money(_of(f["idc"]))) for f in s["facilities"]]))
+                           [(name, money(_of(f["commitment"])), money(_of(f["drawn"])), money(_of(f["idc"]))) for name, f in zip(names, s["facilities"])]))
         if c["tightest"]:
             lender.append((("Lowest cover: period to", "Cover", "Cash before the loan, kEUR", "Loan payment, kEUR"),
-                           [(day(t["date"]), cover(_of(t["dscr"])), money(_of(t["base_cfads"])), money(_of(t["debt_service"]))) for t in c["tightest"]]))
-        lender.append("Checks of the loan that need a look:" if look else "No check of the loan that this run could make has failed.")
+                           [(day(t["date"]), cover(_of(t["dscr"]), asked), money(_of(t["base_cfads"])), money(_of(t["debt_service"]))) for t in c["tightest"]]))
+        read = str(run["identity"]["integrity"]) in _CHECKS
+        lender.append("Checks of the loan that need a look:" if look else "No check of the loan that this run could make has failed." if read
+                      else "The checks of the loan could not be read in this run.")
         if look:
+            look = [(title, f"{rest(left)} kEUR left", "0") if title == _NAMES["CD-MATURITY"] and number(left) is not None else (title, *cells) for title, *cells in look]
             lender.append((("Check", "This run", "Limit"), look))
         if unknown:
             lender.append("This run cannot tell the following. It is not passed and not failed: " + "; ".join(unknown) + ".")
@@ -202,7 +224,9 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any]) -> list[tuple[str
         ("Shareholder loan payments", money(rs.get("total_shl_service_keur"))), ("Paid out on share capital", money(rs.get("total_distributions_keur")))])]
 
     ended = str(_of(s["tenor"]["contractual_maturity_date"]) or "")[:10]
-    rows = _periods(ev, "" if loan == 0 else ended if ended and _of(s["maturity"]["status"]) == "REPAID" else None)
+    balance = number(_of(s["maturity"]["balance_at_maturity"]))
+    over = _of(s["maturity"]["status"]) == "REPAID" or balance is not None and abs(balance) < 0.01
+    rows = _periods(ev, "" if loan == 0 else ended if ended and over else None, asked)
     plan: list[Any] = [(("Period to", "Revenue", "Costs", "Tax", "Cash before the loan", "Loan payment", "Cover", "Loan left", "Cash for the owners"), rows)] if rows else [
         "This run does not hold its cash by period."]
     if rows:
@@ -219,7 +243,7 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any]) -> list[tuple[str
             ("5. Totals", whole), ("6. Cash by period", plan), ("7. What this report is based on", limits)]
 
 
-def build_committee_report(ev: RunEvidence, credit: Mapping[str, Any]) -> bytes:
+def build_committee_report(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = False) -> bytes:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -252,7 +276,7 @@ def build_committee_report(ev: RunEvidence, credit: Mapping[str, Any]) -> bytes:
                     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         doc.add_paragraph()
 
-    for title, blocks in report_content(ev, credit):
+    for title, blocks in report_content(ev, credit, newest=newest):
         doc.add_heading(title, level=1)
         for block in blocks:
             doc.add_paragraph(block) if isinstance(block, str) else table(*block)

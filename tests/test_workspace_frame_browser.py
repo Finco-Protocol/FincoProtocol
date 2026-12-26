@@ -900,10 +900,17 @@ def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa
         page.wait_for_load_state("networkidle")
         for row in rows:
             fid, box = row["field_id"], field(page, row["field_id"])
-            if fid in tried or box.count() == 0 or box.evaluate("e => e.tagName") == "OUTPUT" or not box.is_enabled():
+            if fid in tried or box.count() == 0 or box.evaluate("e => e.tagName") == "OUTPUT":
+                continue
+            choice = box.get_attribute("type") == "radio"
+            if choice:                                                            # closed for a moment after the save before it
+                page.wait_for_function("() => [...document.querySelectorAll('[data-yield-basis]')].every(e => !e.disabled)")
+            if not box.is_enabled():
                 continue
             old = str(row["value"] if row["value"] is not None else "")
-            if box.evaluate("e => e.tagName") == "SELECT":
+            if choice:                                                            # one of several answers: take one that is not chosen
+                page.locator("[data-yield-basis]:not(:checked):visible").last.check()
+            elif box.evaluate("e => e.tagName") == "SELECT":
                 other = [o for o in box.locator("option").evaluate_all("os => os.map(o => o.value)") if o and o != old]
                 if not other:
                     continue
@@ -922,7 +929,7 @@ def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa
             status(page, "Saved")
     assert not refused and tried, refused
     if sheet == "project_setup":
-        assert {NAME, CAPACITY} <= set(tried)
+        assert {NAME, CAPACITY, "project_setup.technical.yield_loss_basis"} <= set(tried)
 
 
 def test_name_and_capacity_are_saved_with_every_other_change(opened, live_server):  # noqa: F811
