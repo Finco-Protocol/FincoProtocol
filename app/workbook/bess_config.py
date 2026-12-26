@@ -293,6 +293,7 @@ def canonical_json(raw):
 
 
 HOURS_METHOD_CLOSED = "BESS_CALENDAR_V2_RELEASE_CLOSED"
+HOURLY_PLAN_CLOSED = "BESS_HOURLY_PLAN_RELEASE_CLOSED"
 
 
 def require_released_hours(configuration) -> None:
@@ -301,6 +302,9 @@ def require_released_hours(configuration) -> None:
     from domain.bess.calendar_v2 import last_day_included
     if last_day_included(configuration) and not calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED:
         raise ValueError(f"{HOURS_METHOD_CLOSED}: battery hours up to the last day are not available yet.")
+    from domain.bess.hourly_columns import HourlyPoints
+    if isinstance(configuration.points, HourlyPoints) and not calculation_methods.BESS_HOURLY_PLAN_ACTIVATION_ENABLED:
+        raise ValueError(f"{HOURLY_PLAN_CLOSED}: a battery plan with its own values for every hour is not available yet.")
 
 
 def writable_json(raw):

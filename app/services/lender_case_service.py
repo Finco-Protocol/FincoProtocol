@@ -187,6 +187,7 @@ def build_credit_summary(
     proj: Any,
     kpis: dict[str, Any],
     lender_kpis: Optional[dict[str, Any]] = None,
+    result: Any = None,
 ) -> dict[str, Any]:
     """Assemble one-page credit summary from project inputs and KPIs."""
     fin = proj.financing
@@ -205,6 +206,15 @@ def build_credit_summary(
     debt_keur = total_capex * gearing if can_estimate else None
     equity_keur = total_capex * (1.0 - gearing) if can_estimate else None
 
+    status = "ESTIMATE" if can_estimate else "UNAVAILABLE"
+    source = "Current input CAPEX × gearing; executed Run Sources & Uses unavailable"
+    share_pct = gearing * 100.0 if can_estimate else None
+    from app.services.ic_report_service import calculated_capital
+    capital = calculated_capital(result)
+    if capital["debt_keur"] is not None:
+        status, source = "CALCULATED NOW", "Sources and uses of the calculation made for this page; it is not a saved Run"
+        debt_keur, equity_keur, share_pct = capital["debt_keur"], capital["equity_keur"], capital["gearing_pct"]
+
     # Payback: first period where cum_distributions >= equity_invest (approximate)
     payback_years = None
 
@@ -221,9 +231,12 @@ def build_credit_summary(
         "total_capex_keur": total_capex,
         "debt_keur": debt_keur,
         "equity_keur": equity_keur,
-        "gearing_pct": gearing * 100.0 if can_estimate else None,
-        "financing_status": "ESTIMATE" if can_estimate else "UNAVAILABLE",
-        "financing_source": "Current input CAPEX × gearing; executed Run Sources & Uses unavailable",
+        "gearing_pct": share_pct,
+        "total_uses_keur": capital["total_uses_keur"],
+        "junior_keur": capital["junior_keur"],
+        "shareholder_loan_keur": capital["shareholder_loan_keur"],
+        "financing_status": status,
+        "financing_source": source,
         "corporate_tax_rate_pct": tax.corporate_rate * 100.0,
         "senior_tenor_years": getattr(fin, "senior_tenor_years", None),
         # KPIs from base run

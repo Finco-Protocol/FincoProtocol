@@ -141,6 +141,7 @@ class CleanWaterfallView:
     equity_npv: float | None = None
     financial_statements_result: object | None = None  # Phase C3 clean statement authority
     tax_loss_ledger: dict | None = None  # shared annual loss-ledger placement payload
+    sources_and_uses: object | None = None  # the money raised and used in this calculation (``SourcesAndUses``)
     _authority_metadata: dict = field(default_factory=dict)
 
 
@@ -597,7 +598,9 @@ def build_clean_waterfall_view(clean_run) -> CleanWaterfallView:
             f"C2_{lender_coverage.plcr.status.value}: canonical PLCR unavailable."
         )
 
+    from financial_engine.financing.generic_product_policy import build_sources_and_uses
     return CleanWaterfallView(
+        sources_and_uses=build_sources_and_uses(g2c.financing_result),
         tax_loss_ledger=_loss_placement.as_payload() if _loss_placement is not None else None,
         periods=period_views,
         total_revenue_keur=_sum_or_none(op.revenue_keur),

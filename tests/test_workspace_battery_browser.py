@@ -540,3 +540,52 @@ def test_an_empty_hour_never_takes_the_page_down_when_the_years_or_the_tick_chan
     price.fill("111")
     save(page)
     assert stored_years(code) == 4 and contract(code)["configuration"]["dispatch"][20]["sell_price_eur_mwh"] == 111 and errors == []
+
+
+def test_own_prices_for_every_hour_from_a_file(battery, monkeypatch, tmp_path):  # noqa: F811
+    """The file with all hours is taken, changed, read back, saved, run and shown again; a file with a missing hour is not used."""
+    from decimal import Decimal as D
+    from app.workbook import calculation_methods as methods
+    _, page, code = battery
+    assert page.locator("[data-battery-way='every']").count() == 0                       # not offered while it is closed
+    monkeypatch.setattr(methods, "BESS_HOURLY_PLAN_ACTIVATION_ENABLED", True)
+    page.reload()
+    page.locator("[data-battery-way='every']").check()
+    with page.expect_download() as got:
+        page.locator("[data-hours-download]").click()
+    lines = open(got.value.path(), encoding="utf-8", newline="").read().split("\r\n")[:-1]
+    head, rows = lines[0], [line.split(",") for line in lines[1:]]
+    assert len(rows) > 17_000 and rows[0][0].endswith(" 00:00") and {len(r) for r in rows} == {9}
+    for i, row in enumerate(rows):
+        row[5] = str(150 + i % 997 / 4)                                                  # another selling price in every hour
+    broken, whole = tmp_path / "broken.csv", tmp_path / "hours.csv"
+    broken.write_text("\n".join([head, *(",".join(r) for i, r in enumerate(rows) if i != 5)]))
+    whole.write_text("\n".join([head, *(",".join(r) for r in rows)]))
+    page.locator("[data-hours-file]").set_input_files(str(broken))
+    expect(page.locator("[data-hours-problem]")).to_contain_text("05:00 UTC is missing")
+    assert page.locator("[data-hours-use]").count() == 0
+    page.locator("[data-hours-file]").set_input_files(str(whole))
+    expect(page.locator("[data-hours-check]")).to_contain_text(f"{len(rows):,} hours")
+    assert contract(code) is None and not axe_violations(page)
+    page.locator("[data-hours-use]").click()
+    page.wait_for_selector("[data-battery-hours='used']")
+    page.locator("[data-bess-ack]").check()
+    save(page)
+    saved = contract(code)["configuration"]
+    assert saved["dispatch_mode"] == "EXPLICIT_HOURLY" and saved["dispatch"]["hours"] == len(rows) and runs(code) == 0
+    page.reload(); page.wait_for_selector("[data-battery-hours='used']")
+    expect(page.locator("[data-hours-summary]").first).to_contain_text("399")
+    assert not axe_violations(page)
+    if os.environ.get("FINCO_SHOTS"):
+        page.screenshot(path=f"{os.environ['FINCO_SHOTS']}/battery-every-hour.png", full_page=True)
+    press_run(page); confirm(page)
+    audit = workspace(code).last_runtime_summary["bess_operating_audit"]
+    assert sum(r["hours"] for r in audit) == len(rows)
+    assert sum(D(r["gross_sale_revenue_keur"]) for r in audit) == sum(D(r[2]) * D(r[5]) for r in rows) / 1000
+    # back to one day that repeats: shown for editing first, stored only by Save
+    page.goto(page.url.split("#")[0] + "#inputs/technical")
+    page.locator("[data-hours-back]").click()
+    expect(page.locator("[data-bess-cell='0:sell_price_eur_mwh']")).to_have_value("150")
+    save(page)
+    assert contract(code)["configuration"]["dispatch_mode"] == "FIXED_DAILY_PLAN" and len(contract(code)["configuration"]["dispatch"]) == 24
+    assert runs(code) == 1

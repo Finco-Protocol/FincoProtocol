@@ -1,6 +1,6 @@
 // B1d: the Battery page of the new workspace. It edits the draft of the existing battery document (one writer, one version check).
 // Duration and energy returned are shown from the entered values; the proposed hours reach the draft only when the user accepts them.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { amount, type BatteryNumbers, dec, fractionOf, hourName, hoursOf, percentOf, type PlanRow, product, proposePlan, readDay, sameAllDay } from "./batteryPlan";
 
 type Battery = Record<string, string>;
@@ -62,11 +62,13 @@ function DayTable({ rows }: { rows: readonly PlanRow[] }) {
   </table></div>;
 }
 
-export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, onOpenProposal }: { draft: BatteryDraft; edit: Edit; disabled: boolean; hourly: string | null; years: number; paste: React.ReactNode;
+export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, everyHour: everyHourEditor, onOpenProposal }: { draft: BatteryDraft; edit: Edit; disabled: boolean; hourly: string | null; years: number; paste: React.ReactNode;
+  /** The editor of a plan with its own values for every hour; null while that is not available. */
+  everyHour: React.ReactNode;
   /** True while prices or cycles are typed and the hours for them are not accepted yet. */
   onOpenProposal: (open: boolean) => void }) {
   const b = draft.battery, rows = draft.rows;
-  const [way, setWay] = useState<"price" | "hours">("price");
+  const [way, setWay] = useState<"price" | "hours" | "every">(hourly && everyHourEditor ? "every" : "price");
   const first = (key: string, none: number) => { const h = rows.findIndex((r) => num(r[key]) > 0); return h < 0 ? none : h; };
   const [ask, setAsk] = useState<{ cycles: string; buy: string; sell: string; chargeFrom: number; sellFrom: number } | null>(null);
   const [note, setNote] = useState("");
@@ -74,6 +76,9 @@ export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, onO
   useEffect(() => { onOpenProposal(proposing); }, [proposing, onOpenProposal]);
 
   const day = useMemo(() => (hourly ? null : readDay(b as unknown as BatteryNumbers, rows, years)), [b, rows, years, hourly]);
+  // Back from the hours of a file: the day that repeats now is shown for editing.
+  const wasHourly = useRef(hourly !== null);
+  useEffect(() => { if (wasHourly.current && hourly === null) setWay("hours"); wasHourly.current = hourly !== null; }, [hourly]);
   const usable = num(b.usable_energy_mwh);
   const now = ask ?? {
     cycles: day && usable > 0 ? String(Number((day.boughtMwh * num(b.charge_efficiency) / usable).toFixed(3))) : "",
@@ -118,12 +123,13 @@ export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, onO
 
     <section className="wsf-panel" aria-label="Trading">
       <h2>Trading</h2>
-      {hourly ? <p data-battery-hourly="true">This battery uses its own imported plan with a price for every hour ({hourly}). It is kept exactly as it was imported and cannot be changed here.</p> : <>
-        <fieldset className="wsf-choice" disabled={disabled}><legend>How do you want to enter trading?</legend>
+      {hourly && !everyHourEditor ? <p data-battery-hourly="true">This battery uses its own imported plan with a price for every hour ({hourly}). It is kept exactly as it was imported and cannot be changed here.</p> : <>
+        {!hourly && <fieldset className="wsf-choice" disabled={disabled}><legend>How do you want to enter trading?</legend>
           <label><input type="radio" name="battery-way" checked={way === "price"} data-battery-way="price" onChange={() => setWay("price")} /><span><strong>One buy and one sell price</strong> FINCO proposes the hours. You check and accept.</span></label>
           <label><input type="radio" name="battery-way" checked={way === "hours"} data-battery-way="hours" onChange={() => { setWay("hours"); setAsk(null); }} /><span><strong>24 own hours</strong> Your hours and prices, the same every day.</span></label>
-        </fieldset>
-        {way === "price" ? <>
+          {everyHourEditor && <label><input type="radio" name="battery-way" checked={way === "every"} data-battery-way="every" onChange={() => { setWay("every"); setAsk(null); }} /><span><strong>Own prices for every hour</strong> A file with every hour of all years.</span></label>}
+        </fieldset>}
+        {hourly || way === "every" ? everyHourEditor : way === "price" ? <>
           <div className="wsf-fields">
             {([["cycles", "Full cycles a day", ""], ["buy", "Buy at", "€/MWh"], ["sell", "Sell at", "€/MWh"]] as const).map(([key, label, unit]) =>
               <Box key={key} label={label} unit={unit} name={`ask:${key}`} value={now[key]} disabled={disabled} onChange={(v) => asked({ [key]: v.replace(",", ".") })} />)}
@@ -151,12 +157,12 @@ export function BatteryInputs({ draft, edit, disabled, hourly, years, paste, onO
           {paste}
         </>}
         {note && <p className="wsf-ok" role="status" data-battery-note="true">{note}</p>}
-        <h3>The day FINCO will use</h3>
+        {!hourly && <><h3>The day FINCO will use</h3>
         {day ? <><p>Every day: buys {amount(day.boughtMwh)} MWh and sells {amount(day.soldMwh)} MWh. Prices: {sameAllDay(rows, "buy_price_eur_mwh") !== null && sameAllDay(rows, "sell_price_eur_mwh") !== null
           ? `buys at ${rows[0].buy_price_eur_mwh}, sells at ${rows[0].sell_price_eur_mwh} €/MWh.` : "different by hour."}</p>
           <DayBars rows={rows} stored={day.hours.map((h) => h.stored)} />
           {day.problems.slice(0, 4).map((p) => <p className="wsf-alert" key={p} data-battery-problem="true">{p}</p>)}</>
-          : <p className="wsf-alert" data-battery-problem="true">Fill in every number of the battery and of the 24 hours. An empty box is not zero.</p>}
+          : <p className="wsf-alert" data-battery-problem="true">Fill in every number of the battery and of the 24 hours. An empty box is not zero.</p>}</>}
       </>}
     </section>
 

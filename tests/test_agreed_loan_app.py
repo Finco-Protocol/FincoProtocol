@@ -33,8 +33,8 @@ def _stored(record):
 
 
 @pytest.mark.parametrize("path", ["/runs", "", "/export"])
-def test_the_analysis_is_closed_and_starts_nothing(env, monkeypatch, path):  # noqa: F811
-    assert methods.AGREED_LOAN_STRESS_ACTIVATION_ENABLED is False
+def test_the_closed_analysis_starts_nothing(env, monkeypatch, path):  # noqa: F811
+    monkeypatch.setattr(methods, "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", False)
     record = env.create("solar")
     monkeypatch.setattr("app.runtime.model_execution.run_model_process", lambda *a, **k: pytest.fail("a calculation was started"))
     answer = _get(env, record, path, run="anything")

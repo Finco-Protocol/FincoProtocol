@@ -1745,6 +1745,8 @@ class ProjectInputs:
     development_economics: "DevelopmentEconomicsInput | None" = None
     # Days until revenue is collected and operating cost is paid. None = in the period itself (every existing project).
     payment_days: "PaymentDays | None" = None
+    # Method for cash kept for later payments and for the dates of the returns. None = the present method (every existing project).
+    return_method: str | None = None
     # Tax rules typed by the user for each year. None = the project's own single rate and limits (every existing project).
     tax_rules: "TaxRules | None" = None
 
@@ -1905,6 +1907,8 @@ def hash_inputs_for_cache(inputs: "ProjectInputs") -> tuple:
     # Later methods: a key only when the project asks for them, so every other key is unchanged.
     if inputs.payment_days is not None:
         legacy_key = legacy_key + (("PAYMENT_DAYS", inputs.payment_days.collect, inputs.payment_days.pay),)
+    if inputs.return_method is not None:
+        legacy_key = legacy_key + (("RETURN_METHOD", inputs.return_method),)
     if inputs.tax_rules is not None:
         legacy_key = legacy_key + (("TAX_RULES", inputs.tax_rules),)
     if inputs.financing.senior_sculpting_config.cover_by_income is not None:

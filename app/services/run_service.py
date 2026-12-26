@@ -30,6 +30,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
+from app.services.run_stage_timing import mark as _stage_mark
 from app.utils.script_json import dumps_for_script as _dumps_for_script
 
 
@@ -98,7 +99,6 @@ async def execute_run_route(
     tenor_years = form.get("tenor_years", "")
 
     # ── 2. Snapshot + project/workspace resolution ───────────────────────
-    from app.services.run_stage_timing import mark as _stage_mark
     snapshot = deps.collect_form_snapshot(form)
     # FINCO53G: a Storage form is refused before the legacy helper resolves (and would write) a project.
     from app.workbook.bess_config import legacy_form_refusal
@@ -411,7 +411,7 @@ async def _execute_user_created_path(
         # equity_irr_method, frozen DS schedule, tax params) is preserved.
         # Snapshot scalar values are applied on top via _resolve_user_inputs.
         _seed_base_uc = (
-            _get_seed_base_inputs(runtime_seed, capacity_mw=capacity_mw)
+            _get_seed_base_inputs(runtime_seed, capacity_mw=(runtime_snapshot or {}).get("capacity_mw"))
             if runtime_seed in _TEMPLATE_SEEDED_PROJECT_KEYS else None
         )
         if _seed_base_uc is not None and runtime_snapshot is not None:

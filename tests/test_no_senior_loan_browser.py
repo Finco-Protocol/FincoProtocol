@@ -42,7 +42,8 @@ def test_the_owners_pay_alone(opened, monkeypatch, width):  # noqa: F811
     shot(page, f"owners-alone-{width}")
 
 
-def test_closed_shows_no_question(opened):  # noqa: F811
+def test_closed_shows_no_question(opened, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "NO_SENIOR_LOAN_ACTIVATION_ENABLED", False)
     _context, page, _record = opened()
     funding(page)
     expect(page.locator("[data-senior-loan]")).to_have_count(0)

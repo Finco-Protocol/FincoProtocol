@@ -9,7 +9,9 @@ import { useFramed } from "../frame/layout";
 import { BatteryFunding } from "../frame/BatteryFunding";
 import { BatteryDates, useTypedDates } from "../frame/BatteryDates";
 import type { PlanWindow } from "../frame/batteryNewDates";
+import { BatteryHours } from "../frame/BatteryHours";
 import { BatteryInputs } from "../frame/BatteryInputs";
+import { HOUR_COLUMNS, hoursBetween, isPacked, type PackedHours, unpackHours } from "../frame/hourlyPlan";
 import { yearsBetween } from "../frame/batteryPlan";
 import type { PageId } from "../frame/pages";
 import { PlainText } from "../frame/PlainText";
@@ -48,17 +50,33 @@ const RUN_COLUMNS: Array<[string, string]> = [
 ];
 
 type Draft = { battery: Record<string, string>; rows: Array<Record<string, string>>; rowMeta: Array<Record<string, unknown>>; variableOm: string; sourceRef: string;
+  /** Every hour of the plan has its own values: they are kept as they are. null: one day that repeats, which is in ``rows``. */
+  hours: BessContract["configuration"]["dispatch"] | null;
   /** New workspace: the plan for operating dates that are typed and not saved. */
   window?: PlanWindow | null };
 
 function toDraft(contract: BessContract): Draft {
   const battery = Object.fromEntries(Object.entries(contract.configuration.battery).map(([k, v]) => [k, String(v)]));
-  const dispatch = contract.configuration.dispatch ?? [];
+  const saved = contract.configuration.dispatch ?? [], daily = contract.configuration.dispatch_mode === "FIXED_DAILY_PLAN";
+  const dispatch = daily && Array.isArray(saved) ? saved : [];
   return {
-    battery, variableOm: String(contract.variable_om_eur_per_dc_mwh), sourceRef: contract.configuration.source_ref,
+    hours: daily ? null : saved, battery, variableOm: String(contract.variable_om_eur_per_dc_mwh), sourceRef: contract.configuration.source_ref,
     rows: dispatch.map((row) => Object.fromEntries(DISPATCH_COLUMNS.map(([key]) => [key, String(row[key])]))),
     rowMeta: dispatch.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !DISPATCH_COLUMNS.some(([c]) => c === key)))),
   };
+}
+
+/** The day of the plan once for each day: what the file with all hours starts from. */
+function repeated(draft: Draft, hours: number): string[][] {
+  const day = draft.rows.map((row, i) => [...HOUR_COLUMNS.map((key) => row[key]), draft.rowMeta[i]?.available === false ? "0" : "1"]);
+  return Array.from({ length: hours }, (_, i) => day[i % 24]);
+}
+
+/** One day that repeats, with the numbers of the first day of the present hours. The user sees them and changes them before Save. */
+function firstDay(draft: Draft): Draft {
+  const day = unpackHours(draft.hours as PackedHours, 0, 24);
+  return { ...draft, hours: null, rows: day.map((row) => Object.fromEntries(HOUR_COLUMNS.map((key, i) => [key, row[i]]))),
+    rowMeta: day.map((row, hour) => ({ utc_hour: hour, available: row[7] === "1", source_ref: draft.sourceRef.trim() || "Own hours" })) };
 }
 
 function isSameIdentity(a: BessProjection, b: BessProjection): boolean {
@@ -94,7 +112,7 @@ function readDraft(base: BessContract, draft: Draft): { contract: BessContract }
     battery[key] = v;
   }
   for (const key of ["initial_energy_mwh", "terminal_energy_mwh"]) battery[key] = base.configuration.battery[key] ?? 0;
-  const dispatch = (base.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN" ? (base.configuration.dispatch ?? []) : draft.rows.map((row, i) => {
+  const dispatch = draft.hours !== null ? draft.hours : draft.rows.map((row, i) => {
     const out: Record<string, string | number | boolean> = { ...(draft.rowMeta[i] as Record<string, string | number | boolean>) };
     for (const [key, label] of DISPATCH_COLUMNS) {
       const v = num(row[key] ?? "");
@@ -108,7 +126,8 @@ function readDraft(base: BessContract, draft: Draft): { contract: BessContract }
   if (!draft.sourceRef.trim()) return { error: "Source reference: describe where the plan comes from (required)." };
   const { window } = draft;
   return { contract: { ...base, variable_om_eur_per_dc_mwh: variable,
-    configuration: { ...base.configuration, ...(window ? { start: window.start, end: window.end, ...(window.settlement_policy ? { settlement_policy: window.settlement_policy } : {}) } : {}), source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery }, dispatch } } };
+    configuration: { ...base.configuration, ...(window ? { start: window.start, end: window.end, ...(window.settlement_policy ? { settlement_policy: window.settlement_policy } : {}) } : {}), source_ref: draft.sourceRef.trim(), battery: { ...base.configuration.battery, ...battery },
+      dispatch_mode: draft.hours !== null ? "EXPLICIT_HOURLY" : "FIXED_DAILY_PLAN", dispatch } } };
 }
 
 /** Parse an Excel/CSV paste: 24 lines x 7 columns in the table's column order (an optional header line is ignored). */
@@ -232,7 +251,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
     const left = window ? null : fromDraft(base, next);
     setDirty(!(left && "contract" in left && sameContract(left.contract, base)));
   }, []);
-  const hourly = (data?.contract.configuration.dispatch_mode ?? "") !== "FIXED_DAILY_PLAN";
+  const hourly = (draft?.hours ?? null) !== null;
   // The identity the draft was started from versus the newest server state: any difference (a competing edit, another editor, a
   // scenario switch) means this draft's tokens are no longer authoritative.
   const moved = !!data && !!latest && (latest.identity.composite_hash !== data.identity.composite_hash
@@ -404,7 +423,7 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
   </details>;
 
   if (framed) {
-    const inputsOff = readOnly || busy || locked || moved;
+    const inputsOff = readOnly || busy || locked || moved, dated = draft.window ?? data.contract.configuration;
     const dates = (onProject: boolean) => follows && <BatteryDates project={project} contractKey={data.identity.contract_sha256 ?? "none"} typed={typedDates} window={draft.window ?? null}
       batteryLife={num(draft.battery.useful_life_years ?? "") ?? 0} disabled={inputsOff} onProject={onProject} onAccept={takeWindow} onOpen={setDatesOpen} />;
     return <div id="wf-inputs-bess" tabIndex={-1} data-bess-panel="true">
@@ -418,8 +437,10 @@ export default function BessWorkspace({ project, reloadKey, onSaved, onAvailable
             <button type="button" className="fm-btn" data-bess-unlock="true" disabled={busy} onClick={unlockForRetry}>Change and save again</button>{" "}</>}
           <button type="button" className="fm-btn" data-bess-discard="true" onClick={discard}>Use the saved values</button></div>}
         <BatteryInputs key={`${resets}|${project}|${data.identity.scenario_id}|${data.identity.contract_sha256}`} draft={draft as never} edit={(apply) => edit(apply as unknown as (d: Draft) => Draft)} disabled={inputsOff}
-          hourly={hourly ? `${(data.contract.configuration.dispatch ?? []).length} hours` : null}
-          years={yearsBetween((draft.window ?? data.contract.configuration).start, (draft.window ?? data.contract.configuration).end)} paste={pasteBox} onOpenProposal={setProposing} />
+          hourly={hourly ? `${isPacked(draft.hours) ? draft.hours.hours : (draft.hours as unknown[]).length} hours` : null}
+          everyHour={data.limits.hourly_plan && (!hourly || isPacked(draft.hours)) ? <BatteryHours plan={isPacked(draft.hours) ? draft.hours : null} start={dated.start} end={dated.end} disabled={inputsOff}
+            maxBytes={data.limits.max_contract_bytes} present={() => repeated(draft, hoursBetween(dated.start, dated.end))} onUse={(hours) => edit((d) => ({ ...d, hours }))} onBack={() => edit(firstDay)} /> : null}
+          years={yearsBetween(dated.start, dated.end)} paste={pasteBox} onOpenProposal={setProposing} />
         {data.starting_values && !readOnly && <label className="wsf-tick"><input type="checkbox" checked={ack} data-bess-ack="true"
           onChange={(e) => { setAck(e.target.checked); if (!e.target.checked) takeWindow(null); /* not taken: nor are the dates accepted for it */ }} /> I checked these hours and prices. Every day uses this plan.</label>}
         {status && status.tone !== "ok" && <div className="wsf-alert" role="alert" data-bess-status={status.tone}><PlainText message={status.text} /></div>}

@@ -84,6 +84,8 @@ _RULES = (
      "Remove the rules by year on the Tax page, or return the other choice (payment days, cover, shareholder loan interest, interest limit) to the usual one, then Run again."),
     ("TAX_RULES_", "FAIL_CLOSED_REFUSAL", _TAX, "No loan and tax that agree with these rules were found. The model does not show an approximate result.",
      "Review the rules by year on the Tax page, then Run again."),
+    ("RETURN_METHOD_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "The project keeps cash for later payments and puts its returns on payment dates, and that is not available now.",
+     "On the construction plan go back to the earlier method, save, and run again."),
     ("PAYMENT_DAYS_CLOSED", "FAIL_CLOSED_REFUSAL", _DEBT, "The project has days until revenue is collected and costs are paid, and that is not available now.",
      "Set both to 0 on the construction plan, then Run again."),
     ("PAYMENT_DAYS_CASH_SHORT", "FAIL_CLOSED_REFUSAL", _DEBT,

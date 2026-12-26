@@ -202,6 +202,7 @@ async def react_bess(request: Request, project: str):
     except Exception:  # noqa: BLE001 - fail closed: never present an unvalidated document as the saved one
         return _json({"ok": False, "code": "BESS_CONTRACT_UNAVAILABLE",
                       "message": "The Storage contract could not be read. Reload to refresh."}, 503)
+    from app.workbook import calculation_methods as methods
     readonly = (_is_protected(record) or owner != user.user_id
                 or not bess_config.storage_creator_provenance(record))   # FINCO53G D6: dedicated Create only
     return _json({
@@ -211,7 +212,7 @@ async def react_bess(request: Request, project: str):
         "starting_values": not raw,
         "supported_scope": list(SUPPORTED_SCOPE),
         "unsupported": [{"code": c, "label": label} for c, label in UNSUPPORTED_SCOPE],
-        "limits": LIMITS,
+        "limits": {**LIMITS, **({"hourly_plan": True} if methods.BESS_HOURLY_PLAN_ACTIVATION_ENABLED else {})},
         "evidence": _evidence(ws, raw, composite_hash=tokens["content_hash"]),
         "identity": {"project": record.project_code, "scenario_id": getattr(ws, "active_scenario_id", None) or None,
                      "composite_hash": tokens["content_hash"], "contract_sha256": _contract_sha(raw)},
@@ -264,7 +265,7 @@ def _typed_dates(params) -> dict[str, str]:
     from app.workbook import exact_dates
     choice = (params.get("calendar") or "").strip()
     if choice:
-        if choice != exact_dates.EXACT_DATES_VERSION or not exact_dates.released():
+        if choice != exact_dates.EXACT_DATES_VERSION or not (exact_dates.released() and exact_dates.covers("storage")):
             raise ValueError("Exact operating dates are not available for this project.")
         out[exact_dates.SNAPSHOT_KEY] = choice
     return out
@@ -290,7 +291,7 @@ async def react_bess_plan_dates(request: Request, project: str):
     from app.workbook import exact_dates
     from domain.bess.calendar_v2 import SETTLE_THROUGH_PERIOD_END_DAY, operating_end, operating_windows, policy_of
     from domain.bess.contracts import DispatchMode
-    from finco_core.inputs.bess_native import parse_native_contract
+    from finco_core.inputs.bess_calendar import parse_native_contract
 
     snapshot, raw = dict(ws.draft_snapshot or {}), _effective_raw(ws, owner)
     try:

@@ -30,7 +30,11 @@ def for_new_projects() -> bool:
 
 
 def covers(project_type: Any) -> bool:
-    return str(project_type or "").strip().lower() in _TYPES
+    kind = str(project_type or "").strip().lower().replace("_", " ")
+    if kind == "storage":      # a battery on exact dates also needs the hours of its last day, which are released on their own
+        from app.workbook import calculation_methods
+        return calculation_methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED is True
+    return kind in _TYPES
 
 
 def uses(snapshot: Mapping[str, Any] | None) -> bool:

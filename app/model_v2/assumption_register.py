@@ -1087,6 +1087,8 @@ def _collect_financing(inputs, sec) -> None:
     sculpting = fin.senior_sculpting_config
     if inputs.payment_days is not None:
         add("payment_days", "Days Until Revenue Is Collected / Cost Is Paid", [inputs.payment_days.collect, inputs.payment_days.pay], "days")
+    if inputs.return_method is not None:
+        add("return_method", "Cash Kept For Later Payments / Dates Of The Returns", inputs.return_method, "n/a")
     if inputs.tax_rules is not None:
         from finco_core.inputs.tax_rules import tax_rules_to_dict
         rules = tax_rules_to_dict(inputs.tax_rules)

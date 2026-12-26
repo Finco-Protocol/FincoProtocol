@@ -47,8 +47,11 @@
         <div>
           <div class="rp-kv-group-title">Debt Sizing</div>
           {% for label, val, unit in [
+            ('Total project uses', es['total_uses_keur'], 'kEUR'),
             ('Senior Debt',  es['debt_keur'],          'kEUR'),
-            ('Gearing',      es['gearing_pct'],        '%'),
+            ('Other loans', es['junior_keur'], 'kEUR'),
+            ('Shareholder loan', es['shareholder_loan_keur'], 'kEUR'),
+            ('Senior debt / total uses', es['gearing_pct'],        '%'),
             ('Tenor',        es['senior_tenor_years'], 'yrs'),
             ('Total CAPEX',  es['total_capex_keur'],   'kEUR'),
             ('Equity',       es['equity_keur'],        'kEUR'),
@@ -74,18 +77,18 @@
 
       {# DSCR/LLCR headline chips #}
       <div class="cv-summary-chips" style="margin-bottom:0.75rem;">
-        <span class="cv-chip cv-chip--{{ 'ok' if es['min_dscr'] and es['min_dscr'] >= 1.15 else ('warn' if es['min_dscr'] and es['min_dscr'] >= 1.05 else 'breach') }}">
-          Min DSCR {{ "%.4f"|format(es['min_dscr']) }}x
+        <span class="cv-chip cv-chip--{{ 'ok' if es['min_dscr'] and es['min_dscr'] >= 1.15 else ('warn' if es['min_dscr'] and es['min_dscr'] >= 1.05 else ('breach' if es['min_dscr'] is not none else 'na')) }}">
+          Min DSCR {{ "%.4fx"|format(es['min_dscr']) if es['min_dscr'] is not none else 'not available' }}
         </span>
-        <span class="cv-chip cv-chip--ok">
-          Avg DSCR {{ "%.4f"|format(es['avg_dscr']) }}x
+        <span class="cv-chip cv-chip--{{ 'ok' if es['avg_dscr'] is not none else 'na' }}">
+          Avg DSCR {{ "%.4fx"|format(es['avg_dscr']) if es['avg_dscr'] is not none else 'not available' }}
         </span>
-        <span class="cv-chip cv-chip--ok">
-          Min LLCR {{ "%.4f"|format(es['min_llcr']) }}x
+        <span class="cv-chip cv-chip--{{ 'ok' if es['min_llcr'] is not none else 'na' }}">
+          Min LLCR {{ "%.4fx"|format(es['min_llcr']) if es['min_llcr'] is not none else 'not available' }}
         </span>
         {% if es['min_plcr'] and es['min_plcr'] > 0 %}
         <span class="cv-chip cv-chip--ok">
-          Min PLCR {{ "%.4f"|format(es['min_plcr']) }}x
+          Min PLCR {{ "%.4fx"|format(es['min_plcr']) if es['min_plcr'] is not none else 'not available' }}
         </span>
         {% endif %}
       </div>
@@ -104,7 +107,7 @@
           <div class="rp-kpi-trow {% if label == 'Breach Periods' and val > 0 %}rp-kpi-trow--breach{% endif %}">
             <span class="rp-kpi-tlabel">{{ label }}</span>
             <span class="rp-kpi-tval">
-              {% if fmt == 'keur' %}{{ "{:,.0f} kEUR"|format(val) if val is not none else '—' }}
+              {% if fmt == 'keur' %}{{ "{:,.0f} kEUR".format(val) if val is not none else '—' }}
               {% elif fmt == 'x' %}{{ "%.4fx"|format(val) if val is not none else '—' }}
               {% else %}{{ val if val is not none else '—' }}{% endif %}
             </span>
@@ -149,21 +152,21 @@
                   <td>{{ p['period'] }}</td>
                   <td>{{ p['date'][:7] if p['date'] else '—' }}</td>
                   <td class="cv-cell-num {% if p['dscr'] and p['dscr'] < th['lockup'] %}cv-cell--breach{% endif %}">
-                    {{ "%.4f"|format(p['dscr']) if p['dscr'] is not none else '—' }}x
+                    {{ "%.4fx"|format(p['dscr']) if p['dscr'] is not none else '—' }}
                   </td>
                   <td class="cv-cell-num">
                     {{ "%.4f"|format(p['llcr']) if p['llcr'] is not none else '—' }}
                     {%- if p['llcr'] is not none %}x{% endif %}
                   </td>
-                  <td class="cv-cell-num">{{ "{:,.1f}".format(p['senior_balance_keur']) }}</td>
+                  <td class="cv-cell-num">{{ "{:,.1f}".format(p['senior_balance_keur']) if p['senior_balance_keur'] is not none else '—' }}</td>
                   <td class="cv-cell-center">
                     {% if p['lockup'] %}<span class="cv-lockup-badge">LOCKED</span>{% else %}—{% endif %}
                   </td>
                   <td class="cv-cell-num">
-                    {% if p['distribution_keur'] > 0 %}{{ "{:,.1f}".format(p['distribution_keur']) }}{% else %}—{% endif %}
+                    {% if p['distribution_keur'] and p['distribution_keur'] > 0 %}{{ "{:,.1f}".format(p['distribution_keur']) }}{% else %}—{% endif %}
                   </td>
                   <td class="cv-cell-num">
-                    {% if p['cash_sweep_keur'] > 0 %}{{ "{:,.1f}".format(p['cash_sweep_keur']) }}{% else %}—{% endif %}
+                    {% if p['cash_sweep_keur'] and p['cash_sweep_keur'] > 0 %}{{ "{:,.1f}".format(p['cash_sweep_keur']) }}{% else %}—{% endif %}
                   </td>
                   <td class="cv-cell-center">
                     <span class="cv-rag-badge cv-rag-badge--{{ p['rag'] }}">
@@ -235,8 +238,8 @@
                 <tr>
                   <td>{{ p['period'] }}</td>
                   <td>{{ p['date'][:7] if p['date'] else '—' }}</td>
-                  <td class="cv-cell-num">{{ "%.4f"|format(p['dscr']) if p['dscr'] is not none else '—' }}x</td>
-                  <td class="cv-cell-num">{{ "{:,.1f}".format(p['cash_sweep_keur']) }}</td>
+                  <td class="cv-cell-num">{{ "%.4fx"|format(p['dscr']) if p['dscr'] is not none else '—' }}</td>
+                  <td class="cv-cell-num">{{ "{:,.1f}".format(p['cash_sweep_keur']) if p['cash_sweep_keur'] is not none else '—' }}</td>
                 </tr>
               {% endfor %}
             </tbody>

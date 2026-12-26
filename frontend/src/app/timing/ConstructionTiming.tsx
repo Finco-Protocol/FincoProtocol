@@ -16,7 +16,8 @@ interface Plan {
 interface Span { first_day: string; last_day: string }
 interface ExactDates { used: boolean; present: Span; exact: Span; present_last_construction_day: string; exact_last_construction_day: string; cell: { field_id: string; value: string } }
 interface PaymentDays { available: boolean; collect: number; pay: number; max: number; field_id: string; saved: string }
-interface Payload { ok: true; payment_days?: PaymentDays; exact_dates?: ExactDates; project: { code: string; protected_reference: boolean }; saved: Saved; limits: { min_months: number; max_months: number }; plan: Plan | null; basis: string }
+interface ReturnMethod { available: boolean; used: boolean; keeps_cash: boolean; field_id: string; value: string; saved: string }
+interface Payload { ok: true; payment_days?: PaymentDays; return_method?: ReturnMethod; exact_dates?: ExactDates; project: { code: string; protected_reference: boolean }; saved: Saved; limits: { min_months: number; max_months: number }; plan: Plan | null; basis: string }
 type Failure = { code: string; message?: string };
 
 async function load(project: string, query: Record<string, string>): Promise<Payload | Failure> {
@@ -54,7 +55,23 @@ function DaysUntilPaid({ days, disabled, staged, onUse }: { days: PaymentDays; d
   </div>;
 }
 
-export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false, exactStaged = false, daysStaged }: {
+function LaterPayments({ method, disabled, staged, onUse }: { method: ReturnMethod; disabled: boolean; staged?: string; onUse: (value: string) => void }) {
+  const used = staged === undefined ? method.used : staged !== "";
+  return <div data-return-method={method.available ? (used ? "used" : "offered") : "closed"}>
+    <h4>Later payments and the dates of the returns</h4>
+    {!method.available && <p className="rx-note" role="status">This choice is not available now. Go back to the earlier method to run this project.</p>}
+    <ul className="rx-note">
+      {method.keeps_cash && <li>Cash is kept for tax and costs that are paid later. The owners are paid from the rest.</li>}
+      <li>The project, equity and sponsor IRR use the same payment dates. Building costs count on the dates of the construction plan.</li>
+      <li>The project IRR changes. {method.keeps_cash ? "The equity and sponsor IRR change when cash has to be kept." : "The equity and sponsor IRR do not change."} Earlier runs stay as they are.</li>
+    </ul>
+    <div className="rcm-controls-actions"><button type="button" className="rx-button rx-button-secondary" data-method-use={used ? "earlier" : "later"} disabled={disabled || (!used && !method.available)} onClick={() => onUse(used ? "" : method.value)}>{used ? "Go back to the earlier method" : "Use this method"}</button>
+      {used && staged === undefined && <span role="status">This project uses it.</span>}
+      {staged !== undefined && <span role="status" data-method-staged="true">Chosen but not saved yet.</span>}</div>
+  </div>;
+}
+
+export function ConstructionTiming({ project, protectedReference, reloadKey, onSaveCells, onSaved, onStage, staged = false, exactStaged = false, daysStaged, methodStaged }: {
   project: string; protectedReference: boolean; reloadKey: number;
   onSaveCells?: (cells: Array<{ field_id: string; value: string }>) => Promise<GridSaveOutcome>; onSaved: () => void;
   /** New workspace: the planned dates join the other unsaved changes instead of being saved here. */
@@ -62,7 +79,7 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
   staged?: boolean;
   exactStaged?: boolean;
   /** The days among the unsaved changes, if any. */
-  daysStaged?: string;
+  daysStaged?: string; methodStaged?: string;
 }) {
   const [base, setBase] = useState<Payload | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -152,6 +169,7 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
 
   const exact = base.exact_dates;
   const days = base.payment_days;
+  const method = base.return_method;
   return (
     <section className="rx-card rcm-analysis" data-timing="ready" aria-label="Construction timing">
       <h3>Construction timing</h3>
@@ -221,6 +239,8 @@ export function ConstructionTiming({ project, protectedReference, reloadKey, onS
           </div>}
           {days && <DaysUntilPaid key={daysStaged ?? `${days.collect}/${days.pay}`} days={days} disabled={saving} staged={daysStaged} onUse={(value) => void saveCells([{ field_id: days.field_id, value, saved: days.saved || "0/0" }],
             "Days saved. Your results are now out of date until you run the model.", "The days were not saved. Nothing was changed.")} />}
+          {method && <LaterPayments method={method} disabled={saving} staged={methodStaged} onUse={(value) => void saveCells([{ field_id: method.field_id, value, saved: method.saved }],
+            "Saved. Your results are now out of date until you run the model.", "The choice was not saved. Nothing was changed.")} />}
           {outcome && <p className={`rx-status ${outcome.tone === "ok" ? "rx-status-saved" : "rx-status-error"}`} role="status" data-timing-outcome={outcome.tone}>{outcome.text}</p>}
         </>
       )}

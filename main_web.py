@@ -5678,7 +5678,7 @@ async def scenario_credit_summary_endpoint(
             lc = await _run_model_thread(run_lender_case, proj, adjustments)
             lender_kpis = lc["kpis"]
 
-        cs = build_credit_summary(proj, base_kpis, lender_kpis)
+        cs = build_credit_summary(proj, base_kpis, lender_kpis, result=base_execution.result)
     except _ModelBusy:  # P0-A: BUSY is not a calculation error; the 429 handler answers
         raise
     except Exception as exc:
