@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 import pytest
@@ -386,8 +387,37 @@ def test_finance_keeps_its_acceptance_and_builds_the_unchanged_image_with_a_veri
 _STALE_ON_MAIN = {"requirements-ci-tests.txt"}
 
 
+_RUNTIME = "docs/ci_v3/phase4/runtime/"
+
+
+def _approved_inputs(historical: bytes, successor: bytes) -> dict:
+    """The first record with the changes its successor names. The first record is never edited; each change must start from its digest."""
+    recorded, later = json.loads(historical), json.loads(successor)
+    assert set(later) == {"version", "source_commit", "purpose", "succeeds", "changes"} and re.fullmatch("[0-9a-f]{40}", later["source_commit"])
+    assert later["version"] == 2 and later["succeeds"] == {"path": _RUNTIME + "inputs.json", "sha256": hashlib.sha256(historical).hexdigest()}
+    changed = [c["path"] for c in later["changes"]]
+    assert len(changed) == len(set(changed)) and set(changed) == {"frontend/package.json", "frontend/package-lock.json", "requirements.txt"}
+    for c in later["changes"]:
+        assert c["reason"].strip() and recorded[c["path"]] == c["from_sha256"] != c["to_sha256"], c["path"]
+        recorded[c["path"]] = c["to_sha256"]
+    return recorded
+
+
+def test_a_changed_record_of_the_native_inputs_is_not_accepted():
+    first, later = ((ROOT / _RUNTIME / n).read_bytes() for n in ("inputs.json", "inputs_v2.json"))
+    good = json.loads(later)
+    dockerfile = {**good["changes"][0], "path": _RUNTIME + "Dockerfile"}
+    for bad in ({**good, "changes": good["changes"][:2]}, {**good, "changes": good["changes"] + [dockerfile]},
+                {**good, "changes": [{**good["changes"][0], "from_sha256": "0" * 64}] + good["changes"][1:]},
+                {**good, "changes": [{**good["changes"][0], "reason": " "}] + good["changes"][1:]}):
+        with pytest.raises(AssertionError):
+            _approved_inputs(first, json.dumps(bad).encode())
+    with pytest.raises(AssertionError):
+        _approved_inputs(first.replace(b"0d7eb0a1", b"0d7eb0a2"), later)
+
+
 def test_the_native_dockerfile_and_its_approved_inputs_are_unchanged():
-    recorded = json.loads((ROOT / "docs/ci_v3/phase4/runtime/inputs.json").read_text(encoding="utf-8"))
+    recorded = _approved_inputs(*((ROOT / _RUNTIME / n).read_bytes() for n in ("inputs.json", "inputs_v2.json")))
     assert {"docs/ci_v3/phase4/runtime/Dockerfile", "docs/ci_v3/phase4/runtime/python.lock"} <= set(recorded)
     for path, digest in recorded.items():
         if path in _STALE_ON_MAIN:
