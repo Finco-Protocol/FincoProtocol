@@ -5344,7 +5344,7 @@ def _sensitivity_request(user, project, scenario_id, shocks, levels):
         resolve_sensitivity_source, SensitivitySourceError, SHOCK_REGISTRY,
         supported_sensitivity_drivers, DEFAULT_RATE_SHOCK_LEVELS, DEFAULT_SHOCK_LEVELS,
     )
-    from app.services.sensitivity_execution import sensitivity_grid_size_error
+    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG_CODE, sensitivity_grid_size_error, too_long_for_full_term
     source = resolve_sensitivity_source(user, project, scenario_id)
     allowed = supported_sensitivity_drivers(source.vertical)
     types = list(dict.fromkeys(s.strip() for s in shocks.split(",") if s.strip())) if shocks else [
@@ -5363,6 +5363,8 @@ def _sensitivity_request(user, project, scenario_id, shocks, levels):
         DEFAULT_RATE_SHOCK_LEVELS if t == "interest_rate" else DEFAULT_SHOCK_LEVELS) for t in types)
     if sensitivity_grid_size_error(count):
         raise SensitivitySourceError("SENSITIVITY_GRID_TOO_LARGE", 422)
+    if too_long_for_full_term([source.inputs] * count):
+        raise SensitivitySourceError(FULL_TERM_TOO_LONG_CODE, 422)
     if "interest_rate" in types and (parsed is None or any(v != 0 for v in parsed)):
         from app.services.rate_shock import assert_rate_not_owned, effective_senior_rate_percent, RateShockRefusal
         try:
@@ -5380,7 +5382,9 @@ def _sensitivity_request(user, project, scenario_id, shocks, levels):
 
 
 def _sensitivity_refusal(exc):
-    return JSONResponse({"state": exc.code, "message": "Sensitivity unavailable. Reload the project and check its inputs."},
+    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG, FULL_TERM_TOO_LONG_CODE
+    message = FULL_TERM_TOO_LONG if exc.code == FULL_TERM_TOO_LONG_CODE else "Sensitivity unavailable. Reload the project and check its inputs."
+    return JSONResponse({"state": exc.code, "message": message},
                         status_code=exc.status, headers={"Cache-Control": "no-store"})
 
 
