@@ -61,6 +61,12 @@ def test_every_page_fits_and_keeps_its_row_names(opened, kind):  # noqa: F811
             seen += 1
             if problems := page.evaluate(LOOK):
                 found[f"{page_id} at {width}"] = sorted(set(problems))
+        if page_id == "costs":                                                               # wider letters than on this machine: the table has to scroll
+            style = page.add_style_tag(content=".wsf-page .ws2-grid { min-width: 460px !important; }")
+            assert page.locator(".wsf-page [data-lines-scroll]").first.evaluate("(e) => e.scrollWidth - e.clientWidth") > 50
+            if problems := page.evaluate(LOOK):
+                found["costs with wide letters"] = sorted(set(problems))
+            style.evaluate("(e) => e.remove()")
         if page_id == "funding":
             box = page.locator("[data-funding-source='need'] td.num").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390                          # the amounts are on the screen without scrolling

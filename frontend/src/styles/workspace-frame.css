@@ -236,6 +236,8 @@ body:has(.wsf) { margin: 0; }
   .wsf-scenarios tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--w-surface); }
   .wsf-scenarios thead tr > :first-child { background: var(--w-soft); }
 }
+/* With wider letters the cost lines scroll on a phone too: their names stay (sticky also holds what is placed inside the cell). */
+.finco-root .wsf .wsf-page [data-dense-workbench][data-density] .ws2-grid tr > .ci-col-line { position: sticky; left: 0; z-index: 1; }
 /* Every other table that scrolls sideways keeps its row names in view too, and the sources of money never break a word. */
   .wsf .wsf-scroll > .wsf-table:not(.wsf-years, .wsf-scenarios) tr > :first-child:not([colspan]), .wsf .rcm-scroll > .rcm-table tr > :first-child:not([colspan]),
   .wsf .wf-table-wrap > .rcm-table tr > :first-child:not([colspan]), .wsf [role="region"] > .rx-table tr > :first-child:not([colspan]) {
