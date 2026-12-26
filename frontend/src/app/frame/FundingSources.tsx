@@ -68,7 +68,7 @@ export function FundingSources({ studio, senior, owners, read, onRetry, storage,
         <tr className="is-total" data-funding-source="total"><th scope="row">All sources</th><td /><td className="num">{show(run ? num(run.total_sources) : null)}</td></tr>
         <tr className="is-total" data-funding-source="need"><th scope="row">What has to be paid</th><td>Building costs, fees, interest while building and first reserves</td><td className="num">{show(run ? num(run.total_uses) : null)}</td></tr>
       </tbody></table></div>
-    {!run && unread && <p role="alert" data-funding-unread="true">The last run could not be read. <button type="button" className="fm-btn" onClick={onRetry}>Load again</button></p>}
+    {!run && unread && <p role="alert" data-funding-unread="true">The amounts could not be read. <button type="button" className="fm-btn" onClick={onRetry}>Load again</button></p>}
     {!run && !unread && (loading ? <p role="status">Loading the last run.</p> : <p data-funding-no-run="true">{su.different_case ? "The last run belongs to another scenario." : "Amounts appear after a run."}</p>)}
     {split && <p role={split.state === "failed" || split.state === "invalid" ? "alert" : "status"} data-funding-owners-pending={split.state}>{split.text}
       {split.retry && <> <button type="button" className="fm-btn" onClick={onRetry}>Load again</button></>}</p>}

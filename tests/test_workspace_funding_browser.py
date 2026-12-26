@@ -160,7 +160,14 @@ def test_other_reads_that_fail_and_a_look_at_a_past_run_leave_the_sources_true(o
     page.locator("[data-inv-history-id]").first.evaluate("(b) => { for (let d = b.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; b.click(); }")
     back = page.get_by_role("button", name="Back to the last run")
     back.wait_for()
+    expect(say).to_have_count(0)
     assert table.inner_text() == text and say.count() == 0
+    with page.expect_response(lambda reply: "/financing/equity-shl" in reply.url, timeout=90000):
+        page.locator("[data-frame-run]").click()                                             # a run made now is read, although the past one still is not
+    status(page, "Results are up to date", 90000)
+    page.wait_for_load_state("networkidle")
+    expect(page.locator(ROW % "capital" + " td.num")).to_have_text(f"{shown['capital']:.0f}", timeout=20000)
+    assert back.count() == 1 and say.count() == 0
     page.unroute_all(behavior="wait")
     back.click()
     page.wait_for_selector("[data-who-pays-editor]")
