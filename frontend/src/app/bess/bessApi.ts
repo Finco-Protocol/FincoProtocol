@@ -1,3 +1,4 @@
+import { type PackedHours, isPacked } from "../frame/hourlyPlan";
 import { sendSave } from "../frame/oneSave";
 import type { BessConfirmationOffer } from "../api";
 // FINCO53 - same-origin adapters for the standalone BESS editor. Reads the server projection; Save posts to the EXISTING
@@ -10,7 +11,7 @@ export interface BessProjection {
   starting_values: boolean;
   supported_scope: string[];
   unsupported: Array<{ code: string; label: string }>;
-  limits: { max_horizon_hours: number; max_contract_bytes: number; calendar: string };
+  limits: { max_horizon_hours: number; max_contract_bytes: number; calendar: string; hourly_plan?: boolean };
   identity: { project: string; scenario_id: string | null; composite_hash: string; contract_sha256: string | null };
   evidence: {
     present: boolean; input_contract_matches_saved: boolean; periods: Array<Record<string, string | number | null>>;
@@ -82,7 +83,8 @@ export interface BessContract {
   configuration: {
     source_ref: string; start: string; end: string; dispatch_mode: string;
     battery: Record<string, number>;
-    dispatch?: Array<Record<string, string | number | boolean>>;
+    /** One row for each hour of a day or of the plan, or every hour of the plan by column. */
+    dispatch?: Array<Record<string, string | number | boolean>> | PackedHours;
     [key: string]: unknown;
   };
 }
@@ -108,7 +110,7 @@ export async function fetchBess(project: string, signal?: AbortSignal): Promise<
 /** A success payload is trusted only if every field the editor depends on is present and belongs to the requested project. */
 export function isProjection(payload: unknown, project: string): payload is BessProjection {
   const p = payload as Partial<BessProjection> | null;
-  return !!p && p.ok === true && !!p.contract?.configuration?.battery && Array.isArray(p.contract.configuration.dispatch ?? [])
+  return !!p && p.ok === true && !!p.contract?.configuration?.battery && (Array.isArray(p.contract.configuration.dispatch ?? []) || isPacked(p.contract.configuration.dispatch))
     && !!p.save?.csrf_token && !!p.save.content_hash && !!p.save.workbook_version && typeof p.save.contracts_base_token === "string"
     && !!p.identity?.composite_hash && p.identity.project === project && p.project?.code === project
     && !!p.evidence && Array.isArray(p.evidence.periods) && typeof p.evidence.freshness === "string";

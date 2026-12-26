@@ -13,6 +13,7 @@ TERMINAL_CASH_ACTIVATION_ENABLED = False      # cash kept for coming payments
 DATED_RETURNS_ACTIVATION_ENABLED = False      # one set of dates for the three IRRs
 BESS_CALENDAR_V2_ACTIVATION_ENABLED = False   # full last day of battery operation
 BESS_CALENDAR_V2_FOR_NEW_PROJECTS = False     # starting value of a new battery plan; a separate decision, needs the one above
+BESS_HOURLY_PLAN_ACTIVATION_ENABLED = False   # a battery plan with its own values for every hour, written by column
 FULL_TERM_REPAYMENT_ACTIVATION_ENABLED = False      # a loan limited by gearing is repaid with one cover until its last date
 EXACT_DATES_ACTIVATION_ENABLED = False        # operation from the actual start to the contractual end, for every technology
 EXACT_DATES_FOR_NEW_PROJECTS = False          # starting value of a new project; a separate decision, needs the one above
@@ -77,7 +78,7 @@ def identity_methods(scalar_snapshot: Mapping[str, Any]) -> dict[str, str]:
     return methods
 
 
-__all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED", "BESS_CALENDAR_V2_ACTIVATION_ENABLED",
+__all__ = ["TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED", "BESS_CALENDAR_V2_ACTIVATION_ENABLED", "BESS_HOURLY_PLAN_ACTIVATION_ENABLED",
            "BESS_CALENDAR_V2_FOR_NEW_PROJECTS", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", "full_term_repayment_available",
            "EXACT_DATES_ACTIVATION_ENABLED", "EXACT_DATES_FOR_NEW_PROJECTS",
            "BANK_PRICES_ACTIVATION_ENABLED", "bank_prices_available", "COVER_BY_INCOME_ACTIVATION_ENABLED", "cover_by_income_available",

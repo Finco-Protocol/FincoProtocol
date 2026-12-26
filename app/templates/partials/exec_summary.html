@@ -100,10 +100,13 @@
           <div class="rp-kpi-card-title">Capital Structure</div>
           {% set cap_rows = [
             ('Total CAPEX',   es['total_capex_keur'],       'kEUR'),
+            ('Total project uses', es['total_uses_keur'], 'kEUR'),
             ('Senior Debt',   es['debt_keur'],              'kEUR'),
+            ('Other loans', es['junior_keur'], 'kEUR'),
+            ('Shareholder loan', es['shareholder_loan_keur'], 'kEUR'),
             ('Equity',        es['equity_keur'],            'kEUR'),
-            ('Debt %',        es['gearing_pct'],            '%'),
-            ('Equity %',      es['equity_pct'],             '%'),
+            ('Senior debt / total uses', es['gearing_pct'],            '%'),
+            ('Equity / total uses', es['equity_pct'],             '%'),
             ('Sr Tenor',      es['senior_tenor_years'],     'yrs'),
             ('Corp Tax',      es['corporate_tax_rate_pct'], '%'),
           ] %}

@@ -63,12 +63,15 @@
         {# Capital structure card #}
         <div class="cs-card">
           <div class="cs-card-title">Capital Structure — {{ cs['financing_status'] }}</div>
-          <div class="ps-history-meta">{{ cs['financing_source'] }}. Debt and equity estimates exclude financing uses and do not reconcile to an executed Run.</div>
+          <div class="ps-history-meta">{{ cs['financing_source'] }}.{% if cs['financing_status'] != 'CALCULATED NOW' %} Debt and equity estimates exclude financing uses and do not reconcile to an executed Run.{% endif %}</div>
           {% set cap_rows = [
             ('Total CAPEX', cs['total_capex_keur'], 'kEUR'),
+            ('Total project uses', cs['total_uses_keur'], 'kEUR'),
             ('Senior Debt', cs['debt_keur'], 'kEUR'),
+            ('Other loans', cs['junior_keur'], 'kEUR'),
+            ('Shareholder loan', cs['shareholder_loan_keur'], 'kEUR'),
             ('Equity', cs['equity_keur'], 'kEUR'),
-            ('Gearing', cs['gearing_pct'], '%'),
+            ('Senior debt / total uses' if cs['financing_status'] == 'CALCULATED NOW' else 'Gearing', cs['gearing_pct'], '%'),
             ('Tenor', cs['senior_tenor_years'], 'yrs'),
             ('Corp. Tax Rate', cs['corporate_tax_rate_pct'], '%'),
           ] %}
@@ -138,7 +141,7 @@
       </div>{# /cs-grid #}
 
       <div class="cs-footer">
-        Return KPIs from canonical engine. Capital structure: {{ cs['financing_status'] }} (current inputs, no executed Run attribution). Source: FINCO Protocol.
+        Return KPIs from canonical engine. Capital structure: {{ cs['financing_status'] }} (no saved Run). Source: FINCO Protocol.
       </div>
 
     </div>{# /cs-print-area #}
