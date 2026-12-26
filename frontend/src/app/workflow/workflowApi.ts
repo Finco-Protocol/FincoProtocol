@@ -153,6 +153,10 @@ export async function downloadLastRunWorkbook(project: string, csrfToken: string
 export const historicalExportUrl = (project: string, historyId: string) =>
   `/v2/workbook/run-history/export?project=${encodeURIComponent(project)}&history_id=${encodeURIComponent(historyId)}`;
 
+/** The Word report on one saved run, for a bank or a committee. */
+export const committeeReportUrl = (project: string, historyId: string) =>
+  `/v2/model-react/runs/report?project=${encodeURIComponent(project)}&history_id=${encodeURIComponent(historyId)}`;
+
 // ───────────────────────────── Scenario overrides ─────────────────────────────
 
 import type { ScenarioOverridesPayload } from "../types";
