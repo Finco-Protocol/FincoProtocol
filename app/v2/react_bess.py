@@ -265,7 +265,7 @@ def _typed_dates(params) -> dict[str, str]:
     from app.workbook import exact_dates
     choice = (params.get("calendar") or "").strip()
     if choice:
-        if choice != exact_dates.EXACT_DATES_VERSION or not exact_dates.released():
+        if choice != exact_dates.EXACT_DATES_VERSION or not (exact_dates.released() and exact_dates.covers("storage")):
             raise ValueError("Exact operating dates are not available for this project.")
         out[exact_dates.SNAPSHOT_KEY] = choice
     return out

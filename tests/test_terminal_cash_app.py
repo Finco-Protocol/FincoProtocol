@@ -1,4 +1,4 @@
-"""Cash for coming payments in the product: closed by default, and complete when a test opens the switch."""
+"""Cash for coming payments in the product: only for a project that chose it, and complete there."""
 from __future__ import annotations
 
 import copy
@@ -12,26 +12,42 @@ from app.run_integrity import build_run_integrity_evidence, run_integrity_checks
 from app.run_integrity.checks import dated_unfunded_cash, first_unfunded_cash
 from app.services import production_financial_authority as pfa
 from app.workbook import calculation_methods as methods
+from app.workbook import return_method
 from financial_engine.native_v10.config import NativeConfig
 from financial_engine.native_v11.config import Stage3Config
 from financial_engine.shareholder_waterfall import model as waterfall_model
 from financial_engine.terminal_cash import TerminalCashPolicy
-from tests.terminal_cash_support import project, tax_paid_later
+from tests.terminal_cash_support import choosing, project, tax_paid_later
 from tests.test_finco39_dated_native_parity import _run_production_arm
 from tests.test_model_financing_f2 import run
 from tests.test_sc34_statements_drilldown import env, history  # noqa: F401
-from tests.test_wind_terminal_cash_statement_evidence import APP, _get, _prepare
+from tests.model_react_test_helpers import react_inputs_save_contract
+from tests.test_wind_terminal_cash_statement_evidence import APP, JSON_HEADERS, _get, _prepare
 
 
 @pytest.fixture
 def opened(monkeypatch):
-    monkeypatch.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
+    _kept_cash_alone(monkeypatch)
 
 
-def test_every_method_is_closed_and_adds_nothing_to_a_run_or_its_identity():
-    assert (methods.TERMINAL_CASH_ACTIVATION_ENABLED, methods.DATED_RETURNS_ACTIVATION_ENABLED,
-            methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED) == (False, False, False)
-    assert methods.terminal_cash_policy("wind") is None and methods.identity_methods({"project_type": "wind"}) == {}
+def _kept_cash_alone(monkeypatch):
+    """The choice of a project has two parts; the dates of the returns have tests of their own."""
+    monkeypatch.setattr(methods, "DATED_RETURNS_ACTIVATION_ENABLED", False)
+    monkeypatch.setattr(return_method, "released", lambda: methods.TERMINAL_CASH_ACTIVATION_ENABLED)
+
+
+def choose(env, rec, value=return_method.VALUE):  # noqa: F811
+    """Saved through the workbook, as the page does it."""
+    save = react_inputs_save_contract(env.client, rec.project_code)
+    r = env.client.post("/v2/workbook/grid/save", headers=JSON_HEADERS, json={
+        "project": rec.project_code, **{k: save[k] for k in ("csrf_token", "workbook_version", "content_hash", "scenario_id")},
+        "cells": [{"field_id": return_method.FIELD_ID, "value": value}]})
+    assert r.status_code == 200, r.text[:300]
+
+
+def test_a_project_that_did_not_choose_the_method_gets_nothing_of_it():
+    assert methods.TERMINAL_CASH_ACTIVATION_ENABLED and methods.DATED_RETURNS_ACTIVATION_ENABLED and not methods.BESS_CALENDAR_V2_ACTIVATION_ENABLED
+    assert methods.terminal_cash_policy("wind", chosen=False) is None and methods.return_dates_policy(chosen=False) is None and methods.identity_methods({"project_type": "wind"}) == {}
     result = pfa.run_clean_production(project(), project_type="wind")
     assert "cash_for_coming_payments_method" not in result.authority_metadata
     evidence = build_run_integrity_evidence(result)
@@ -43,8 +59,8 @@ def test_every_method_is_closed_and_adds_nothing_to_a_run_or_its_identity():
     ("Wind", True), ("solar", True), ("Generic Wind Reference", True), ("storage", False), ("data_center", False),
     ("ev_charging", False), ("", False), (None, False)])
 def test_only_wind_and_solar_use_the_method(opened, project_type, covered):
-    assert (methods.terminal_cash_policy(project_type) is not None) is covered
-    assert bool(methods.identity_methods({"project_type": project_type})) is covered
+    assert (methods.terminal_cash_policy(project_type, chosen=True) is not None) is covered
+    assert bool(methods.identity_methods({"project_type": project_type, "return_method": return_method.VALUE})) is covered
 
 
 def _app(env, monkeypatch):
@@ -81,6 +97,7 @@ def _labels(content):
 def test_a_wind_run_keeps_the_cash_shows_it_and_passes_its_checks(env, monkeypatch, opened, shl):  # noqa: F811
     _app(env, monkeypatch)
     rec = _prepare(env, cod="2032-07-14", tax_rate=25, shl=shl)
+    choose(env, rec)
     ws, _ = run(env, rec)
     sheet = ws.last_financial_statements
     cash = sheet["pf_cash_waterfall"]["periods"]
@@ -107,15 +124,15 @@ def test_a_wind_run_keeps_the_cash_shows_it_and_passes_its_checks(env, monkeypat
     assert "Needed for coming payments" in _labels(_export(env, rec.project_code, entry))
 
 
-def test_a_stored_run_keeps_its_figures_and_file_after_the_method_changes(env, monkeypatch):  # noqa: F811
+def test_a_stored_run_keeps_its_figures_and_file_after_the_method_changes(env, opened, monkeypatch):  # noqa: F811
     _app(env, monkeypatch)
     rec = _prepare(env, cod="2032-07-14", tax_rate=25, shl=True)
     ws, _ = run(env, rec)
     entry = history(rec)[0]
     sheet, file, first_hash = copy.deepcopy(entry.financial_statements), _export(env, rec.project_code, entry), ws.last_runtime_composite_hash
     assert _get(env.client, rec.project_code, "statements")["state"] == "CURRENT"
-    monkeypatch.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
-    assert _get(env.client, rec.project_code, "statements")["state"] == "STALE"      # same inputs, other method
+    choose(env, rec)
+    assert _get(env.client, rec.project_code, "statements")["state"] == "STALE"      # the same numbers, another method
     again = history(rec)
     assert len(again) == 1 and again[0].financial_statements == sheet and "terminal_cash" not in sheet
     assert _figures(_export(env, rec.project_code, again[0])) == _figures(file)
@@ -131,8 +148,8 @@ def test_a_stored_run_keeps_its_figures_and_file_after_the_method_changes(env, m
 @pytest.fixture(scope="module")
 def evidence():
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
-        return build_run_integrity_evidence(pfa.run_clean_production(project(), project_type="wind"))
+        _kept_cash_alone(m)
+        return build_run_integrity_evidence(pfa.run_clean_production(choosing(project()), project_type="wind"))
 
 
 def _cash_check(evidence):
@@ -190,10 +207,10 @@ def later_tax_evidence():
     """A real Run whose last two tax payments fall after operation (engine contract lagged, dates given)."""
     dates = TerminalCashPolicy(outside_axis_tax_payment_dates=((2051, date(2053, 1, 31)), (2052, date(2053, 4, 30))))
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
-        m.setattr(methods, "terminal_cash_policy", lambda project_type: dates)
+        _kept_cash_alone(m)
+        m.setattr(methods, "kept_cash_policy", lambda *, kept: dates if kept else None)
         with tax_paid_later(m, 3):
-            return build_run_integrity_evidence(pfa.run_clean_production(project(), project_type="wind"))
+            return build_run_integrity_evidence(pfa.run_clean_production(choosing(project()), project_type="wind"))
 
 
 def _last_payment(e):
@@ -222,7 +239,7 @@ def test_payments_after_operation_must_pay_exactly_the_tax_still_owed(later_tax_
 def test_both_engine_paths_give_the_same_digits(opened, monkeypatch, change):
     if change:      # the joint solution of loan and tax; the refusal that follows it is tested below and held open here
         monkeypatch.setattr(waterfall_model, "_require_interest_not_displaced", lambda *args: None)
-    p = project(**change)
+    p = choosing(project(**change))
     python, _, _ = _run_production_arm(p, "wind", NativeConfig(mode="off"), Stage3Config(mode="off"))
     base = build_run_integrity_evidence(python)["digest"]
     arms = ((NativeConfig(mode="candidate", stage2_experimental=True), Stage3Config(mode="off")),
@@ -237,7 +254,7 @@ def test_both_engine_paths_give_the_same_digits(opened, monkeypatch, change):
 
 @pytest.mark.usefixtures("stage3_artifacts")
 def test_both_engine_paths_refuse_unpaid_loan_interest_with_the_same_amount(opened):
-    p = project(cost=(12, 8500.0), shl_rate=0.10)
+    p = choosing(project(cost=(12, 8500.0), shl_rate=0.10))
     said = []
     for v10, v11 in ((NativeConfig(mode="off"), Stage3Config(mode="off")),
                      (NativeConfig(mode="candidate", stage2_experimental=True), Stage3Config(mode="off")),

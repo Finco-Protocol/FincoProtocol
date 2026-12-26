@@ -128,7 +128,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
     from app.runtime.model_execution import BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionTimeout, run_model_process
     from app.runtime.native_activation import activated, native_result
     from app.services import sensitivity_matrix as svc
-    from app.services.sensitivity_execution import sensitivity_grid_size_error
+    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG, FULL_TERM_TOO_LONG_CODE, sensitivity_grid_size_error, too_long_for_full_term
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
     from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQUITY_KEY, nobody_pays
@@ -157,6 +157,8 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
         return _fail(422, "MATRIX_BASE_INPUTS_UNAVAILABLE", str(exc)[:120])
 
     batch = [pi for _idx, pi in work] + ([base_pi] if base_pi is not None else [])
+    if too_long_for_full_term(batch):
+        return _fail(422, FULL_TERM_TOO_LONG_CODE, FULL_TERM_TOO_LONG)
     started = time.perf_counter()
     outputs: list[dict] = []
     if batch:

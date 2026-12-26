@@ -161,12 +161,13 @@ def test_a_leap_day_start_and_a_long_and_a_short_life():
         assert axis[0].start_date == date(2031, 6, 24) and axis[-1].end_date == _anniversary(date(2031, 6, 24), years) - DAY
 
 
-# ── closed by default ─────────────────────────────────────────────────────────────────────────────────────────
+# ── closed ─────────────────────────────────────────────────────────────────────────────────────────
 
-def test_closed_by_default_everywhere():
+def test_closed_everywhere_when_the_switch_is_closed(monkeypatch):
     from app.workbook.update_service import NonEditableFieldError, WorkbookUpdateService
     from app.services.new_project_calendar import stamp_new_project_date_authority
-    assert methods.EXACT_DATES_ACTIVATION_ENABLED is False and methods.EXACT_DATES_FOR_NEW_PROJECTS is False
+    assert methods.EXACT_DATES_FOR_NEW_PROJECTS is False
+    monkeypatch.setattr(methods, "EXACT_DATES_ACTIVATION_ENABLED", False)
     with pytest.raises(NonEditableFieldError, match="EXACT_DATES_RELEASE_CLOSED"):
         WorkbookUpdateService.validate_field_update(exact_dates.FIELD_ID, EXACT_DATES_VERSION)
     assert exact_dates.choice({}, project_type="Solar", cod=date(2031, 6, 24), months=12, horizon=25) is None

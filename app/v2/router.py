@@ -421,7 +421,7 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
             if fspec.field_id == "tax.assumptions.rules_by_year":
                 continue  # The Tax page owns this document.
             if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates",
-                                  "project_setup.calendar.payment_days"):
+                                  "project_setup.calendar.payment_days", "project_setup.calendar.return_method"):
                 continue  # RC-7B: no generic selector; the gated calendar endpoint / the construction plan owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",
@@ -5989,12 +5989,14 @@ async def v2_scenario_sensitivity_run(
     )
     from app.runtime.native_activation import activated, native_result
     from app.services.sensitivity_execution import (
-        run_sensitivity_points as _run_points, sensitivity_grid_size_error as _grid_error,
+        FULL_TERM_TOO_LONG, run_sensitivity_points as _run_points, sensitivity_grid_size_error as _grid_error, too_long_for_full_term,
     )
     _pending = [r for r in results if r.get("status") == "PENDING"]
     _size_error = _grid_error(len(_pending))
     if _size_error:
         return HTMLResponse(content=f"<p>{_size_error}</p>", status_code=422)
+    if too_long_for_full_term([r["_pi"] for r in _pending]):
+        return HTMLResponse(content=f"<p>{FULL_TERM_TOO_LONG}</p>", status_code=422)
     from app.services.case_debt import basis_of, debt_view
     if _pending:
         try:
@@ -6326,6 +6328,15 @@ async def v2_workbook_goal_seek_run(
                             "missing or not a positive number; Goal Seek "
                             "cannot derive an adaptive bracket."),
             },
+            "apply": None,
+            "request": request,
+        })
+
+    from app.services.sensitivity_execution import FULL_TERM_NO_GOAL_SEEK
+    from financial_engine.financing.full_term_repayment import requests_full_term
+    if requests_full_term(override):
+        return _render_goal_seek_results({
+            "result": {"status": GoalSeekStatus.INVALID_REQUEST.value, "target_metric_label": metric.label, "message": FULL_TERM_NO_GOAL_SEEK},
             "apply": None,
             "request": request,
         })

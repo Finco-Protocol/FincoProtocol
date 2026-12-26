@@ -48,7 +48,8 @@ def test_the_user_moves_a_project_to_exact_dates_with_the_one_save(opened, monke
     assert stored(record)["date_authority_version"] == EXACT
 
 
-def test_closed_dates_show_nothing(opened):  # noqa: F811
+def test_closed_dates_show_nothing(opened, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "EXACT_DATES_ACTIVATION_ENABLED", False)
     _context, page, _record = opened("solar", at="inputs/project")
     page.locator("[data-timing-use]").wait_for()
     expect(page.locator("[data-exact-dates]")).to_have_count(0)

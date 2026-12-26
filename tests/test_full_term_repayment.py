@@ -189,8 +189,8 @@ def test_a_plan_that_no_single_cover_can_reach_is_refused():
     assert said["classification"] == "FULL_TERM_COVER_NOT_POSSIBLE" and "usual repayment" in said["recovery"]
 
 
-def test_closed_nothing_is_offered_and_a_stored_choice_never_runs_as_something_else():
-    assert methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED is False
+def test_closed_nothing_is_offered_and_a_stored_choice_never_runs_as_something_else(monkeypatch):
+    monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", False)
     project = pf.create_generic_solar_reference()
     closed = apply_config(project, FULL, project_type="Solar")                   # the project still opens
     for call in (lambda: pfa.run_clean_production(closed, project_type="solar"), lambda: execute_production_waterfall(closed)):
@@ -221,3 +221,16 @@ def test_only_wind_and_solar_with_dscr_sculpting_can_choose_it(monkeypatch):
     assert_materialized_fee_authority(solar, FULL)
     view = build_view(solar, FULL, project_type="Solar")
     assert view["full_term_repayment"] is True and view["mode"] == "flat_dscr_sculpted"
+
+
+@pytest.mark.parametrize("share", [0.6487234448606756, 0.6492])
+def test_a_loan_just_within_the_limit_is_found_with_a_large_reserve(share):
+    """The limit first shortened the last payment, and with it a reserve of twelve months: thirty calculations found nothing."""
+    project = pf.create_generic_wind_reference()
+    build = lambda part: replace(project, financing=replace(project.financing, target_dscr=2.0, dsra_months=12, gearing_ratio=part))  # noqa: E731
+    near, clear = _run("wind", build(share), FULL), _run("wind", build(0.655), FULL)      # there the cover alone decides from the first run
+    told, free = near.authority_metadata["loan_repayment"], clear.authority_metadata["loan_repayment"]
+    assert told["limit"] == free["limit"] == "COVER" and told["cover_factor"] == 1.0 and told["capacity_difference_keur"] <= 0.0
+    assert told["loan_keur"] == pytest.approx(free["loan_keur"], abs=1e-5) and told["runs"] <= 6
+    paid = lambda run: [float(x) for x in run.g2c_result.financing_result.project_model_result.senior_debt.senior_principal_keur]  # noqa: E731
+    assert paid(near) == pytest.approx(paid(clear), abs=1e-4) and sum(paid(near)) == pytest.approx(told["loan_keur"], abs=1e-4)      # the precision of the loan calculation

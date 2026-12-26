@@ -81,7 +81,8 @@ def test_stop_and_a_refusal_keep_every_change(opened, switched_on):  # noqa: F81
     save(page)
 
 
-def test_closed_there_is_no_button(opened):  # noqa: F811
+def test_closed_there_is_no_button(opened, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED", False)
     _context, page, _record = opened("solar", at="inputs/project")
     page.locator("[data-frame-save]").wait_for()
     expect(page.locator(TRY)).to_have_count(0)

@@ -24,7 +24,7 @@ def _document(snapshot: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 def _choice(snapshot: Mapping[str, Any]) -> str | None:
     """The first saved choice these routes would lose or not check, in the words of the page on which it is made."""
-    from app.workbook import bankability_config, equity_shl_config, no_senior, payment_days, tax_rules
+    from app.workbook import bankability_config, equity_shl_config, no_senior, payment_days, return_method, tax_rules
     if no_senior.chosen(_document(snapshot, equity_shl_config.SNAPSHOT_KEY)):
         return "has no senior loan"
     bank = _document(snapshot, bankability_config.SNAPSHOT_KEY)
@@ -34,6 +34,8 @@ def _choice(snapshot: Mapping[str, Any]) -> str | None:
             return words
     if str(snapshot.get(payment_days.SNAPSHOT_KEY) or "").strip() not in ("", "0/0"):
         return "has days until revenue is collected and costs are paid"
+    if str(snapshot.get(return_method.SNAPSHOT_KEY) or "").strip():
+        return "keeps cash for later payments and puts its returns on payment dates"
     if str(snapshot.get(tax_rules.SNAPSHOT_KEY) or "").strip():
         return "has tax rules by year"
     return None
@@ -64,8 +66,9 @@ def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None, 
 def refusal(user_id: str, project: Any, workspace: Any, scenario_id: str | None = None, *, table_run: bool = False) -> str | None:
     """The sentence with which an earlier Run route refuses this project; ``None`` for every project without such a choice. Reads only.
     ``table_run`` is the Run of one scenario of the scenario table."""
+    from app.workbook import exact_dates
     for snapshot in _saved(user_id, project, workspace, scenario_id or getattr(workspace, "active_scenario_id", None), table_run):
-        choice = _choice(snapshot)
+        choice = _choice(snapshot) or (table_run and exact_dates.uses(snapshot) and "uses exact operating dates")
         if choice:
             return (f"{CODE}: this project {choice}. Run it from the workbook (Run model); this earlier Run does not support it. "
                     "Nothing was run or saved.")

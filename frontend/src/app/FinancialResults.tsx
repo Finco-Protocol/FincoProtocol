@@ -556,7 +556,7 @@ export function useModels(payload: StatementsPayload) {
   }, [payload]);
 }
 
-export function FinancialResults({ payload, page, compare }: { payload: StatementsPayload; page: Page; compare?: ReactNode }) {
+export function FinancialResults({ payload, page, compare, insights }: { payload: StatementsPayload; page: Page; compare?: ReactNode; insights?: ReactNode }) {
   const framed = useFramed();
   const [unit, setUnit] = useState<DisplayUnit>(() => {
     const canonical = formatFromCanonicalUnit(payload.snapshot?.sheets[0]?.unit);
@@ -583,7 +583,7 @@ export function FinancialResults({ payload, page, compare }: { payload: Statemen
   }
 
   const stale = state === "STALE";
-  if (framed && page === "results") return <ResultsPage payload={payload} chart={<CashChart payload={payload} />}
+  if (framed && page === "results") return <ResultsPage payload={payload} chart={<CashChart payload={payload} />} insights={insights}
     units={<UnitControls showPrecision={!shared} unit={unit} precision={precision} onUnit={setUnit} onPrecision={setPrecision} />}>
     {compare}<PeriodTable model={models.operating} unit={unit} precision={precision} /><PeriodTable model={models.sponsorTable} unit={unit} precision={precision} />
     <details className="wsf-panel" data-results-all="true"><summary>All figures of this run</summary>

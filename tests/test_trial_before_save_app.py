@@ -56,7 +56,8 @@ def same_after_save_and_run(client, record, sent):  # noqa: F811
     return tried
 
 
-def test_closed_it_is_not_offered_and_not_answered(client):  # noqa: F811
+def test_closed_it_is_not_offered_and_not_answered(client, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED", False)
     record = project()
     assert "trial" not in workspace(client, record.project_code)
     before = everything()

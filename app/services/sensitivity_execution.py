@@ -23,6 +23,25 @@ def sensitivity_grid_size_error(evaluations: int) -> str | None:
     return None
 
 
+# Repayment until the last date looks for its cover with 9 or 10 calculations of the project, so one point takes 10 to 18 seconds. The
+# web server in front of the product ends a request after one minute (``deploy/nginx/app.conf``): three points finish before it, while
+# seven inputs down and up, or the search for a price, would be cut off and show nothing.
+MAX_FULL_TERM_EVALUATIONS = 3
+FULL_TERM_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
+FULL_TERM_TOO_LONG = ("This project repays the loan until its last date, so each case takes much longer to calculate. "
+                      "Use Sensitivity with one input and three levels, zero among them: for example -10, 0, 10. Nothing was calculated.")
+#: The earlier sensitivity page calculates the base besides every level, so there two levels make three calculations.
+FULL_TERM_TOO_LONG_EARLIER_PAGE = FULL_TERM_TOO_LONG.replace("three levels, zero among them: for example -10, 0, 10", "two levels: for example -10, 10")
+FULL_TERM_NO_GOAL_SEEK = ("This project repays the loan until its last date, so a search for the price would take several minutes. "
+                          "Change the price yourself and run the model, or test two other prices in Sensitivity. Nothing was calculated.")
+
+
+def too_long_for_full_term(project_inputs: Sequence[Any]) -> bool:
+    """Whether these points cannot finish in one admitted execution because of the repayment the project chose."""
+    from financial_engine.financing.full_term_repayment import requests_full_term
+    return len(project_inputs) > MAX_FULL_TERM_EVALUATIONS and any(requests_full_term(pi) for pi in project_inputs)
+
+
 def run_sensitivity_points(project_type: str, project_inputs: Sequence[Any]) -> list[dict]:
     """Run each ProjectInputs through the production engine, in order. Never raises per point."""
     from app.api.project_runner import run_project

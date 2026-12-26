@@ -123,7 +123,8 @@ def test_missing_money_is_exact_for_capital_and_for_a_loan(opened):
         assert funding_gap(json.dumps(_alone(loan)), {})["code"] == "FUNDING_CHECK_NOT_FINISHED"
 
 
-def test_closed_means_no_new_choice_and_no_calculation():
+def test_closed_means_no_new_choice_and_no_calculation(monkeypatch):
+    monkeypatch.setattr(methods, "NO_SENIOR_LOAN_ACTIVATION_ENABLED", False)
     assert no_senior.available("solar") is False
     with pytest.raises(ValueError, match=no_senior.NOT_RELEASED):
         canonical_json(json.dumps(_alone(True)))

@@ -22,6 +22,14 @@ RELEASED = {
     ("app/workbook/multisenior_config.py", "ACTIVATION_ENABLED"),
     # FINCO53G: limited standalone grid-merchant Storage V1 (owner decision 2026-12-05, D1/D6).
     ("app/workbook/bess_config.py", "ACTIVATION_ENABLED"),
+    # Offered as a choice of each project; a project that did not choose is calculated as before (owner decision 2026-12-26).
+    ("app/workbook/calculation_methods.py", "TERMINAL_CASH_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "EXACT_DATES_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "NO_SENIOR_LOAN_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED"),
+    ("app/workbook/calculation_methods.py", "AGREED_LOAN_STRESS_ACTIVATION_ENABLED"),
 }
 
 # switches that existed when the retired guards were replaced: they must keep existing (a deletion would silently
@@ -39,21 +47,14 @@ KNOWN_CLOSED = {
     ("app/v2/bess_candidate_router.py", "CANDIDATE_UI_ENABLED"),
     ("app/workbook/quarterly_frequency_config.py", "ACTIVATION_ENABLED"),
     ("app/workbook/junior_debt_config.py", "ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "TERMINAL_CASH_ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BESS_CALENDAR_V2_FOR_NEW_PROJECTS"),
     ("app/workbook/calculation_methods.py", "BESS_HOURLY_PLAN_ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "BANK_PRICES_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "COVER_BY_INCOME_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "PAYMENT_DAYS_ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "TAX_RULES_BY_YEAR_ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "EXACT_DATES_ACTIVATION_ENABLED"),
     ("app/workbook/calculation_methods.py", "EXACT_DATES_FOR_NEW_PROJECTS"),
-    ("app/workbook/calculation_methods.py", "NO_SENIOR_LOAN_ACTIVATION_ENABLED"),
-    ("app/workbook/calculation_methods.py", "AGREED_LOAN_STRESS_ACTIVATION_ENABLED"),
     ("domain/revenue/advanced_products.py", "ACTIVATION_ENABLED"),
 }
 
@@ -124,7 +125,14 @@ def test_a_released_switch_must_stay_the_literal_true(tmp_path, text):
 
 def test_released_and_closed_sets_are_exact():
     assert RELEASED == {("app/workbook/multisenior_config.py", "ACTIVATION_ENABLED"),
-                        ("app/workbook/bess_config.py", "ACTIVATION_ENABLED")}
+                        ("app/workbook/bess_config.py", "ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "TERMINAL_CASH_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "DATED_RETURNS_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "EXACT_DATES_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "NO_SENIOR_LOAN_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "TRIAL_BEFORE_SAVE_ACTIVATION_ENABLED"),
+                        ("app/workbook/calculation_methods.py", "AGREED_LOAN_STRESS_ACTIVATION_ENABLED")}
     assert not (RELEASED & KNOWN_CLOSED)
     # The other Storage switches (commercial candidate, M7 authority, candidate UI) stay closed.
     assert {("app/bess_commercial_candidate/contracts.py", "ACTIVATION_ENABLED"),

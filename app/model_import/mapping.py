@@ -39,7 +39,7 @@ STRUCTURED_FIELD_OWNERS = {
     "debt.bankability.configuration": (FINANCING_INSTRUMENT, "Bankability configuration"),
 }
 # Choices made on the construction plan or the Tax page, which explain them; a file never sets them.
-PLAN_OWNED_FIELDS = frozenset({"project_setup.calendar.dates", "project_setup.calendar.payment_days", "tax.assumptions.rules_by_year"})
+PLAN_OWNED_FIELDS = frozenset({"project_setup.calendar.dates", "project_setup.calendar.payment_days", "project_setup.calendar.return_method", "tax.assumptions.rules_by_year"})
 OWNER_TEXT = {
     CAPEX_LINE: "CAPEX sheet (existing line items and atomic cost Save)",
     OPEX_LINE: "OPEX sheet (existing line items and atomic cost Save)",

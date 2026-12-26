@@ -8,7 +8,8 @@ fees and owners' funding settle together. Nothing is changed when the required c
 The request is a value of its own in the inputs (``SAME_COVER_FULL_TERM``). Only ``run_full_term`` understands it; the loan solver refuses it,
 so no path can answer it with another method.
 
-Without a reserve V2 finds the same loan in about half the runs of the engine; with one it searches as V1 did (V1 was never released). The conditions that end the search are those of V1;
+Without a reserve V2 finds the same loan in about half the runs of the engine; with one it only avoids the far
+slower runs in which the cover decides (V1 was never released). The conditions that end the search are those of V1;
 within them the last digits of cover and payments differ, so V2 is a version of its own and not a copy of V1's figures.
 """
 from __future__ import annotations
@@ -36,6 +37,8 @@ _AIM_KEUR = 3e-5                    # stay on the side on which the gearing limi
 _FIRST_STEP = 0.975                 # a longer loan saves more tax than the first run knows
 _FIRST_STEP_ALONE = 0.94            # without a reserve: start on the side on which the gearing limit decides, where one run is far shorter
 _KEEP_SIDE = 0.05                   # and stay on that side until the distance is small
+_KEEP_SIDE_RESERVE = 0.02           # the same with a reserve, down to the distance below: the step errs by less than one hundredth
+_KEEP_UNTIL_KEUR = 3e-3
 _MEASURABLE_KEUR = 1e-2             # a hundred times the precision of the loan calculation
 PRINCIPAL_TOLERANCE_KEUR = 1e-6
 MAX_RUNS = 30
@@ -166,6 +169,7 @@ def run_full_term(
         x_next = (1.0 + cap / capacity) / 2.0
     aim = _AIM_KEUR
     before = None
+    at_limit_reserve = False
     while runs < MAX_RUNS:
         inputs = _with_factor(project_inputs, 1.0 / x_next)
         applied, construction_on, dsra_on = apply_generic_financing_policy(inputs, policy, initial_dsra_keur=funding)
@@ -174,6 +178,14 @@ def run_full_term(
         capacity, cap = _capacities(result)
         needed = _peak_forward_debt_service_keur(result) * reserve_months if dsra_on else funding
         x, gap = x_next, capacity - cap
+        if at_limit_reserve and x == 1.0 and gap <= 0.0:
+            # The required cover itself, with the reserve of a payment that the limit does not shorten: here the cover limits the loan.
+            if abs(needed - funding) <= policy.dsra_tolerance_keur:
+                loan = result.financing_result.project_model_result.senior_debt.debt_size_keur
+                evidence = FinancingPolicyEvidence(POLICY_AUTHORITY, construction_on, dsra_on, funding, runs, abs(needed - funding))
+                return result, applied, evidence, FullTermRepayment("COVER", *required, 1.0, loan, capacity, gap, runs)
+            funding = needed
+            continue
         if 0.0 <= gap <= CAPACITY_TOLERANCE_KEUR and abs(needed - funding) <= policy.dsra_tolerance_keur:
             if result.financing_result.project_model_result.senior_debt.senior_debt_closing_keur[-1] == 0.0:
                 _require_whole_term(result)
@@ -192,14 +204,19 @@ def run_full_term(
             full = _peak_at_full_term(result, applied) * reserve_months * (1.0 - step / x)
             if gap > 0.0:              # by how much the small distance kept from the limit shortens the last payment
                 shortening = max(0.0, _peak_at_full_term(result, applied) * reserve_months - needed) / gap
-            full -= shortening * aim
-            x_next = x - (gap - aim - share * (full - funding)) / slope
+            kept = max(aim, _KEEP_SIDE_RESERVE * gap) if gap > _KEEP_UNTIL_KEUR else aim
+            full -= shortening * kept
+            x_next = x - (gap - kept - share * (full - funding)) / slope
             funding = full
         else:
             # One condition only, so the last two runs show the way: about half the runs of a line through zero.
             slope, before = _slope(before, (x, gap), slope), (x, gap)
             x_next = x - (gap - max(aim, _KEEP_SIDE * abs(gap) if abs(gap) > 1.0 else 0.0)) / slope
-        if x_next >= 1.0:
+        if x_next >= 1.0 and dsra_on and not at_limit_reserve:
+            # The first run found the limit only because the limit shortened the last payment and with it the reserve. Try the required cover.
+            at_limit_reserve, x_next = True, 1.0
+            funding = _peak_at_full_term(result, applied) * reserve_months / x
+        elif x_next >= 1.0:
             x_next = (1.0 + x) / 2.0
         if x_next <= 0.0:
             raise FullTermRepaymentError("FULL_TERM_COVER_NOT_FOUND", "no cover above the required one repays the loan on its last date")

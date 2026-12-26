@@ -226,6 +226,20 @@ body:has(.wsf) { margin: 0; }
 .wsf-tip { position: absolute; top: 8px; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--w-line); border-radius: 6px; background: var(--w-surface); font-size: 13px; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 12%); }
 .wsf-tip b { font-variant-numeric: tabular-nums; margin-left: 8px; }
 .wsf-results .rx-live-table td, .wsf-results .rx-live-table th { font-family: inherit; }
+/* On a phone the row names stay in view and leave room for the figures. */
+@media (max-width: 700px) {
+  .wsf-results .rx-live-table tr > th:first-child { white-space: normal; min-width: 130px; max-width: 130px; }
+}
+/* The same on the pages with years or scenarios side by side, and an input of the assumptions fits the screen. */
+@media (max-width: 700px) {
+  .wsf-years th:first-child, .wsf-scenarios tr > :first-child { white-space: normal; min-width: 130px; max-width: 130px; }
+  .wsf-scenarios tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--w-surface); }
+  .wsf-scenarios thead tr > :first-child { background: var(--w-soft); }
+}
+@media (max-width: 640px) {
+  .wsf .rx-input-table { min-width: 0; }
+  .wsf .rx-input-table tr:not(.rx-cat-row) { grid-template-columns: minmax(0, 1fr) auto; }
+}
 .wsf-scenarios th, .wsf-scenarios td { white-space: nowrap; min-width: 130px; }
 .wsf-scenarios input[type="text"] { border-color: #b9c6d2; background: var(--w-surface); }
 .wsf-scenarios small { font-weight: 400; color: var(--w-muted); }

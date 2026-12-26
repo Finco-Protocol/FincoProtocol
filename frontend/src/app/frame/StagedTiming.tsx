@@ -12,10 +12,11 @@ export function StagedTiming({ project, protectedReference, reloadKey, fields, o
   return <ConstructionTiming project={project} protectedReference={protectedReference || fields === null} reloadKey={reloadKey} onSaved={onSaved}
     onSaveCells={async () => ({ kind: "rejected", message: "Use the Save at the top." })} staged={keys.some((key) => changes.get("inputs", key) !== undefined)}
     daysStaged={changes.get("inputs", "project_setup.calendar.payment_days")?.value}
+    methodStaged={changes.get("inputs", "project_setup.calendar.return_method")?.value}
     exactStaged={changes.get("inputs", "project_setup.calendar.dates") !== undefined}
     onStage={(cells) => {
       changes.checkpoint();
-      changes.stageMany(cells.map((c) => ({ section: "inputs" as const, key: c.field_id, label: field(c.field_id)?.label ?? (({ "project_setup.calendar.dates": "Operating dates", "project_setup.calendar.payment_days": "Days until collection / payment" } as Record<string, string>)[c.field_id] ?? c.field_id), unit: field(c.field_id)?.unit ?? "",
+      changes.stageMany(cells.map((c) => ({ section: "inputs" as const, key: c.field_id, label: field(c.field_id)?.label ?? (({ "project_setup.calendar.dates": "Operating dates", "project_setup.calendar.payment_days": "Days until collection / payment", "project_setup.calendar.return_method": "Later payments and return dates" } as Record<string, string>)[c.field_id] ?? c.field_id), unit: field(c.field_id)?.unit ?? "",
         baseline: c.saved ?? String(field(c.field_id)?.value ?? ""), value: c.value })));
       changes.checkpoint();
     }} />;

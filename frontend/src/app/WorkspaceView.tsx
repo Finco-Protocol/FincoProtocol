@@ -877,8 +877,8 @@ function WorkspaceViewInner({ project, onNavigateToLibrary, extensions }: Worksp
               {!framed && <><div className="rx-badges" data-results-freshness="true"><FreshnessBadge state={workspace.freshness.state} /></div>
               <VerticalScopeBanner vertical={workspace.vertical} /></>}
               <FinancialResults payload={statements} page="results" compare={framed && !workspace.project.protected_reference && ["solar", "wind", "data_center"].includes(workspace.vertical?.key ?? "")
-                ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null} />
-              {framed && !workspace.project.protected_reference && <RunInsights project={project} snapshotId={statements.state === "NOT_RUN" || statements.state === "UNAVAILABLE" ? null : statements.status.runId} reloadKey={dataVersion} />}
+                ? <TornadoPanel project={project} workbookHash={workspace.workbook.composite_hash} /> : null}
+                insights={framed && !workspace.project.protected_reference ? <RunInsights project={project} snapshotId={statements.state === "NOT_RUN" || statements.state === "UNAVAILABLE" ? null : statements.status.runId} reloadKey={dataVersion} /> : null} />
               {framed && <VerticalScopeBanner vertical={workspace.vertical} />}
               {framed ? <p><a href="#history">All runs and downloads are in History</a></p> : <>
               <RunsView project={project} showFinancingTax={["solar", "wind"].includes(workspace.project.project_type.toLowerCase())} />
