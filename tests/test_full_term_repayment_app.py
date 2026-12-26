@@ -175,7 +175,7 @@ def test_the_earlier_sensitivity_page_refuses_them_too(monkeypatch):
                         lambda *_: SimpleNamespace(inputs=inputs[0], vertical="solar", snapshot={}))
     with pytest.raises(sensitivity_service.SensitivitySourceError) as refused:
         main_web._sensitivity_request(None, "p", "", "capex", "")
-    assert refused.value.status == 422 and b"until its last date" in main_web._sensitivity_refusal(refused.value).body
+    assert refused.value.status == 422 and b"until its last date" in (said := main_web._sensitivity_refusal(refused.value).body) and b"two levels: for example -10, 10." in said
     assert main_web._sensitivity_request(None, "p", "", "capex", "-10,10")[1] == ["capex"]        # with the base three calculations
     inputs[0] = usual
     assert main_web._sensitivity_request(None, "p", "", "capex", "")[1] == ["capex"]

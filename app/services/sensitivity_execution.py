@@ -30,6 +30,8 @@ MAX_FULL_TERM_EVALUATIONS = 3
 FULL_TERM_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
 FULL_TERM_TOO_LONG = ("This project repays the loan until its last date, so each case takes much longer to calculate. "
                       "Use Sensitivity with one input and three levels, zero among them: for example -10, 0, 10. Nothing was calculated.")
+#: The earlier sensitivity page calculates the base besides every level, so there two levels make three calculations.
+FULL_TERM_TOO_LONG_EARLIER_PAGE = FULL_TERM_TOO_LONG.replace("three levels, zero among them: for example -10, 0, 10", "two levels: for example -10, 10")
 FULL_TERM_NO_GOAL_SEEK = ("This project repays the loan until its last date, so a search for the price would take several minutes. "
                           "Change the price yourself and run the model, or test two other prices in Sensitivity. Nothing was calculated.")
 

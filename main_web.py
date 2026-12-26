@@ -5382,8 +5382,8 @@ def _sensitivity_request(user, project, scenario_id, shocks, levels):
 
 
 def _sensitivity_refusal(exc):
-    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG, FULL_TERM_TOO_LONG_CODE
-    message = FULL_TERM_TOO_LONG if exc.code == FULL_TERM_TOO_LONG_CODE else "Sensitivity unavailable. Reload the project and check its inputs."
+    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG_CODE, FULL_TERM_TOO_LONG_EARLIER_PAGE
+    message = FULL_TERM_TOO_LONG_EARLIER_PAGE if exc.code == FULL_TERM_TOO_LONG_CODE else "Sensitivity unavailable. Reload the project and check its inputs."
     return JSONResponse({"state": exc.code, "message": message},
                         status_code=exc.status, headers={"Cache-Control": "no-store"})
 
