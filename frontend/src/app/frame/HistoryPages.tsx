@@ -7,7 +7,7 @@ import { HistoricalFinancingTax } from "../tax/InterestTaxEditor";
 import { FriendlyError } from "../productLanguage";
 import { isFailure, requestCertificate, requestReferenceRegression, type TrustCertificate, type TrustFailure, type TrustValidation } from "../trust/api";
 import type { RunHistoryEntry, RunsPayload } from "../types";
-import { downloadLastRunWorkbook, historicalExportUrl } from "../workflow/workflowApi";
+import { committeeReportUrl, downloadLastRunWorkbook, historicalExportUrl } from "../workflow/workflowApi";
 import { LoadingNote, UnavailableNote, useCanonicalRead } from "../workflow/workflowShared";
 import { sayPlain } from "./say";
 
@@ -41,7 +41,7 @@ export function HistoryRuns({ project, freshness, showFunding, reloadKey }: { pr
     <p className="wsf-hint">A saved run never changes. {freshness === "STALE" ? "The inputs changed after the last run. Its download holds the inputs it was run with." : freshness === "CURRENT" ? "The last run uses the inputs as they are saved now." : "The scenario in use has no run with its saved inputs yet."}</p>
     {message && <p role={message.bad ? "alert" : "status"}>{message.text}</p>}
     <Table label="Saved runs">
-      <thead><tr><th scope="col">Run</th><th scope="col">Scenario</th><th scope="col">Open</th><th scope="col">Excel</th></tr></thead>
+      <thead><tr><th scope="col">Run</th><th scope="col">Scenario</th><th scope="col">Open</th><th scope="col">Excel</th><th scope="col">Report</th></tr></thead>
       <tbody>{runs.map((run: RunHistoryEntry, i) => <tr key={run.history_id ?? i} data-run-history-row={run.history_id}>
         <th scope="row">{when(run)}{i === 0 && <small> last run</small>}</th>
         <td data-user-text="true">{run.active_scenario_name ?? "Base"}</td>
@@ -50,7 +50,9 @@ export function HistoryRuns({ project, freshness, showFunding, reloadKey }: { pr
         <td>{i === 0 && last?.available
           ? <button type="button" className="fm-btn" data-export-last-run="true" disabled={busy} onClick={() => void download()}>{busy ? "Preparing…" : "Download"}</button>
           : run.history_id ? <a className="fm-btn" href={historicalExportUrl(project, i === 0 && fallback ? fallback.history_id : run.history_id)} download data-export-last-run={i === 0 || undefined}
-            aria-label={`Download the run ${when(run)}`}>Download</a> : "—"}</td></tr>)}</tbody></Table>
+            aria-label={`Download the run ${when(run)}`}>Download</a> : "—"}</td>
+        <td>{run.history_id ? <a className="fm-btn" href={committeeReportUrl(project, run.history_id)} download data-committee-report={run.history_id}
+          aria-label={`Word report on the run ${when(run)}`}>Word</a> : "—"}</td></tr>)}</tbody></Table>
     <p><a href="#analysis">Compare runs</a></p>
     <Support>{runs.map((run, i) => <p key={run.history_id ?? i}>{when(run)}: {[run.history_id, run.runtime_snapshot_id, run.runtime_origin, run.engine_version, run.composite_hash].filter(Boolean).join(", ")}</p>)}</Support>
     {open && showFunding && <HistoricalFinancingTax key={open} project={project} run={open} />}

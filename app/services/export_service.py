@@ -73,6 +73,8 @@ class ResolvedExportAuthority:
     # with: {"capex_pct", "capex_source", "opex_pct", "opex_source"} or None.
     # CANONICAL: captured in the run identity (immutable to later edits).
     contingency_authority: dict | None = None
+    # CANONICAL: the headline figures stored with that Run, from the same single read.
+    stored_summary: Any = None
 
 
 @dataclass(frozen=True)
@@ -541,6 +543,7 @@ def _resolve_canonical_last_run_path(project_record, user_id, ws) -> "ResolvedEx
         run_at=_run_at,
         working_changed_since_run=_working_changed,
         contingency_authority=_cont_auth,
+        stored_summary=getattr(ws, "last_runtime_summary", None) or {},
     )
 
 
@@ -697,6 +700,37 @@ def resolve_snapshot_authoritative_project_inputs(project_record, user_id):
     return authority.project_inputs
 
 
+#: Headline figures that both the stored Run and these two files hold.
+_COMPARED_WITH_THE_RUN = ("project_irr", "equity_irr", "total_revenue_keur", "total_ebitda_keur", "total_opex_keur", "avg_dscr", "min_dscr",
+                          "total_distributions_keur", "total_shl_service_keur")
+
+
+def _refuse_other_figures_than_the_run(authority: ResolvedExportAuthority, rows: list[dict[str, str]]) -> None:
+    """The two earlier files calculate the Run again with the program as it is now. They are given out as the Last Run only when the
+    headline figures are those stored with it; a later program version must not replace them in silence. Raises ValueError."""
+    import math
+
+    if authority.authority_mode != EXPORT_AUTHORITY_CANONICAL_LAST_RUN or not authority.stored_summary:
+        return                                       # a Run from before figures were stored has nothing to compare with
+
+    def number(value: Any) -> float | None:
+        try:
+            found = float(value)
+        except (TypeError, ValueError):
+            return None
+        return found if math.isfinite(found) else None
+
+    now = {row["metric"]: number(row["value"]) for row in rows}
+    for key in _COMPARED_WITH_THE_RUN:
+        if key not in authority.stored_summary:
+            continue
+        then = number(authority.stored_summary[key])
+        if (then is None) != (now.get(key) is None) or then is not None and not math.isclose(then, now[key], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError(
+                "LAST_RUN_FIGURES_DIFFER: this file is calculated again, and the program now gives other figures than your last run stored. "
+                "Nothing was exported. Download the stored run from Run History, or run the project again.")
+
+
 def build_runtime_summary_csv_export(
     runtime_project_code: str,
     *,
@@ -735,6 +769,7 @@ def build_runtime_summary_csv_export(
                 runtime_project_code,
                 export_authority=EXPORT_AUTHORITY_FACTORY_REFERENCE,
             )
+        _refuse_other_figures_than_the_run(authority, runtime_rows)
         first_row = runtime_rows[0]
         csv_text = build_runtime_summary_csv(
             runtime_project_code,
@@ -839,6 +874,7 @@ def build_institutional_workbook_export(
             run_at=authority.run_at,
             contingency_authority=authority.contingency_authority,
         )
+        _refuse_other_figures_than_the_run(authority, bundle.runtime_rows)
         first_row = bundle.runtime_rows[0]
         workbook_bytes = export_institutional_workbook_from_bundle(bundle)
     except ValueError as exc:

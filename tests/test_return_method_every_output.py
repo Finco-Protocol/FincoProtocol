@@ -86,6 +86,38 @@ def test_every_export_and_report_shows_the_returns_of_the_run(web, monkeypatch):
         assert _has(cells, equity) and not _has(cells, earlier), (url, equity, cells)
 
 
+@pytest.mark.parametrize("url", ["/exports/runtime-summary.csv", "/exports/institutional-workbook.xlsx"])
+def test_an_earlier_file_with_other_figures_than_the_stored_run_is_refused(web, monkeypatch, url):  # noqa: F811
+    """These files calculate again. After a new version of the program the figures could differ from the stored Run, and nothing said so."""
+    import json
+
+    from app.auth import COOKIE_NAME, create_session_token
+    from app.persistence.db import get_connection
+    monkeypatch.setenv("FINCO_MODEL_REACT_V1", "1")
+    web.cookies.clear()
+    web.cookies.set(COOKIE_NAME, create_session_token(user_id=OWNER, username=OWNER))
+    env = SimpleNamespace(client=web)
+    record = _prepare(env, cod="2032-07-14", tax_rate=25, shl=True)
+    run(env, record)
+    params = {"project": record.project_code}
+    true = dict(get_workspace_state(OWNER, record.project_id).last_runtime_summary)
+
+    def stored(**change):
+        with get_connection() as con:
+            row = con.execute("SELECT last_runtime_summary_json FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()
+            con.execute("UPDATE workspace_states SET last_runtime_summary_json=? WHERE project_id=?",
+                        (json.dumps({**json.loads(row[0]), **change}), record.project_id))
+            con.commit()
+
+    assert web.get(url, params=params).status_code == 200
+    for change in ({"equity_irr": true["equity_irr"] + 1e-6}, {"total_revenue_keur": true["total_revenue_keur"] + 0.01}, {"min_dscr": None}):
+        stored(**change)
+        reply = web.get(url, params=params)
+        assert reply.status_code == 400 and "LAST_RUN_FIGURES_DIFFER" in reply.text and "Run History" in reply.text, change
+        stored(**{k: true[k] for k in change})
+    assert web.get(url, params=params).status_code == 200
+
+
 def _has(cells, value):
     def number(c):
         try:
