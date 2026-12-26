@@ -80,6 +80,7 @@ def test_a_failed_check_comes_first_and_an_old_run_shows_no_invented_value(opene
     box.wait_for()
     text = box.inner_text()
     assert "311.40 k€" in text and "31 Dec 2055" in text and "Do not use these results for a decision" in text
+    assert "Failed: No unfunded cash." in text                                     # the missing cash does not hide which check failed
     assert box.locator("a").first.get_attribute("href") == "#financing"
     assert page.evaluate("document.querySelector('.wsf-results').firstElementChild.dataset.resultsFailed") == "true" and fact(page, "Checks") == "1 failed"
     reply["body"] = old
@@ -256,6 +257,11 @@ def test_the_lenders_view_names_what_failed_and_stays_with_its_run_when_the_inpu
     page.reload()
     page.wait_for_selector("[data-run-insights]")
     assert page.locator("[data-insight='checks'] dd").inner_text() == "2 to look at"
+    # Next to the figures of the run, before the long tables and with the run's figure beside its limit.
+    named = page.locator("[data-insight-findings='2']")
+    assert "This run: 0.81x. Limit: 1.00x." in named.locator("[data-finding='CD-SHORTFALL']").inner_text()
+    assert page.evaluate("document.querySelector('[data-run-insights]').previousElementSibling.matches('[data-results-facts], .wsf-results > p, .wsf-note')")
+    assert page.evaluate("""() => !!(document.querySelector('[data-run-insights]').compareDocumentPosition(document.querySelector('.wsf-chart')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
     go(page, "debt")
     text = page.locator("[data-finding='CD-SHORTFALL']").inner_text()
     assert "does not cover the loan payment" in text and "0.81x" in text and "1.00x" in text and "31 Dec 2035" in text

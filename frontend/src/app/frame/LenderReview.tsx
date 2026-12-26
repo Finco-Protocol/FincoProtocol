@@ -67,6 +67,12 @@ const NAME: Record<string, string> = {
 const nameOf = (f: CreditFinding) => NAME[tail(f)] ?? sayPlain(f.title);
 const datesIn = (text: string) => [...text.matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => dayOf(m[0])).join(", ") + (text.includes("…") ? " and more" : "");
 
+/** One check of the loan that needs a look, with the figure of the run beside its limit. */
+function Finding({ f }: { f: CreditFinding }) {
+  return <li data-finding={tail(f)}><strong>{nameOf(f)}.</strong>{" "}
+    {f.actual?.v != null && typeof f.actual.v === "number" && <>This run: {f.actual.d}. </>}{f.threshold?.v != null && <>Limit: {f.threshold.d}. </>}{typeof f.period === "string" && datesIn(f.period) && <>Periods to {datesIn(f.period)}.</>}</li>;
+}
+
 export function LenderReview({ project, runId, reloadKey }: { project: string; runId: string | null; reloadKey: string | number }) {
   const { precision } = useReportPrecision();
   const { read, run, again } = useLenderReview(project, runId, reloadKey);
@@ -103,8 +109,7 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
           <tbody>{tight.map((t, i) => <tr key={i}><th scope="row">{dayOf(t.date) ?? "Undated"}</th><td data-kind="number">{cell(t.dscr)}</td><td data-kind="number">{cell(t.base_cfads, true)}</td><td data-kind="number">{cell(t.debt_service, true)}</td></tr>)}</tbody></table></div></>}
       <h3>Checks of the loan</h3>
       {look.length === 0 ? <p data-lender-clear="true">No check of this loan failed. {["PASS", "FAIL", "INCOMPLETE"].includes(String(run.identity.integrity)) ? "" : "The main checks of this run could not be read. "}This is not a bank approval.</p>
-        : <ul data-lender-findings={look.length}>{look.map((f, i) => <li key={`${f.id}-${i}`} data-finding={tail(f)}><strong>{nameOf(f)}.</strong>{" "}
-          {f.actual?.v != null && typeof f.actual.v === "number" && <>This run: {f.actual.d}. </>}{f.threshold?.v != null && <>Limit: {f.threshold.d}. </>}{typeof f.period === "string" && datesIn(f.period) && <>Periods to {datesIn(f.period)}.</>}</li>)}</ul>}
+        : <ul data-lender-findings={look.length}>{look.map((f, i) => <Finding key={`${f.id}-${i}`} f={f} />)}</ul>}
       {unknown.length > 0 && <details><summary>What this run cannot tell ({unknown.length})</summary><ul>{unknown.map((name) => <li key={name}>{name}</li>)}</ul>
         <p>These are not passed and not failed.</p></details>}
     </section>
@@ -118,7 +123,7 @@ export function RunInsights({ project, snapshotId, reloadKey }: { project: strin
   if (!snapshotId || !read || !("payload" in read) || !run || run.identity.snapshot_id !== snapshotId || !read.payload.data) return null;
   // Debt keeps the run that was chosen there last, so the link names the run these four things are about.
   const ofThisRun = (text: ReactNode) => <a {...debtMetricsRunLink(run.identity.history_id)}>{text}</a>;
-  const findings = read.payload.data.findings, look = toLookAt(findings), paid = repayment(run), low = (run.capacity.tightest ?? [])[0];
+  const findings = read.payload.data.findings, look = toLookAt(findings), named = look.filter((f) => tail(f) !== "CD-INTEGRITY"), paid = repayment(run), low = (run.capacity.tightest ?? [])[0];
   const cards: Array<[string, string, ReactNode]> = noLoan(run) ? [["loan", "Senior loan", "This run has none."]] : [
     ["set-by", "What set the loan", setBy(run) ?? "The run does not say."],
     ["weakest", "Lowest cover", low?.dscr?.v != null ? <>{low.dscr.d} in the period to {dayOf(low.date) ?? "an unknown date"}</> : "Not in this run"],
@@ -127,5 +132,6 @@ export function RunInsights({ project, snapshotId, reloadKey }: { project: strin
   cards.push(["checks", "Checks of the loan", look.length ? ofThisRun(<>{look.length} to look at</>) : unchecked(run, findings) ? ofThisRun(<>None failed, {unchecked(run, findings)} could not be checked</>) : "None failed"]);
   return <section className="wsf-panel" data-run-insights={run.identity.history_id} aria-labelledby="wsf-stands-out"><h2 id="wsf-stands-out">What stands out</h2>
     <dl className="wsf-facts">{cards.map(([key, name, text]) => <div key={key} data-insight={key}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+    {named.length > 0 && <ul data-insight-findings={named.length}>{named.map((f, i) => <Finding key={`${f.id}-${i}`} f={f} />)}</ul>}
     <p>{ofThisRun("How the loan was set")}</p></section>;
 }
