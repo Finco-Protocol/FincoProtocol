@@ -53,8 +53,12 @@ def cover(value: Any, asked: Any = None) -> str:
     found = number(value)
     if found is None:
         return NONE
-    limits = [1.0] + ([number(asked)] if number(asked) is not None else [])
-    found = next((r for r in limits if abs(found - r) < 1e-6), found)               # the last decimals of the calculation are not a difference
+    wanted = number(asked)
+    limits = [1.0] + ([wanted] if wanted is not None else [])
+    if wanted is not None and wanted != 1.0 and abs(found - wanted) < 1e-6:         # the last decimals of the calculation are not a difference
+        found = wanted
+    elif abs(found - 1.0) < 1e-9:                                                   # the check of the payment itself is strict
+        found = 1.0
     return format_ratio(found, limits, min_digits=3)[:-1]
 
 
@@ -133,13 +137,13 @@ def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None) -> l
         else:
             kept = exact.get(d.get("period"))                    # the loan schedule itself is stored with two decimals only
             shown = cover(kept, asked) if kept is not None else NONE if number(d.get("dscr")) is None else f"{d['dscr']:.2f}"
-            loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, money(d.get("senior_balance_keur")))
+            loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, rest(d.get("senior_balance_keur")))
         rows.append((day(when), money(c.get("revenue_cash_keur")), money(c.get("opex_cash_keur")), money(c.get("cash_tax_keur")), money(c.get("fcf_banks_keur")),
                      *loan, money(c.get("fcf_for_distribution_keur"))))
     return rows
 
 
-def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = False) -> list[tuple[str, list[Any]]]:
+def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = True) -> list[tuple[str, list[Any]]]:
     """The report as plain sections: a paragraph is text, a table is (heads, rows). The document below only sets it in type.
     ``newest``: no Run of the project is newer. The last Run of the scenario in use can be an older one, or none."""
     run = credit["runs"][0]
@@ -158,7 +162,7 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
         ("Run of", f"{day(ev.ran_at)}, {ev.ran_at[11:16]} UTC" if len(ev.ran_at) >= 16 else day(ev.ran_at)),
         ("This is", "The newest run. Another scenario is in use now" if ev.state == STATE_HISTORICAL and newest
          else "An earlier run. A newer one exists" if ev.state == STATE_HISTORICAL
-         else "The last run" + (". The inputs were changed after it" if ev.state == "STALE" else "")),
+         else ("The last run" if newest else "The last run of the scenario in use. A newer run of another scenario exists") + (". The inputs were changed after it" if ev.state == "STALE" else "")),
         *_methods(ev, c)]), _CHECKS.get(str(run["identity"]["integrity"]), "The main checks of this run could not be read.")]
 
     returns: list[Any] = [(facts, [
@@ -243,7 +247,7 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
             ("5. Totals", whole), ("6. Cash by period", plan), ("7. What this report is based on", limits)]
 
 
-def build_committee_report(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = False) -> bytes:
+def build_committee_report(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool = True) -> bytes:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement

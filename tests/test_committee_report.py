@@ -153,7 +153,7 @@ def _parts(entry, record):
 
 
 def test_a_cover_never_reads_as_equal_to_a_limit_it_misses():
-    assert [R.cover(v) for v in (0.9996, 1.0, 1.0 - 1e-9, 1.31, None)] == ["0.9996", "1.000", "1.000", "1.310", R.NONE]
+    assert [R.cover(v) for v in (0.9996, 1.0, 1.0 - 1e-12, 0.9999995, 1.31, None)] == ["0.9996", "1.000", "1.000", "0.9999995", "1.310", R.NONE]
     assert R.cover(1.1996, 1.2) == "1.1996" and R.cover(1.19999999, 1.2) == "1.200" and R.cover(0.99999, 1.2) == "0.99999"
 
 
@@ -175,7 +175,7 @@ def test_a_remainder_smaller_than_shown_does_not_contradict_the_check(env):  # n
 
 
 def test_the_only_run_is_not_called_an_earlier_one(env):  # noqa: F811
-    from app.persistence.scenarios_repository import select_scenario
+    from app.persistence.scenarios_repository import list_scenarios, select_scenario
     from tests.test_no_senior_loan_earlier_runs import save_scenario
     record = env.create("solar")
     ws, _ = run(env, record)
@@ -188,6 +188,14 @@ def test_the_only_run_is_not_called_an_earlier_one(env):  # noqa: F811
     assert read(ask(env, record, only).content)[0]["This is"] == "The newest run. Another scenario is in use now"
     run(env, record)
     assert read(ask(env, record, only).content)[0]["This is"] == "An earlier run. A newer one exists"
+    second = last(record)
+    base = next(x for x in list_scenarios(OWNER, record.project_id) if x.scenario_name == "Base Case")
+    select_scenario(user_id=OWNER, project_id=record.project_id, scenario_id=base.scenario_id)
+    run(env, record)
+    third = last(record)
+    select_scenario(user_id=OWNER, project_id=record.project_id, scenario_id=other.scenario_id)
+    assert [read(ask(env, record, e).content)[0]["This is"] for e in (second, third)] == [
+        "The last run of the scenario in use. A newer run of another scenario exists", "The newest run. Another scenario is in use now"]
 
 
 def test_missing_and_zero_are_told_apart_and_a_failed_run_says_so(env):  # noqa: F811
