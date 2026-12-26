@@ -29,7 +29,10 @@ CANONICAL_REPORT_KPI_FIELDS: tuple[str, ...] = (
 
 def build_canonical_report_kpis(result: Any) -> dict[str, Any]:
     """Return report KPIs directly from WaterfallResult attributes."""
-    return {
+    kpis = {
         field: getattr(result, field, None)
         for field in CANONICAL_REPORT_KPI_FIELDS
     }
+    if kpis["min_dscr"] is None:      # the calculation names its lowest cover ``actual_min_dscr``
+        kpis["min_dscr"] = getattr(result, "actual_min_dscr", None)
+    return kpis

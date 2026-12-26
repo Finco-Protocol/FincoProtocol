@@ -93,6 +93,15 @@ def test_the_calculation_is_the_one_of_the_same_rows(start, last_day, included):
             k: F(v) if isinstance(v, str) and k.endswith(("keur", "mwh", "soh", "efc")) else v for k, v in b.items()}
 
 
+def test_a_daily_plan_whose_source_bears_the_name_is_still_a_daily_plan():
+    config = plan(date(2031, 1, 1), date(2031, 6, 30), included=False)
+    periods = tuple(p for p in axis(date(2031, 1, 1), 1) if not p.is_operation or p.end_date <= date(2031, 6, 30))
+    named = copy.deepcopy(config)
+    named["source_ref"] = FORMAT
+    assert operating_evidence(native(named), periods) == evidence_of_rows(native(named), periods)
+    assert not any("hourly_plan" in json.loads(row) for row in operating_evidence(native(named), periods))
+
+
 def _signed(config, /, **changes):
     """The plan with a changed part and a right check value, so that only the change itself can be refused."""
     d = {**copy.deepcopy(config["dispatch"]), **changes}

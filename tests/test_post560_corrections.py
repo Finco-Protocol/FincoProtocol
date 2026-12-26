@@ -138,6 +138,34 @@ def test_payback_is_counted_from_the_start_of_operation_by_dates():
     assert _calc_payback(N(periods=rows), 101.0, start) is None and _calc_payback(N(periods=rows), None, start) is None
 
 
+def test_the_lowest_cover_and_the_payback_are_those_of_the_calculation(calculated):
+    from app.services.ic_report_service import _build_stress_delta, build_exec_summary, build_ic_pack
+    inputs, execution = calculated
+    result = execution.result
+    covers = [p.dscr for p in result.periods if p.is_operation and p.dscr]
+    summary = build_exec_summary(inputs, result)
+    assert summary["min_dscr"] == result.actual_min_dscr == pytest.approx(min(covers), abs=1e-9)
+    assert summary["rag_debt"] == "green" and summary["rag_covenants"] == "green"      # above 1.15; before it was missing and shown red
+    paid, when = 0.0, None
+    for p in (p for p in result.periods if p.is_operation):
+        paid += p.distribution_keur
+        if paid >= summary["equity_keur"]:
+            when = p.date
+            break
+    assert summary["payback_years"] == pytest.approx((when - inputs.info.cod_date).days / 365.25) and summary["payback_years"] > 0
+
+    # a low cover is named as a risk; a cover the calculation does not have is not rated and is not "no risk"
+    low = replace(result, actual_min_dscr=1.1446)
+    assert "1.14x" in next(r["note"] for r in build_ic_pack(inputs, low)["risks"] if r["risk"] == "Debt service headroom")
+    assert _build_stress_delta(low, {"kpis": {}})["min_dscr_base"] == 1.1446
+    none = replace(result, actual_min_dscr=None, equity_irr=None)
+    assert {build_exec_summary(inputs, none)[k] for k in ("rag_debt", "rag_covenants", "rag_financial")} == {"not rated"}
+    assert "Not checked" in next(r["note"] for r in build_ic_pack(inputs, none)["risks"] if r["risk"] == "Debt service headroom")
+    assert build_exec_summary(inputs, replace(result, actual_min_dscr=0.0))["rag_debt"] == "red"      # a cover of zero is a figure
+    unknown = replace(result, periods=[replace(p, distribution_keur=None) for p in result.periods])
+    assert build_exec_summary(inputs, unknown)["payback_years"] is None
+
+
 def test_the_report_pages_show_it(web):  # noqa: F811
     from app.services.sensitivity_service import _resolve_sensitivity_project
     record = _old_project("solar")

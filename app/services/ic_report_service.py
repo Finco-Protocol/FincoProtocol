@@ -32,6 +32,13 @@ def calculated_capital(result: Any) -> dict[str, Optional[float]]:
             "gearing_pct": share(money.senior_debt_keur), "equity_pct": share(money.share_capital_and_other_equity_keur)}
 
 
+def _light(value: Optional[float], green: float, amber: float) -> str:
+    """A figure the calculation does not have is not rated; it is never a red light."""
+    if value is None:
+        return "not rated"
+    return "green" if value >= green else "amber" if value >= amber else "red"
+
+
 def build_exec_summary(
     proj: Any,
     result: Any,
@@ -61,10 +68,10 @@ def build_exec_summary(
     avg_dscr = kpis["actual_avg_dscr"]
     min_dscr = kpis["min_dscr"]
     equity_irr = kpis["equity_irr"]
-    rag_financial = "green" if equity_irr and equity_irr >= 0.08 else ("amber" if equity_irr and equity_irr >= 0.05 else "red")
-    rag_debt = "green" if min_dscr and min_dscr >= 1.15 else ("amber" if min_dscr and min_dscr >= 1.05 else "red")
+    rag_financial = _light(equity_irr, 0.08, 0.05)
+    rag_debt = _light(min_dscr, 1.15, 1.05)
     rag_tax = "green" if result.total_tax_keur is not None else "amber"
-    rag_covenants = "green" if min_dscr and min_dscr >= 1.10 else ("amber" if min_dscr and min_dscr >= 1.05 else "red")
+    rag_covenants = _light(min_dscr, 1.10, 1.05)
 
     return {
         "authority_classification": "NONCANONICAL_LIVE_PREVIEW",
@@ -670,8 +677,15 @@ def _calc_payback(result: Any, equity_keur: Optional[float], start: Any) -> Opti
     op_periods = [p for p in result.periods if p.is_operation]
     if not op_periods:
         return None
+    paid = 0.0
     for p in op_periods:
-        cum = getattr(p, "cum_distribution_keur", 0.0) or 0.0
+        cum = getattr(p, "cum_distribution_keur", None)
+        if cum is None:                                     # the periods of a calculation hold each payout, not the sum
+            payout = getattr(p, "distribution_keur", None)
+            if payout is None:
+                return None                                 # an unknown payout is not a payout of zero
+            paid += payout
+            cum = paid
         if cum >= equity_keur:
             return (p.date - start).days / 365.25 if getattr(p, "date", None) and start else None
     return None
@@ -747,7 +761,10 @@ def _build_key_assumptions(proj: Any) -> list[dict[str, str]]:
 def _build_key_risks(proj: Any, result: Any) -> list[dict[str, str]]:
     risks = []
     min_dscr = build_canonical_report_kpis(result)["min_dscr"]
-    if min_dscr and min_dscr < 1.20:
+    if min_dscr is None:
+        risks.append({"risk": "Debt service headroom", "severity": "low",
+                      "note": "Not checked: this calculation has no debt service cover ratio"})
+    elif min_dscr < 1.20:
         risks.append({"risk": "Debt service headroom", "severity": "medium",
                       "note": f"Min DSCR {min_dscr:.2f}x is below 1.20x buffer"})
     if result.periods_in_lockup and result.periods_in_lockup > 0:

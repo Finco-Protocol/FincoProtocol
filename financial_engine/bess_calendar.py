@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import getcontext
 
 from domain.bess.calendar_v2 import BESS_CALENDAR_V2, last_day_included, real_days_axis
-from domain.bess.hourly_columns import FORMAT
+from domain.bess.hourly_columns import FORMAT, HourlyPoints
 from domain.bess.settlement import settle_operating_periods
 from financial_engine.bess import operating_evidence as _evidence_of_rows
 from financial_engine.run_scope import scoped_memo
@@ -48,7 +48,8 @@ def _evidence_of_columns(raw: str, periods: tuple):
 
 
 def _evidence(raw: str, periods: tuple):
-    return (_evidence_of_columns if f'"{FORMAT}"' in raw else _evidence_of_rows)(raw, periods)
+    by_column = f'"{FORMAT}"' in raw and isinstance(parse_native_contract(raw).configuration.points, HourlyPoints)      # a source may bear the name
+    return (_evidence_of_columns if by_column else _evidence_of_rows)(raw, periods)
 
 
 def operating_evidence(raw: str, periods: tuple):
