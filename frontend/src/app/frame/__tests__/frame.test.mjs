@@ -9,12 +9,12 @@ import { build } from 'esbuild';
 // B1a: the pure parts of the new workspace. Real sources, no copies.
 const output = await mkdtemp(join(tmpdir(), 'finco-frame-'));
 await build({ stdin: { contents: `export * as Save from './saveInOrder'; export * as One from './oneSave'; export * as Cap from './capability'; export * as Count from './count'; export * as Pages from './pages'; export * as Paste from './paste';
-  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Plain from './plainMessage'; export * as Pays from './WhoPays'; export * as Doc from '../financing/equityShlDoc'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
+  export * as Table from './contractTable'; export * as Search from './search'; export * as Keep from './keepTyped'; export * as Prices from './priceTable'; export * as Years from './costYears'; export * as Bat from './batteryPlan'; export * as Hours from './hourlyPlan'; export * as Plain from './plainMessage'; export * as Pays from './WhoPays'; export * as Doc from '../financing/equityShlDoc'; export * as S from '../editing/pendingEdits'; export { buildSaveAllRequest } from '../editing/saveAll';`,
   resolveDir: new URL('..', import.meta.url).pathname, loader: 'ts' },
   bundle: true, outfile: join(output, 'frame.mjs'), format: 'esm', platform: 'node', packages: 'external', loader: { '.css': 'empty' }, jsx: 'automatic' });
 await symlink(new URL('../../../../node_modules', import.meta.url).pathname, join(output, 'node_modules'));
 const M = await import(pathToFileURL(join(output, 'frame.mjs')));
-const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, Bat, Plain, S, buildSaveAllRequest } = M;
+const { Save, Count, Pages, Paste, Table, Search, Keep, Prices, Years, Bat, Hours, Plain, S, buildSaveAllRequest } = M;
 test.after(() => rm(output, { recursive: true, force: true }));
 
 const step = (key, label, result, log) => ({ key, labels: [label], ready: async (hash) => { log.push(`${key}<${hash}`); return null; }, save: async () => { log.push(key); return result; } });
@@ -426,4 +426,41 @@ test('owners alone: the limit is asked, one document leaves, and the loan can co
   assert.equal(doc.senior_facility, 'NONE'); assert.equal(doc.shl.timing_basis, 'COD_RELATIVE'); assert.equal(doc.owner_limit_keur, 32000); assert.equal('remainder_payer' in doc, false);
   assert.deepEqual(Doc.draftFromProjection({ ...OWNERS(), config: doc }).ownerLimitKeur, '32000');
   assert.deepEqual(Doc.buildConfigDoc({ ...alone, ownerLimitKeur: '32000', ...Pays.chooseLoan(false, saved) }).doc, OWNERS().config);
+});
+
+// ── a battery plan with its own values for every hour ──
+const START = '2031-01-01T00:00:00Z', END = '2031-01-03T00:00:00Z';
+const hourLines = (n = 48, sell = (i) => 100 + i / 4) => Array.from({ length: n }, (_, i) => `2031-01-0${1 + Math.floor(i / 24)} ${String(i % 24).padStart(2, '0')}:00,0,0,0,30.5,${sell(i)},2,1,1`);
+const readBack = (lines, end = END) => Hours.readHours(lines.join('\n'), START, end);
+
+test('hours are read strictly: every hour once, in order, in UTC', () => {
+  const good = readBack(['Time UTC,a,b,c,d,e,f,g,h', ...hourLines()]);
+  assert.equal(good.ok, true); assert.equal(good.rows.length, 48); assert.deepEqual(good.rows[5], ['0', '0', '0', '30.5', '101.25', '2', '1', '1']);
+  const l = hourLines(), at = (i, text) => l.map((x, k) => (k === i ? text : x));
+  for (const [lines, says] of [
+    [[...l.slice(0, 5), ...l.slice(6)], /Line 6: the hour 2031-01-01 05:00 UTC is missing/], [[...l.slice(0, 5), ...l.slice(4)], /twice or out of order/],
+    [[l[1], l[0], ...l.slice(2)], /missing/], [l.slice(0, 40), /ends at 2031-01-02 15:00/], [[...l, l[47].replace('01-02 23', '01-03 00')], /after the last hour/],
+    [at(3, l[3].replace('30.5', '')), /empty box is not zero/], [at(3, l[3].replace('30.5', '-1')), /not a number from zero/], [at(3, l[3].replace('30.5', 'NaN')), /not a number/],
+    [at(3, l[3].replace('30.5', '1e3')), /not a number/], [at(3, l[3] + ',1'), /has 10 columns/], [at(3, l[3].replace(/1$/, 'yes')), /write 1 when/],
+    [at(3, l[3].replace('2031-01-01 03:00', '01/02/2031 03:00')), /cannot be read/], [at(3, l[3].replace('03:00', '03:00+01:00')), /cannot be read/], [at(3, l[3].replace('2031-01-01 03:00', '2031-02-30 03:00')), /cannot be read/],
+    [[], /no hours/]]) { const r = readBack(lines); assert.equal(r.ok, false, String(says)); assert.match(r.message, says); }
+});
+
+test('a decimal comma is read only when it is certain', () => {
+  const semi = hourLines().map((x) => x.replaceAll(',', ';').replaceAll('.', ','));
+  const r = readBack(['sep=;', 'Time;b;c;d;e;f;g;h;i', ...semi]);
+  assert.equal(r.ok && r.comma, true); assert.equal(r.rows[1][3], '30.5');
+  assert.match(readBack([...semi.slice(0, 47), semi[47].replace('30,5', '30.5')]).message, /comma and numbers with a point/);
+  assert.match(readBack(hourLines(48, () => 1).map((x) => x.replaceAll(',', ';').replace('30.5', '1,234'))).message, /two things/);
+  assert.equal(readBack(hourLines().map((x) => x.replaceAll(',', '\t').replace('2031-01-01', '1.1.2031').replace('2031-01-02', '2.1.2031'))).ok, true);
+});
+
+test('packed hours come back as they were and the file with all hours can be read again', async () => {
+  const { rows } = readBack(hourLines());
+  const packed = await Hours.packHours(rows, START, 'Own hours');
+  assert.deepEqual(Hours.unpackHours(packed), rows);
+  assert.deepEqual(packed.columns.import_charge_eur_mwh, { places: 0, width: 0, text: 'C' });
+  assert.equal(packed.sha256, '4bcc943f4542b9015c6a7cd1de29937d90dc427fe7170cd9e7fe7141a7ea0836');      // the same as the server makes (tests/test_bess_hourly_columns.py)
+  for (const comma of [false, true]) assert.deepEqual(Hours.readHours(Hours.hoursFile(rows, START, comma), START, END).rows, rows);
+  await assert.rejects(Hours.packHours([['0', '0', '0', '0.123456789012345678', '0', '0', '0', '1']], START, 'x'), /Nothing was rounded/);
 });

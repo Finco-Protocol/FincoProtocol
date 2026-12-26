@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
 
 from domain.bess.contracts import MAX_JSON_BYTES, BessConfiguration, BessInputError, DispatchMode, _unique, parse_configuration as _parse, stamp
+from domain.bess.hourly_columns import is_columns, read as read_columns
 from domain.bess.settlement import aggregate_to_financial_periods as _aggregate, settle_operating_periods as _settle
 
 SETTLE_BEFORE_PERIOD_END_DAY = "CANONICAL_FINANCIAL_PERIOD_END"
@@ -49,23 +50,46 @@ def _dumps(value) -> str:
 
 def _last_day_has_no_prices(obj) -> bool:
     rows = obj.get("dispatch")
-    if obj.get("dispatch_mode") != DispatchMode.EXPLICIT_HOURLY.value or not isinstance(rows, list):
+    count = rows.get("hours") if is_columns(rows) else len(rows) if isinstance(rows, list) else None
+    if obj.get("dispatch_mode") != DispatchMode.EXPLICIT_HOURLY.value or type(count) is not int:
         return False
     try:
         hours = int((stamp(obj.get("end")) - stamp(obj.get("start"))).total_seconds() // 3600)
     except ValueError:
         return False
-    return hours - 24 <= len(rows) < hours
+    return hours - 24 <= count < hours
+
+
+#: Hours without any power or price. They stand in for the hours written by column while the earlier parser checks all the rest.
+_REST = [{"utc_hour": hour, "charge_mw": 0, "discharge_mw": 0, "auxiliary_grid_mw": 0, "available": True, "buy_price_eur_mwh": 0,
+          "sell_price_eur_mwh": 0, "import_charge_eur_mwh": 0, "export_charge_eur_mwh": 0, "source_ref": "stand-in"} for hour in range(24)]
+
+
+def by_column(obj) -> bool:
+    """Whether a plan writes its hours by column (``domain/bess/hourly_columns.py``)."""
+    return isinstance(obj, dict) and obj.get("dispatch_mode") == DispatchMode.EXPLICIT_HOURLY.value and is_columns(obj.get("dispatch"))
+
+
+def for_earlier_parser(obj) -> dict:
+    """The plan as the one existing parser can check it: its own limits, and stand-in hours where the hours are written by column."""
+    return {**obj, "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY if obj.get("settlement_policy") == SETTLE_THROUGH_PERIOD_END_DAY else obj.get("settlement_policy"),
+            **({"dispatch_mode": DispatchMode.FIXED_DAILY_PLAN.value, "dispatch": _REST} if by_column(obj) else {})}
+
+
+def _by_column(obj) -> BessConfiguration:
+    plan = _parse(json.dumps(for_earlier_parser(obj), separators=(",", ":")))
+    hours = int((plan.end - plan.start).total_seconds() // 3600)
+    return replace(plan, mode=DispatchMode.EXPLICIT_HOURLY, points=read_columns(obj["dispatch"], plan.start, hours), canonical_json=_dumps(obj))
 
 
 def parse_configuration(raw: str) -> BessConfiguration:
     """A plan of either method. All other rules are those of the one existing parser."""
     obj = _loads(raw) if isinstance(raw, str) and len(raw.encode()) <= MAX_JSON_BYTES else None
     if not isinstance(obj, dict) or obj.get("settlement_policy") != SETTLE_THROUGH_PERIOD_END_DAY:
-        return _parse(raw)
+        return _by_column(obj) if by_column(obj) else _parse(raw)
     if _last_day_has_no_prices(obj):
         raise BessInputError(f"BESS_LAST_DAY_PRICES_MISSING: {LAST_DAY_PRICES_MISSING}")
-    plan = _parse(json.dumps({**obj, "settlement_policy": SETTLE_BEFORE_PERIOD_END_DAY}, separators=(",", ":")))
+    plan = _by_column(obj) if by_column(obj) else _parse(json.dumps(for_earlier_parser(obj), separators=(",", ":")))
     document = {**json.loads(plan.canonical_json), "settlement_policy": SETTLE_THROUGH_PERIOD_END_DAY}
     return CalendarConfiguration(**{**{name: getattr(plan, name) for name in BessConfiguration.__dataclass_fields__},
                                     "canonical_json": _dumps(document)})

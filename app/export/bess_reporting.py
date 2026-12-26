@@ -154,7 +154,12 @@ def write_bess_sheets(wb: Workbook, ev: RunEvidence) -> list[str]:
     if config.get("dispatch_mode") == "FIXED_DAILY_PLAN" and 0 < len(dispatch) <= 48:
         cur.table(_PLAN_COLUMNS, [[row.get(k) for k in _PLAN_COLUMNS] for row in dispatch])
     else:
-        cur.note(f"An explicit hourly plan of {len(dispatch)} rows is part of the Run's contract record and is not reprinted here.")
+        by_column = isinstance(dispatch, dict)
+        cur.note(f"An explicit hourly plan of {dispatch['hours'] if by_column else len(dispatch)} rows is part of the Run's contract record and is not reprinted here.")
+        if by_column:
+            cur.kv([("First hour (UTC)", dispatch["first_hour"], "run evidence", ""), ("End (UTC, exclusive)", config.get("end"), "run evidence", ""),
+                    ("Hours with their own values", dispatch["hours"], "run evidence", "No hour is added, repeated or left out."),
+                    ("Check value of the plan", dispatch["sha256"], "run evidence", "SHA-256 of all hours")])
     cur.section("Scope of this release (typed refusals, never approximated)")
     cur.table(("Excluded", "Behaviour"), [
         ("Augmentation / replacement events", "Refused at Save"),
