@@ -40,6 +40,21 @@ def test_a_calculation_without_the_name_of_the_technology_is_the_same():
     assert "cash_for_coming_payments_method" not in dates.authority_metadata
 
 
+@pytest.mark.usefixtures("stage3_artifacts")
+def test_both_engine_paths_give_the_same_with_both_parts_of_the_choice():
+    from app.run_integrity import build_run_integrity_evidence
+    from financial_engine.native_v10.config import NativeConfig
+    from financial_engine.native_v11.config import Stage3Config
+    from tests.test_finco39_dated_native_parity import _run_production_arm
+    chosen, off = replace(project(), return_method=return_method.VALUE), (NativeConfig(mode="off"), Stage3Config(mode="off"))
+    python, _, _ = _run_production_arm(chosen, "wind", *off)
+    for v10, v11 in ((NativeConfig(mode="candidate", stage2_experimental=True), off[1]), (off[0], Stage3Config(mode="candidate"))):
+        native, s10, s11 = _run_production_arm(chosen, "wind", v10, v11)
+        assert s10["native_tax_evaluations"] + s11["native_full_tax"] > 0
+        assert build_run_integrity_evidence(native)["digest"] == build_run_integrity_evidence(python)["digest"]
+        assert repr(native.g2c_result.return_summary) == repr(python.g2c_result.return_summary)
+
+
 def test_every_export_and_report_shows_the_returns_of_the_run(web, monkeypatch):  # noqa: F811
     from app.auth import COOKIE_NAME, create_session_token
     from app.services.sensitivity_service import _resolve_sensitivity_project, _run_once

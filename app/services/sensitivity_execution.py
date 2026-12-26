@@ -23,12 +23,15 @@ def sensitivity_grid_size_error(evaluations: int) -> str | None:
     return None
 
 
-# Repayment until the last date looks for its cover with 8 to 11 calculations of the project, so one point takes 10 to 20 seconds. Seven
-# inputs down and up would reach the time limit after three minutes and show nothing; six points finish well before it.
-MAX_FULL_TERM_EVALUATIONS = 6
+# Repayment until the last date looks for its cover with 9 or 10 calculations of the project, so one point takes 10 to 18 seconds. The
+# web server in front of the product ends a request after one minute (``deploy/nginx/app.conf``): three points finish before it, while
+# seven inputs down and up, or the search for a price, would be cut off and show nothing.
+MAX_FULL_TERM_EVALUATIONS = 3
 FULL_TERM_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
-FULL_TERM_TOO_LONG = (f"This project repays the loan until its last date, so each case takes much longer to calculate. "
-                      f"Use Sensitivity with one input and up to {MAX_FULL_TERM_EVALUATIONS - 1} levels. Nothing was calculated.")
+FULL_TERM_TOO_LONG = ("This project repays the loan until its last date, so each case takes much longer to calculate. "
+                      "Use Sensitivity with one input and three levels, zero among them: for example -10, 0, 10. Nothing was calculated.")
+FULL_TERM_NO_GOAL_SEEK = ("This project repays the loan until its last date, so a search for the price would take several minutes. "
+                          "Change the price yourself and run the model, or test two other prices in Sensitivity. Nothing was calculated.")
 
 
 def too_long_for_full_term(project_inputs: Sequence[Any]) -> bool:

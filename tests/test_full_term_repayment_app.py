@@ -133,7 +133,7 @@ def test_excel_shows_one_cover_used_when_the_lender_asks_for_a_cover_by_period(e
 
 
 def test_many_cases_at_once_are_refused_before_any_calculation(env, opened, monkeypatch):  # noqa: F811
-    """One case takes 10 to 20 seconds here: seven inputs down and up ran into the time limit of three minutes and showed nothing."""
+    """One case takes 10 to 18 seconds here: seven inputs down and up ran into the time limit of three minutes and showed nothing."""
     from app.runtime import model_execution
     record = env.create("solar")
     ran = []
@@ -149,5 +149,10 @@ def test_many_cases_at_once_are_refused_before_any_calculation(env, opened, monk
     refused = env.client.get(url + "tornado", params=project, headers=header)
     assert refused.status_code == 422 and refused.json()["code"] == "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
     assert "until its last date" in refused.json()["message"] and ran == [15]
-    one = env.client.get(url + "strip", params={**project, "driver": "tariff", "levels": "-10,-5,0,5,10"}, headers=header)
-    assert one.status_code == 200 and len(ran) == 2 and ran[1] <= 6
+    strip = lambda levels: env.client.get(url + "strip", params={**project, "driver": "tariff", "levels": levels}, headers=header)  # noqa: E731
+    assert strip("-10,-5,0,5,10").status_code == 422 and ran == [15]
+    assert strip("-10,5,10").status_code == 422 and ran == [15]                 # three levels and the base make four
+    assert strip("-10,0,10").status_code == 200 and ran == [15, 3]
+    sought = env.client.get("/v2/model-react/analysis/goal-seek/solve", headers=header,
+                            params={**project, "target_metric": "total_sponsor_irr", "target_value": "12"})
+    assert sought.status_code == 422 and sought.json()["code"] == "ANALYSIS_TOO_LONG_FOR_REPAYMENT" and len(ran) == 2
