@@ -1,6 +1,6 @@
 import { useFramed } from "../frame/layout";
 import { WhoPays } from "../frame/WhoPays";
-import type { OwnersView } from "../frame/FundingSources";
+import type { OwnersRead, OwnersView } from "../frame/FundingSources";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportAmount } from "../reportFormatting";
 import { useReportPrecision } from "../ReportPrecision";
@@ -57,7 +57,7 @@ export function EquityShlEditor({
   /** Working sponsor choice only, never a funded amount. Null while its scope cannot be verified. */
   onFundingMode?: (mode: SponsorFundingMode | null) => void;
   /** New workspace: the terms as entered now, for the table of sources. Null while unknown. */
-  onOwners?: (view: OwnersView | null) => void;
+  onOwners?: (view: OwnersView | null, read: OwnersRead) => void;
 }) {
   const framed = useFramed();
   const { precision } = useReportPrecision();
@@ -130,10 +130,11 @@ export function EquityShlEditor({
     onFundingMode?.(visibleMode);
   }, [onFundingMode, visibleMode]);
   const lastRunTerms = projData?.last_run;
+  const ownersRead: OwnersRead = loading ? "LOADING" : loadError || !projData ? "FAILED" : !projData.applicable ? "NOT_APPLICABLE" : projData.parse_error ? "INVALID" : "READY";
   useEffect(() => {
     onOwners?.(!historical && projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms,
-      canBeAlone: projData.capabilities?.solar_wind_zero_senior_supported === true } : null);
-  }, [onOwners, draft, historical, projData, lastRunTerms]);
+      canBeAlone: projData.capabilities?.solar_wind_zero_senior_supported === true } : null, ownersRead);
+  }, [onOwners, draft, historical, projData, lastRunTerms, ownersRead]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
   const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
     if (!store || !identity || !payload) return;
@@ -265,6 +266,8 @@ export function EquityShlEditor({
           Stored Equity &amp; SHL configuration could not be validated ({projData.parse_error}). Use Reset to default before saving new values.
         </p>
       )}
+
+      {projData.run_note && !dirty && <p className="rx-status rx-status-conflict" role="alert" data-eqshl-run-note="true">{projData.run_note}</p>}
 
       <fieldset className="rcm-fieldset fin-sponsor-editor" data-equity-shl-editor="true" disabled={disabled}>
         <legend>Sponsor terms</legend>

@@ -17,6 +17,9 @@ DATES_ONLY = "PAYMENT_DATES_V1"
 CLOSED = "RETURN_METHOD_CLOSED"
 CLOSED_MESSAGE = ("Cash kept for later payments and payment dates for the returns are not available now. "
                   "Choose the earlier method on the construction plan, save, and run again.")
+UNKNOWN = "RETURN_METHOD_UNKNOWN"
+UNKNOWN_MESSAGE = ("The project names a method for its returns that this version does not know, or one that does not belong to its technology. "
+                   "It was not calculated with another method. Choose the method on the construction plan, save, and run again.")
 _TYPES = frozenset({"solar", "wind", "data center", "ev charging", "storage", "generic solar reference", "generic wind reference"})
 
 
@@ -48,6 +51,13 @@ def chosen_by(project_inputs: Any) -> bool:
     return project_inputs.return_method in (VALUE, DATES_ONLY)
 
 
+def known(project_inputs: Any, project_type: Any) -> bool:
+    """No choice, or exactly a method of this version. The dates alone are never the choice of a project that also keeps cash."""
+    from app.workbook.calculation_methods import covers_kept_cash
+    method = project_inputs.return_method
+    return method is None or method == VALUE or (method == DATES_ONLY and not covers_kept_cash(project_type))
+
+
 def keeps_cash(project_inputs: Any, project_type: Any) -> bool:
     """Whether this calculation keeps cash. The inputs say it, so an export or report that does not name the technology gets the same."""
     from app.workbook.calculation_methods import covers_kept_cash
@@ -74,4 +84,4 @@ def choice(snapshot: Mapping[str, Any], *, project_type: Any) -> dict[str, Any] 
             "saved": str(snapshot.get(SNAPSHOT_KEY) or "")}
 
 
-__all__ = ["CLOSED", "CLOSED_MESSAGE", "FIELD_ID", "SNAPSHOT_KEY", "VALUE", "DATES_ONLY", "apply", "available", "choice", "chosen_by", "chosen_in", "keeps_cash", "parse", "released"]
+__all__ = ["CLOSED", "CLOSED_MESSAGE", "UNKNOWN", "UNKNOWN_MESSAGE", "FIELD_ID", "SNAPSHOT_KEY", "VALUE", "DATES_ONLY", "apply", "available", "choice", "chosen_by", "chosen_in", "keeps_cash", "known", "parse", "released"]

@@ -6,6 +6,7 @@ commits all of them or none. The separate routes stay; for each document the one
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 import threading
@@ -1222,6 +1223,32 @@ def test_owner_money_is_compared_with_the_cost_lines_before_it_is_refused(client
     assert _own_money(client, record, 49000, lines).json()["code"] == "EQUITY_SHL_EXCESS_FUNDING" and everything() == before
     saved = _own_money(client, record, 4900, lines)
     assert saved.status_code == 200, saved.text[:400]
+
+
+def test_saved_money_that_a_run_will_refuse_is_named_before_the_run(client):
+    """The total (13,000) is above the lines (8,250). Between the two the values are saved, and the page says what a Run will do."""
+    record = project()
+    note = lambda: read(client, "/v2/model-react/financing/equity-shl", record.project_code)["equity_shl"].get("run_note")  # noqa: E731
+    assert note() is None                                                                    # nothing entered: nothing to say
+    assert _own_money(client, record, 900).status_code == 200 and note() is None
+    before = _own_money(client, record, 3500)
+    assert before.status_code == 200 and "a run uses the lines and will stop" in note()
+    unchanged = everything()
+    assert note() and everything() == unchanged                                              # reading it writes nothing
+    from app.services.production_financial_authority import run_clean_production
+    from app.v2.react_equity_shl import _by_cost_lines
+    from app.workbook.input_set import ProjectInputSet
+    with db.get_cursor() as cur:
+        snapshot = json.loads(cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()[0])
+        refused, fits = _by_cost_lines(cur.connection, ProjectInputSet.from_snapshot(snapshot).to_projectinputs(), snapshot, project_id=record.project_id, overrides=None)
+    assert str(refused).startswith("EQUITY_SHL_EXCESS_FUNDING") and not fits
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    inputs = ProjectInputSet.from_snapshot(snapshot).to_projectinputs()
+    by_lines = dataclasses.replace(inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=record.project_id))
+    with pytest.raises(Exception, match="FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES"):
+        run_clean_production(by_lines, project_type=record.project_type)                     # the calculation of a Run, not the check above
+    lines = [{**line, "amount_keur": repr((float(line["amount_keur"]) - 7) * 2)} for line in cost_lines(record, 99)]
+    assert _own_money(client, record, 3500, lines).status_code == 200 and note() is None     # the lines now need that money
 
 
 def test_money_that_fits_the_cost_lines_is_saved_also_when_the_loan_is_not_covered(client):

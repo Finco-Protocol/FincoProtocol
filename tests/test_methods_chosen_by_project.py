@@ -64,6 +64,29 @@ def test_a_saved_choice_is_refused_by_name_while_the_method_is_closed(env, monke
         WorkbookUpdateService.validate_field_update(return_method.FIELD_ID, "ANOTHER")
 
 
+@pytest.mark.parametrize("released", [True, False])
+def test_a_method_this_version_does_not_know_is_refused_and_never_replaced(monkeypatch, released):
+    """It was calculated with the earlier method and nothing said so. The saved values cannot carry it, but the typed inputs could."""
+    import dataclasses
+    from app.v2.run_failure_explanation import explain_run_failure
+    for switch in ("TERMINAL_CASH_ACTIVATION_ENABLED", "DATED_RETURNS_ACTIVATION_ENABLED"):
+        monkeypatch.setattr(methods, switch, released)
+    earlier = project()
+    assert "return_method" not in project_inputs_to_dict(earlier) and project_inputs_from_dict(project_inputs_to_dict(earlier)).return_method is None
+    for unknown in ("KEPT_CASH_AND_PAYMENT_DATES_V2", "kept_cash_and_payment_dates_v1", "", 0, False, ["PAYMENT_DATES_V1"], return_method.DATES_ONLY):
+        inputs = dataclasses.replace(earlier, return_method=unknown)
+        read = project_inputs_from_dict(project_inputs_to_dict(inputs))
+        assert read.return_method == unknown                                                     # reading a document never changes what it says
+        with pytest.raises(pfa.CleanProductionRunUnavailable) as refused:
+            pfa.run_clean_production(read, project_type="wind")
+        assert refused.value.reason_code == (return_method.UNKNOWN if released else return_method.CLOSED)
+    if released:
+        assert "does not know" in explain_run_failure(refused.value, message="")["explanation"]
+        assert return_method.known(dataclasses.replace(earlier, return_method=return_method.DATES_ONLY), "data center")
+        assert return_method.known(dataclasses.replace(earlier, return_method=return_method.VALUE), "wind")
+    assert return_method.known(earlier, "wind") and pfa.run_clean_production(earlier, project_type="wind").g2c_result
+
+
 @pytest.mark.parametrize("kind", ["solar", "data_center", "ev_charging"])
 def test_every_kind_of_project_runs_with_the_choice(env, monkeypatch, kind):  # noqa: F811
     _app(env, monkeypatch)

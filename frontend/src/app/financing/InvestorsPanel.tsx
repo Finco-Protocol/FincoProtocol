@@ -65,7 +65,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
   /** A local terms read must not refresh (and possibly overwrite) the separate agreement draft. */
   termsReloadKey?: number;
   onFundingMode?: (mode: import("./equityShlApi").SponsorFundingMode | null) => void;
-  onOwners?: (view: import("../frame/FundingSources").OwnersView | null) => void;
+  onOwners?: (view: import("../frame/FundingSources").OwnersView | null, read: import("../frame/FundingSources").OwnersRead) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (value: number | null) => reportAmount(value, precision);

@@ -587,6 +587,8 @@ def run_clean_production(
     from app.workbook import return_method
     if effective_inputs.return_method is not None and not return_method.released():
         raise CleanProductionRunUnavailable(reason_code=return_method.CLOSED, detail=return_method.CLOSED_MESSAGE)
+    if not return_method.known(effective_inputs, project_type):
+        raise CleanProductionRunUnavailable(reason_code=return_method.UNKNOWN, detail=return_method.UNKNOWN_MESSAGE)
     chosen = return_method.chosen_by(effective_inputs)      # the project's own choice; it is in the inputs, so every caller gets it
     terminal_cash = kept_cash_policy(kept=return_method.keeps_cash(effective_inputs, project_type))
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}

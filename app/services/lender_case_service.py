@@ -196,18 +196,18 @@ def build_credit_summary(
     rev = proj.revenue
     tax = proj.tax
 
-    # This legacy call receives no executed financing evidence or Run identity.
-    # Debt service is not debt principal. Until the caller supplies authentic
-    # Sources & Uses, these input-based amounts must be disclosed as estimates.
+    # Without a calculation the amounts follow from the inputs and are disclosed as an estimate. A calculation that came
+    # without its Sources & Uses is not a reason to estimate: its loan is unknown, and debt service is not debt principal.
     gearing = getattr(fin, "gearing_ratio", None)
     total_capex = proj.capex.total_capex
-    can_estimate = (gearing is not None and math.isfinite(gearing) and 0 <= gearing <= 1
+    can_estimate = (result is None and gearing is not None and math.isfinite(gearing) and 0 <= gearing <= 1
                     and total_capex is not None and math.isfinite(total_capex) and total_capex >= 0)
     debt_keur = total_capex * gearing if can_estimate else None
     equity_keur = total_capex * (1.0 - gearing) if can_estimate else None
 
     status = "ESTIMATE" if can_estimate else "UNAVAILABLE"
-    source = "Current input CAPEX × gearing; executed Run Sources & Uses unavailable"
+    source = ("Current input CAPEX × gearing; executed Run Sources & Uses unavailable" if result is None
+              else "The calculation did not return its sources and uses; no amount is estimated")
     share_pct = gearing * 100.0 if can_estimate else None
     from app.services.ic_report_service import calculated_capital
     capital = calculated_capital(result)
