@@ -296,5 +296,6 @@ def test_a_scenario_goes_back_to_the_projects_own_tax_and_a_removed_one_stays_li
     page.locator("dialog button, [role='dialog'] button", has_text="Remove scenario").click()
     page.wait_for_selector("[data-removed-scenarios]")
     page.locator("[data-removed-scenarios] summary").click()
-    assert "Own tax" in page.locator("[data-removed-scenarios]").inner_text() and page.locator("[data-scenario-column='Own tax']").count() == 0
+    assert "Own tax" in page.locator("[data-removed-scenarios]").inner_text()
+    page.wait_for_selector("[data-scenario-column='Own tax']", state="detached")                             # the table is a read of its own and may arrive later
     assert axe_violations(page) == []

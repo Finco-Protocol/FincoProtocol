@@ -106,6 +106,8 @@ export interface EquityShlProjection {
   scope?: EquityShlScope;
   freshness?: { state: string; is_stale: boolean };
   last_run?: EquityShlLastRunSummary;
+  /** Why a Run may refuse the saved money, in words; null when there is nothing to say. */
+  run_note?: string | null;
   capabilities?: {
     construction_cash_pay_supported: boolean;
     solar_wind_zero_senior_supported: boolean;

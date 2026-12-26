@@ -16,6 +16,7 @@ Invariants:
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Request
@@ -318,6 +319,38 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
     return draft
 
 
+def money_near_the_cost_lines(*, owner: str, project_id: str) -> str | None:
+    """A note for saved terms that Save accepts and a Run may refuse: the project total is above its cost lines, and the owners' fixed money with
+    the largest loan share allowed (the loan itself may be smaller) is more than those lines. Arithmetic on saved values, no calculation. ``None`` when there is nothing to say or it cannot be told."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.workbook.input_set import ProjectInputSet
+    from app.workbook.multisenior_config import SNAPSHOT_KEY as LOANS_KEY
+
+    try:
+        connection = get_connection()
+        try:
+            _ws, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(connection.cursor(), owner=owner, project_id=project_id)
+        finally:
+            connection.close()
+        own = None if is_base_case or scenario_row is None else overrides
+        effective = draft if own is None else resolve_scenario_snapshot(draft, own)
+        if not str(effective.get(SNAPSHOT_KEY) or "").strip() or str(effective.get(LOANS_KEY) or "").strip():
+            return None                                                                      # nothing entered, or several loans with amounts of their own
+        terms = json.loads(effective[SNAPSHOT_KEY])
+        money = sum(float(terms.get(key) or 0) for key in ("share_capital_keur", "share_premium_keur", "other_equity_before_shl_keur"))
+        inputs = ProjectInputSet.from_snapshot(effective).to_projectinputs()
+        total = inputs.capex.total_capex_before_idc
+        lines = apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=own).total_capex_before_idc
+        if total - lines <= 1 or money <= (1 - float(inputs.financing.gearing_ratio)) * lines:
+            return None
+        return (f"The project total ({total:,.0f} k€) is higher than its cost lines ({lines:,.0f} k€). A run uses the lines, so the fixed capital "
+                "entered here can be more than it needs. If a run stops for that reason, complete the cost lines on Costs or lower the capital.")
+    except Exception:  # noqa: BLE001 - a note never keeps the page from opening
+        logging.getLogger("finco.equity_shl").warning("note on cost lines unavailable project=%s", project_id, exc_info=True)
+        return None
+
+
 @router.get("/model-react/financing/equity-shl")
 async def react_equity_shl_get(request: Request, project: str = ""):
     from app.v2.react_workspace_router import _identity_tokens, _pis_or_503, _resolve_project, _workspace_or_404
@@ -344,6 +377,8 @@ async def react_equity_shl_get(request: Request, project: str = ""):
             "code": "EQUITY_SHL_PROJECTION_UNAVAILABLE",
             "message": "Equity & SHL configuration could not be projected. Reload to refresh.",
         }, 503)
+    if projection.get("applicable") and not projection.get("parse_error"):
+        projection["run_note"] = money_near_the_cost_lines(owner=owner, project_id=record.project_id)
 
     return _json({
         "ok": True,

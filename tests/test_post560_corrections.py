@@ -125,6 +125,22 @@ def test_a_report_without_calculated_money_says_so(calculated):
     cells = {row[0].value: row[1].value for row in load_workbook(io.BytesIO(export_report_xlsx(inputs, bare))).worksheets[0].iter_rows(min_row=4)}
     assert cells["Senior Debt (kEUR)"] == "Not available"
     assert export_report_docx(inputs, bare)
+    # The credit page: a calculation without its money is not a reason to estimate a loan from costs and a loan share.
+    from app.services.lender_case_service import build_credit_summary
+    credit = build_credit_summary(inputs, {}, result=bare)
+    assert credit["financing_status"] == "UNAVAILABLE" and "no amount is estimated" in credit["financing_source"]
+    assert credit["debt_keur"] is credit["equity_keur"] is credit["gearing_pct"] is credit["total_uses_keur"] is None
+    assert build_credit_summary(inputs, {})["financing_status"] == "ESTIMATE"      # nothing was calculated: the named estimate stays
+
+
+def test_a_calculated_loan_of_zero_is_zero_and_not_missing(calculated):
+    from app.services.lender_case_service import build_credit_summary
+    inputs, execution = calculated
+    money = execution.result.sources_and_uses
+    alone = replace(execution.result, sources_and_uses=replace(money, senior_debt_keur=0.0,
+                    share_capital_and_other_equity_keur=money.share_capital_and_other_equity_keur + money.senior_debt_keur))
+    credit = build_credit_summary(inputs, {}, result=alone)
+    assert credit["financing_status"] == "CALCULATED NOW" and credit["debt_keur"] == 0.0 and credit["gearing_pct"] == 0.0
 
 
 def test_payback_is_counted_from_the_start_of_operation_by_dates():

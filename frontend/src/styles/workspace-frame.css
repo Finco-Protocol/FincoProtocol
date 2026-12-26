@@ -236,6 +236,19 @@ body:has(.wsf) { margin: 0; }
   .wsf-scenarios tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--w-surface); }
   .wsf-scenarios thead tr > :first-child { background: var(--w-soft); }
 }
+/* With wider letters the cost lines scroll on a phone too: their names stay (sticky also holds what is placed inside the cell). */
+.finco-root .wsf .wsf-page [data-dense-workbench][data-density] .ws2-grid tr > .ci-col-line { position: sticky; left: 0; z-index: 1; }
+/* Every other table that scrolls sideways keeps its row names in view too, and the sources of money never break a word. */
+  .wsf .wsf-scroll > .wsf-table:not(.wsf-years, .wsf-scenarios) tr > :first-child:not([colspan]), .wsf .rcm-scroll > .rcm-table tr > :first-child:not([colspan]),
+  .wsf .wf-table-wrap > .rcm-table tr > :first-child:not([colspan]), .wsf [role="region"] > .rx-table tr > :first-child:not([colspan]) {
+    position: sticky; left: 0; z-index: 1; min-width: 88px; white-space: normal; overflow-wrap: normal; word-break: normal; background: var(--w-surface); }
+  .wsf .wsf-scroll > .wsf-table thead tr > :first-child:not([colspan]), .wsf .wsf-scroll > .wsf-table .is-total > :first-child:not([colspan]) { background: var(--w-soft); }
+@media (max-width: 700px) {
+  .wsf .rcm-scroll > .rcm-table tr > :first-child:not([colspan]), .wsf .wf-table-wrap > .rcm-table tr > :first-child:not([colspan]) { max-width: 130px; }
+  .wsf [data-funding-sources] .wsf-table tr > * { padding-left: 6px; padding-right: 6px; white-space: normal; overflow-wrap: normal; word-break: normal; }
+  .wsf [data-funding-sources] .wsf-table tr > :first-child { min-width: 88px; }
+  .wsf [data-funding-sources] .wsf-table td.num { white-space: nowrap; }
+}
 @media (max-width: 640px) {
   .wsf .rx-input-table { min-width: 0; }
   .wsf .rx-input-table tr:not(.rx-cat-row) { grid-template-columns: minmax(0, 1fr) auto; }

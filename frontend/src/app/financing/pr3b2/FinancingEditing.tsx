@@ -1,6 +1,6 @@
 import { RunWord, SaveWord } from "../../frame/Words";
 import { useFramed } from "../../frame/layout";
-import { FundingSources, type OwnersView } from "../../frame/FundingSources";
+import { FundingSources, type OwnersRead, type OwnersView } from "../../frame/FundingSources";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchSheetFields, fetchWorkspace } from "../../api";
 import { useOptionalChanges } from "../../editing/ChangesProvider";
@@ -63,8 +63,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const [sponsorReload, setSponsorReload] = useState(0);
   const [sponsorSelection, setSponsorSelection] = useState<{ project: string; scenarioId: string | null; mode: SponsorFundingMode | null } | null>(null);
   const reportSponsor = useCallback((mode: SponsorFundingMode | null) => setSponsorSelection({ project, scenarioId, mode }), [project, scenarioId]);
-  const [owners, setOwners] = useState<{ project: string; scenarioId: string | null; view: OwnersView | null } | null>(null);
-  const reportOwners = useCallback((view: OwnersView | null) => setOwners({ project, scenarioId, view }), [project, scenarioId]);
+  const [owners, setOwners] = useState<{ project: string; scenarioId: string | null; view: OwnersView | null; read: OwnersRead } | null>(null);
+  const reportOwners = useCallback((view: OwnersView | null, read: OwnersRead) => setOwners({ project, scenarioId, view, read }), [project, scenarioId]);
   const generation = useRef(0), live = useRef(true);
   const storeRef = useRef(store); storeRef.current = store;
   useEffect(() => {
@@ -215,11 +215,11 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
 
   const typed = (id: string) => String(store?.get("financing", id)?.value ?? fields.fields.find(f => f.field_id === id)?.value ?? "");
   const storage = String(w.project.project_type ?? "").toLowerCase() === "storage";
-  const view = owners?.project === project && owners.scenarioId === scenarioId ? owners.view : null;
+  const known = owners?.project === project && owners.scenarioId === scenarioId ? owners : null, view = known?.view ?? null;
   const noLoan = view?.draft.noSenior || storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
   return <section className="fin-workflow" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
-    {framed && <FundingSources studio={studio} storage={storage} loading={refreshing} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
-      owners={view}
+    {framed && <FundingSources studio={studio} storage={storage} loading={refreshing && !notice} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
+      owners={view} read={notice ? "FAILED" : known?.read ?? "LOADING"} onRetry={reloadSavedValues} unread={!!notice}
       senior={{ none: noLoan, share: typed("debt.senior.gearing_pct"), cover: typed("debt.senior.target_dscr"),
         method: activePair ? "Two loans with fixed amounts" : (studio.bankability.config?.sizing_mode || studio.bankability.mode) === "gearing_cap" ? `The loan share: at most ${typed("debt.senior.gearing_pct") || "—"} % of the building costs` : "" }} />}
     {!framed && <FinancingFundingSummary sourcesUses={studio.sources_uses}

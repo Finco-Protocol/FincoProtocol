@@ -65,7 +65,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
   /** A local terms read must not refresh (and possibly overwrite) the separate agreement draft. */
   termsReloadKey?: number;
   onFundingMode?: (mode: import("./equityShlApi").SponsorFundingMode | null) => void;
-  onOwners?: (view: import("../frame/FundingSources").OwnersView | null) => void;
+  onOwners?: (view: import("../frame/FundingSources").OwnersView | null, read: import("../frame/FundingSources").OwnersRead) => void;
 }) {
   const { precision } = useReportPrecision();
   const money = (value: number | null) => reportAmount(value, precision);
@@ -321,8 +321,36 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     },
   } : null);
 
+  // Without the agreement the owners' terms below are not read at all: say so to the page, or it waits for ever.
+  const unread = !!read && (!read.ok || !data);
+  useEffect(() => { if (unread && selectedHistoryId === null) onOwners?.(null, "FAILED"); }, [unread, selectedHistoryId, onOwners]);
+  const askedAgain = useRef(termsReloadKey);
+  useEffect(() => {
+    if (askedAgain.current === termsReloadKey) return;
+    askedAgain.current = termsReloadKey;
+    if (unread) void load(selectedHistoryId);             // "Load again" also asks for the agreement when that is what failed
+  }, [termsReloadKey, unread, load, selectedHistoryId]);
+
+  // One element for both views below: the page keeps the owners' terms also when a past run cannot be read.
+  const ownersTerms = (
+    <EquityShlEditor
+      project={project}
+      reloadKey={termsReloadKey}
+      historical={selectedHistoryId !== null || isHistorical}
+      onSaved={() => { void load(null); onSaved(); }}
+      onDirtyChange={onEqShlDirtyChange}
+      discardNonce={eqShlDiscardNonce}
+      onApplicable={setEqShlApplicable}
+      onShlTimingAuthority={setShlTimingAuthority}
+      onFundingMode={onFundingMode}
+      onOwners={onOwners}
+    />
+  );
+
   if (!read) return <section className="rx-card"><p className="rx-boot-loading" role="status">Loading the investor agreement…</p></section>;
-  if (!read.ok || !data) return <section className="rx-card" data-investors-state="error"><h3 className="rcm-h3">Investors &amp; sponsor</h3><p className="rx-empty" role="alert">{(read as { message?: string }).message || "The investor view is unavailable right now. Nothing was changed."}</p></section>;
+  if (!read.ok || !data) return <section className="rx-card" data-investors-state="error"><h3 className="rcm-h3">Investors &amp; sponsor</h3><p className="rx-empty" role="alert">{(read as { message?: string }).message || "The investor view is unavailable right now. Nothing was changed."}</p>
+    {selectedHistoryId !== null && <button type="button" className="fm-btn" onClick={() => setSelectedHistoryId(null)}>Back to the last run</button>}
+    {selectedHistoryId !== null && ownersTerms}</section>;
 
   const disabled = !data.editable || isHistorical || !data.save || locked || inFlight || loadingSelection;
   const sponsor = data.sponsor;
@@ -377,18 +405,7 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
       )}
       {locked && <p className="rx-status rx-status-conflict" role="alert" data-investors-locked="true">A previous save has an unknown outcome. Reload the workspace to reconcile before editing again.</p>}
 
-      <EquityShlEditor
-        project={project}
-        reloadKey={termsReloadKey}
-        historical={isHistorical}
-        onSaved={() => { void load(null); onSaved(); }}
-        onDirtyChange={onEqShlDirtyChange}
-        discardNonce={eqShlDiscardNonce}
-        onApplicable={setEqShlApplicable}
-        onShlTimingAuthority={setShlTimingAuthority}
-        onFundingMode={onFundingMode}
-        onOwners={onOwners}
-      />
+      {ownersTerms}
 
       {/* Keep the staged policy's dirty registration mounted during a historical peek. */}
       <details className="rcm-advanced" data-fin-target="valuation-policy" data-fin-advanced="true" hidden={isHistorical}>

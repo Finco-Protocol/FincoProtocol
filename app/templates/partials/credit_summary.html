@@ -63,7 +63,7 @@
         {# Capital structure card #}
         <div class="cs-card">
           <div class="cs-card-title">Capital Structure — {{ cs['financing_status'] }}</div>
-          <div class="ps-history-meta">{{ cs['financing_source'] }}.{% if cs['financing_status'] != 'CALCULATED NOW' %} Debt and equity estimates exclude financing uses and do not reconcile to an executed Run.{% endif %}</div>
+          <div class="ps-history-meta">{{ cs['financing_source'] }}.{% if cs['financing_status'] == 'ESTIMATE' %} Debt and equity estimates exclude financing uses and do not reconcile to an executed Run.{% endif %}</div>
           {% set cap_rows = [
             ('Total CAPEX', cs['total_capex_keur'], 'kEUR'),
             ('Total project uses', cs['total_uses_keur'], 'kEUR'),

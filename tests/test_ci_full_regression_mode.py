@@ -390,39 +390,74 @@ _STALE_ON_MAIN = {"requirements-ci-tests.txt"}
 _RUNTIME = "docs/ci_v3/phase4/runtime/"
 
 
+# The two approved records, fixed here and not read from the files they describe. The first is the record at the source commit of the
+# second (e3be7551, before the update of the build tools); its bytes are never edited. A later record needs its own review and its own line.
+_FIRST_RECORD = "2a090095291455e55bab3c0d31e0f8f9cdd313815d26636b8c221853be3df1c7"
+_SECOND_RECORD = "7e74b1f6f76a7f57a2d9bade72cedb6e270b63d71914c6e1b29bdcf28821a150"
+_SOURCE_COMMIT = "e3be755137f9d1abb0af438065cbe07218d35ea2"
+
+
 def _approved_inputs(historical: bytes, successor: bytes) -> dict:
     """The first record with the changes its successor names. The first record is never edited; each change must start from its digest."""
     recorded, later = json.loads(historical), json.loads(successor)
-    assert set(later) == {"version", "source_commit", "purpose", "succeeds", "changes"} and re.fullmatch("[0-9a-f]{40}", later["source_commit"])
-    assert later["version"] == 2 and later["succeeds"] == {"path": _RUNTIME + "inputs.json", "sha256": hashlib.sha256(historical).hexdigest()}
+    assert hashlib.sha256(historical).hexdigest() == _FIRST_RECORD, "the first record was edited"
+    assert set(later) == {"version", "source_commit", "purpose", "succeeds", "changes"} and later["source_commit"] == _SOURCE_COMMIT, "source"
+    assert later["version"] == 2 and later["succeeds"] == {"path": _RUNTIME + "inputs.json", "sha256": _FIRST_RECORD}, "predecessor"
     changed = [c["path"] for c in later["changes"]]
-    assert len(changed) == len(set(changed)) and set(changed) == {"frontend/package.json", "frontend/package-lock.json", "requirements.txt"}
+    assert sorted(changed) == ["frontend/package-lock.json", "frontend/package.json", "requirements.txt"], "changed paths"
     for c in later["changes"]:
         assert c["reason"].strip() and recorded[c["path"]] == c["from_sha256"] != c["to_sha256"], c["path"]
         recorded[c["path"]] = c["to_sha256"]
+    assert hashlib.sha256(successor).hexdigest() == _SECOND_RECORD, "the second record was edited"
     return recorded
 
 
+def _unlike(recorded: dict, read=lambda path: (ROOT / path).read_bytes()) -> list[str]:
+    return [p for p, digest in recorded.items() if p not in _STALE_ON_MAIN and hashlib.sha256(read(p)).hexdigest() != digest]
+
+
+def _records() -> tuple[bytes, bytes]:
+    return tuple((ROOT / _RUNTIME / n).read_bytes() for n in ("inputs.json", "inputs_v2.json"))
+
+
 def test_a_changed_record_of_the_native_inputs_is_not_accepted():
-    first, later = ((ROOT / _RUNTIME / n).read_bytes() for n in ("inputs.json", "inputs_v2.json"))
+    first, later = _records()
     good = json.loads(later)
-    dockerfile = {**good["changes"][0], "path": _RUNTIME + "Dockerfile"}
-    for bad in ({**good, "changes": good["changes"][:2]}, {**good, "changes": good["changes"] + [dockerfile]},
-                {**good, "changes": [{**good["changes"][0], "from_sha256": "0" * 64}] + good["changes"][1:]},
-                {**good, "changes": [{**good["changes"][0], "reason": " "}] + good["changes"][1:]}):
-        with pytest.raises(AssertionError):
+    one, *rest = good["changes"]
+    dockerfile = {**one, "path": _RUNTIME + "Dockerfile"}
+    for bad, why in (({**good, "changes": good["changes"][:2]}, "changed paths"), ({**good, "changes": good["changes"] + [dockerfile]}, "changed paths"),
+                     ({**good, "changes": [one, one, *rest[1:]]}, "changed paths"),
+                     ({**good, "changes": [{**one, "from_sha256": "0" * 64}, *rest]}, one["path"]),
+                     ({**good, "changes": [{**one, "reason": " "}, *rest]}, one["path"]),
+                     ({**good, "source_commit": "c93743f95ba54232d1479e6f85162550061e74f8"}, "source"),
+                     ({**good, "succeeds": {**good["succeeds"], "sha256": "0" * 64}}, "predecessor"),
+                     ({**good, "changes": [{**one, "to_sha256": "0" * 64}, *rest]}, "the second record was edited")):
+        with pytest.raises(AssertionError, match=re.escape(why)):
             _approved_inputs(first, json.dumps(bad).encode())
-    with pytest.raises(AssertionError):
-        _approved_inputs(first.replace(b"0d7eb0a1", b"0d7eb0a2"), later)
+
+
+@pytest.mark.parametrize("name", ["Dockerfile", "python.lock"])
+def test_both_records_and_a_protected_file_edited_together_are_not_accepted(name):
+    """Each file agrees with the others here; only the digests written in this test tell that the approved record was replaced."""
+    first, later = _records()
+    path, content = _RUNTIME + name, (ROOT / _RUNTIME / name).read_bytes() + b"# edited\n"
+    old = json.loads(first)[path]
+    forged = first.replace(old.encode(), hashlib.sha256(content).hexdigest().encode())
+    successor = json.loads(later)
+    successor["succeeds"]["sha256"] = hashlib.sha256(forged).hexdigest()
+    assert forged != first and json.loads(forged)[path] == hashlib.sha256(content).hexdigest()
+    with pytest.raises(AssertionError, match="the first record was edited"):
+        _approved_inputs(forged, json.dumps(successor).encode())
 
 
 def test_the_native_dockerfile_and_its_approved_inputs_are_unchanged():
-    recorded = _approved_inputs(*((ROOT / _RUNTIME / n).read_bytes() for n in ("inputs.json", "inputs_v2.json")))
-    assert {"docs/ci_v3/phase4/runtime/Dockerfile", "docs/ci_v3/phase4/runtime/python.lock"} <= set(recorded)
-    for path, digest in recorded.items():
-        if path in _STALE_ON_MAIN:
-            continue
-        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
+    recorded = _approved_inputs(*_records())
+    assert {_RUNTIME + "Dockerfile", _RUNTIME + "python.lock", "constraints.txt"} <= set(recorded)
+    assert _unlike(recorded) == []
+    # A digest that names no actual change of its file, and a change of any other protected input, are both found.
+    assert _unlike({**recorded, "requirements.txt": "0" * 64}) == ["requirements.txt"]
+    edited = lambda p: (ROOT / p).read_bytes() + (b" " if p == "constraints.txt" else b"")  # noqa: E731
+    assert _unlike(recorded, edited) == ["constraints.txt"]
 
 
 # ── native image identity ────────────────────────────────────────────────────────────────────────────────────────────
