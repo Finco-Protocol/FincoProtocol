@@ -156,3 +156,26 @@ def test_many_cases_at_once_are_refused_before_any_calculation(env, opened, monk
     sought = env.client.get("/v2/model-react/analysis/goal-seek/solve", headers=header,
                             params={**project, "target_metric": "total_sponsor_irr", "target_value": "12"})
     assert sought.status_code == 422 and sought.json()["code"] == "ANALYSIS_TOO_LONG_FOR_REPAYMENT" and len(ran) == 2
+    typed = env.client.get("/v2/model-react/analysis/goal-seek/solve-typed", headers=header,      # the one the page uses
+                           params={**project, "target_metric": "total_sponsor_irr", "target_value": "12", "target_unit": "percent"})
+    assert typed.status_code == 422 and typed.json()["code"] == "ANALYSIS_TOO_LONG_FOR_REPAYMENT" and len(ran) == 2
+
+
+def test_the_earlier_sensitivity_page_refuses_them_too(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import main_web
+    from app import project_factories as pf
+    from app.services import sensitivity_service
+    from app.workbook.bankability_config import apply_config
+    usual = pf.create_generic_solar_reference()
+    inputs = [apply_config(usual, json.dumps({"version": 1, "repayment": "same_cover_full_term"}), project_type="Solar")]
+    monkeypatch.setattr(sensitivity_service, "resolve_sensitivity_source",
+                        lambda *_: SimpleNamespace(inputs=inputs[0], vertical="solar", snapshot={}))
+    with pytest.raises(sensitivity_service.SensitivitySourceError) as refused:
+        main_web._sensitivity_request(None, "p", "", "capex", "")
+    assert refused.value.status == 422 and b"until its last date" in main_web._sensitivity_refusal(refused.value).body
+    assert main_web._sensitivity_request(None, "p", "", "capex", "-10,10")[1] == ["capex"]        # with the base three calculations
+    inputs[0] = usual
+    assert main_web._sensitivity_request(None, "p", "", "capex", "")[1] == ["capex"]
