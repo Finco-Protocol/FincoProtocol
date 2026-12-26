@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "source_commit": "e3be755137f9d1abb0af438065cbe07218d35ea2",
+  "purpose": "Approved successor of inputs.json for a security update of build tools. Takes effect only by review of the code owners.",
+  "succeeds": {
+    "path": "docs/ci_v3/phase4/runtime/inputs.json",
+    "sha256": "2a090095291455e55bab3c0d31e0f8f9cdd313815d26636b8c221853be3df1c7"
+  },
+  "changes": [
+    {
+      "path": "frontend/package.json",
+      "from_sha256": "fda5929a5c6016ed2fa24b561db09be2aa0e27d7b5b57d1f4be3ab02d169b6e1",
+      "to_sha256": "882c3b1ba2815d862b1896ec3fd3fa4fccf4af8221686ac63ed053053261058a",
+      "reason": "Vite 5.4.11 to 6.4.6, nothing else"
+    },
+    {
+      "path": "frontend/package-lock.json",
+      "from_sha256": "f9125a763c679fef5997f38366973c17aab70b056e45d7fcbf97fa8745408d4b",
+      "to_sha256": "9d035b632d21dc5befa6f105723f85f74f6e4e75161fda3572412cde360fd84e",
+      "reason": "the locked tree of that change; esbuild 0.25.12 and semver 6.3.2"
+    },
+    {
+      "path": "requirements.txt",
+      "from_sha256": "6ef9e91bc586efa19834f8fe14fd7b3a3790667a610b88c294758aeb2729e0d6",
+      "to_sha256": "6d49339569aeabd97cb0c5245acb5100d1f7cfc0a418219f99132b85f5044ed8",
+      "reason": "oldest accepted versions of fastapi, pydantic, jinja2 and python-multipart; the installed versions stay those of constraints.txt"
+    }
+  ]
+}

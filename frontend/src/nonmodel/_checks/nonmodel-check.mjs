@@ -17,6 +17,7 @@ import { createElement } from "react";
 const server = await createServer({
   server: { middlewareMode: true },
   appType: "custom",
+  optimizeDeps: { noDiscovery: true },          // the check needs no browser packages; a scan would still run at close
 });
 
 try {
