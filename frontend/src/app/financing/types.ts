@@ -95,7 +95,7 @@ export interface FinancingStudioPayload {
   multisenior: { available?: boolean; active?: boolean; scope?: string };
   sources_uses: {
     available: boolean; reason?: string; code?: string; view?: SourcesUsesView;
-    run_at?: string | null; identity_bound?: boolean; different_case?: boolean;
+    run_at?: string | null; identity_bound?: boolean; different_case?: boolean; run_snapshot_id?: string | null;
   };
 }
 

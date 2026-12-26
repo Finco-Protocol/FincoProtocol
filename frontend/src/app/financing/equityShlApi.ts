@@ -90,6 +90,7 @@ export interface EquityShlLastRunSummary {
   pure_equity_npv_keur?: number | null;
   sponsor_npv_keur?: number | null;
   terms_persisted?: boolean;
+  run_snapshot_id?: string | null;
 }
 
 export interface EquityShlProjection {

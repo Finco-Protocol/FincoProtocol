@@ -24,7 +24,9 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
   const old = !!run && (run.freshness !== "CURRENT" || changed);
   const of = (key: string) => (run ? num(run.sources?.find((r) => r.component_key === key)) : null);
   const show = (v: number | null | undefined) => (typeof v === "number" ? reportAmount(v, precision) : "—");
-  const own = run && owners?.lastRun?.terms_persisted ? owners.lastRun : null;
+  // The owners' amounts come with a second read. Beside the totals of a run they are shown only when they belong to that same run.
+  const sameRun = !!su.run_snapshot_id && owners?.lastRun?.run_snapshot_id === su.run_snapshot_id;
+  const own = run && sameRun && owners?.lastRun?.terms_persisted ? owners.lastRun : null;
   const payer = owners ? payerOf(owners.draft) : storage ? "CAPITAL" : null;
   const most = owners?.draft.noSenior ? `. At most ${owners.draft.ownerLimitKeur || "—"} k€` : "";
   const entered = (v: string) => (v.trim() === "" ? "Not entered" : `${v} k€`);
@@ -51,6 +53,7 @@ export function FundingSources({ studio, senior, owners, storage, changed, loadi
         <tr className="is-total" data-funding-source="need"><th scope="row">What has to be paid</th><td>Building costs, fees, interest while building and first reserves</td><td className="num">{show(run ? num(run.total_uses) : null)}</td></tr>
       </tbody></table></div>
     {!run && (loading ? <p role="status">Loading the last run.</p> : <p data-funding-no-run="true">{su.different_case ? "The last run belongs to another scenario." : "Amounts appear after a run."}</p>)}
+    {run && owners && !sameRun && <p role="status" data-funding-owners-pending="true">The amounts of the owners for this run are not loaded yet.</p>}
     {run && run.balance_status !== "BALANCED" && residual !== null && <p role="alert" data-funding-unbalanced="true"><strong>The sources of this run do not match the need.</strong> Difference: {show(residual)} k€.</p>}
     <p data-funding-cover={senior.none ? "n/a" : "used"}>{senior.none ? <>Debt cover: <strong>n/a</strong>, because there is no senior loan.</>
       : storage ? "A battery can also be paid with share capital only." : owners?.canBeAlone ? "The owners can also pay the project alone. Choose it under Owners." : "Solar and wind projects need a senior loan. A project without one is not available."}</p>

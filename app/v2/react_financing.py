@@ -168,7 +168,8 @@ def _sources_uses(context, owner: str, record) -> dict[str, Any]:
     different_case = (bound and workspace.last_runtime_scenario_id != workspace.active_scenario_id
                       and context.freshness.source != "pre_scenario_base_equivalence")
     return {"available": True, "view": view, "run_at": run_at.isoformat() if run_at else None,
-            "identity_bound": bound, "different_case": different_case}
+            "identity_bound": bound, "different_case": different_case,
+            "run_snapshot_id": (workspace.last_runtime_snapshot_id or None) if view["has_run"] else None}
 
 
 class _InvalidSelectedRun(Exception):
