@@ -96,7 +96,6 @@ export function EquityShlEditor({
   useEffect(() => { onDirtyChange?.(!historical && dirty); }, [dirty, historical, onDirtyChange]);
 
   const loadData = useCallback(async () => {
-    if (historical) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -113,14 +112,13 @@ export function EquityShlEditor({
     setLoadError(null);
     setPayload(res);
     setLoading(false);
-  }, [project, historical]);
+  }, [project]);
 
   useEffect(() => { loadSeqRef.current += 1; setPayload(null); setLoadError(null); }, [project]);
   useEffect(() => {
-    if (historical) return;
-    void loadData();
+    void loadData();                                     // also while a past run is shown: the sources of the last run stay on the page
     return () => { abortRef.current?.abort(); };
-  }, [loadData, reloadKey, historical]);
+  }, [loadData, reloadKey]);
 
   const identity = store?.identity ?? null;
   const sameVersion = !!payload && !!identity && identity.projectId === project && payload.save.content_hash === identity.contentHash;
@@ -132,10 +130,9 @@ export function EquityShlEditor({
   const lastRunTerms = projData?.last_run;
   const ownersRead: OwnersRead = loading ? "LOADING" : loadError || !projData ? "FAILED" : !projData.applicable ? "NOT_APPLICABLE" : projData.parse_error ? "INVALID" : "READY";
   useEffect(() => {
-    if (historical) return;                              // looking at a past run changes nothing about the last run and the saved terms
     onOwners?.(projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms,
       canBeAlone: projData.capabilities?.solar_wind_zero_senior_supported === true } : null, ownersRead);
-  }, [onOwners, draft, historical, projData, lastRunTerms, ownersRead]);
+  }, [onOwners, draft, projData, lastRunTerms, ownersRead]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
   const restage = useCallback((next: EquityShlDraft, ctx: { confirmed: boolean; action: EquityAction }) => {
     if (!store || !identity || !payload) return;
@@ -227,7 +224,7 @@ export function EquityShlEditor({
       {movedUnderneath && <p className="wsf-alert" role="alert" data-eqshl-moved="true">These terms were changed elsewhere after you typed yours. Undo your changes and enter them again.</p>}
       {action !== "save" && <p className="wsf-alert" role="status" data-eqshl-action-staged={action}>{action === "clear" ? "The template's terms will be used after you save." : "The base terms will be used after you save."}</p>}
       {parseError && <p className="wsf-alert" role="alert">The stored terms cannot be read. Use the template's terms, save, and enter them again.</p>}
-      {projData.run_note && !dirty && <p className="wsf-alert" role="alert" data-eqshl-run-note="true">{projData.run_note}</p>}
+      {projData.run_note && !dirty && <p className="wsf-hint" role="status" data-eqshl-run-note="true">{projData.run_note}</p>}
       <div data-equity-shl-editor="true">
         <WhoPays draft={draft} saved={authoredOn} disabled={disabled} update={updateDraft} periods={opPeriods}
           canBeAlone={projData.capabilities?.solar_wind_zero_senior_supported === true} />
@@ -269,7 +266,7 @@ export function EquityShlEditor({
         </p>
       )}
 
-      {projData.run_note && !dirty && <p className="rx-status rx-status-conflict" role="alert" data-eqshl-run-note="true">{projData.run_note}</p>}
+      {projData.run_note && !dirty && <p className="rx-status" role="status" data-eqshl-run-note="true">{projData.run_note}</p>}
 
       <fieldset className="rcm-fieldset fin-sponsor-editor" data-equity-shl-editor="true" disabled={disabled}>
         <legend>Sponsor terms</legend>

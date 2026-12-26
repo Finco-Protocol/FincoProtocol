@@ -152,6 +152,19 @@ def test_other_reads_that_fail_and_a_look_at_a_past_run_leave_the_sources_true(o
     page.wait_for_selector("text=Read-only historical Run")
     assert table.inner_text() == text and say.count() == 0                                   # looking at a past run says nothing new about the last one
 
+    # a past run that cannot be read: the last run stays, and there is a way back
+    page.reload()
+    funding(page)
+    expect(page.locator(ROW % "capital" + " td.num")).not_to_have_text("—")
+    page.route("**/investors/agreement?**history_id=**", down)
+    page.locator("[data-inv-history-id]").first.evaluate("(b) => { for (let d = b.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; b.click(); }")
+    back = page.get_by_role("button", name="Back to the last run")
+    back.wait_for()
+    assert table.inner_text() == text and say.count() == 0
+    page.unroute_all(behavior="wait")
+    back.click()
+    page.wait_for_selector("[data-who-pays-editor]")
+
     page.route("**/model-react/investors/agreement**", down)                                          # without this read the owners' terms are not asked for at all
     page.reload()
     go(page, "funding")
@@ -176,6 +189,39 @@ def test_other_reads_that_fail_and_a_look_at_a_past_run_leave_the_sources_true(o
         page.reload()
         go(page, "funding")
     expect(page.locator(ROW % "capital" + " td.num")).to_have_text("700")
+
+
+def test_the_first_run_whose_totals_cannot_be_read_is_not_denied(opened, live_server):  # noqa: F811
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    page.route("**/financing/studio**", lambda route: route.fulfill(status=503, json={"ok": False, "code": "UNAVAILABLE", "message": "no"}))
+    page.locator("[data-frame-run]").click()
+    status(page, "Results are up to date", 90000)
+    unread = page.locator("[data-funding-unread]")
+    unread.wait_for()
+    assert "Amounts appear after a run" not in page.locator("[data-funding-sources]").inner_text()
+    page.unroute_all(behavior="wait")
+    unread.get_by_role("button", name="Load again").click()
+    expect(page.locator(ROW % "need" + " td.num")).not_to_have_text("—")
+    assert unread.count() == 0
+
+
+def test_a_new_run_is_read_also_while_a_past_run_is_open(opened, live_server):  # noqa: F811
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    page.locator("[data-frame-run]").click()
+    status(page, "Results are up to date", 90000)
+    expect(page.locator(ROW % "capital" + " td.num")).to_have_text("500")
+    term(page, "share_capital_keur").fill("700")
+    save(page)
+    expect(page.locator("[data-frame-run]")).to_be_enabled()
+    page.locator("[data-inv-history-id]").first.evaluate("(b) => { for (let d = b.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; b.click(); }")
+    page.wait_for_selector("text=Read-only historical Run")
+    page.locator("[data-frame-run]").click()
+    expect(page.locator(ROW % "capital" + " td.num")).to_have_text("700", timeout=90000)
+    expect(page.locator("[data-funding-owners-pending]")).to_have_count(0)
 
 
 def test_capital_above_the_cost_lines_is_named_on_the_page(opened, live_server):  # noqa: F811

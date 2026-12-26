@@ -321,7 +321,7 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
 
 def money_near_the_cost_lines(*, owner: str, project_id: str) -> str | None:
     """A note for saved terms that Save accepts and a Run may refuse: the project total is above its cost lines, and the owners' fixed money with
-    the largest loan is more than those lines. Arithmetic on saved values, no calculation. ``None`` when there is nothing to say or it cannot be told."""
+    the largest loan share allowed (the loan itself may be smaller) is more than those lines. Arithmetic on saved values, no calculation. ``None`` when there is nothing to say or it cannot be told."""
     from app.persistence.scenarios_repository import resolve_scenario_snapshot
     from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
     from app.workbook.input_set import ProjectInputSet
@@ -345,7 +345,7 @@ def money_near_the_cost_lines(*, owner: str, project_id: str) -> str | None:
         if total - lines <= 1 or money <= (1 - float(inputs.financing.gearing_ratio)) * lines:
             return None
         return (f"The project total ({total:,.0f} k€) is higher than its cost lines ({lines:,.0f} k€). A run uses the lines, so the fixed capital "
-                "entered here can be more than it needs, and the run then stops. Complete the cost lines on Costs, or lower the capital.")
+                "entered here can be more than it needs. If a run stops for that reason, complete the cost lines on Costs or lower the capital.")
     except Exception:  # noqa: BLE001 - a note never keeps the page from opening
         logging.getLogger("finco.equity_shl").warning("note on cost lines unavailable project=%s", project_id, exc_info=True)
         return None
