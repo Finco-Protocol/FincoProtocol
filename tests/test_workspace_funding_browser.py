@@ -136,6 +136,46 @@ def test_the_owners_amounts_are_never_those_of_an_earlier_run(opened, live_serve
         assert abs(sum(amount(page, k) for k in ("senior", "shl", *keys)) - amount(page, "need")) <= 3
 
 
+def test_a_late_answer_for_the_scenario_before_is_not_shown_for_the_one_in_use(opened, live_server):  # noqa: F811
+    """The owners' terms of one scenario are still on their way when the base case comes back into use. They arrive last and change nothing."""
+    _context, page, _record = opened(at="scenarios")
+    page.set_default_timeout(20000)
+    page.wait_for_selector("[data-scenario-grid='ready']")
+    page.locator("#wf-new-scenario").fill("More capital")
+    page.locator("button[aria-label='Create scenario']").click()
+    page.wait_for_selector("[data-scenario-column='More capital']")
+    late, hold = [], [True]
+
+    def reply(route):
+        if hold[0]:
+            return late.append((route, route.fetch().json()))
+        return route.continue_()
+    page.route("**/financing/equity-shl**", reply)
+    page.reload()
+    go(page, "funding")
+    page.wait_for_function("() => document.querySelector('.wsf-page')?.innerText.includes('Loading')")
+    for _ in range(50):
+        if late:
+            break
+        page.wait_for_timeout(100)
+    assert late                                                                              # the read for the scenario waits
+    hold[0] = False
+    go(page, "scenarios")
+    page.locator("button[aria-label='Use scenario UX02 browser']").click()
+    page.wait_for_function("() => document.querySelector(\"[data-scenario-column='Base']\")?.textContent.includes('in use')")
+    funding(page)
+    now = term(page, "share_capital_keur").input_value()
+    for route, document in late:
+        old = re.sub(r'("share_capital_keur": )("?)[0-9.]+', r"\g<1>\g<2>7777", json.dumps(document))
+        assert "7777" in old
+        try:
+            route.fulfill(body=old, content_type="application/json")
+        except Exception:                                                                    # the page may have dropped the read itself
+            pass
+    page.wait_for_timeout(500)
+    assert term(page, "share_capital_keur").input_value() == now and "7777" not in page.locator(".wsf-page").inner_text().replace(",", "")
+
+
 def test_a_missing_split_of_the_owners_capital_says_why_and_can_be_loaded_again(opened, live_server):  # noqa: F811
     _context, page, _record = opened()
     page.set_default_timeout(20000)
