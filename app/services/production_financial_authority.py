@@ -584,7 +584,11 @@ def run_clean_production(
 
     policy = DEFAULT_GENERIC_FINANCING_POLICY if financing_policy is None else financing_policy
     from app.workbook.calculation_methods import return_dates_policy, terminal_cash_policy
-    terminal_cash = terminal_cash_policy(project_type)      # None while the method is not released
+    from app.workbook import return_method
+    if effective_inputs.return_method is not None and not return_method.released():
+        raise CleanProductionRunUnavailable(reason_code=return_method.CLOSED, detail=return_method.CLOSED_MESSAGE)
+    chosen = return_method.chosen_by(effective_inputs)      # the project's own choice; it is in the inputs, so every caller gets it
+    terminal_cash = terminal_cash_policy(project_type, chosen=chosen)
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
     from app.workbook import calculation_methods
     from financial_engine.financing.full_term_repayment import FULL_TERM_METHOD_ID, requests_full_term, run_full_term
@@ -601,7 +605,7 @@ def run_clean_production(
     if effective_inputs.tax_rules is not None and not calculation_methods.TAX_RULES_BY_YEAR_ACTIVATION_ENABLED:
         from app.workbook import tax_rules
         raise CleanProductionRunUnavailable(reason_code=tax_rules.CLOSED, detail=tax_rules.CLOSED_MESSAGE)
-    return_dates = return_dates_policy()                    # None while the method is not released
+    return_dates = return_dates_policy(chosen=chosen)
     try:
         # H-1: apply the project's declared construction financing (IDC, commitment
         # and structuring fees) and DSRA policy. One production calculation; the

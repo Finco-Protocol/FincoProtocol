@@ -37,7 +37,8 @@ def _view(env, record):  # noqa: F811
     return answer.json()["bankability"]
 
 
-def test_closed_the_choice_is_not_shown_and_cannot_be_saved(env):  # noqa: F811
+def test_closed_the_choice_is_not_shown_and_cannot_be_saved(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", False)
     record = env.create("solar")
     assert "full_term_repayment" not in _view(env, record)
     answer = save(env, record, FULL)

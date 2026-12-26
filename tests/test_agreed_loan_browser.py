@@ -22,7 +22,8 @@ def opened(monkeypatch):
     monkeypatch.setattr(methods, "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", True)
 
 
-def test_the_panel_is_absent_while_the_analysis_is_closed(live_server, an_session):  # noqa: F811
+def test_the_panel_is_absent_while_the_analysis_is_closed(live_server, an_session, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "AGREED_LOAN_STRESS_ACTIVATION_ENABLED", False)
     _context, page, record, errors = an_session("agreed-closed")
     asked = []
     page.on("request", lambda r: asked.append(r.url) if "agreed-loan" in r.url else None)

@@ -189,8 +189,8 @@ def test_a_plan_that_no_single_cover_can_reach_is_refused():
     assert said["classification"] == "FULL_TERM_COVER_NOT_POSSIBLE" and "usual repayment" in said["recovery"]
 
 
-def test_closed_nothing_is_offered_and_a_stored_choice_never_runs_as_something_else():
-    assert methods.FULL_TERM_REPAYMENT_ACTIVATION_ENABLED is False
+def test_closed_nothing_is_offered_and_a_stored_choice_never_runs_as_something_else(monkeypatch):
+    monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", False)
     project = pf.create_generic_solar_reference()
     closed = apply_config(project, FULL, project_type="Solar")                   # the project still opens
     for call in (lambda: pfa.run_clean_production(closed, project_type="solar"), lambda: execute_production_waterfall(closed)):

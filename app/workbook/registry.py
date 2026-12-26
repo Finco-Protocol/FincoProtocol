@@ -303,6 +303,11 @@ _ps_calendar = _section("calendar", "Operating & Debt Frequency", _PS, order=3, 
        source_of_truth=SourceOfTruth.INPUT_SET, engine_path="payment_days",
        scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
        editable=True, description="Days until revenue is collected / days until operating cost is paid, for example 45/30. Empty = in the period itself."),
+    _f("project_setup.calendar.return_method", "Later payments and return dates", "return_method",
+       FieldType.TEXT, _PS, "calendar", kind=FieldKind.INPUT, persisted=True,
+       source_of_truth=SourceOfTruth.INPUT_SET, engine_path="return_method",
+       scenario_policy=ScenarioPolicy.NOT_ALLOWED, binding_status=BindingStatus.BOUND,
+       editable=True, description="Empty = the earlier method. Changed only by the user, on the construction plan, and only while the method is released."),
 ])
 _ps_financial_core = _section("financial_core", "Valuation and SHL contract", _PS, order=4, fields=[
     _f("debt.valuation.configuration", "Valuation and SHL timing policy", "financial_core_config_json",

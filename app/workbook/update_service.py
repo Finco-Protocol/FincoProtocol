@@ -135,6 +135,14 @@ _BATCH_CASCADE_FIELDS = frozenset({
 })
 
 
+def _assert_calendar_choice_applicable(field_id: str, project_type: str) -> None:
+    """A method saved for a technology that cannot use it would refuse every later Run, and exact dates cannot be taken back."""
+    from app.workbook import exact_dates
+    if field_id == exact_dates.FIELD_ID and not exact_dates.covers(project_type):
+        raise FieldValidationError("EXACT_DATES_TECHNOLOGY_UNSUPPORTED: exact operating dates are not available for this project.",
+                                   FieldErrorClass.INVALID)
+
+
 def _assert_batch_field_applicable(field_id: str, *, project_type: str, template_source: str) -> None:
     """Shared V2 registry + technology boundaries; no guesswork on applicability."""
     from app.workbook.registry import (
@@ -148,6 +156,9 @@ def _assert_batch_field_applicable(field_id: str, *, project_type: str, template
 
     template = (template_source or "").strip().lower()
     dc = is_data_center_project_type(project_type) or template == "generic_data_center_reference"
+    from app.workbook import exact_dates
+    if field_id == exact_dates.FIELD_ID and not exact_dates.covers(project_type):
+        raise BatchApplyError("BATCH_FIELD_NOT_APPLICABLE", field_id)
     from app.workbook.yield_basis import FIELD_IDS as yield_fields
     if field_id in yield_fields and (project_type or "").strip().lower() not in ("solar", "wind"):
         raise BatchApplyError("BATCH_FIELD_NOT_APPLICABLE", field_id)
@@ -287,6 +298,15 @@ class WorkbookUpdateService:
                                              spec=spec, error=str(exc).split(": ", 1)[-1], error_class=FieldErrorClass.INVALID)
             if days is not None and not calculation_methods.PAYMENT_DAYS_ACTIVATION_ENABLED:
                 raise NonEditableFieldError(payment_days.CLOSED_MESSAGE)
+
+        if field_id == "project_setup.calendar.return_method":
+            from app.workbook import return_method
+            try:
+                method = return_method.parse(raw_value)
+            except ValueError as exc:
+                raise NonEditableFieldError(str(exc)) from exc
+            if method is not None and not return_method.released():
+                raise NonEditableFieldError(return_method.CLOSED_MESSAGE)
 
         if field_id == "tax.assumptions.rules_by_year":
             from app.workbook import calculation_methods, tax_rules
@@ -667,6 +687,8 @@ class WorkbookUpdateService:
             snap = dict(ws.draft_snapshot or {})
             snap[validation.spec.snapshot_key] = str(validation.typed_value)
             validate_proposed_p90_p50_snapshot(snap)
+
+        _assert_calendar_choice_applicable(field_id, project_record.project_type or "")
 
         # Yield basis and its factors exist for Solar and Wind only; a value saved elsewhere would refuse every later Run.
         from app.workbook.yield_basis import FIELD_IDS as _yield_fields, TECHNOLOGIES as _yield_technologies

@@ -15,6 +15,12 @@ from finco_core.engine.date_authority import DATE_AUTHORITY_VERSION
 from finco_core.inputs.shl_timing import ShlTimingBasis
 
 
+def choosing(p):
+    """The project with the saved choice "cash kept for later payments, returns on payment dates"."""
+    from app.workbook.return_method import VALUE
+    return replace(p, return_method=VALUE)
+
+
 def project(*, cod=date(2032, 7, 14), close=date(2031, 2, 14), months=17, tax=0.25, cost=None, **financing):
     """Generic Wind reference on the dated calendar. ``cost`` = (operating year, kEUR) of one large yearly cost."""
     p = pf.create_generic_wind_reference()

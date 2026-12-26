@@ -421,7 +421,7 @@ def _build_sheet_fields(sheet_id: str, pis) -> list[dict]:
             if fspec.field_id == "tax.assumptions.rules_by_year":
                 continue  # The Tax page owns this document.
             if fspec.field_id in ("project_setup.calendar.operating_frequency", "project_setup.calendar.dates",
-                                  "project_setup.calendar.payment_days"):
+                                  "project_setup.calendar.payment_days", "project_setup.calendar.return_method"):
                 continue  # RC-7B: no generic selector; the gated calendar endpoint / the construction plan owns it.
             if is_bess and (fspec.field_id.startswith("revenue.") or fspec.field_id in (
                 "project_setup.technical.p50_hours", "project_setup.technical.capacity_mw",

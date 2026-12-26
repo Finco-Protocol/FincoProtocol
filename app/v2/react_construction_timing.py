@@ -159,4 +159,11 @@ async def react_construction_timing(request: Request, project: str = "", start: 
         days = None
     if days is not None:                       # absent while the method is closed and the project does not carry it
         payload["payment_days"] = days
+    from app.workbook import return_method
+    try:
+        method = return_method.choice(ws.draft_snapshot or {}, project_type=record.project_type or (ws.draft_snapshot or {}).get("project_type"))
+    except ValueError:
+        method = None
+    if method is not None:                     # absent while the method is closed and the project does not carry it
+        payload["return_method"] = method
     return _json(payload)

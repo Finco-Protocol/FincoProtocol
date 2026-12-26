@@ -24,7 +24,7 @@ def _document(snapshot: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 def _choice(snapshot: Mapping[str, Any]) -> str | None:
     """The first saved choice these routes would lose or not check, in the words of the page on which it is made."""
-    from app.workbook import bankability_config, equity_shl_config, no_senior, payment_days, tax_rules
+    from app.workbook import bankability_config, equity_shl_config, no_senior, payment_days, return_method, tax_rules
     if no_senior.chosen(_document(snapshot, equity_shl_config.SNAPSHOT_KEY)):
         return "has no senior loan"
     bank = _document(snapshot, bankability_config.SNAPSHOT_KEY)
@@ -34,6 +34,8 @@ def _choice(snapshot: Mapping[str, Any]) -> str | None:
             return words
     if str(snapshot.get(payment_days.SNAPSHOT_KEY) or "").strip() not in ("", "0/0"):
         return "has days until revenue is collected and costs are paid"
+    if str(snapshot.get(return_method.SNAPSHOT_KEY) or "").strip():
+        return "keeps cash for later payments and puts its returns on payment dates"
     if str(snapshot.get(tax_rules.SNAPSHOT_KEY) or "").strip():
         return "has tax rules by year"
     return None

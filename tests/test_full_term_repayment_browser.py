@@ -20,7 +20,8 @@ def _open_funding(page):
     page.evaluate("document.querySelectorAll('.wsf-page details').forEach((d) => { d.open = true })")
 
 
-def test_the_choice_is_absent_while_the_method_is_closed(opened, live_server):  # noqa: F811
+def test_the_choice_is_absent_while_the_method_is_closed(opened, live_server, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(methods, "FULL_TERM_REPAYMENT_ACTIVATION_ENABLED", False)
     _context, page, _record = opened("solar")
     _open_funding(page)
     assert page.locator(CHOICE).count() == 0
