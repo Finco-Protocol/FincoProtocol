@@ -1225,28 +1225,37 @@ def test_owner_money_is_compared_with_the_cost_lines_before_it_is_refused(client
     assert saved.status_code == 200, saved.text[:400]
 
 
-def test_saved_money_that_a_run_will_refuse_is_named_before_the_run(client):
-    """The total (13,000) is above the lines (8,250). Between the two the values are saved, and the page says what a Run will do."""
+def test_saved_money_above_the_cost_lines_is_named_before_the_run(client, monkeypatch):
+    """The total (13,000) is above the lines (8,250). Between the two the values are saved, and the page says what a Run may do."""
+    from app.services import capex_sub_lines_integration as folding
+    from app.services.production_financial_authority import run_clean_production
+    from app.v2 import react_equity_shl as page
+    from app.workbook.input_set import ProjectInputSet
+
     record = project()
     note = lambda: read(client, "/v2/model-react/financing/equity-shl", record.project_code)["equity_shl"].get("run_note")  # noqa: E731
     assert note() is None                                                                    # nothing entered: nothing to say
     assert _own_money(client, record, 900).status_code == 200 and note() is None
-    before = _own_money(client, record, 3500)
-    assert before.status_code == 200 and "a run uses the lines and will stop" in note()
+    assert _own_money(client, record, 3500).status_code == 200
     unchanged = everything()
-    assert note() and everything() == unchanged                                              # reading it writes nothing
-    from app.services.production_financial_authority import run_clean_production
-    from app.v2.react_equity_shl import _by_cost_lines
-    from app.workbook.input_set import ProjectInputSet
+    with monkeypatch.context() as m:
+        m.setattr(page, "validate_effective_financing_stack", lambda *_: pytest.fail("reading the page calculates nothing"))
+        assert "The project total (13,000 k€) is higher than its cost lines (8,250 k€)" in note()
+    assert everything() == unchanged                                                         # and writes nothing
     with db.get_cursor() as cur:
         snapshot = json.loads(cur.execute("SELECT draft_snapshot_json FROM workspace_states WHERE project_id=?", (record.project_id,)).fetchone()[0])
-        refused, fits = _by_cost_lines(cur.connection, ProjectInputSet.from_snapshot(snapshot).to_projectinputs(), snapshot, project_id=record.project_id, overrides=None)
-    assert str(refused).startswith("EQUITY_SHL_EXCESS_FUNDING") and not fits
-    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
     inputs = ProjectInputSet.from_snapshot(snapshot).to_projectinputs()
-    by_lines = dataclasses.replace(inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=record.project_id))
+    by_lines = dataclasses.replace(inputs, capex=folding.apply_user_sub_lines_replacing_base(inputs.capex, project_id=record.project_id))
     with pytest.raises(Exception, match="FIXED_SOURCES_EXCEED_TOTAL_PROJECT_USES"):
-        run_clean_production(by_lines, project_type=record.project_type)                     # the calculation of a Run, not the check above
+        run_clean_production(by_lines, project_type=record.project_type)                     # what the note is about, in the calculation of a Run
+    with monkeypatch.context() as m:
+        m.setattr(folding, "apply_user_sub_lines_replacing_base", lambda *a, **k: 1 / 0)
+        assert note() is None                                                                # a note that fails does not close the page
+    with db.get_cursor() as cur:                                                             # two loans have fixed amounts of their own: no note
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps({**snapshot, "financing_instruments_json": "{}"}), record.project_id))
+    assert page.money_near_the_cost_lines(owner=record.user_id, project_id=record.project_id) is None
+    with db.get_cursor() as cur:
+        cur.execute("UPDATE workspace_states SET draft_snapshot_json=? WHERE project_id=?", (json.dumps(snapshot), record.project_id))
     lines = [{**line, "amount_keur": repr((float(line["amount_keur"]) - 7) * 2)} for line in cost_lines(record, 99)]
     assert _own_money(client, record, 3500, lines).status_code == 200 and note() is None     # the lines now need that money
 

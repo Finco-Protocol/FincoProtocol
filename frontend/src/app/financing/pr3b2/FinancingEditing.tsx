@@ -218,8 +218,8 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const known = owners?.project === project && owners.scenarioId === scenarioId ? owners : null, view = known?.view ?? null;
   const noLoan = view?.draft.noSenior || storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
   return <section className="fin-workflow" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
-    {framed && <FundingSources studio={studio} storage={storage} loading={refreshing} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
-      owners={view} read={known?.read ?? "LOADING"} onRetry={reloadSavedValues}
+    {framed && <FundingSources studio={studio} storage={storage} loading={refreshing && !notice} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
+      owners={view} read={notice ? "FAILED" : known?.read ?? "LOADING"} onRetry={reloadSavedValues}
       senior={{ none: noLoan, share: typed("debt.senior.gearing_pct"), cover: typed("debt.senior.target_dscr"),
         method: activePair ? "Two loans with fixed amounts" : (studio.bankability.config?.sizing_mode || studio.bankability.mode) === "gearing_cap" ? `The loan share: at most ${typed("debt.senior.gearing_pct") || "—"} % of the building costs` : "" }} />}
     {!framed && <FinancingFundingSummary sourcesUses={studio.sources_uses}

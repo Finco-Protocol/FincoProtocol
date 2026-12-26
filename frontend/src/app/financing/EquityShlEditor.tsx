@@ -132,7 +132,8 @@ export function EquityShlEditor({
   const lastRunTerms = projData?.last_run;
   const ownersRead: OwnersRead = loading ? "LOADING" : loadError || !projData ? "FAILED" : !projData.applicable ? "NOT_APPLICABLE" : projData.parse_error ? "INVALID" : "READY";
   useEffect(() => {
-    onOwners?.(!historical && projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms,
+    if (historical) return;                              // looking at a past run changes nothing about the last run and the saved terms
+    onOwners?.(projData?.applicable && !projData.parse_error ? { draft, lastRun: lastRunTerms,
       canBeAlone: projData.capabilities?.solar_wind_zero_senior_supported === true } : null, ownersRead);
   }, [onOwners, draft, historical, projData, lastRunTerms, ownersRead]);
   /** Re-stage the whole section for this draft, bound to the identity and server token it was authored against. */
@@ -226,6 +227,7 @@ export function EquityShlEditor({
       {movedUnderneath && <p className="wsf-alert" role="alert" data-eqshl-moved="true">These terms were changed elsewhere after you typed yours. Undo your changes and enter them again.</p>}
       {action !== "save" && <p className="wsf-alert" role="status" data-eqshl-action-staged={action}>{action === "clear" ? "The template's terms will be used after you save." : "The base terms will be used after you save."}</p>}
       {parseError && <p className="wsf-alert" role="alert">The stored terms cannot be read. Use the template's terms, save, and enter them again.</p>}
+      {projData.run_note && !dirty && <p className="wsf-alert" role="alert" data-eqshl-run-note="true">{projData.run_note}</p>}
       <div data-equity-shl-editor="true">
         <WhoPays draft={draft} saved={authoredOn} disabled={disabled} update={updateDraft} periods={opPeriods}
           canBeAlone={projData.capabilities?.solar_wind_zero_senior_supported === true} />

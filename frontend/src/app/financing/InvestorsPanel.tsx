@@ -321,6 +321,16 @@ export function InvestorsPanel({ project, reloadKey, termsReloadKey = reloadKey,
     },
   } : null);
 
+  // Without the agreement the owners' terms below are not read at all: say so to the page, or it waits for ever.
+  const unread = !!read && (!read.ok || !data);
+  useEffect(() => { if (unread) onOwners?.(null, "FAILED"); }, [unread, onOwners]);
+  const askedAgain = useRef(termsReloadKey);
+  useEffect(() => {
+    if (askedAgain.current === termsReloadKey) return;
+    askedAgain.current = termsReloadKey;
+    if (unread) void load(selectedHistoryId);             // "Load again" also asks for the agreement when that is what failed
+  }, [termsReloadKey, unread, load, selectedHistoryId]);
+
   if (!read) return <section className="rx-card"><p className="rx-boot-loading" role="status">Loading the investor agreement…</p></section>;
   if (!read.ok || !data) return <section className="rx-card" data-investors-state="error"><h3 className="rcm-h3">Investors &amp; sponsor</h3><p className="rx-empty" role="alert">{(read as { message?: string }).message || "The investor view is unavailable right now. Nothing was changed."}</p></section>;
 

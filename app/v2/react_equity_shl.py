@@ -16,6 +16,7 @@ Invariants:
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Request
@@ -192,57 +193,6 @@ def _too_much(error: Exception | None) -> bool:
     return str(error or "").startswith(_TOO_MUCH_MONEY)
 
 
-def _by_cost_lines(connection: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_id: str, overrides: Mapping[str, Any] | None) -> tuple[Exception | None, bool]:
-    """``_stack_answer`` for the saved cost lines, their payment months and costs by year, as a Run uses them. Reads only."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-
-    from app.capex_profiles.runtime import apply_snapshot_profiles
-    from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
-    from app.persistence.db import _LIFECYCLE_TRANSACTION
-    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
-    from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
-
-    token = _LIFECYCLE_TRANSACTION.set(connection)
-    try:
-        folded = replace(
-            inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
-            opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides))
-        by_year = effective_raw(dict(snapshot), None if overrides is None else SimpleNamespace(is_base_case=False, overrides=overrides))
-        folded = replace(folded, opex=apply_annual_exceptions_to_opex(folded.opex, by_year, horizon_years=folded.info.horizon_years))
-        return _stack_answer(apply_snapshot_profiles(folded, snapshot, project_id=project_id, scenario_overrides=overrides))
-    except ValueError as unread:
-        return unread, False
-    finally:
-        _LIFECYCLE_TRANSACTION.reset(token)
-
-
-RUN_WILL_REFUSE = ("The fixed capital entered here is more than the cost lines saved now need. The project total is higher than its lines, so the values are "
-                   "saved, but a run uses the lines and will stop. Lower the capital, or complete the cost lines on Costs.")
-
-
-def money_above_the_cost_lines(*, owner: str, project_id: str) -> str | None:
-    """Whether a Run would refuse the saved money of the open case as too much; ``None`` when it would not or nothing was entered."""
-    from app.persistence.db import get_connection
-    from app.persistence.scenarios_repository import resolve_scenario_snapshot
-    from app.workbook.input_set import ProjectInputSet
-
-    connection = get_connection()
-    try:
-        _ws, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(connection.cursor(), owner=owner, project_id=project_id)
-        own = None if is_base_case or scenario_row is None else overrides
-        effective = draft if own is None else resolve_scenario_snapshot(draft, own)
-        if not str(effective.get(SNAPSHOT_KEY) or "").strip():
-            return None
-        inputs = ProjectInputSet.from_snapshot(effective).to_projectinputs()
-        refused, _ = _by_cost_lines(connection, inputs, effective, project_id=project_id, overrides=own)
-        return RUN_WILL_REFUSE if _too_much(refused) else None
-    except (ValueError, _EquityShlConflict):
-        return None                                       # these values are refused or explained elsewhere on the page
-    finally:
-        connection.close()
-
-
 def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_id: str, overrides: Mapping[str, Any] | None) -> None:
     """The owners' money of these inputs. Raises ValueError.
 
@@ -251,13 +201,34 @@ def _check_stack(cur: Any, inputs: Any, snapshot: Mapping[str, Any], *, project_
     not show that it fits.
     This is not a promise that a Run succeeds. Saved and left to the Run, which says why it stops: a loan that the income does not
     cover, and anything that fits the total but not the cost lines, which can be lower."""
+    from dataclasses import replace
+
     refused, _ = _stack_answer(inputs)
     if refused is None or _loan_stopped(refused):
         return
     from app.workbook import no_senior
     owner_loan_alone = no_senior.used(inputs) and str(refused).startswith(_OWNER_LOAN_TERMS)      # it pays by the cost lines, as the Run does
     if _too_much(refused) or owner_loan_alone:
-        by_lines, fits = _by_cost_lines(cur.connection, inputs, snapshot, project_id=project_id, overrides=overrides)
+        from types import SimpleNamespace
+
+        from app.capex_profiles.runtime import apply_snapshot_profiles
+        from app.opex_annual_exceptions import apply_annual_exceptions_to_opex, effective_raw
+        from app.persistence.db import _LIFECYCLE_TRANSACTION
+        from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+        from app.services.opex_sub_lines_integration import apply_user_sub_lines_to_opex
+
+        token = _LIFECYCLE_TRANSACTION.set(cur.connection)
+        try:
+            folded = replace(
+                inputs, capex=apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=overrides),
+                opex=apply_user_sub_lines_to_opex(inputs.opex, project_id=project_id, scenario_overrides=overrides))
+            by_year = effective_raw(dict(snapshot), None if overrides is None else SimpleNamespace(is_base_case=False, overrides=overrides))
+            folded = replace(folded, opex=apply_annual_exceptions_to_opex(folded.opex, by_year, horizon_years=folded.info.horizon_years))
+            by_lines, fits = _stack_answer(apply_snapshot_profiles(folded, snapshot, project_id=project_id, scenario_overrides=overrides))
+        except ValueError as unread:
+            by_lines, fits = unread, False
+        finally:
+            _LIFECYCLE_TRANSACTION.reset(token)
         if fits and str(by_lines or "").startswith(_OWNER_LOAN_TERMS):
             raise by_lines                            # the money fits the lines; the terms of the owners' loan do not
         if fits:
@@ -348,6 +319,38 @@ def apply_equity_shl_in_tx(cur: Any, *, owner: str, project_id: str, action: str
     return draft
 
 
+def money_near_the_cost_lines(*, owner: str, project_id: str) -> str | None:
+    """A note for saved terms that Save accepts and a Run may refuse: the project total is above its cost lines, and the owners' fixed money with
+    the largest loan is more than those lines. Arithmetic on saved values, no calculation. ``None`` when there is nothing to say or it cannot be told."""
+    from app.persistence.scenarios_repository import resolve_scenario_snapshot
+    from app.services.capex_sub_lines_integration import apply_user_sub_lines_replacing_base
+    from app.workbook.input_set import ProjectInputSet
+    from app.workbook.multisenior_config import SNAPSHOT_KEY as LOANS_KEY
+
+    try:
+        connection = get_connection()
+        try:
+            _ws, draft, scenario_row, is_base_case, overrides = _scope_rows_in_tx(connection.cursor(), owner=owner, project_id=project_id)
+        finally:
+            connection.close()
+        own = None if is_base_case or scenario_row is None else overrides
+        effective = draft if own is None else resolve_scenario_snapshot(draft, own)
+        if not str(effective.get(SNAPSHOT_KEY) or "").strip() or str(effective.get(LOANS_KEY) or "").strip():
+            return None                                                                      # nothing entered, or several loans with amounts of their own
+        terms = json.loads(effective[SNAPSHOT_KEY])
+        money = sum(float(terms.get(key) or 0) for key in ("share_capital_keur", "share_premium_keur", "other_equity_before_shl_keur"))
+        inputs = ProjectInputSet.from_snapshot(effective).to_projectinputs()
+        total = inputs.capex.total_capex_before_idc
+        lines = apply_user_sub_lines_replacing_base(inputs.capex, project_id=project_id, scenario_overrides=own).total_capex_before_idc
+        if total - lines <= 1 or money <= (1 - float(inputs.financing.gearing_ratio)) * lines:
+            return None
+        return (f"The project total ({total:,.0f} k€) is higher than its cost lines ({lines:,.0f} k€). A run uses the lines, so the fixed capital "
+                "entered here can be more than it needs, and the run then stops. Complete the cost lines on Costs, or lower the capital.")
+    except Exception:  # noqa: BLE001 - a note never keeps the page from opening
+        logging.getLogger("finco.equity_shl").warning("note on cost lines unavailable project=%s", project_id, exc_info=True)
+        return None
+
+
 @router.get("/model-react/financing/equity-shl")
 async def react_equity_shl_get(request: Request, project: str = ""):
     from app.v2.react_workspace_router import _identity_tokens, _pis_or_503, _resolve_project, _workspace_or_404
@@ -368,15 +371,14 @@ async def react_equity_shl_get(request: Request, project: str = ""):
 
     try:
         projection = build_equity_shl_projection(pis, ws, record, owner)
-        if projection.get("applicable") and not projection.get("parse_error"):
-            from starlette.concurrency import run_in_threadpool
-            projection["run_note"] = await run_in_threadpool(money_above_the_cost_lines, owner=owner, project_id=record.project_id)
     except Exception:  # noqa: BLE001 - fail closed
         return _json({
             "ok": False,
             "code": "EQUITY_SHL_PROJECTION_UNAVAILABLE",
             "message": "Equity & SHL configuration could not be projected. Reload to refresh.",
         }, 503)
+    if projection.get("applicable") and not projection.get("parse_error"):
+        projection["run_note"] = money_near_the_cost_lines(owner=owner, project_id=record.project_id)
 
     return _json({
         "ok": True,

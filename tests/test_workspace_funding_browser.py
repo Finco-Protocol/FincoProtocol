@@ -136,6 +136,59 @@ def test_the_owners_amounts_are_never_those_of_an_earlier_run(opened, live_serve
         assert abs(sum(amount(page, k) for k in ("senior", "shl", *keys)) - amount(page, "need")) <= 3
 
 
+def test_other_reads_that_fail_and_a_look_at_a_past_run_leave_the_sources_true(opened, live_server):  # noqa: F811
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    page.locator("[data-frame-run]").click()
+    status(page, "Results are up to date", 90000)
+    expect(page.locator(ROW % "capital" + " td.num")).not_to_have_text("—")
+    keys = ("need", "senior", "shl", "capital", "premium", "other", "rest")
+    shown, table = {k: amount(page, k) for k in keys}, page.locator("[data-funding-sources]")
+    text, say = table.inner_text(), page.locator("[data-funding-owners-pending]")
+    down = lambda route: route.fulfill(status=503, json={"ok": False, "code": "UNAVAILABLE", "message": "no"})  # noqa: E731
+
+    page.locator("[data-inv-history-id]").first.evaluate("(b) => { for (let d = b.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; b.click(); }")
+    page.wait_for_selector("text=Read-only historical Run")
+    assert table.inner_text() == text and say.count() == 0                                   # looking at a past run says nothing new about the last one
+
+    page.route("**/model-react/investors/agreement**", down)                                          # without this read the owners' terms are not asked for at all
+    page.reload()
+    go(page, "funding")
+    expect(say).to_have_attribute("data-funding-owners-pending", "failed")
+    page.unroute_all(behavior="wait")
+    say.get_by_role("button", name="Load again").click()
+    expect(page.locator(ROW % "capital")).to_contain_text("Fixed amount")
+    assert {k: amount(page, k) for k in keys} == shown and say.count() == 0
+
+    term(page, "share_capital_keur").fill("700")
+    save(page)
+    expect(page.locator("[data-frame-run]")).to_be_enabled()
+    page.route("**/financing/studio**", down)                                                # the totals of the new run cannot be read
+    page.locator("[data-frame-run]").click()
+    page.wait_for_selector(".wsf-alert[role='alert']", timeout=90000)
+    page.wait_for_timeout(1500)
+    assert "still loading" not in table.inner_text()
+    page.unroute_all(behavior="wait")
+    if say.count():
+        say.get_by_role("button", name="Load again").click()
+    else:
+        page.reload()
+        go(page, "funding")
+    expect(page.locator(ROW % "capital" + " td.num")).to_have_text("700")
+
+
+def test_capital_above_the_cost_lines_is_named_on_the_page(opened, live_server):  # noqa: F811
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    assert page.locator("[data-eqshl-run-note]").count() == 0
+    page.route("**/financing/equity-shl**", lambda route: (lambda d: (d["equity_shl"].update(run_note="A run uses the lines"), route.fulfill(json=d)))(route.fetch().json()))
+    page.reload()
+    funding(page)
+    assert "A run uses the lines" in page.locator("[data-eqshl-run-note]").inner_text()
+
+
 def test_a_late_answer_for_the_scenario_before_is_not_shown_for_the_one_in_use(opened, live_server):  # noqa: F811
     """The owners' terms of one scenario are still on their way when the base case comes back into use. They arrive last and change nothing."""
     _context, page, _record = opened(at="scenarios")
