@@ -1541,7 +1541,7 @@ def build_projectinputs_from_snapshot(snapshot: dict) -> "ProjectInputs":
     from app.workbook.tax_rules import apply as apply_tax_rules
     try:
         result = apply_payment_days(result, snapshot, project_type=project_type)
-        result = apply_return_method(result, snapshot)
+        result = apply_return_method(result, snapshot, project_type=project_type)
         result = apply_tax_rules(result, snapshot, project_type=project_type)
     except ValueError as exc:
         raise SnapshotInputError(str(exc)) from exc

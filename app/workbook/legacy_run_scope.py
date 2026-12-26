@@ -66,8 +66,9 @@ def _saved(user_id: str, project: Any, workspace: Any, scenario_id: str | None, 
 def refusal(user_id: str, project: Any, workspace: Any, scenario_id: str | None = None, *, table_run: bool = False) -> str | None:
     """The sentence with which an earlier Run route refuses this project; ``None`` for every project without such a choice. Reads only.
     ``table_run`` is the Run of one scenario of the scenario table."""
+    from app.workbook import exact_dates
     for snapshot in _saved(user_id, project, workspace, scenario_id or getattr(workspace, "active_scenario_id", None), table_run):
-        choice = _choice(snapshot)
+        choice = _choice(snapshot) or (table_run and exact_dates.uses(snapshot) and "uses exact operating dates")
         if choice:
             return (f"{CODE}: this project {choice}. Run it from the workbook (Run model); this earlier Run does not support it. "
                     "Nothing was run or saved.")

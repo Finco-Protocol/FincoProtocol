@@ -23,6 +23,20 @@ def sensitivity_grid_size_error(evaluations: int) -> str | None:
     return None
 
 
+# Repayment until the last date looks for its cover with 8 to 11 calculations of the project, so one point takes 10 to 20 seconds. Seven
+# inputs down and up would reach the time limit after three minutes and show nothing; six points finish well before it.
+MAX_FULL_TERM_EVALUATIONS = 6
+FULL_TERM_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
+FULL_TERM_TOO_LONG = (f"This project repays the loan until its last date, so each case takes much longer to calculate. "
+                      f"Use Sensitivity with one input and up to {MAX_FULL_TERM_EVALUATIONS - 1} levels. Nothing was calculated.")
+
+
+def too_long_for_full_term(project_inputs: Sequence[Any]) -> bool:
+    """Whether these points cannot finish in one admitted execution because of the repayment the project chose."""
+    from financial_engine.financing.full_term_repayment import requests_full_term
+    return len(project_inputs) > MAX_FULL_TERM_EVALUATIONS and any(requests_full_term(pi) for pi in project_inputs)
+
+
 def run_sensitivity_points(project_type: str, project_inputs: Sequence[Any]) -> list[dict]:
     """Run each ProjectInputs through the production engine, in order. Never raises per point."""
     from app.api.project_runner import run_project

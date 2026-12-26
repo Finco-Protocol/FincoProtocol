@@ -583,12 +583,12 @@ def run_clean_production(
     from financial_engine.run_scope import engine_run_scope
 
     policy = DEFAULT_GENERIC_FINANCING_POLICY if financing_policy is None else financing_policy
-    from app.workbook.calculation_methods import return_dates_policy, terminal_cash_policy
+    from app.workbook.calculation_methods import kept_cash_policy, return_dates_policy
     from app.workbook import return_method
     if effective_inputs.return_method is not None and not return_method.released():
         raise CleanProductionRunUnavailable(reason_code=return_method.CLOSED, detail=return_method.CLOSED_MESSAGE)
     chosen = return_method.chosen_by(effective_inputs)      # the project's own choice; it is in the inputs, so every caller gets it
-    terminal_cash = terminal_cash_policy(project_type, chosen=chosen)
+    terminal_cash = kept_cash_policy(kept=return_method.keeps_cash(effective_inputs, project_type))
     methods = {} if terminal_cash is None else {"terminal_cash": terminal_cash}
     from app.workbook import calculation_methods
     from financial_engine.financing.full_term_repayment import FULL_TERM_METHOD_ID, requests_full_term, run_full_term

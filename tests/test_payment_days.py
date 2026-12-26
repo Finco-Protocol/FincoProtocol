@@ -211,8 +211,10 @@ def test_money_that_does_not_reach_is_named(monkeypatch):
     with pytest.raises(pfa.CleanProductionRunUnavailable, match=r"PAYMENT_DAYS_CASH_SHORT.*kEUR short"):
         pfa.run_clean_production(replace(alone, payment_days=PaymentDays(200, 0)), project_type="solar")
     monkeypatch.setattr(methods, "TERMINAL_CASH_ACTIVATION_ENABLED", True)
+    monkeypatch.setattr(methods, "DATED_RETURNS_ACTIVATION_ENABLED", True)
+    from tests.terminal_cash_support import choosing
     with pytest.raises(pfa.CleanProductionRunUnavailable, match="PAYMENT_DAYS_WITH_KEPT_CASH"):
-        _run.__wrapped__("solar", 45, 30)
+        pfa.run_clean_production(choosing(_project("solar", 45, 30)), project_type="solar")
     monkeypatch.setattr(methods, "PAYMENT_DAYS_ACTIVATION_ENABLED", False)
     with pytest.raises(pfa.CleanProductionRunUnavailable, match="not available now"):
         _run.__wrapped__("solar", 45, 30)

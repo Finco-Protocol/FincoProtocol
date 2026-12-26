@@ -208,7 +208,7 @@ def later_tax_evidence():
     dates = TerminalCashPolicy(outside_axis_tax_payment_dates=((2051, date(2053, 1, 31)), (2052, date(2053, 4, 30))))
     with pytest.MonkeyPatch.context() as m:
         _kept_cash_alone(m)
-        m.setattr(methods, "terminal_cash_policy", lambda project_type, *, chosen: dates)
+        m.setattr(methods, "kept_cash_policy", lambda *, kept: dates if kept else None)
         with tax_paid_later(m, 3):
             return build_run_integrity_evidence(pfa.run_clean_production(choosing(project()), project_type="wind"))
 

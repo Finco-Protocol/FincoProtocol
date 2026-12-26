@@ -38,8 +38,13 @@ def _covers(project_type: Any) -> bool:
 
 
 def terminal_cash_policy(project_type: Any, *, chosen: bool):
-    """The engine request for a wind or solar project that chose the method, when it is released; otherwise ``None``."""
-    if not chosen or not TERMINAL_CASH_ACTIVATION_ENABLED or not _covers(project_type):
+    """The same for the saved values of a project: only wind and solar keep cash."""
+    return kept_cash_policy(kept=bool(chosen) and _covers(project_type))
+
+
+def kept_cash_policy(*, kept: bool):
+    """The engine request for a calculation that keeps cash (``return_method.keeps_cash``), when it is released; otherwise ``None``."""
+    if not kept or not TERMINAL_CASH_ACTIVATION_ENABLED:
         return None
     from financial_engine.terminal_cash import TerminalCashPolicy
     return TerminalCashPolicy()

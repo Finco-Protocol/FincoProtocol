@@ -1,0 +1,90 @@
+"""The chosen way of returns is the same in the Run, its exports, the earlier reports and the price stress."""
+from __future__ import annotations
+
+import csv
+import io
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from openpyxl import load_workbook
+
+from app.persistence.workspace_repository import get_workspace_state
+from app.services import production_financial_authority as pfa
+from app.services.production_waterfall_seam import execute_production_waterfall
+from app.workbook import exact_dates, legacy_run_scope, return_method
+from tests.terminal_cash_support import project
+from tests.test_model_financing_f2 import run
+from tests.test_no_senior_loan_earlier_runs import web  # noqa: F401
+from tests.test_terminal_cash_app import choose
+from tests.test_wind_terminal_cash_statement_evidence import _prepare
+
+OWNER = "decision-user"
+
+
+@pytest.mark.parametrize("kind,keeps", [("Wind", True), ("solar", True), ("Data Center", False), ("Storage", False)])
+def test_the_inputs_say_whether_cash_is_kept(kind, keeps):
+    chosen = return_method.apply(project(), {"return_method": return_method.VALUE}, project_type=kind)
+    assert return_method.chosen_by(chosen) and return_method.keeps_cash(chosen, "") is return_method.keeps_cash(chosen, kind) is keeps
+    assert return_method.apply(project(), {}, project_type=kind) == project()
+
+
+def test_a_calculation_without_the_name_of_the_technology_is_the_same():
+    chosen = replace(project(), return_method=return_method.VALUE)
+    named, bare = pfa.run_clean_production(chosen, project_type="wind"), execute_production_waterfall(chosen)
+    paid = [sum(p.distribution_keur for p in view.result.periods if p.is_operation) for view in (execute_production_waterfall(chosen, project_type="wind"), bare)]
+    assert paid[0] == paid[1] > 0
+    assert {k: v for k, v in named.authority_metadata.items() if "method" in k} == {k: v for k, v in bare.clean_run.authority_metadata.items() if "method" in k}
+    assert "cash_for_coming_payments_method" in bare.clean_run.authority_metadata
+    dates = pfa.run_clean_production(replace(chosen, return_method=return_method.DATES_ONLY))
+    assert "cash_for_coming_payments_method" not in dates.authority_metadata
+
+
+def test_every_export_and_report_shows_the_returns_of_the_run(web, monkeypatch):  # noqa: F811
+    from app.auth import COOKIE_NAME, create_session_token
+    from app.services.sensitivity_service import _resolve_sensitivity_project, _run_once
+    monkeypatch.setenv("FINCO_MODEL_REACT_V1", "1")
+    web.cookies.clear()
+    web.cookies.set(COOKIE_NAME, create_session_token(user_id=OWNER, username=OWNER))
+    env = SimpleNamespace(client=web)
+    record = _prepare(env, cod="2032-07-14", tax_rate=25, shl=True)
+    run(env, record)
+    earlier = get_workspace_state(OWNER, record.project_id).last_runtime_summary["equity_irr"]
+    choose(env, record)
+    run(env, record)
+    stored = get_workspace_state(OWNER, record.project_id).last_runtime_summary
+    equity = stored["equity_irr"]
+    assert abs(equity - earlier) > 1e-6                                    # the two ways differ here, so a mix would be seen
+    inputs = _resolve_sensitivity_project(SimpleNamespace(user_id=OWNER), record.project_code, "")[0]
+    assert _run_once(inputs)["equity_irr"] == pytest.approx(equity, abs=1e-12)            # sensitivity, price stress, lender case and packs
+
+    params = {"project": record.project_code}
+    text = web.get("/exports/runtime-summary.csv", params=params)
+    assert text.status_code == 200
+    cells = [c for row in csv.reader(io.StringIO(text.text)) if "equity_irr" in ",".join(row).lower().replace(" ", "_") for c in row]
+    assert _has(cells, equity) and not _has(cells, earlier)
+    for url in ("/exports/institutional-workbook.xlsx", "/scenarios/report/export"):
+        reply = web.get(url, params=params)
+        assert reply.status_code == 200, url
+        cells = [c for sheet in load_workbook(io.BytesIO(reply.content), data_only=True) for row in sheet.iter_rows(values_only=True)
+                 if "equity irr" in " ".join(str(c) for c in row).lower().replace("_", " ") for c in row]
+        assert _has(cells, equity) and not _has(cells, earlier), (url, equity, cells)
+
+
+def _has(cells, value):
+    def number(c):
+        try:
+            return float(str(c).rstrip("%")) / (100 if str(c).endswith("%") else 1)
+        except ValueError:
+            return None
+    found = [n for n in map(number, cells) if n is not None]
+    return any(abs(n - value) < 1e-9 or abs(n - value * 100) < 1e-7 for n in found)
+
+
+def test_the_run_of_the_scenario_table_refuses_exact_dates():
+    ws = SimpleNamespace(draft_snapshot={exact_dates.SNAPSHOT_KEY: exact_dates.EXACT_DATES_VERSION}, saved_snapshot=None, active_scenario_id=None)
+    record = SimpleNamespace(project_id="p", baseline_snapshot=None)
+    assert "uses exact operating dates" in legacy_run_scope.refusal("u", record, ws, table_run=True)
+    assert legacy_run_scope.refusal("u", record, ws) is None               # the other earlier routes have a refusal of their own
+    ws.draft_snapshot = {exact_dates.SNAPSHOT_KEY: "OD-TIME-01/v1"}
+    assert legacy_run_scope.refusal("u", record, ws, table_run=True) is None
