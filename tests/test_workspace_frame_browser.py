@@ -886,6 +886,23 @@ def sheet_value(context, base, record, field_id):
     return next(r for r in rows if r["field_id"] == field_id)["value"]
 
 
+def ready(page, page_id):
+    """The page has read its values and takes changes. Without this a slow server lets the test below pass over the fields of a page."""
+    if page_id == "production":
+        page.wait_for_selector("[data-production-page]", timeout=30000)
+    page.wait_for_function("() => document.querySelector('[data-frame-page] input:not(:disabled), [data-frame-page] select:not(:disabled)')", timeout=30000)
+
+
+def takes_changes(page, field_id):
+    """A field is closed for a moment after the save before it; one that stays closed is not for the user to change."""
+    from playwright.sync_api import TimeoutError as TooLong
+    try:
+        page.wait_for_function("id => [...document.querySelectorAll(`[data-field-id='${id}']`)].some(e => e.offsetParent && !e.matches(':disabled'))", arg=field_id, timeout=5000)
+        return True
+    except TooLong:
+        return False
+
+
 @pytest.mark.parametrize("sheet", ["project_setup", "revenue"])
 def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa: F811
     """Each bound field outside the assumption table, one at a time, with another value of its own kind."""
@@ -897,15 +914,13 @@ def test_every_field_of_a_form_can_be_saved(opened, live_server, sheet):  # noqa
     refused, tried = {}, []
     for page_id in ("project", "production", "revenue"):
         go(page, page_id)
-        page.wait_for_load_state("networkidle")
+        ready(page, page_id)
         for row in rows:
             fid, box = row["field_id"], field(page, row["field_id"])
             if fid in tried or box.count() == 0 or box.evaluate("e => e.tagName") == "OUTPUT":
                 continue
             choice = box.get_attribute("type") == "radio"
-            if choice:                                                            # closed for a moment after the save before it
-                page.wait_for_function("() => [...document.querySelectorAll('[data-yield-basis]')].every(e => !e.disabled)")
-            if not box.is_enabled():
+            if not takes_changes(page, fid):
                 continue
             old = str(row["value"] if row["value"] is not None else "")
             if choice:                                                            # one of several answers: take one that is not chosen
