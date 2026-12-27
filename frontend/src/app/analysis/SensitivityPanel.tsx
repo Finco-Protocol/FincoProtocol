@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
-import { fetchSensitivityCatalog, runMatrix, runStrip } from "./analysisApi";
+import { doneText, fetchSensitivityCatalog, runMatrix, runStrip } from "./analysisApi";
 import { AgreedLoanPanel } from "./AgreedLoanPanel";
 import { DebtBasisNote, MatrixLoanTable, TREATMENT_COLUMNS, treatmentCells } from "./LoanInCases";
 import { TierNote, downloadCsv, copyTsv } from "./shared";
@@ -36,6 +36,7 @@ export function SensitivityPanel({ project, workbookHash }: { project: string; w
   const [levelsB, setLevelsB] = useState("");
   const [threshold, setThreshold] = useState("");
   const [busy, setBusy] = useState(false);
+  const [part, setPart] = useState<{ done: number; total: number | null } | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -69,9 +70,11 @@ export function SensitivityPanel({ project, workbookHash }: { project: string; w
     const mine = ++sequence.current;
     setBusy(true);
     setError(null);
+    setPart(null);
+    const progress = (done: number, total: number | null) => { if (mine === sequence.current) setPart({ done, total }); };
     const result = mode === "strip"
-      ? await runStrip({ project, driver, levels: levels.trim(), scenarioId: "" }, controller.signal)
-      : await runMatrix({ project, driverA, driverB, metric, grid, levelsA: levelsA.trim(), levelsB: levelsB.trim(), threshold: threshold.trim(), scenarioId: "" }, controller.signal);
+      ? await runStrip({ project, driver, levels: levels.trim(), scenarioId: "" }, controller.signal, progress)
+      : await runMatrix({ project, driverA, driverB, metric, grid, levelsA: levelsA.trim(), levelsB: levelsB.trim(), threshold: threshold.trim(), scenarioId: "" }, controller.signal, progress);
     if (mine !== sequence.current) return;                       // a newer request owns the screen
     setBusy(false);
     if (result.ok) setOutcome(mode === "strip" ? { kind: "strip", result: result as StripResult } : { kind: "matrix", result: result as MatrixResult });
@@ -174,7 +177,7 @@ export function SensitivityPanel({ project, workbookHash }: { project: string; w
           {busy && <button type="button" className="rx-button rx-button-secondary" data-sens-cancel="true" onClick={cancel}>Cancel</button>}
         </div>
       </form>
-      {busy && <p className="rx-note" role="status" data-sens-progress="true">Running model evaluations — this can take a little while. Nothing is saved.</p>}
+      {busy && <p className="rx-note" role="status" data-sens-progress="true">Running model evaluations — this can take a little while.{part ? ` ${doneText(part)}.` : ""} Nothing is saved.</p>}
       {error && (
         <p className="rx-status rx-status-error" role="alert" data-sens-error={error.code}>
           {error.message}

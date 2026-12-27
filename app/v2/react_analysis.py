@@ -19,7 +19,8 @@ result is never presented as a Run):
 * ``GET /model-react/analysis/sensitivity/matrix``  — TWO drivers, 3×3 or 5×5, one metric (the canonical matrix view model).
 
 Because these calls spend executor capacity they require the ``X-Finco-React-Request: 1`` header, which a cross-site page cannot
-send without a CORS preflight (this is read-only, so no CSRF token is involved).  Feature flag: ``FINCO_MODEL_REACT_V1``.
+send without a CORS preflight (this is read-only, so no CSRF token is involved).  With ``pieces=1`` a long analysis is answered in
+several short requests (``app.v2.analysis_pieces``); the figures are the same.  Feature flag: ``FINCO_MODEL_REACT_V1``.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from fastapi.responses import JSONResponse
 
 from app.runtime.model_execution import stops_with_its_caller
 from app.auth import resolve_request_session
+from app.v2.analysis_pieces import asked, read_known
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -112,23 +114,26 @@ async def react_sensitivity_catalog(request: Request, project: str):
     })
 
 
-async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, axis_b, scenario_id: str):
+async def _evaluate(record, owner: str, vertical: str, spec_a, axis_a, spec_b, axis_b, scenario_id: str, pieces=None):
     """One grid of two drivers.  Returns (state dict) or a ready JSONResponse for a typed refusal."""
     from app.services import sensitivity_matrix as svc
 
     has_zero = 0 in axis_a and 0 in axis_b
     return await _execute(record, owner, vertical, scenario_id, len(axis_a) * len(axis_b), not has_zero,
                           lambda basis: svc.build_all(basis, spec_a, axis_a, spec_b, axis_b),
-                          (axis_a.index(0), axis_b.index(0)) if has_zero else None)
+                          (axis_a.index(0), axis_b.index(0)) if has_zero else None, pieces)
 
 
-async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: int, separate_base: bool, build, zero_cell):
-    """Run ONE admitted batch of points of one saved basis, base included.  Returns (state dict) or a typed refusal."""
+async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: int, separate_base: bool, build, zero_cell, pieces=None):
+    """Run the points of one saved basis, base included, in ONE admitted batch.  Returns (state dict) or a typed refusal.
+
+    With ``pieces`` (``app.v2.analysis_pieces``) the same points run in several short requests; the answer until the last is what is done."""
     from app.persistence.workspace_repository import get_workspace_state
     from app.runtime.model_execution import BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionTimeout, run_model_process
     from app.runtime.native_activation import activated, native_result
     from app.services import sensitivity_matrix as svc
     from app.services.sensitivity_execution import FULL_TERM_TOO_LONG, FULL_TERM_TOO_LONG_CODE, sensitivity_grid_size_error, too_long_for_full_term
+    from app.v2.analysis_pieces import MoreToDo, PiecesRefused
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
     from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQUITY_KEY, nobody_pays
@@ -157,13 +162,35 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
         return _fail(422, "MATRIX_BASE_INPUTS_UNAVAILABLE", str(exc)[:120])
 
     batch = [pi for _idx, pi in work] + ([base_pi] if base_pi is not None else [])
-    if too_long_for_full_term(batch):
+    if pieces is None and too_long_for_full_term(batch):
         return _fail(422, FULL_TERM_TOO_LONG_CODE, FULL_TERM_TOO_LONG)
-    started = time.perf_counter()
+    started, elapsed, more = time.perf_counter(), None, False
     outputs: list[dict] = []
     if batch:
         try:
-            outputs = native_result(await run_model_process(activated(svc.run_matrix_points), svc.RUNTIME_KEYS[vertical], batch))
+            async def execute(points):
+                return native_result(await run_model_process(activated(svc.run_matrix_points), svc.RUNTIME_KEYS[vertical], points))
+            if pieces is None:
+                outputs = await execute(batch)
+            else:
+                pieces.bind(owner, record.project_id, context.identity.composite_hash)
+
+                async def execute_piece(points):            # a case that fails now does not undo the cases that are done
+                    try:
+                        return await execute(points)
+                    except ModelExecutionTimeout:
+                        return [{"error": "CALCULATION_TIMEOUT"}] * len(points)
+                    except ModelExecutionBusy:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        log.exception("react_sensitivity: executor failure project=%s", record.project_code)
+                        return [{"error": "Calculation could not be completed."}] * len(points)
+                outputs = await pieces.run([str(n) for n in range(len(batch))], batch, execute_piece)
+                elapsed = pieces.seconds
+        except PiecesRefused:
+            return _fail(409, "MATRIX_CONTEXT_CHANGED", "The workspace changed while the analysis was running; results were discarded.")
+        except MoreToDo:
+            more, outputs = True, [{}] * len(batch)
         except ModelExecutionBusy:
             return _json({"ok": False, "code": "MODEL_BUSY", "message": BUSY_MESSAGE + " Nothing was changed."}, 429,
                          {"Retry-After": "5", "X-Finco-Model-Busy": "1"})
@@ -172,7 +199,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
         except Exception:  # noqa: BLE001
             log.exception("react_sensitivity: executor failure project=%s", record.project_code)
             outputs = [{"error": "Calculation could not be completed."}] * len(batch)
-    elapsed = time.perf_counter() - started
+    elapsed = time.perf_counter() - started if elapsed is None else elapsed
 
     cell_outputs: dict = {idx: out for (idx, _pi), out in zip(work, outputs)}
     for idx, info in failures.items():
@@ -182,6 +209,8 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
         context.validate_current()
     except (PostRunContextChanged, WorkbookIdentityError, PermissionError):
         return _fail(409, "MATRIX_CONTEXT_CHANGED", "The workspace changed while the analysis was running; results were discarded.")
+    if more:
+        return pieces.partial(len(batch))
     return {
         "cell_outputs": cell_outputs, "base_output": base_output, "evidence": evidence, "evaluations": len(batch),
         "cells": cells, "seconds": round(elapsed, 2), "reuse_zero": reuse_zero,
@@ -219,7 +248,7 @@ async def react_sensitivity_strip(request: Request, project: str, driver: str = 
     except MatrixRequestError as exc:
         return _request_error(exc)
 
-    state = await _evaluate(record, owner, vertical, spec, axis, partner, (0.0,), scenario_id)
+    state = await _evaluate(record, owner, vertical, spec, axis, partner, (0.0,), scenario_id, asked(request))
     if isinstance(state, JSONResponse):
         return state
     catalog = {entry[0]: entry for entry in KPI_CATALOG}
@@ -314,7 +343,7 @@ async def react_sensitivity_tornado(request: Request, project: str):
             evidence.update({(n, i): v for (i, _j), v in info.items()})
         return work, failures, evidence, base_pi, False
 
-    state = await _execute(record, owner, vertical, "", sum(map(len, axes)), True, build, None)
+    state = await _execute(record, owner, vertical, "", sum(map(len, axes)), True, build, None, asked(request))
     if isinstance(state, JSONResponse):
         return state
     catalog = {entry[0]: entry for entry in KPI_CATALOG}
@@ -364,6 +393,20 @@ async def react_sensitivity_tornado(request: Request, project: str):
     })
 
 
+@router.post("/model-react/analysis/sensitivity/{kind}")
+@stops_with_its_caller
+async def react_sensitivity_continue(request: Request, kind: str, project: str):
+    """The next cases of an analysis that did not fit in one request. The question is in the address, as in the first request."""
+    route = {"strip": (react_sensitivity_strip, ("driver", "levels", "scenario_id")), "tornado": (react_sensitivity_tornado, ()),
+             "matrix": (react_sensitivity_matrix, ("driver_a", "driver_b", "metric", "grid", "levels_a", "levels_b", "threshold", "scenario_id"))}.get(kind)
+    if route is None:
+        return _fail(404, "NOT_FOUND", "There is no such analysis.")
+    refused = await read_known(request)
+    if refused is not None:
+        return refused
+    return await route[0](request=request, project=project, **{name: request.query_params.get(name, "") for name in route[1]})
+
+
 @router.get("/model-react/analysis/sensitivity/matrix")
 @stops_with_its_caller
 async def react_sensitivity_matrix(request: Request, project: str, driver_a: str = "", driver_b: str = "", metric: str = "",
@@ -385,7 +428,7 @@ async def react_sensitivity_matrix(request: Request, project: str, driver_a: str
     except MatrixRequestError as exc:
         return _request_error(exc)
 
-    state = await _evaluate(record, owner, vertical, spec_a, axis_a, spec_b, axis_b, scenario_id)
+    state = await _evaluate(record, owner, vertical, spec_a, axis_a, spec_b, axis_b, scenario_id, asked(request))
     if isinstance(state, JSONResponse):
         return state
     view = build_matrix(spec_a=spec_a, spec_b=spec_b, levels_a=axis_a, levels_b=axis_b, metric_key=metric,

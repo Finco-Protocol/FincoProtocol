@@ -728,6 +728,7 @@ def make_canonical_evaluator(
     runtime_project_key: str,
     base_override: Any,
     metric: GoalSeekMetric,
+    pieces: Any = None,
 ) -> Callable[[Sequence[float]], Awaitable[list[Optional[float]]]]:
     """Build the canonical candidate evaluator for one solve.
 
@@ -743,6 +744,9 @@ def make_canonical_evaluator(
     Per-candidate engine errors map to ``None`` (metric unavailable at that
     candidate); executor-level busy re-raises; timeout/failed raise
     :class:`GoalSeekModelRunError` (→ typed MODEL_RUN_FAILED).
+
+    ``pieces`` (``app.v2.analysis_pieces``): prices already calculated in an earlier request of the same
+    search are read, not run again. The search itself starts from the beginning and takes the same path.
     """
     from dataclasses import replace as _dc_replace
     regimes = {}
@@ -766,8 +770,9 @@ def make_canonical_evaluator(
 
         candidates = [_with_tariff(base_override, float(t)) for t in tariffs]
         try:
-            outputs = native_result(await run_model_process(
-                activated(run_sensitivity_points), runtime_project_key, candidates))
+            async def execute(points):
+                return native_result(await run_model_process(activated(run_sensitivity_points), runtime_project_key, points))
+            outputs = await execute(candidates) if pieces is None else await pieces.run([repr(float(t)) for t in tariffs], candidates, execute)
         except ModelExecutionBusy:
             raise
         except (ModelExecutionFailed, ModelExecutionTimeout) as exc:
