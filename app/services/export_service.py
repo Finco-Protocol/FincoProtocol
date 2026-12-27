@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi.responses import HTMLResponse, StreamingResponse
+from app.services.last_run_match import TABLES, require_headline, require_workbook
 from app.ui.dirty_state import _scenario_changed
 
 
@@ -73,6 +74,9 @@ class ResolvedExportAuthority:
     # with: {"capex_pct", "capex_source", "opex_pct", "opex_source"} or None.
     # CANONICAL: captured in the run identity (immutable to later edits).
     contingency_authority: dict | None = None
+    # CANONICAL: the figures and the tables by period stored with that Run, from the same single read.
+    stored_summary: Any = None
+    stored_tables: Any = None
 
 
 @dataclass(frozen=True)
@@ -541,6 +545,8 @@ def _resolve_canonical_last_run_path(project_record, user_id, ws) -> "ResolvedEx
         run_at=_run_at,
         working_changed_since_run=_working_changed,
         contingency_authority=_cont_auth,
+        stored_summary=getattr(ws, "last_runtime_summary", None) or {},
+        stored_tables={name: getattr(ws, f"last_{name}", None) for name in TABLES},
     )
 
 
@@ -735,6 +741,8 @@ def build_runtime_summary_csv_export(
                 runtime_project_code,
                 export_authority=EXPORT_AUTHORITY_FACTORY_REFERENCE,
             )
+        if authority.authority_mode == EXPORT_AUTHORITY_CANONICAL_LAST_RUN:
+            require_headline(runtime_rows, authority.stored_summary)
         first_row = runtime_rows[0]
         csv_text = build_runtime_summary_csv(
             runtime_project_code,
@@ -839,6 +847,8 @@ def build_institutional_workbook_export(
             run_at=authority.run_at,
             contingency_authority=authority.contingency_authority,
         )
+        if authority.authority_mode == EXPORT_AUTHORITY_CANONICAL_LAST_RUN:
+            require_workbook(bundle, authority.stored_summary, authority.stored_tables)
         first_row = bundle.runtime_rows[0]
         workbook_bytes = export_institutional_workbook_from_bundle(bundle)
     except ValueError as exc:

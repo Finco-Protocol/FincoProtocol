@@ -219,7 +219,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
   const noLoan = view?.draft.noSenior || storage && Number(typed("debt.senior.gearing_pct") || "1") === 0;
   return <section className="fin-workflow" aria-label="Financing inputs" data-financing-editing="true" aria-busy={loading}>
     {framed && <FundingSources studio={studio} storage={storage} loading={refreshing && !notice} changed={refreshing || dirtyTotal > 0 || Boolean(store?.edits.length)}
-      owners={view} read={notice ? "FAILED" : known?.read ?? "LOADING"} onRetry={reloadSavedValues} unread={!!notice}
+      owners={view} read={notice ? "FAILED" : known?.read ?? "LOADING"} onRetry={reloadSavedValues} unread={!!notice} pair={activePair}
       senior={{ none: noLoan, share: typed("debt.senior.gearing_pct"), cover: typed("debt.senior.target_dscr"),
         method: activePair ? "Two loans with fixed amounts" : (studio.bankability.config?.sizing_mode || studio.bankability.mode) === "gearing_cap" ? `The loan share: at most ${typed("debt.senior.gearing_pct") || "—"} % of the building costs` : "" }} />}
     {!framed && <FinancingFundingSummary sourcesUses={studio.sources_uses}
@@ -254,6 +254,7 @@ export function FinancingEditing({ project, scenarioId, reloadKey, onSaved }: {
           <strong>Two saved Senior facilities are active.</strong> Their terms own rates, fees, repayment and maturity. An unchanged commitment is not proof of an unchanged service schedule.</p>}
       </section>
       <section id={FINANCING_GROUP_ID.equity} tabIndex={-1} className="fin-group fin-basic-card" data-fin-group="equity" aria-label={framed ? "Owners" : "Sponsor funding"}>
+        {framed && activePair && <p className="wsf-soft" data-pair-owners="true">With two senior loans, share capital pays the rest. The choice below is kept for a project with one loan.</p>}
         <InvestorsPanel key={JSON.stringify([project, scenarioId])} project={project} reloadKey={reloadKey} termsReloadKey={reloadKey + sponsorReload} onSaved={onSaved}
           onFundingMode={reportSponsor} onOwners={framed ? reportOwners : undefined} />
       </section>

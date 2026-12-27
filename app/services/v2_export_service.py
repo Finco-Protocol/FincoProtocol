@@ -556,11 +556,26 @@ def build_canonical_last_run_institutional_workbook_export(
 
 
 
+def _committee_report(entry: Any, evidence: Any, project_record: Any, user_id: str) -> bytes:
+    """The Word report of the same stored row. The terms of the present project are never bound to it, also not for the last Run."""
+    from app.export.committee_report import build_committee_report
+    from app.persistence.run_history_repository import get_latest_history_entry
+    from app.persistence.scenario_insight_reads import resolve_last_run_scenario
+    from app.v2.credit_decision_projection import HISTORICAL, RunInput, build_credit_decision
+
+    label = evidence.scenario_name or resolve_last_run_scenario(user_id, project_record.project_id, entry.last_runtime_scenario_id).label
+    credit = build_credit_decision([RunInput(entry=entry, state=HISTORICAL, scenario_label=label, terms=None, working=None)],
+                                   project_code=project_record.project_code, working_proposal=None)
+    newest = get_latest_history_entry(user_id, project_record.project_id)
+    return build_committee_report(evidence, credit, newest=newest is not None and newest.history_id == entry.history_id)
+
+
 def build_historical_run_workbook_export(
     *,
     project_record: Any,
     user_id: "str | None",
     history_id: "str | None",
+    report: bool = False,
 ) -> Any:  # ExportResponse
     """Zero-engine export of ONE immutable Run History row (E3).
 
@@ -568,7 +583,7 @@ def build_historical_run_workbook_export(
     Run History does not persist the input snapshot, so no input-assumption sheet is produced
     and the current Working Copy is never substituted.  Fails closed (400/404 semantics via
     ``ExportResponse``) for a missing/foreign project, unknown or foreign history id, or a
-    malformed stored row.  ``user_id`` must be the workspace owner resolved by the caller.
+    malformed stored row.  ``report=True`` gives the Word committee report of the same row instead.  ``user_id`` must be the workspace owner resolved by the caller.
     """
     from app.services.export_service import ExportResponse
 
@@ -607,16 +622,20 @@ def build_historical_run_workbook_export(
             last_run_is_stale=bool(freshness.is_stale) if freshness is not None else True,
             freshness_source=freshness.source if freshness is not None else "workspace_unavailable",
         )
-        workbook_bytes = build_run_evidence_workbook_v3(evidence)
+        if report:
+            workbook_bytes = _committee_report(entry, evidence, project_record, user_id)
+        else:
+            workbook_bytes = build_run_evidence_workbook_v3(evidence)
     except ValueError:
         return _fail(400, "Run history export failed.")
 
+    from app.export.committee_report import MEDIA_TYPE
     from app.export.filename import model_results_filename
 
     return ExportResponse(
         bytes_data=workbook_bytes,
-        filename=model_results_filename(evidence.project_name, evidence.scenario_name, evidence.snapshot_id),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=model_results_filename(evidence.project_name, evidence.scenario_name, evidence.snapshot_id, report=report),
+        media_type=MEDIA_TYPE if report else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         status_code=200,
         metadata={
             "export_project_id": evidence.project_id,

@@ -378,3 +378,55 @@ def test_the_page_is_accessible_and_fits_a_phone(opened):  # noqa: F811
     page.add_style_tag(content="* { font-family: 'DejaVu Sans' !important }")      # a wide font, as on some computers
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     shot(page, "funding-phone")
+
+
+def test_with_two_senior_loans_the_page_says_that_capital_pays_the_rest(opened, live_server):  # noqa: F811
+    """The run took the rest from share capital, while the page said that the shareholder loan pays it and share capital is not used."""
+    from app.persistence.db import get_connection
+    from app.workbook.input_set import ProjectInputSet
+    from tests.test_model_financing_f3_workspace import collection_for_inputs, state
+    _context, page, record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    assert "Pays the rest" in page.locator(ROW % "shl").inner_text() and page.locator("[data-pair-owners]").count() == 0
+    draft = dict(stored(record))
+    draft["financing_instruments_json"] = state(active=True, collection=collection_for_inputs(ProjectInputSet.from_snapshot(draft).to_projectinputs()))
+    with get_connection() as con:
+        con.execute("UPDATE workspace_states SET draft_snapshot_json=?, saved_snapshot_json=? WHERE project_id=?",
+                    (json.dumps(draft), json.dumps(draft), record.project_id))
+        con.commit()
+    page.reload()
+    funding(page)
+    page.locator("[data-frame-run]").click()
+    status(page, "Results are up to date", 90000)
+    expect(page.locator(ROW % "need" + " td.num")).not_to_have_text("—")
+    text = lambda key: page.locator(ROW % key).inner_text()   # noqa: E731
+    assert "Two senior loans" in text("senior") and "Two loans with fixed amounts" in text("senior") and amount(page, "senior") > 0
+    assert "Pays the rest" in text("rest") and amount(page, "rest") > 0
+    assert "Not used with two senior loans" in text("shl") and amount(page, "shl") == 0
+    assert "Mezzanine loan" in text("unavailable") and "Second loan" not in page.locator("[data-funding-sources]").inner_text()
+    assert page.locator("[data-pair-owners]").count() == 1
+    assert sum(amount(page, k) for k in ("senior", "capital", "premium", "other", "rest", "shl")) == pytest.approx(amount(page, "total"), abs=3)
+
+
+def test_terms_that_cannot_be_read_again_are_not_shown_as_the_present_ones(opened, live_server):  # noqa: F811
+    """A later read failed: the terms of the read before stayed on the page as if they were current."""
+    _context, page, _record = opened()
+    page.set_default_timeout(20000)
+    funding(page)
+    page.locator("[data-frame-run]").click()
+    status(page, "Results are up to date", 90000)
+    expect(page.locator(ROW % "need" + " td.num")).not_to_have_text("—")
+    before = {k: amount(page, k) for k in ("capital", "rest", "shl", "need")}
+    old = page.locator("[data-funding-owners-old]")
+    assert old.count() == 0
+    page.route("**/financing/equity-shl**", lambda route: route.fulfill(status=503, json={"ok": False, "code": "UNAVAILABLE", "message": "no"}))
+    term_of_project = page.locator("[data-frame-run]")
+    term_of_project.click()                                              # a new run asks for everything again
+    expect(old).to_contain_text("may have changed")
+    assert "Fixed amount" in page.locator(ROW % "capital").inner_text() and amount(page, "need") == before["need"]
+    page.unroute_all(behavior="wait")
+    page.locator("[data-funding-sources]").get_by_role("button", name="Load again").click()
+    expect(old).to_have_count(0)
+    expect(page.locator(ROW % "capital" + " td.num")).not_to_have_text("—")
+    assert {k: amount(page, k) for k in before} == before

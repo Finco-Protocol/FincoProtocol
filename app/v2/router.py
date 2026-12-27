@@ -5056,6 +5056,25 @@ async def v2_run_history_export(
     return _make_streaming_response(export)
 
 
+@router.get("/model-react/runs/report")
+def v2_run_history_committee_report(request: Request, project: Optional[str] = None, history_id: Optional[str] = None):
+    """N-12: the Word committee report of ONE committed Run. Same access rules and the same stored row as the export above; no model runs."""
+    user = _get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=302)
+    if not project or not history_id:
+        return HTMLResponse(content="<p>Project and history_id required.</p>", status_code=400)
+    from app.persistence.projects_repository import resolve_accessible_project
+    from app.services.export_service import _make_streaming_response
+    from app.services.v2_export_service import build_historical_run_workbook_export
+
+    project_record, workspace_owner = resolve_accessible_project(user.user_id, project)
+    if project_record is None:
+        return HTMLResponse(content="<p>Project not found.</p>", status_code=404)
+    return _make_streaming_response(build_historical_run_workbook_export(
+        project_record=project_record, user_id=workspace_owner, history_id=history_id, report=True))
+
+
 @router.get("/workbook/run-history/compare", response_class=HTMLResponse)
 async def v2_run_history_compare(
     request: Request,
