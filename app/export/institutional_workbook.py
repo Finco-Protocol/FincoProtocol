@@ -96,6 +96,8 @@ class WorkbookExportBundle:
     project_id: str = "not_applicable"
     input_composite_hash: str = "not_applicable"
     engine_version: str = "not_applicable"
+    # The one calculation behind this file, kept so that it can be compared with the stored Run. None when the file is built from stored figures.
+    clean_run: object = None
 
 
 def _resolve_export_senior_debt_keur(bundle: WorkbookExportBundle) -> float:
@@ -609,6 +611,7 @@ def _build_export_bundle(
         project_id=getattr(project_record, "project_id", None) or project_key,
         input_composite_hash="not_applicable",
         engine_version=_engine_version_str,
+        clean_run=execution.clean_run,
     )
 
 

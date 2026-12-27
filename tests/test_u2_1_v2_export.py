@@ -114,7 +114,7 @@ def test_build_institutional_workbook_export_factory_path_returns_bytes():
         user_id=None,
     )
 
-    assert export.status_code == 200
+    assert export.status_code == 200, export.error_content
     assert export.bytes_data is not None
     assert len(export.bytes_data) > 0
     assert export.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -136,13 +136,21 @@ def test_factory_export_metadata_authority_mode():
         user_id=None,
     )
 
-    assert export.status_code == 200
+    assert export.status_code == 200, export.error_content
     assert export.metadata.get("export_authority") == "FACTORY_REFERENCE"
 
 
 # ---------------------------------------------------------------------------
 # C. Working-changed flag
 # ---------------------------------------------------------------------------
+
+
+def _stored_with_the_run(project_inputs):
+    """What a committed Run of these inputs holds. Without it the file is refused, because nobody could say that it is that Run."""
+    from app.api.project_runner import run_project
+    ran = run_project("Wind", "Base", project_inputs_override=project_inputs)
+    return {"stored_summary": {**ran["kpis"], "revenue_breakdown": ran.get("revenue_breakdown")}, "stored_tables": {name: ran[name] for name in
+            ("financial_statements", "debt_schedule", "tax_schedule", "distribution_schedule", "sponsor_schedule")}}
 
 
 def test_export_metadata_working_changed_true():
@@ -165,6 +173,7 @@ def test_export_metadata_working_changed_true():
         active_scenario_name="Base Case",
         last_runtime_scenario_id="sc-001",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-01-01T00:00:00+00:00",
@@ -190,7 +199,7 @@ def test_export_metadata_working_changed_true():
             user_id="user-abc",
         )
 
-    assert export.status_code == 200
+    assert export.status_code == 200, export.error_content
     assert export.metadata.get("export_working_changed_since_run") == "true"
 
 
@@ -213,6 +222,7 @@ def test_export_metadata_working_changed_false():
         active_scenario_name="Base Case",
         last_runtime_scenario_id="sc-001",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-01-01T00:00:00+00:00",
@@ -238,7 +248,7 @@ def test_export_metadata_working_changed_false():
             user_id="user-abc",
         )
 
-    assert export.status_code == 200
+    assert export.status_code == 200, export.error_content
     assert export.metadata.get("export_working_changed_since_run") == "false"
 
 
@@ -266,6 +276,7 @@ def test_export_metadata_carries_scenario_lineage():
         active_scenario_name="High Wind",
         last_runtime_scenario_id="sc-scenario-y",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-06-01T00:00:00+00:00",
@@ -291,7 +302,7 @@ def test_export_metadata_carries_scenario_lineage():
             user_id="user-def",
         )
 
-    assert export.status_code == 200
+    assert export.status_code == 200, export.error_content
     assert export.metadata.get("export_active_scenario_name") == "High Wind"
     assert export.metadata.get("export_last_runtime_scenario_id") == "sc-scenario-y"
     assert export.metadata.get("export_authority") == EXPORT_AUTHORITY_CANONICAL_LAST_RUN
@@ -434,6 +445,7 @@ def test_v2_export_service_no_engine_call_sentinel():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id="run-001",
         run_at="2026-01-01T00:00:00+00:00",
@@ -521,6 +533,7 @@ def test_v2_export_run_clean_production_sentinel():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id="run-002",
         run_at="2026-01-01T00:00:00+00:00",
@@ -645,6 +658,7 @@ def _make_canonical_authority(
         active_scenario_name=scenario_name,
         last_runtime_scenario_id=last_runtime_scenario_id,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=run_id,
         run_at=run_at,
@@ -940,6 +954,7 @@ def test_adversarial_proof_zero_engine_full_roundtrip():
         active_scenario_name="Adversarial Scenario",
         last_runtime_scenario_id="sc-adv",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id="run-adv",
         run_at="2026-09-21T00:00:00+00:00",
@@ -1118,6 +1133,7 @@ def test_f06_single_workspace_read_invariant():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-06-01T09:00:00+00:00",
@@ -1204,6 +1220,7 @@ def test_f06_adversarial_race_torn_workbook_prevented():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-01-01T00:00:00+00:00",
@@ -1363,6 +1380,7 @@ def test_f07_shl_not_available_export_succeeds_without_crash():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-03-01T00:00:00+00:00",
@@ -1456,6 +1474,7 @@ def test_f08_runtime_timestamp_uses_persisted_ran_at():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at=PERSISTED_RAN_AT,
@@ -1595,6 +1614,7 @@ def test_f05_audit_uses_project_record_project_code():
         active_scenario_name="Audit Scenario",
         last_runtime_scenario_id="sc-audit-x",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-08-01T00:00:00+00:00",
@@ -1703,6 +1723,7 @@ def test_working_vs_lastrun_invariant_kpis_from_last_run():
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-05-01T00:00:00+00:00",
@@ -1789,6 +1810,7 @@ def test_scenario_invariant_export_carries_last_run_scenario():
         active_scenario_name="Low Case",
         last_runtime_scenario_id="sc-high",  # scenario used for last run
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-07-01T00:00:00+00:00",
@@ -1883,6 +1905,7 @@ def test_xlsx_cell_value_verification():
         active_scenario_name="Cell Scenario",
         last_runtime_scenario_id="sc-cell",
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-04-20T12:00:00+00:00",
@@ -2005,6 +2028,7 @@ def _make_correction_c_export(runtime_summary_dict, *, project_id="proj-c", snap
         active_scenario_name=None,
         last_runtime_scenario_id=None,
         any_run_committed=True,
+        **_stored_with_the_run(fake_pi),
         authority_mode=EXPORT_AUTHORITY_CANONICAL_LAST_RUN,
         run_id=None,
         run_at="2026-05-01T00:00:00+00:00",

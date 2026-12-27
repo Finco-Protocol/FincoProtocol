@@ -6,6 +6,7 @@ import json
 from io import BytesIO
 
 import pytest
+from docx import Document
 from openpyxl import load_workbook
 
 from tests.model_react_mvp_acceptance import api, runs
@@ -96,3 +97,13 @@ def test_from_the_first_input_to_the_file(opened, live_server, kind):  # noqa: F
     numbers = [v for s in book.worksheets for row in s.iter_rows(values_only=True) for v in row if isinstance(v, (int, float))]
     credit = api(context, live_server, f"/v2/model-react/analysis/credit-decision?project={record.project_code}")["data"]["runs"][0]
     assert any(abs(v - credit["structure"]["commitment"]["v"]) < 0.01 for v in numbers)
+
+    # So does the Word report of that Run, taken from the page.
+    go(page, "history")
+    link = page.locator(f"[data-committee-report='{first[0]['history_id']}']")
+    with page.expect_download() as got:
+        link.click()
+    assert got.value.suggested_filename.endswith(".docx")
+    report = Document(got.value.path())
+    cells = [c.text for t in report.tables for row in t.rows for c in row.cells]
+    assert f"{credit['structure']['commitment']['v']:,.0f}" in cells and first[0]["history_id"] in cells
