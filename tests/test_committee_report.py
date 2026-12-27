@@ -169,9 +169,32 @@ def test_a_remainder_smaller_than_shown_does_not_contradict_the_check(env):  # n
     text = json.dumps(content)
     assert "0.0000133 kEUR left" in text and "OUTSTANDING" not in text and '"FAIL"' not in text and "This run did not pass all its checks" in text
     plan = content[5][1][-1][1]
-    assert plan[-1][5:8] == ("—", "—", "—")                                       # nothing is owed after the contract
+    ended = R.day(r["structure"]["tenor"]["contractual_maturity_date"]["v"])
+    at = next(i for i, row in enumerate(plan) if row[0] == ended)
+    assert plan[at][7] == "0.0000133" and all(row[5:8] == (R.NONE,) * 3 for row in plan[at + 1:]) and plan[at + 1:]     # owed, so never a dash
     credit["findings"], r["identity"]["integrity"] = [], "UNAVAILABLE"
     assert "checks of the loan could not be read" in json.dumps(R.report_content(ev, credit))
+
+
+@pytest.mark.parametrize("left,words", [(1.33e-5, "0.0000133"), (0.0099, "0.0099"), (3e-9, "Less than 0.0000001"), (0.0, "Less than 0.0000001"), (None, R.NONE)])
+def test_a_loan_the_run_calls_not_repaid_never_reads_as_repaid(env, left, words):  # noqa: F811
+    """The Run decides, not the size of what is left."""
+    record = env.create("solar")
+    run(env, record)
+    ev, credit = _parts(last(record), record)
+    m = credit["runs"][0]["structure"]["maturity"]
+    repaid = R.report_content(ev, credit)
+    assert ("Repaid by the end of the contract", "Yes") in repaid[3][1][0][1] and ["—"] * 3 == list(repaid[5][1][-1][1][-1][5:8])
+    m["status"]["v"], m["balance_at_maturity"]["v"] = "OUTSTANDING_AT_MATURITY", left
+    content = R.report_content(ev, credit)
+    facts, plan = dict(content[3][1][0][1]), content[5][1][-1][1]
+    assert facts["Repaid by the end of the contract"] == "No" and facts["Left to pay at the end of the contract, kEUR"] == words
+    assert plan[-1][5:8] == (R.NONE,) * 3
+    ended = R.day(credit["runs"][0]["structure"]["tenor"]["contractual_maturity_date"]["v"])
+    assert [row[7] for row in plan if row[0] == ended] == [words]
+    m["status"]["v"], m["balance_at_maturity"]["v"] = None, 0.004                                # nothing said, something left: not repaid either
+    content = R.report_content(ev, credit)
+    assert dict(content[3][1][0][1])["Repaid by the end of the contract"] == R.NONE and content[5][1][-1][1][-1][5:8] == (R.NONE,) * 3
 
 
 def test_the_only_run_is_not_called_an_earlier_one(env):  # noqa: F811

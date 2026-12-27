@@ -68,6 +68,12 @@ def rest(value: Any) -> str:
     return money(value) if found is None or abs(found) >= 0.5 or abs(found) < 1e-7 else f"{found:.7f}".rstrip("0")
 
 
+def owed(value: Any) -> str:
+    """The same for a loan that the Run calls not repaid: however small, it never reads as nothing."""
+    found = number(value)
+    return f"Less than {10 ** -7:.7f}" if found is not None and abs(found) < 1e-7 else rest(value)
+
+
 def day(value: Any) -> str:
     try:
         found = date.fromisoformat(str(value)[:10])
@@ -122,9 +128,10 @@ def _findings(credit: Mapping[str, Any]) -> tuple[list[tuple[str, str, str]], li
     return look, unknown
 
 
-def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None) -> list[tuple[str, ...]]:
+def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None, unpaid: tuple[str, Any] | None = None) -> list[tuple[str, ...]]:
     """One line for each half-year of operation, as stored. The three schedules are matched by the end of the period, never by their order.
-    ``no_loan_after``: the day from which the Run itself says that nothing is owed. Until then a missing figure of the loan is named as missing."""
+    ``no_loan_after``: the day from which the Run itself says that nothing is owed. Until then a missing figure of the loan is named as missing.
+    ``unpaid``: the end of the contract and what is left then, when the Run says that the loan was not repaid."""
     cash = {str(p.get("date"))[:10]: p for p in ev.statement_periods("pf_cash_waterfall") if not p.get("is_construction")}
     debt = {str(p.get("date"))[:10]: p for p in ev.schedule_periods("debt_schedule") if p.get("is_operation")}
     exact = {p.get("period_index"): number(p.get("reported_dscr")) for p in _section(ev.integrity_evidence.get("senior_debt")).get("periods") or ()}
@@ -137,7 +144,11 @@ def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None) -> l
         else:
             kept = exact.get(d.get("period"))                    # the loan schedule itself is stored with two decimals only
             shown = cover(kept, asked) if kept is not None else NONE if number(d.get("dscr")) is None else f"{d['dscr']:.2f}"
-            loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, rest(d.get("senior_balance_keur")))
+            balance = number(d.get("senior_balance_keur"))
+            left = rest(balance)
+            if unpaid and unpaid[0] and balance is not None and abs(balance) < 0.005 and when >= unpaid[0]:
+                left = owed(unpaid[1]) if when == unpaid[0] else NONE      # the schedule rounds to two decimals; the Run says what is left
+            loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, left)
         rows.append((day(when), money(c.get("revenue_cash_keur")), money(c.get("opex_cash_keur")), money(c.get("cash_tax_keur")), money(c.get("fcf_banks_keur")),
                      *loan, money(c.get("fcf_for_distribution_keur"))))
     return rows
@@ -187,10 +198,12 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
     else:
         money_in = ["This run does not hold a list of sources and uses that can be read. Nothing is estimated in its place."]
 
+    # The Run itself says whether the loan was repaid. A small remainder never makes it so.
+    left, repaid = _of(s["maturity"]["balance_at_maturity"]), {"REPAID": True, "OUTSTANDING_AT_MATURITY": False}.get(str(_of(s["maturity"]["status"])))
     if loan == 0:
         lender: list[Any] = ["This run has no senior loan, so there is no debt cover."]
     else:
-        tenor, rate, left = s["tenor"], s["interest"], _of(s["maturity"]["balance_at_maturity"])
+        tenor, rate = s["tenor"], s["interest"]
         roles = [str(f["role"]).replace("_", " ").capitalize() for f in s["facilities"] or ()]
         names = [f"{r} {roles[:i + 1].count(r)}" if roles.count(r) > 1 else r for i, r in enumerate(roles)]
         low, high = _shown(rate["annual_rate_min"]), _shown(rate["annual_rate_max"])
@@ -204,7 +217,8 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
             ("Lowest cover over the loan's life (LLCR)", _shown(c["min_llcr"])),
             ("First loan payment", day(_of(tenor["first_debt_service_date"]))), ("Last loan payment", day(_of(tenor["last_debt_service_date"]))),
             ("End of the loan contract", day(_of(tenor["contractual_maturity_date"]))),
-            ("Left to pay at the end of the contract, kEUR", rest(left)),
+            ("Repaid by the end of the contract", NONE if repaid is None else "Yes" if repaid else "No"),
+            ("Left to pay at the end of the contract, kEUR", owed(left) if repaid is False else rest(left)),
             ("Interest rate a year", low if low == high else f"{low} to {high}"),
             ("First loan reserve, kEUR", money(_of(s["reserve"]["initial_dsra_funding"])))])]
         if s["facilities"]:
@@ -217,7 +231,7 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
         lender.append("Checks of the loan that need a look:" if look else "No check of the loan that this run could make has failed." if read
                       else "The checks of the loan could not be read in this run.")
         if look:
-            look = [(title, f"{rest(left)} kEUR left", "0") if title == _NAMES["CD-MATURITY"] and number(left) is not None else (title, *cells) for title, *cells in look]
+            look = [(title, f"{owed(left) if repaid is False else rest(left)} kEUR left", "0") if title == _NAMES["CD-MATURITY"] and number(left) is not None else (title, *cells) for title, *cells in look]
             lender.append((("Check", "This run", "Limit"), look))
         if unknown:
             lender.append("This run cannot tell the following. It is not passed and not failed: " + "; ".join(unknown) + ".")
@@ -229,8 +243,8 @@ def report_content(ev: RunEvidence, credit: Mapping[str, Any], *, newest: bool =
 
     ended = str(_of(s["tenor"]["contractual_maturity_date"]) or "")[:10]
     balance = number(_of(s["maturity"]["balance_at_maturity"]))
-    over = _of(s["maturity"]["status"]) == "REPAID" or balance is not None and abs(balance) < 0.01
-    rows = _periods(ev, "" if loan == 0 else ended if ended and over else None, asked)
+    over = repaid is True or repaid is None and balance == 0
+    rows = _periods(ev, "" if loan == 0 else ended if ended and over else None, asked, None if repaid is not False else (ended, left))
     plan: list[Any] = [(("Period to", "Revenue", "Costs", "Tax", "Cash before the loan", "Loan payment", "Cover", "Loan left", "Cash for the owners"), rows)] if rows else [
         "This run does not hold its cash by period."]
     if rows:
