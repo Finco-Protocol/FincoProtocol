@@ -215,7 +215,7 @@ export interface ResultsPayload {
   notes?: {
     negative_retained_earnings: { date: string | null; retained_earnings_keur: number; dividends_keur: number; periods: number } | null;
     building_cost_dates: { count: number; monthly: boolean } | null;
-    senior_repaid_on: string | null; to_fund_keur: number | null;
+    senior_repaid_on: string | null; senior_outstanding?: boolean; to_fund_keur: number | null;
   } | null;
   distributions: CanonicalTable | null;
   sponsor_table: CanonicalTable | null;

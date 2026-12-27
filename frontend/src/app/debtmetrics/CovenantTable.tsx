@@ -42,7 +42,7 @@ export function CovenantTable({ rows, onJump }: { rows: DmTableRow[]; onJump: (p
                 <td className="dm-num" data-dm-cell="headroom" data-label="Headroom">{row.headroom
                   ? <span title={row.headroom.note}>{row.headroom.absolute.d} <span className="dm-rel">({row.headroom.relative.d})</span></span>
                   : <span className="dm-na">—</span>}</td>
-                <td data-label="Status"><span className={`dm-status dm-sev-${row.severity.toLowerCase()}`} data-dm-status-label="true"><span aria-hidden="true">{GLYPH[row.severity] ?? "•"} </span>{say(row.status_label)}</span></td>
+                <td data-label="Status"><span className={`dm-status dm-sev-${row.severity.toLowerCase()}`} data-dm-status-label="true"><span aria-hidden="true">{GLYPH[row.severity] ?? "•"} </span>{statusText(row.status_label, say)}</span></td>
               </tr>
             ))}
           </tbody>
@@ -51,6 +51,12 @@ export function CovenantTable({ rows, onJump }: { rows: DmTableRow[]; onJump: (p
       <p className="dm-note">{say("An Event-of-Default threshold or covenant status is a model-evaluated condition on the terms entered, not a legally declared default and not proof of a missed payment.")}</p>
     </section>
   );
+}
+
+/** "ACTIVE · 3 period(s)" keeps its count beside the word of the page. */
+function statusText(label: string, say: (text: string) => string): string {
+  const counted = /^(.+) · (\d+) period\(s\)$/.exec(label);
+  return counted ? `${say(counted[1])} · ${counted[2]} ${counted[2] === "1" ? "period" : "periods"}` : say(label);
 }
 
 function PeriodList({ points, total, threshold, onJump }: { points: DmPoint[]; total: number; threshold: number | null; onJump: (i: number) => void }) {

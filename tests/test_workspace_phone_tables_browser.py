@@ -6,7 +6,7 @@ import pytest
 from tests.test_workflow_c_browser_v1 import browser, live_server  # noqa: F401
 from tests.test_workspace_frame_browser import frame, go, opened, status  # noqa: F401
 
-PAGES = ("overview", "project", "revenue", "costs", "funding", "tax", "scenarios", "results")
+PAGES = ("overview", "project", "revenue", "costs", "funding", "tax", "scenarios", "results", "debt", "history")
 #: What leaves the screen, which scrolling table loses its row names, and which row name is cut inside a word.
 LOOK = """() => {
   const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -23,6 +23,10 @@ LOOK = """() => {
       const room = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) + 1;
       for (const word of cell.innerText.split(/[\\s\\-\/]+/)) if (pen.measureText(word).width > room) problems.push('cut word in ' + name + ': ' + word);
     }
+  }
+  for (const button of [...document.querySelectorAll('.wsf-page table .fm-btn')].filter(shown)) {
+    const range = document.createRange(); range.selectNodeContents(button);
+    if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) problems.push('broken button: ' + button.innerText);
   }
   return problems;
 }"""
@@ -70,4 +74,4 @@ def test_every_page_fits_and_keeps_its_row_names(opened, kind):  # noqa: F811
         if page_id == "funding":
             box = page.locator("[data-funding-source='need'] td.num").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390                          # the amounts are on the screen without scrolling
-    assert seen >= 30 and found == {}
+    assert seen >= 30 and found == {}, found

@@ -67,14 +67,16 @@ export function yDomain(values: ReadonlyArray<number | null | undefined>, extra:
   return [lo - pad, hi + pad];
 }
 
-/** Which x labels to draw (evenly spaced, always including the first and last). */
+/** Which x labels to draw (evenly spaced, always including the first and last; the one before the last goes when they would overlap). */
 export function labelIndexes(count: number, maxLabels = 8): number[] {
   if (count <= 0) return [];
   if (count <= maxLabels) return Array.from({ length: count }, (_, i) => i);
   const step = Math.ceil((count - 1) / (maxLabels - 1));
   const out: number[] = [];
   for (let i = 0; i < count; i += step) out.push(i);
-  if (out[out.length - 1] !== count - 1) out.push(count - 1);
+  const left = count - 1 - out[out.length - 1];
+  if (left > 0 && left < step * 0.7 && out.length > 1) out.pop();
+  if (left > 0) out.push(count - 1);
   return out;
 }
 

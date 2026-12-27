@@ -16,7 +16,7 @@ const PLAIN: Record<string, string> = {
   "Covenant monitor": "Cover against each limit", "Metric": "Test", "Headroom": "Room left", "Basis and periods": "How it is measured",
   "Input (recorded with this Run)": "Entered value", "Run result": "From the run", "Existing control": "Entered value", "Sizing assumption · not a covenant": "Sets the size of the loan", "Observation": "For information",
   "Key debt metrics": "Main figures", "Persisted Run summary. Equals the mean of the applicable per-period DSCR.": "Mean over the periods with loan payments.",
-  "Persisted actual gearing (Senior ÷ Total Project Uses).": "Senior loan divided by all project costs.", "Persisted terminal Senior state.": "The last payment of the senior loan.",
+  "Persisted actual gearing (Senior ÷ Total Project Uses).": "Senior loan divided by all project costs.", "Persisted terminal Senior state.": "The end of the loan contract. The loan can be repaid earlier.",
   "Not evidenced by this Run": "Not known from this run", "Debt schedule & covenant detail": "Loan by period", "Export CSV (raw values)": "Download CSV",
   "kEUR · ▲ funding · ▼ release (as persisted)": "kEUR · ▲ paid in · ▼ paid out",
   "The required DSRA amount is not persisted with a Run (it is derived by the engine); only the balance and its movements are.": "A run stores the balance of the reserve account, not the amount it has to hold.",
@@ -38,7 +38,8 @@ const PLAIN: Record<string, string> = {
   "engine-derived target is not persisted with the Run": "The run does not hold the amount the reserve has to reach",
   "Investor evidence is unavailable for this Run. Save an agreement and Run; earlier allocations are not reconstructed.": "The last run has no split between owners. Save the owners and run the model.",
   "Minimum DSCR": "Lowest cover before default", "Contractual DSCR — covenant": "Cover in the loan agreement", "Debt-service coverage — 1.00x": "Cash covers the loan payments", "Lock-up DSCR": "Cover below which nothing is paid out",
-  "Sizing target DSCR": "Target cover", "No value is configured for this term in this Run. No default is assumed.": "Not entered", "threshold not recorded with this Run": "Not entered", "no LLCR covenant term is recorded with a Run": "Not entered",
+  "Sizing target DSCR": "Target cover", "No value is configured for this term in this Run. No default is assumed.": "Not entered", "threshold not recorded with this Run": "Not in this run", "no LLCR covenant term is recorded with a Run": "Not in this run",
+  "INACTIVE": "Payouts were not blocked", "ACTIVE": "Payouts were blocked", "AT OR ABOVE TARGET": "Reached", "BELOW TARGET": "Not reached",
   "UNAVAILABLE": "n/a", "Not configured": "Not entered", "NOT CONFIGURED": "Not entered", "NO DEFICIENCY FOUND": "Enough", "No deficiency found": "Enough", "Unavailable": "n/a",
   // Funding, results, comparison and field notes
   "describe funding and must reconcile with legal equity before Run.": "are the money of the owners. They have to add up to the share capital before the run.",

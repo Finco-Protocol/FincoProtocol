@@ -41,13 +41,21 @@ def building_cost_dates(statements: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"count": len(rows), "monthly": longest <= 31}
 
 
-def senior_repaid_on(statements: Mapping[str, Any]) -> str | None:
-    """The date of the last senior principal payment, when nothing is owed at the end."""
-    paid = [row.get("date") for row in _periods(statements, "pf_cash_waterfall") if (_number(row.get("senior_principal_keur")) or 0) > 0]
-    balances = [_number(row.get("senior_balance_keur")) for row in _periods(statements, "balance_sheet")]
-    if not paid or not balances or balances[-1] is None or abs(balances[-1]) > 0.01:
+def _senior_status(runtime_result: Any) -> str | None:
+    """What the Run itself says of the senior loan at the end of its contract; ``None`` when it did not store it."""
+    from app.workbook.runtime_projection import thaw_runtime_payload
+    found: Any = thaw_runtime_payload(getattr(runtime_result, "sponsor_schedule", None) or {})
+    for key in ("summary", "terminal_financial_state", "senior"):
+        found = found.get(key) if isinstance(found, Mapping) else None
+    return str(found["status"]) if isinstance(found, Mapping) and found.get("status") else None
+
+
+def senior_repaid_on(statements: Mapping[str, Any], status: str | None) -> str | None:
+    """The date of the last senior principal payment, when the Run says the loan is repaid. A small remainder is still a remainder."""
+    if status != "REPAID":
         return None
-    return paid[-1]
+    paid = [row.get("date") for row in _periods(statements, "pf_cash_waterfall") if (_number(row.get("senior_principal_keur")) or 0) > 0]
+    return paid[-1] if paid else None
 
 
 def result_notes(runtime_result: Any) -> dict[str, Any]:
@@ -56,8 +64,10 @@ def result_notes(runtime_result: Any) -> dict[str, Any]:
     statements = thaw_runtime_payload(getattr(runtime_result, "financial_statements", None) or {}) or {}
     if not isinstance(statements, Mapping):
         statements = {}
+    status = _senior_status(runtime_result)
     return {"negative_retained_earnings": dividends_with_negative_retained_earnings(statements),
-            "building_cost_dates": building_cost_dates(statements), "senior_repaid_on": senior_repaid_on(statements)}
+            "building_cost_dates": building_cost_dates(statements), "senior_repaid_on": senior_repaid_on(statements, status),
+            "senior_outstanding": status == "OUTSTANDING_AT_MATURITY"}
 
 
 __all__ = ["building_cost_dates", "dividends_with_negative_retained_earnings", "result_notes", "senior_repaid_on"]

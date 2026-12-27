@@ -68,6 +68,7 @@ test("labelIndexes always includes the first and last period and never more than
   assert.deepEqual(f.labelIndexes(3), [0, 1, 2]);
   const many = f.labelIndexes(58, 8);
   assert.equal(many[0], 0); assert.equal(many[many.length - 1], 57); assert.ok(many.length <= 9);
+  assert.deepEqual(f.labelIndexes(51, 8), [0, 8, 16, 24, 32, 40, 50]);     // 48 and 50 would be drawn over each other
 });
 
 test("scheduleCsv exports the persisted raw values, quotes safely and marks a missing value n/a", () => {

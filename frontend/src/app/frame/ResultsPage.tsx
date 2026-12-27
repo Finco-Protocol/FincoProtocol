@@ -23,7 +23,7 @@ export function ResultsPage({ payload, chart, insights, units, children }: { pay
     ["Equity IRR", metric(/pure equity irr/i), "Share capital and premium paid in, dividends out."],
     ["Total sponsor IRR", metric(/total sponsor irr/i), "Share capital and shareholder loan together."]] as const;
   const facts: Array<[string, string]> = [["To fund", money(notes?.to_fund_keur)], ["Senior loan", noLoan ? "None" : money(senior?.available ? senior.value_keur : null)],
-    ["Lowest cover (DSCR)", noLoan ? "n/a" : shown(lender("min_dscr"))], ["Senior loan repaid", noLoan ? "n/a" : notes?.senior_repaid_on ? day(notes.senior_repaid_on) : "Not in this run"],
+    ["Lowest cover (DSCR)", noLoan ? "n/a" : shown(lender("min_dscr"))], ["Senior loan repaid", noLoan ? "n/a" : notes?.senior_outstanding ? "Not fully repaid" : notes?.senior_repaid_on ? day(notes.senior_repaid_on) : "Not in this run"],
     ["Money back", shown(metric(/moic/i))],
     ["Checks", integrity?.status === "PASS" ? "All passed" : failed ? `${integrity?.failures.length || "Some"} failed` : "Not complete"]];
   const negative = notes?.negative_retained_earnings, dates = notes?.building_cost_dates;
