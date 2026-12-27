@@ -133,7 +133,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
     from app.runtime.native_activation import activated, native_result
     from app.services import sensitivity_matrix as svc
     from app.services.sensitivity_execution import MAX_CASES_IN_PIECES, sensitivity_grid_size_error, too_long
-    from app.v2.analysis_pieces import MoreToDo, PiecesRefused
+    from app.v2.analysis_pieces import EXPIRED, MoreToDo, PiecesRefused
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
     from app.workbook.equity_shl_config import SNAPSHOT_KEY as EQUITY_KEY, nobody_pays
@@ -174,7 +174,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
             if pieces is None:
                 outputs = await execute(batch)
             else:
-                pieces.bind(owner, record.project_id, context.identity.composite_hash)
+                pieces.bind(owner, record.project_id, context.identity.composite_hash, inputs=batch)
 
                 async def execute_piece(points):            # a case that fails now does not undo the cases that are done
                     try:
@@ -188,7 +188,9 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
                         return [{"error": "Calculation could not be completed."}] * len(points)
                 outputs = await pieces.run([str(n) for n in range(len(batch))], batch, execute_piece)
                 elapsed = pieces.seconds
-        except PiecesRefused:
+        except PiecesRefused as exc:
+            if str(exc) == EXPIRED:
+                return _fail(409, "ANALYSIS_EXPIRED", EXPIRED)
             return _fail(409, "MATRIX_CONTEXT_CHANGED", "The workspace changed while the analysis was running; results were discarded.")
         except MoreToDo:
             more, outputs = True, [{}] * len(batch)

@@ -100,7 +100,7 @@ export function LenderReview({ project, runId, reloadKey }: { project: string; r
           c.repayment_method.limit === "GEARING" ? <>In the lender's case the cover is {c.repayment_method.cover_used.d}. The lender asks for {c.repayment_method.required_cover.d}.</> : "The cover sets the loan, so the same cover until the last date changes nothing.")}
         {row("llcr", "Lowest cover over the loan's life (LLCR)", cell(c.min_llcr))}
         {row("repaid", "Last loan payment", paid.last ?? <span className="wsf-soft">Not in this run</span>, paid.contract && <>{paid.early && paid.repaid ? "Repaid before the end of the contract" : "End of the contract"}: {paid.contract}</>)}
-        {row("left", "Left to pay at the end of the contract", cell(s.maturity?.balance_at_maturity, true))}
+        {row("left", "Left to pay at the end of the contract", s.maturity?.status?.v === "OUTSTANDING_AT_MATURITY" && typeof s.maturity.balance_at_maturity?.v === "number" && Math.abs(s.maturity.balance_at_maturity.v) < 1 ? "Less than 1 kEUR, not 0" : cell(s.maturity?.balance_at_maturity, true))}
         {row("rate", "Interest rate", s.interest?.annual_rate_min?.v != null && s.interest.annual_rate_min.d !== s.interest.annual_rate_max?.d ? <>{s.interest.annual_rate_min.d} to {cell(s.interest.annual_rate_max)}</> : cell(s.interest?.annual_rate_min))}
         {row("reserve", "Loan reserve at the start", cell(s.reserve?.initial_dsra_funding, true))}
       </tbody></table></div>

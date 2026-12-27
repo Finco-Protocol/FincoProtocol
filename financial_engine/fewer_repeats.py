@@ -4,7 +4,8 @@ Each repeat takes an input ``x`` and answers with ``g(x)``; the calculation is f
 as the next input. This one also looks at how the difference reacted to the last changes and goes there directly (Anderson's method).
 
 It only proposes the next input. Whether a result is accepted is decided by the caller with its own unchanged tolerance on a full
-calculation, so a poor proposal costs a repeat and never an amount. What was learned is kept when the calculation is run again for a
+calculation, so a proposal is never itself a result. The gain is large only where the plain way needs many repeats (a loan that its cover limits
+strongly); elsewhere both need about the same number. What was learned is kept when the calculation is run again for a
 slightly different project (``again``), because the reaction is nearly the same there.
 """
 from __future__ import annotations

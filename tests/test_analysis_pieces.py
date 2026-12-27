@@ -1,6 +1,8 @@
 """An analysis in several short requests is the analysis of one long request, for the same user, question and saved inputs only."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.v2 import analysis_pieces as P
@@ -14,15 +16,16 @@ QUESTIONS = {
     "sensitivity/strip": {"driver": "tariff", "levels": "-10,-5,0,5,10"},
     "sensitivity/matrix": {"driver_a": "tariff", "driver_b": "capex", "metric": "project_irr", "grid": "3"},
     "goal-seek/solve-typed": {"target_metric": "project_irr", "target_value": "12", "target_unit": "percent"},
+    "goal-seek/solve-typed#cover": {"target_metric": "min_dscr", "target_value": "1.26", "target_unit": "multiple"},     # also checks its answer at more prices
 }
 
 
 def one(client, name, project, **params):
-    return client.get(BASE + name, params={"project": project, **QUESTIONS[name], **params}, headers=HEADER)
+    return client.get(BASE + name.split("#")[0], params={"project": project, **QUESTIONS[name], **params}, headers=HEADER)
 
 
 def more(client, name, project, known, headers=HEADER, **params):
-    return client.post(BASE + name, params={"project": project, **QUESTIONS[name], **params}, headers=headers, json={"known": known})
+    return client.post(BASE + name.split("#")[0], params={"project": project, **QUESTIONS[name], **params}, headers=headers, json={"known": known})
 
 
 def without_time(body):
@@ -82,6 +85,37 @@ def test_a_piece_counts_only_for_its_own_question_inputs_and_user(env, monkeypat
     assert more(env.client, name, code, [piece]).json()["code"] == "MATRIX_CONTEXT_CHANGED"
 
 
+def test_a_scenario_or_a_program_that_changed_in_between_drops_the_pieces(env, monkeypatch):  # noqa: F811
+    from app.runtime import model_execution
+
+    async def quick(_call, _key, batch):
+        return [{"kpis": {"project_irr": 0.1}}] * len(batch)
+    monkeypatch.setattr(model_execution, "run_model_process", quick)
+    monkeypatch.setattr(P, "BUDGET_SECONDS", 0.0)
+    record, name = env.create("solar"), "sensitivity/strip"
+    ask = lambda known: more(env.client, name, record.project_code, known)  # noqa: E731
+    piece = one(env.client, name, record.project_code, pieces="1").json()["piece"]
+    assert ask([piece]).json()["done"] == 2
+    with monkeypatch.context() as m:
+        m.setattr(P, "_PROGRAM", "another version")
+        assert ask([piece]).json()["code"] == "MATRIX_CONTEXT_CHANGED"
+    with monkeypatch.context() as m:
+        m.setenv("FINCO_NATIVE_V10_RUN", "candidate")
+        assert ask([piece]).json()["code"] == "MATRIX_CONTEXT_CHANGED"
+    with monkeypatch.context() as m:                                                         # inputs the saved version does not name, such as another scenario
+        from app.services import sensitivity_matrix as svc
+        real = svc.build_all
+
+        def other(*args, **kwargs):
+            work, *rest = real(*args, **kwargs)
+            return ([(i, replace(pi, info=replace(pi.info, name="Changed"))) for i, pi in work], *rest)
+        m.setattr(svc, "build_all", other)
+        assert ask([piece]).json()["code"] == "MATRIX_CONTEXT_CHANGED"
+    with monkeypatch.context() as m:
+        m.setattr(P, "MAX_AGE_SECONDS", -1)
+        assert ask([piece]).json()["code"] == "ANALYSIS_EXPIRED"
+
+
 def test_the_guards_are_those_of_the_first_request(env):  # noqa: F811
     record = env.create("solar")
     name, code = "sensitivity/tornado", record.project_code
@@ -89,6 +123,10 @@ def test_the_guards_are_those_of_the_first_request(env):  # noqa: F811
     assert more(env.anonymous, name, code, ["x"]).status_code == 401 and more(env.stranger, name, code, ["x"]).status_code == 404
     for body in ([], [1], "x", ["x"] * 65, None):
         assert more(env.client, name, code, body).json()["code"] == "ANALYSIS_PIECES_INVALID"
+    deep = env.client.post(BASE + name, params={"project": code}, headers=HEADER, content="[" * 200_000)
+    assert deep.json()["code"] == "ANALYSIS_PIECES_INVALID" and env.anonymous.post(BASE + name, params={"project": code}, headers=HEADER, content="[").status_code == 401
+    odd = env.client.post(BASE + name, params={"project": code}, headers=HEADER, content='{"known": ["\\ud800"]}')
+    assert odd.status_code == 409
     assert env.client.post(BASE + "sensitivity/other", params={"project": code}, headers=HEADER, json={"known": ["x"]}).status_code == 404
 
 

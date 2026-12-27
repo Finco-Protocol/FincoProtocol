@@ -27,7 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from app.runtime.model_execution import stops_with_its_caller
-from app.v2.analysis_pieces import MoreToDo, PiecesRefused, asked, read_known
+from app.v2.analysis_pieces import EXPIRED, MoreToDo, PiecesRefused, asked, read_known
 from app.v2.react_goal_seek import (
     PURPOSE, _budgets, _candidate, _construct, _current_tariff, _fail, _identity, _json, _RUNTIME_KEYS, _scope, _vertical_json,
     goal_seek_debt,
@@ -164,10 +164,12 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
         if pieces is not None:
             if not content_before:
                 raise PiecesRefused("the saved version is not known")
-            pieces.bind(owner, record.project_id, content_before, workbook_version)
+            pieces.bind(owner, record.project_id, content_before, workbook_version, inputs=[override])
         result = await solve_tariff_for_metric(project_type=project_type, current_tariff=tariff, target_value=target,
                                                metric_key=metric.key, evaluate_batch=evaluator)
-    except PiecesRefused:
+    except PiecesRefused as exc:
+        if str(exc) == EXPIRED:
+            return _fail(409, "ANALYSIS_EXPIRED", EXPIRED)
         return _fail(409, "CONTEXT_CHANGED", "The project changed while the solve was running; the result was discarded.")
     except MoreToDo:
         more = True
