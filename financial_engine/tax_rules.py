@@ -22,11 +22,13 @@ import math
 from datetime import date, timedelta
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from financial_engine.fewer_repeats import Proposals
 from finco_core.inputs.tax_rules import TAX_RULES_METHOD_ID, TaxRules, TaxRulesError, YearRules
 
 _AGREES_KEUR = 1e-6
 _MAX_RUNS = 30
 _LOWEST_COVER = 1.0 + 1e-9
+_COVER_WEIGHT = 1000.0                # a cover is near one, an amount is in thousands of kEUR
 
 
 @dc.dataclass(frozen=True)
@@ -324,7 +326,7 @@ def require_supported(project_inputs: Any, *, kept_cash: bool = False) -> None:
 
 def with_tax_rules(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Callable[[Any], Any]:
     """One run of the engine whose loan and results carry the tax of the user's rules."""
-    kept: dict[str, list[float]] = {}                       # where the last run of this calculation ended
+    kept: dict[str, Any] = {}                               # where the last run of this calculation ended, and what it learned
 
     def ruled(project_inputs: Any) -> Any:
         if project_inputs.tax_rules is None:
@@ -341,6 +343,8 @@ def with_tax_rules(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Cal
         places = [i for i, _ in _without_loans(project_inputs)]
         size = len(places)
         state = kept.get("state") or [0.0] * size + asked      # the first run is the project with its own tax rate
+        proposals = kept.setdefault("proposals", Proposals([1.0] * size + [_COVER_WEIGHT] * len(asked)))
+        proposals.again()
         for attempt in range(1, _MAX_RUNS + 1):
             covers = tuple(state[size:])
             applied = dc.replace(
@@ -366,7 +370,8 @@ def with_tax_rules(run: Callable[[Any], Any], *, kept_cash: bool = False) -> Cal
             if off <= _AGREES_KEUR:
                 kept["state"] = state
                 return _finished(result, read, attempt)
-            state = answer
+            state = proposals.next(state, answer)
+            state[size:] = [max(_LOWEST_COVER, c) for c in state[size:]]
         if sculpted and min(state[size:]) <= _LOWEST_COVER:
             raise TaxRulesError("TAX_RULES_LENDER_TAX", "in one period the tax of the lender's case is so much lower than the project's own that the "
                                 "loan calculation cannot follow it; use losses or limits that change less from one year to the next")
