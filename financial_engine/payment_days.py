@@ -18,6 +18,7 @@ import dataclasses as dc
 from datetime import date, timedelta
 from typing import Any, Callable, Sequence
 
+from financial_engine.fewer_repeats import Proposals
 from finco_core.inputs.payment_days import PAYMENT_DAYS_METHOD_ID, PaymentDays
 
 SHORT_KEUR = 1e-3
@@ -263,6 +264,7 @@ def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -
     by the cover asked for. Tax moves a little with the loan, so the run is repeated until every payment agrees to 1e-6 kEUR.
     """
     seen: dict[int, float] = {}
+    proposals = Proposals()
 
     def sized(project_inputs: Any) -> Any:
         if project_inputs.payment_days is None:
@@ -282,6 +284,7 @@ def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -
         sculpted = fin.debt_sizing_mode is DebtSizingMode.FLAT_DSCR_SCULPTED
         asked = config.target_dscr_schedule[:count] or (fin.target_dscr,) * count
         shares = config.debt_service_availability_schedule[:count] or (1.0,) * count
+        proposals.again()
         for _attempt in range(_MAX_RUNS):
             applied, covers, parts = project_inputs, asked, shares
             if sculpted and seen:
@@ -304,9 +307,11 @@ def with_the_banks_days(run: Callable[[Any], Any], *, kept_cash: bool = False) -
             found = dict(zip(sizing.period_indices, sizing.bank_cfads_keur))
             off = max(abs(max(0.0, found[i]) / used * have - max(0.0, found[i] + difference[i]) / cover * part)
                       for i, used, have, cover, part in zip(order, covers, parts, asked, shares))
-            seen.update({i: found[i] for i in order})
             if off <= _SIZING_TOLERANCE_KEUR or not sculpted:
+                seen.update({i: found[i] for i in order})
                 return _with_the_banks_cash(_with_the_settlement(applied, result), difference)
+            answer = [found[i] for i in order]
+            seen.update(zip(order, proposals.next([seen[i] for i in order], answer) if seen else answer))
         raise PaymentDaysError("PAYMENT_DAYS_NOT_FOUND", f"the loan was not found in {_MAX_RUNS} calculations")
 
     return sized

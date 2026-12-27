@@ -35,10 +35,26 @@ def test_dates_of_building_costs_are_counted_and_a_monthly_plan_is_recognised():
     assert building_cost_dates({}) is None and building_cost_dates(bridge(("x", "y", 5.0))) is None
 
 
-def test_the_loan_is_repaid_only_when_nothing_is_owed_at_the_end():
-    def run(last):
-        return {"pf_cash_waterfall": {"periods": [{"date": "2040-06-30", "senior_principal_keur": 5.0}, {"date": "2040-12-31", "senior_principal_keur": 5.0},
-                                                  {"date": "2041-06-30", "senior_principal_keur": 0.0}]},
-                "balance_sheet": {"periods": [{"senior_balance_keur": 5.0}, {"senior_balance_keur": last}]}}
-    assert senior_repaid_on(run(0.0)) == "2040-12-31"
-    assert senior_repaid_on(run(3.0)) is None and senior_repaid_on(run(None)) is None and senior_repaid_on({}) is None
+def test_the_loan_is_repaid_only_when_the_run_says_so():
+    from types import SimpleNamespace
+
+    from app.v2.result_notes import result_notes
+
+    def notes(status, left=0.0):
+        statements = {"pf_cash_waterfall": {"periods": [{"date": "2040-06-30", "senior_principal_keur": 5.0}, {"date": "2040-12-31", "senior_principal_keur": 5.0},
+                                                        {"date": "2041-06-30", "senior_principal_keur": 0.0}]},
+                      "balance_sheet": {"periods": [{"senior_balance_keur": 5.0}, {"senior_balance_keur": left}]}}
+        sponsor = {"summary": {"terminal_financial_state": {"senior": {"status": status}}}} if status else {}
+        found = result_notes(SimpleNamespace(financial_statements=statements, sponsor_schedule=sponsor))
+        return found["senior_repaid_on"], found["senior_outstanding"]
+    assert notes("REPAID") == ("2040-12-31", False)
+    assert notes("OUTSTANDING_AT_MATURITY", 0.004) == (None, True)            # less than a cent is still not repaid
+    assert notes(None) == (None, False) and senior_repaid_on({}, "REPAID") is None
+
+
+def test_cover_below_one_never_reads_as_one():
+    from app.v2.output_metric_projection import _apply_fmt
+    from app.v2.overview_projection import _fmt_x
+    from app.v2.react_compare import _display
+    for show in (lambda v: _apply_fmt(v, "ratio"), _fmt_x, lambda v: _display("ratio", v)):
+        assert [show(v) for v in (1.32, 1.0, 1.0004, 0.9996, 0.994, 0.0)] == ["1.32x", "1.00x", "1.00x", "0.9996x", "0.99x", "0.00x"]

@@ -27,6 +27,8 @@ def sensitivity_grid_size_error(evaluations: int) -> str | None:
 # web server in front of the product ends a request after one minute (``deploy/nginx/app.conf``): three points finish before it, while
 # seven inputs down and up, or the search for a price, would be cut off and show nothing.
 MAX_FULL_TERM_EVALUATIONS = 3
+#: Asked in several short requests (``app.v2.analysis_pieces``): all inputs down and up with the base, which takes some minutes.
+MAX_CASES_IN_PIECES = 15
 FULL_TERM_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_REPAYMENT"
 FULL_TERM_TOO_LONG = ("This project repays the loan until its last date, so each case takes much longer to calculate. "
                       "Use Sensitivity with one input and three levels, zero among them: for example -10, 0, 10. Nothing was calculated.")
@@ -36,10 +38,41 @@ FULL_TERM_NO_GOAL_SEEK = ("This project repays the loan until its last date, so 
                           "Change the price yourself and run the model, or test two other prices in Sensitivity. Nothing was calculated.")
 
 
-def too_long_for_full_term(project_inputs: Sequence[Any]) -> bool:
-    """Whether these points cannot finish in one admitted execution because of the repayment the project chose."""
+# The bank's own prices, a cover by income, days until payment and tax rules by year also repeat the calculation of a project several times.
+SLOW_METHOD_TOO_LONG_CODE = "ANALYSIS_TOO_LONG_FOR_METHOD"
+_SLOW_METHOD = "This project uses a method that can take much longer to calculate"
+SLOW_METHOD_TOO_LONG = FULL_TERM_TOO_LONG.replace("This project repays the loan until its last date, so each case takes much longer to calculate", _SLOW_METHOD)
+SLOW_METHOD_TOO_LONG_EARLIER_PAGE = FULL_TERM_TOO_LONG_EARLIER_PAGE.replace(
+    "This project repays the loan until its last date, so each case takes much longer to calculate", _SLOW_METHOD)
+SLOW_METHOD_NO_GOAL_SEEK = FULL_TERM_NO_GOAL_SEEK.replace("This project repays the loan until its last date", _SLOW_METHOD)
+EARLIER_PAGE = {FULL_TERM_TOO_LONG_CODE: FULL_TERM_TOO_LONG_EARLIER_PAGE, SLOW_METHOD_TOO_LONG_CODE: SLOW_METHOD_TOO_LONG_EARLIER_PAGE}
+
+
+def _slow_method(pi: Any) -> bool:
+    from finco_core.inputs import DebtSizingMode
+    fin = getattr(pi, "financing", None)
+    if getattr(fin, "debt_sizing_mode", None) is DebtSizingMode.NO_SENIOR_FACILITY:          # no loan to find: prices and covers of a bank wait unused
+        return getattr(pi, "payment_days", None) is not None or getattr(pi, "tax_rules", None) is not None
+    return bool(getattr(pi, "payment_days", None) is not None or getattr(pi, "tax_rules", None) is not None
+                or getattr(getattr(fin, "senior_sculpting_config", None), "cover_by_income", None) is not None
+                or getattr(getattr(fin, "debt_sizing_case", None), "merchant_prices_by_calendar_year_eur_mwh", ()))
+
+
+def _advice(text: str, fewer: str) -> str:
+    return text[:text.index("Use Sensitivity")] + fewer if fewer else text
+
+
+def too_long(project_inputs: Sequence[Any], *, search: bool = False, limit: int = MAX_FULL_TERM_EVALUATIONS) -> tuple[str, str] | None:
+    """The refusal (code, message) of an analysis that takes too long because of a method the project chose."""
     from financial_engine.financing.full_term_repayment import requests_full_term
-    return len(project_inputs) > MAX_FULL_TERM_EVALUATIONS and any(requests_full_term(pi) for pi in project_inputs)
+    if not search and len(project_inputs) <= limit:
+        return None
+    fewer = f"Use at most {limit} cases, for example a 3 by 3 matrix. Nothing was calculated." if limit == MAX_CASES_IN_PIECES else ""
+    if any(requests_full_term(pi) for pi in project_inputs):
+        return FULL_TERM_TOO_LONG_CODE, FULL_TERM_NO_GOAL_SEEK if search else _advice(FULL_TERM_TOO_LONG, fewer)
+    if any(_slow_method(pi) for pi in project_inputs):
+        return SLOW_METHOD_TOO_LONG_CODE, SLOW_METHOD_NO_GOAL_SEEK if search else _advice(SLOW_METHOD_TOO_LONG, fewer)
+    return None
 
 
 def run_sensitivity_points(project_type: str, project_inputs: Sequence[Any]) -> list[dict]:

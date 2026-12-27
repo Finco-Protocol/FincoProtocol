@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from app.runtime.model_execution import stops_with_its_caller
+from app.v2.analysis_pieces import EXPIRED, MoreToDo, PiecesRefused, asked, read_known
 from app.v2.react_goal_seek import (
     PURPOSE, _budgets, _candidate, _construct, _current_tariff, _fail, _identity, _json, _RUNTIME_KEYS, _scope, _vertical_json,
     goal_seek_debt,
@@ -150,16 +151,28 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
     if tariff is None:
         return _fail(422, "INVALID_REQUEST", "The current tariff on this project is missing or not a positive number; Goal Seek cannot derive an adaptive bracket.")
 
-    from app.services.sensitivity_execution import FULL_TERM_NO_GOAL_SEEK, FULL_TERM_TOO_LONG_CODE
-    from financial_engine.financing.full_term_repayment import requests_full_term
-    if requests_full_term(override):
-        return _fail(422, FULL_TERM_TOO_LONG_CODE, FULL_TERM_NO_GOAL_SEEK)
+    from app.services.sensitivity_execution import too_long
+    refused = too_long([override], search=True)
+    if refused:
+        return _fail(422, *refused)
 
     content_before, workbook_version = _identity(owner, record)
-    evaluator = make_canonical_evaluator(runtime_key, override, metric)
+    pieces = asked(request)
+    evaluator = make_canonical_evaluator(runtime_key, override, metric, pieces)
+    more = False
     try:
+        if pieces is not None:
+            if not content_before:
+                raise PiecesRefused("the saved version is not known")
+            pieces.bind(owner, record.project_id, content_before, workbook_version, inputs=[override])
         result = await solve_tariff_for_metric(project_type=project_type, current_tariff=tariff, target_value=target,
                                                metric_key=metric.key, evaluate_batch=evaluator)
+    except PiecesRefused as exc:
+        if str(exc) == EXPIRED:
+            return _fail(409, "ANALYSIS_EXPIRED", EXPIRED)
+        return _fail(409, "CONTEXT_CHANGED", "The project changed while the solve was running; the result was discarded.")
+    except MoreToDo:
+        more = True
     except ModelExecutionBusy:
         return _json({"ok": False, "code": "MODEL_BUSY", "message": "The model engine is busy — please retry in a moment. Nothing was changed."},
                      429, {"Retry-After": "5", "X-Finco-Model-Busy": "1"})
@@ -174,6 +187,8 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
     content_after, _v = _identity(owner, record)
     if content_before and content_after and content_after != content_before:
         return _fail(409, "CONTEXT_CHANGED", "The project changed while the solve was running; the result was discarded.")
+    if more:
+        return pieces.partial(None)
 
     solved = result.solved and result.solved_input_value is not None
     delta = (result.solved_input_value - result.started_from_value) if solved else None
@@ -212,3 +227,13 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
                             "csrf_token": issue_token(request, _candidate(record.project_code, result.solve_field_id, value, bound, workbook_version),
                                                       purpose=PURPOSE)}
     return _json(payload)
+
+
+@router.post("/model-react/analysis/goal-seek/solve-typed")
+@stops_with_its_caller
+async def react_goal_seek_solve_continue(request: Request, project: str, target_metric: str = "", target_value: str = "", target_unit: str = ""):
+    """The next prices of a search that did not fit in one request."""
+    refused = await read_known(request)
+    if refused is not None:
+        return refused
+    return await react_goal_seek_solve_typed(request=request, project=project, target_metric=target_metric, target_value=target_value, target_unit=target_unit)

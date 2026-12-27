@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
-import { applyGoalSeek, fetchGoalSeekCatalog, fetchGoalSeekTargets, solveGoalSeek, type ApplyOutcome } from "./analysisApi";
+import { applyGoalSeek, doneText, fetchGoalSeekCatalog, fetchGoalSeekTargets, solveGoalSeek, type ApplyOutcome } from "./analysisApi";
 import { DebtBasisNote } from "./LoanInCases";
 import { TierNote } from "./shared";
 import type { AdapterFailure, GoalSeekApplied, GoalSeekCatalog, GoalSeekPreview, TypedGoalSeekTarget } from "./types";
@@ -21,6 +21,7 @@ export function GoalSeekPanel({ project, workbookHash, onApplied }: { project: s
   const [metric, setMetric] = useState("project_irr");
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
+  const [part, setPart] = useState<{ done: number; total: number | null } | null>(null);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [preview, setPreview] = useState<GoalSeekPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -49,8 +50,9 @@ export function GoalSeekPanel({ project, workbookHash, onApplied }: { project: s
     const controller = new AbortController();
     abort.current = controller;
     const mine = ++sequence.current;
-    setBusy(true); setError(null); setApplied(null); setApplyIssue(null); setConfirming(false);
-    const result = await solveGoalSeek({ project, metric, target: target.trim(), unit: typed.target_unit }, controller.signal);
+    setBusy(true); setError(null); setApplied(null); setApplyIssue(null); setConfirming(false); setPart(null);
+    const result = await solveGoalSeek({ project, metric, target: target.trim(), unit: typed.target_unit }, controller.signal,
+      (done, total) => { if (mine === sequence.current) setPart({ done, total }); });
     if (mine !== sequence.current) return;
     setBusy(false);
     if (result.ok) setPreview(result);
@@ -119,7 +121,7 @@ export function GoalSeekPanel({ project, workbookHash, onApplied }: { project: s
           </div>
         </form>
       )}
-      {busy && <p className="rx-note" role="status" data-gs-progress="true">Solving with the model — nothing is saved.</p>}
+      {busy && <p className="rx-note" role="status" data-gs-progress="true">Solving with the model{part ? `, ${doneText(part)}` : ""} — nothing is saved.</p>}
       {error && <p className="rx-status rx-status-error" role="alert" data-gs-error={error.code}>{error.message}</p>}
 
       {result && preview && (

@@ -26,6 +26,7 @@ from app.workbook.runtime_projection import (
     thaw_runtime_payload,
 )
 from app.v2.output_metric_projection import (
+    _fmt_ratio,
     OutputMetricProjection,
     build_overview_metric_projections,
     extract_numeric_runtime_kpis,
@@ -42,7 +43,7 @@ def _fmt_x(v: Any) -> str:
         f = float(v)
         if f != f or abs(f) == float("inf"):
             return NOT_AVAILABLE
-        return f"{f:.2f}x"
+        return _fmt_ratio(f)
     except (TypeError, ValueError):
         return NOT_AVAILABLE
 
@@ -178,7 +179,7 @@ def build_overview_projection(
             if key in _PCT_KEYS:
                 return f"{f * 100:.2f}%"
             if key in _RATIO_KEYS:
-                return f"{f:.2f}x"
+                return _fmt_ratio(f)
             if key in _KEUR_KEYS:
                 return f"{f:,.0f} kEUR"
             return str(v)

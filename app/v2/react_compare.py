@@ -97,7 +97,8 @@ def _display(fmt: str, value: Any) -> str:
     if fmt == "keur":
         return f"{number:,.0f} kEUR"
     if fmt == "ratio":
-        return f"{number:.2f}x"
+        from app.v2.output_metric_projection import _fmt_ratio
+        return _fmt_ratio(number)
     if fmt == "pct":
         return f"{number * 100:.2f}%"
     return f"{number:,.2f}"

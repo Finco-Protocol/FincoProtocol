@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../../styles/rcm-analysis.css";
 import { useDirtyTotal } from "../workflow/workflowShared";
-import { runTornado } from "./analysisApi";
+import { doneText, runTornado } from "./analysisApi";
 import { DebtBasisNote, TREATMENT_COLUMNS, treatmentCells } from "./LoanInCases";
 import { copyTsv, downloadCsv } from "./shared";
 import type { TornadoCase, TornadoResult } from "./types";
@@ -36,6 +36,7 @@ export function TornadoPanel({ project, workbookHash }: { project: string; workb
   const [metric, setMetric] = useState("project_irr");
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
+  const [part, setPart] = useState<{ done: number; total: number | null } | null>(null);
   const [error, setError] = useState<{ code: string; text: string } | null>(null);
   const abort = useRef<AbortController | null>(null), sequence = useRef(0);
   const { total: unsaved } = useDirtyTotal();
@@ -54,8 +55,8 @@ export function TornadoPanel({ project, workbookHash }: { project: string; workb
     const controller = new AbortController();
     abort.current = controller;
     const mine = ++sequence.current;
-    setBusy(true); setError(null);
-    const answer = await runTornado(project, controller.signal);
+    setBusy(true); setError(null); setPart(null);
+    const answer = await runTornado(project, controller.signal, (done, total) => { if (mine === sequence.current) setPart({ done, total }); });
     if (mine !== sequence.current) return;
     setBusy(false);
     if (answer.ok) { setResult(answer); setMetric((m) => (answer.metrics.find((x) => x.key === m)?.available ? m : answer.metrics.find((x) => x.available)?.key ?? m)); }
@@ -67,12 +68,12 @@ export function TornadoPanel({ project, workbookHash }: { project: string; workb
   const rows = result ? tornadoRows(result) : [];
   return <section className="wsf-panel rcm-tornado" data-tornado="true" aria-labelledby="tornado-title">
     <h2 id="tornado-title">What changes the result most</h2>
-    <p>Changes one input at a time, down and up, on the saved project, and runs the model for each. It can take about a minute. Nothing is saved.</p>
+    <p>Changes one input at a time, down and up, on the saved project, and runs the model for each. It can take several minutes when the loan follows from its cover. Nothing is saved.</p>
     {unsaved > 0 && <p role="status" data-tornado-unsaved="true">{unsaved === 1 ? "One change is" : `${unsaved} changes are`} not saved and not included.</p>}
     <p className="rcm-tornado-actions">
       <button type="button" className="rx-button" data-tornado-run="true" disabled={busy} onClick={() => void run()}>{result ? "Compare again" : "Compare inputs"}</button>
       {busy && <button type="button" className="rx-button rx-button-secondary" data-tornado-cancel="true" onClick={() => abort.current?.abort()}>Cancel</button>}
-      {busy && <span role="status" data-tornado-progress="true">Calculating<span aria-hidden="true">, {seconds} s</span></span>}</p>
+      {busy && <span role="status" data-tornado-progress="true">Calculating{part ? `, ${doneText(part)}` : ""}<span aria-hidden="true">, {seconds} s</span></span>}</p>
     {error && <p role={error.code === "CANCELLED" ? "status" : "alert"} className={error.code === "CANCELLED" ? undefined : "rx-status rx-status-error"} data-tornado-error={error.code}>{error.text}</p>}
     {result && chosen && <div data-tornado-result={metric} data-tornado-old={old}>
       {old && <p className="rx-banner rx-banner-stale" role="status">The saved inputs changed after this comparison. Compare again.</p>}

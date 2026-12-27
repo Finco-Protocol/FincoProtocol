@@ -185,8 +185,12 @@ def _fmt_pct(f: float) -> str:
 
 
 def _fmt_ratio(f: float) -> str:
-    """Format raw float as 'X.XXx' coverage ratio. 1.32 → '1.32x'."""
-    return f"{f:.2f}x"
+    """Format raw float as 'X.XXx' coverage ratio. 1.32 → '1.32x'. Cover below one never reads as 1.00x: 0.9996 → '0.9996x'."""
+    text = f"{f:.2f}x"
+    if f < 1 and text == "1.00x":
+        from app.workbook.dscr_contract_terms import format_ratio
+        return format_ratio(f)
+    return text
 
 
 def _fmt_keur(f: float) -> str:

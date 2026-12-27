@@ -623,7 +623,7 @@ export function RevenueCurvesEditor({
           <h3>Annual Merchant &amp; CO2 Price Curves</h3>
           <p className="rx-note">
             Scope: <strong>{curves.scope?.label ?? "Project inputs / Base"}</strong>
-            {" · "}Calendar: <code>{curves.date_authority_version}</code>
+            {!framed && <>{" · "}Calendar: <code>{curves.date_authority_version}</code></>}
             {framed ? "" : " · Saves separately from Save All; Save never runs the model."}
           </p>
         </div>
@@ -684,8 +684,8 @@ export function RevenueCurvesEditor({
             <h4>1. Annual Merchant Price Curve (Nominal EUR/MWh)</h4>
             <p className="wf-hint">
               {curves.merchant?.has_saved_schedule
-                ? `Saved curve covers ${curves.merchant.saved_years_count} of ${requiredMerchantYears.length} required merchant year(s). Explicit 0 is valid.`
-                : `No saved calendar-year merchant curve (${requiredMerchantYears.length} year(s) with merchant exposure). Uses project fallback price until saved.`}
+                ? `Saved curve covers ${curves.merchant.saved_years_count} of ${requiredMerchantYears.length} required merchant ${requiredMerchantYears.length === 1 ? "year" : "years"}. Explicit 0 is valid.`
+                : `No saved calendar-year merchant curve (${requiredMerchantYears.length} ${requiredMerchantYears.length === 1 ? "year" : "years"} with merchant exposure). Uses project fallback price until saved.`}
             </p>
           </div>
           <button
