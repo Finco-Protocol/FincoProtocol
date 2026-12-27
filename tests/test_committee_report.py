@@ -192,6 +192,11 @@ def test_a_loan_the_run_calls_not_repaid_never_reads_as_repaid(env, left, words)
     assert plan[-1][5:8] == (R.NONE,) * 3
     ended = R.day(credit["runs"][0]["structure"]["tenor"]["contractual_maturity_date"]["v"])
     assert [row[7] for row in plan if row[0] == ended] == [words]
+    before = [row[7] for row in plan[:next(i for i, row in enumerate(plan) if row[0] == ended)]]
+    assert "Less than 0.01" in before and not {"0", "0.00", "—"} & set(before)                    # no earlier period reads as repaid either
+    credit["runs"][0]["structure"]["tenor"]["contractual_maturity_date"]["v"] = None
+    assert not {"0", "0.00", "—"} & {row[7] for row in R.report_content(ev, credit)[5][1][-1][1]}
+    credit["runs"][0]["structure"]["tenor"]["contractual_maturity_date"]["v"] = "2045-12-31"
     m["status"]["v"], m["balance_at_maturity"]["v"] = None, 0.004                                # nothing said, something left: not repaid either
     content = R.report_content(ev, credit)
     assert dict(content[3][1][0][1])["Repaid by the end of the contract"] == R.NONE and content[5][1][-1][1][-1][5:8] == (R.NONE,) * 3
