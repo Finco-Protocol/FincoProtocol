@@ -151,10 +151,10 @@ async def react_goal_seek_solve_typed(request: Request, project: str, target_met
     if tariff is None:
         return _fail(422, "INVALID_REQUEST", "The current tariff on this project is missing or not a positive number; Goal Seek cannot derive an adaptive bracket.")
 
-    from app.services.sensitivity_execution import FULL_TERM_NO_GOAL_SEEK, FULL_TERM_TOO_LONG_CODE
-    from financial_engine.financing.full_term_repayment import requests_full_term
-    if requests_full_term(override):
-        return _fail(422, FULL_TERM_TOO_LONG_CODE, FULL_TERM_NO_GOAL_SEEK)
+    from app.services.sensitivity_execution import too_long
+    refused = too_long([override], search=True)
+    if refused:
+        return _fail(422, *refused)
 
     content_before, workbook_version = _identity(owner, record)
     pieces = asked(request)

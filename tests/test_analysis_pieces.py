@@ -129,3 +129,6 @@ def test_repayment_until_the_last_date_is_compared_in_pieces(env, monkeypatch): 
     monkeypatch.setattr(model_execution, "run_model_process", counted)
     assert one(env.client, "sensitivity/tornado", record.project_code).json()["code"] == "ANALYSIS_TOO_LONG_FOR_REPAYMENT" and not sizes
     assert one(env.client, "sensitivity/tornado", record.project_code, pieces="1").json()["kind"] == "tornado" and sum(sizes) == 15
+    large = env.client.get(BASE + "sensitivity/matrix", headers=HEADER, params={
+        "project": record.project_code, "driver_a": "tariff", "driver_b": "capex", "metric": "project_irr", "grid": "5", "pieces": "1"})
+    assert large.status_code == 422 and "at most 15 cases" in large.json()["message"] and sum(sizes) == 15

@@ -132,7 +132,7 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
     from app.runtime.model_execution import BUSY_MESSAGE, ModelExecutionBusy, ModelExecutionTimeout, run_model_process
     from app.runtime.native_activation import activated, native_result
     from app.services import sensitivity_matrix as svc
-    from app.services.sensitivity_execution import FULL_TERM_TOO_LONG, FULL_TERM_TOO_LONG_CODE, sensitivity_grid_size_error, too_long_for_full_term
+    from app.services.sensitivity_execution import MAX_CASES_IN_PIECES, sensitivity_grid_size_error, too_long
     from app.v2.analysis_pieces import MoreToDo, PiecesRefused
     from app.v2.post_run_context import PostRunContextChanged, PostRunRequestContext
     from app.v2.sensitivity_matrix_projection import MAX_CELLS, MatrixRequestError
@@ -162,8 +162,9 @@ async def _execute(record, owner: str, vertical: str, scenario_id: str, cells: i
         return _fail(422, "MATRIX_BASE_INPUTS_UNAVAILABLE", str(exc)[:120])
 
     batch = [pi for _idx, pi in work] + ([base_pi] if base_pi is not None else [])
-    if pieces is None and too_long_for_full_term(batch):
-        return _fail(422, FULL_TERM_TOO_LONG_CODE, FULL_TERM_TOO_LONG)
+    refused = too_long(batch) if pieces is None else too_long(batch, limit=MAX_CASES_IN_PIECES)
+    if refused:
+        return _fail(422, *refused)
     started, elapsed, more = time.perf_counter(), None, False
     outputs: list[dict] = []
     if batch:
