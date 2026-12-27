@@ -146,8 +146,8 @@ def _periods(ev: RunEvidence, no_loan_after: str | None, asked: Any = None, unpa
             shown = cover(kept, asked) if kept is not None else NONE if number(d.get("dscr")) is None else f"{d['dscr']:.2f}"
             balance = number(d.get("senior_balance_keur"))
             left = rest(balance)
-            if unpaid and unpaid[0] and balance is not None and abs(balance) < 0.005 and when >= unpaid[0]:
-                left = owed(unpaid[1]) if when == unpaid[0] else NONE      # the schedule rounds to two decimals; the Run says what is left
+            if unpaid and balance is not None and abs(balance) < 0.005:      # the schedule rounds to two decimals; the Run says that something is left
+                left = "Less than 0.01" if not unpaid[0] or when < unpaid[0] else owed(unpaid[1]) if when == unpaid[0] else NONE
             loan = (money(paid), "—" if paid is not None and abs(paid) < 1e-6 else shown, left)
         rows.append((day(when), money(c.get("revenue_cash_keur")), money(c.get("opex_cash_keur")), money(c.get("cash_tax_keur")), money(c.get("fcf_banks_keur")),
                      *loan, money(c.get("fcf_for_distribution_keur"))))
